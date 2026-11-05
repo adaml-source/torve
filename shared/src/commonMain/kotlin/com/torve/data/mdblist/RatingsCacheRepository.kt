@@ -37,9 +37,9 @@ class RatingsCacheRepository(
         return ratings
     }
 
-    /** A cached entry is considered complete if it has at least 2 non-null rating fields. */
+    /** A real IMDb score is useful even when its provider omits the vote count. */
     private fun isComplete(ratings: MediaRatings): Boolean {
-        if (ratings.imdbScore != null && ratings.imdbVotes != null) return true
+        if (ratings.imdbScore?.let { it.isFinite() && it > 0f && it <= 10f } == true) return true
         var count = 0
         if (ratings.imdbScore != null) count++
         if (ratings.rottenTomatoesScore != null) count++

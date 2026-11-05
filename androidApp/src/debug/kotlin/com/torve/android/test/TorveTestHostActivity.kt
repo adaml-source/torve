@@ -8,6 +8,7 @@ import com.torve.android.ui.system.configureTorveEdgeToEdge
 class TorveTestHostActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         configureTorveEdgeToEdge()
     }
 

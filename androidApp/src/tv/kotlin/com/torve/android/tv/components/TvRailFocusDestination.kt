@@ -10,7 +10,9 @@ internal fun MediaItem.tvRailItemKey(): String =
 internal fun tvRailLazyItemKeys(items: List<MediaItem>): List<String> {
     val occurrences = mutableMapOf<String, Int>()
     return items.map { item ->
-        val key = item.tvRailItemKey()
+        // The source row survives rating/detail hydration. A TMDB identity can
+        // arrive later and must not dispose the currently focused lazy node.
+        val key = item.id.takeIf { it.isNotBlank() }?.let { "${item.type}_$it" } ?: item.tvRailItemKey()
         val occurrence = occurrences[key] ?: 0
         occurrences[key] = occurrence + 1
         "$key:$occurrence"

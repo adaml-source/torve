@@ -423,7 +423,9 @@ internal fun TvHomeScreen(
                     )
         },
         shouldAutoFocus = shouldAutoFocus,
-        initialFocusFollowsTop = isActive,
+        // Cached/personal rows can arrive after service/discovery rows. Keep
+        // the viewer's selection instead of following each new first row.
+        initialFocusFollowsTop = false,
         onContentLaidOut = { if (isActive && startupSnapshotReady) application?.onTvUiReady() },
         browseLayout = browseLayout,
         progressResolver = progressResolver,

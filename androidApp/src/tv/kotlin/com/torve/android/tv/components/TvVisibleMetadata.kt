@@ -44,6 +44,8 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
     val candidates = items.filter { it.isTvPreviewTitle() }
         .distinctBy { "${it.type}:${it.tmdbId ?: it.imdbId ?: it.id}" }.take(maximumCandidates.coerceIn(1, 80))
     val signature = candidates.map { "${it.type}:${it.id}:${it.posterUrl.orEmpty()}:${com.torve.android.ui.community.artworkFailureStamp(it)}" }
+    TvVisiblePosterRatingsEffect(candidates, candidates.map { "${it.type}:${it.id}" }, profileScope,
+        keyForItem = { "${it.type}:${it.id}" }, onEnriched = { it.forEach(::cacheTvBrowsePreviewEnrichedItem) })
     LaunchedEffect(profileScope, signature, needsOverview, needsDetails, state.tmdbEnrichmentEnabled, state.tmdbCatalogueEnabled, state.mdblistApiKey.hashCode()) {
         if (candidates.isEmpty()) return@LaunchedEffect
         val prefs = context.getSharedPreferences("tv_visible_metadata", Context.MODE_PRIVATE)
@@ -102,8 +104,9 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
                     var enriched = withCachedTvBrowsePreviewEnrichment(original)
                     try {
                         val localizationKey = tvLocalizedPresentationKey(original, state.personalDataUserId, state.appLanguage.code)
-                        val needsLocalization = state.tmdbEnrichmentEnabled && !hasTvLocalizedPresentation(localizationKey)
-                        val needsPresentation = enriched.posterUrl.isNullOrBlank() || enriched.backdropUrl.isNullOrBlank() || enriched.isStubDetail ||
+                        val needsLocalization = (needsOverview || needsDetails) && state.tmdbEnrichmentEnabled && !hasTvLocalizedPresentation(localizationKey)
+                        val needsPresentation = enriched.posterUrl.isNullOrBlank() || enriched.backdropUrl.isNullOrBlank() ||
+                            (enriched.isStubDetail && (needsOverview || needsDetails)) ||
                             needsLocalization ||
                             imageFailure > (checked ?: 0) || (needsOverview && enriched.overview.isNullOrBlank()) ||
                             (needsDetails && (enriched.year == null || enriched.runtime == null || enriched.cast.isEmpty() || enriched.logoUrl.isNullOrBlank()))

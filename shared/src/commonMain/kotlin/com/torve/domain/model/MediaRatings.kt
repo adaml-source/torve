@@ -149,7 +149,7 @@ private fun Int?.isValidPercentScore(): Boolean {
     return score in 1..100
 }
 
-private fun mergeRatingsPreservingExisting(
+fun mergeRatingsPreservingExisting(
     existing: MediaRatings?,
     enriched: MediaRatings,
 ): MediaRatings {

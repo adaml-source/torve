@@ -396,7 +396,9 @@ internal fun TvMediaRails(
         val first = rowListStateByKey[row.key]?.firstVisibleItemIndex ?: 0
         row.items.drop(first).take(if (index == activeRowIndex) 12 else 4)
     }).distinctBy { it.tvRailItemKey() }
-    val visibleItems = rememberTvVisibleMetadata(priorityItems, screenId, expandingPosters, needsDetails = expandingPosters)
+    // Focused preview details have their own loader. Neighbouring posters only
+    // need artwork/ratings; fetching cast and logos for all of them delays input.
+    val visibleItems = rememberTvVisibleMetadata(priorityItems, screenId)
     DisposableEffect(visibleItems.map { listOf(it.posterUrl, it.backdropUrl, it.titlelessBackdropUrl, it.logoUrl) }) {
         val cancel = TvImagePrefetcher.prefetchMediaItems(context, screenId, visibleItems,
             maxImages = 20, heroCandidateCount = previewDestinations.size)
@@ -810,6 +812,10 @@ internal fun TvMediaRails(
         if (contextMenuState != null || navigationSignal != navigationSignalBeforeRailsUpdate) return@LaunchedEffect
         val destination = tvRailFocusDestination(rails, origin.rowKey, origin.itemKey, origin.itemIndex, origin.rowIndex, restoreFocusAcrossRows)
             ?: return@LaunchedEffect
+        // Appending a background row is not a new navigation request. Preserve
+        // a live remote transition, and don't re-scroll a card already focused.
+        if (rowFocusJob?.isActive == true) return@LaunchedEffect
+        if (focusedCardKey == "${destination.rowKey}:${destination.itemIndex}") return@LaunchedEffect
         if (effectiveFocusExclusive) activeExclusiveRowKey = destination.rowKey
         rowFocusJob?.cancel()
         repeat(30) {

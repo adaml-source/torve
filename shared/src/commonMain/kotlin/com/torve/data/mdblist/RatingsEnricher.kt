@@ -70,6 +70,8 @@ class RatingsEnricher(
     // rail spin up 6 requests independently — 10 rails = 60 in-flight =
     // instant MDBList 429 and UI jank from the flood of state updates.
     private val globalSemaphore = Semaphore(MAX_CONCURRENT_ENRICH)
+    // Visible IMDb reads must not queue behind six slow full-provider lookups.
+    private val visibleSemaphore = Semaphore(2)
 
     /**
      * When MDBList returns 429 we back off for a cooldown window rather than sticking
@@ -439,7 +441,7 @@ class RatingsEnricher(
         coroutineScope {
             hydrated.map { item -> async {
                 if (item.ratings?.imdbScore?.let { it.isFinite() && it > 0f && it <= 10f } == true) return@async item
-                globalSemaphore.withPermit {
+                visibleSemaphore.withPermit {
                     val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull()
                     val imdbId = item.imdbId?.extractImdbIdOrNull() ?: item.id.extractImdbIdOrNull()
                         ?: tmdbId?.let { resolveImdbIdForTmdb(item.type, it) }

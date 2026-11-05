@@ -179,13 +179,14 @@ private object TvSeeAllCache {
     }
 }
 
-private fun MediaRatings?.preferSeeAllRichRatings(other: MediaRatings?): MediaRatings? =
-    when {
-        this.hasRichExternalRating() -> this
-        other.hasRichExternalRating() -> other
-        this != null -> this
-        else -> other
+internal fun MediaRatings?.preferSeeAllRichRatings(other: MediaRatings?): MediaRatings? {
+    if (other == null) return this
+    val existing = this?.let { ratings ->
+        if (ratings.imdbScore?.let { it.isFinite() && it > 0f && it <= 10f } == true) ratings
+        else ratings.copy(imdbScore = null, imdbVotes = null)
     }
+    return com.torve.domain.model.mergeRatingsPreservingExisting(existing, other)
+}
 
 private fun MediaItem.mergeSeeAllEnrichedItem(other: MediaItem): MediaItem =
     copy(
@@ -1153,6 +1154,30 @@ internal fun TvSeeAllScreen(
     // window in place. TMDB fallback is display-only; it does not make a card
     // "enriched enough", so newly paged/visible TMDB-only cards are still queued.
     val ratingWindowStart = if (focusPreview) (lastFocusedIndex.coerceAtLeast(0) / posterColumns) * posterColumns else gridState.firstVisibleItemIndex
+    val gridRatingKeys by remember(gridState) {
+        derivedStateOf { gridState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.removePrefix("sa_") } }
+    }
+    val visibleRatingKeys = if (focusPreview) renderedItems.drop(ratingWindowStart).take(posterColumns * 3).map { it.seeAllStableKey() }
+        else gridRatingKeys
+    val prefetchStart = renderedItems.indexOfFirst { it.seeAllStableKey() in visibleRatingKeys }.coerceAtLeast(0)
+    val prefetchItems = renderedItems.drop(prefetchStart).take((visibleRatingKeys.size + posterColumns).coerceAtMost(24))
+    val prefetchImages = prefetchItems.map { listOf(it.posterUrl, it.backdropUrl, it.logoUrl) }
+    DisposableEffect(cacheKey, prefetchImages) {
+        val cancel = TvImagePrefetcher.prefetchMediaItems(context, "tv_see_all", prefetchItems,
+            maxImages = 26, heroCandidateCount = 1)
+        onDispose { cancel() }
+    }
+    com.torve.android.tv.components.TvVisiblePosterRatingsEffect(
+        renderedItems, visibleRatingKeys, "$cacheKey:${settingsState.personalDataUserId}", MediaItem::seeAllStableKey,
+        onEnriched = { enriched ->
+            val replacements = enriched.associateBy { it.seeAllStableKey() }
+            recordSeeAllEnrichedItems(enriched)
+            if (items.replaceSeeAllItemsByKey(replacements)) {
+                updateFocusedItemFromReplacements(replacements)
+                persistSeeAllCache()
+            }
+        },
+    )
     LaunchedEffect(renderedItems.map { it.seeAllStableKey() }, ratingWindowStart, posterColumns, settingsState.personalDataUserId) {
         if (renderedItems.isEmpty()) return@LaunchedEffect
         val layoutInfo = gridState.layoutInfo
@@ -1163,14 +1188,6 @@ internal fun TvSeeAllScreen(
         val start = firstVisible.coerceIn(0, renderedItems.lastIndex)
         val end = (start + visibleCount + posterColumns * 2).coerceAtMost(renderedItems.size)
         if (start >= end) return@LaunchedEffect
-
-        TvImagePrefetcher.prefetchMediaItems(
-            context = context,
-            screenName = "tv_see_all",
-            items = renderedItems.subList(start, end),
-            maxImages = 36,
-            includeHeroCandidates = true,
-        )
 
         val snapshot = renderedItems.subList(start, end)
             .filter { it.catalogueNotice == null && it.needsExternalRatingEnrichment() }
@@ -2542,8 +2559,8 @@ private fun TvSeeAllFilterRows(
     }
 }
 
-private fun MediaItem.seeAllStableKey(): String =
-    "${type.name}:${if (id.startsWith("trakt-calendar:")) id else tmdbId ?: id}"
+internal fun MediaItem.seeAllStableKey(): String =
+    "${type.name}:${id.takeIf { it.isNotBlank() } ?: tmdbId ?: imdbId.orEmpty()}"
 
 private fun genreLabelForId(id: Int): String? = when (id) {
     28 -> "Action"

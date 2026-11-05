@@ -118,7 +118,7 @@ class TvHomeRailMutationTest {
                     onMediaClick = {}, onFirstContentRequester = {}, onContentFocused = { enter = false },
                     screenId = "home_startup", presentationMode = TvRailsPresentationMode.CatalogHero,
                     focusExclusive = true, shouldAutoFocus = enter, loading = rows.isEmpty(),
-                    initialFocusFollowsTop = true, browseLayout = TvBrowseLayout.POSTER_ONLY,
+                    initialFocusFollowsTop = false, browseLayout = TvBrowseLayout.POSTER_ONLY,
                     heroOverlay = { Text("Home") },
                 )
             }
@@ -127,16 +127,27 @@ class TvHomeRailMutationTest {
         focused(8)
     }
 
-    @Test fun startupFollowsAllEarlierRowsAsTheyArriveInStages() {
+    @Test fun startupKeepsItsFirstSelectionWhileEarlierRowsArriveInStages() {
         openStartupRows()
         rule.runOnIdle { rows = listOf(row("watchlist", 7), row("streaming_services", 8, 9)) }
-        focused(7)
+        focused(8)
         rule.runOnIdle {
             rows = listOf(row("continue", 1, 2), row("up_next", 3), row("upcoming_schedule", 4),
                 row("available", 5), row("downloads", 6), row("recently_added", 10),
                 row("watchlist", 7), row("streaming_services", 8, 9))
         }
-        focused(1)
+        focused(8)
+    }
+
+    @Test fun lateRowsDoNotCancelRepeatedRemoteRowTransitions() {
+        openRows()
+        repeat(6) { index ->
+            node(2).performKeyInput { pressKey(Key.DirectionDown) }
+            rule.runOnUiThread { rows = rows + row("late-$index", 100 + index) }
+            focused(4)
+            node(4).performKeyInput { pressKey(Key.DirectionUp) }
+            focused(2)
+        }
     }
 
     @Test fun startupStopsFollowingTheTopAsSoonAsTheViewerNavigates() {
