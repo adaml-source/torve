@@ -32,6 +32,8 @@ data class HomeUiState(
     val searchQuery: String = "",
     val searchResults: List<MediaItem> = emptyList(),
     val isSearching: Boolean = false,
+    /** Local resume/watchlist reads have settled; discovery can finish independently. */
+    val initialPersonalRowsLoaded: Boolean = false,
 )
 
 enum class UpcomingScheduleStatus {

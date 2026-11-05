@@ -232,6 +232,8 @@ internal fun TvHomeScreen(
         }
     }
     val rails = railSnapshot.rails
+    val initialHomeRowsReady = state.initialPersonalRowsLoaded &&
+        railSnapshot.state?.initialPersonalRowsLoaded == true && sectionConfigs.isNotEmpty()
     val startupSnapshotReady = railSnapshot.state === state && !state.isLoading && sectionConfigs.isNotEmpty()
     val application = androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.torve.android.TorveApp
 
@@ -247,7 +249,7 @@ internal fun TvHomeScreen(
         }
     }
 
-    if (!replayState.enabled && !settingsState.tmdbCatalogueEnabled && rails.isEmpty() && !state.isLoading &&
+    if (initialHomeRowsReady && !replayState.enabled && !settingsState.tmdbCatalogueEnabled && rails.isEmpty() && !state.isLoading &&
         sectionConfigs.isNotEmpty() && state.addonShelves.isEmpty() &&
         state.continueWatching.isEmpty() && state.watchlistItems.isEmpty()) {
         val entry = remember { FocusRequester() }
@@ -423,9 +425,10 @@ internal fun TvHomeScreen(
                     )
         },
         shouldAutoFocus = shouldAutoFocus,
-        // Cached/personal rows can arrive after service/discovery rows. Keep
-        // the viewer's selection instead of following each new first row.
+        // Choose the first ordered row after local Home data has settled.
+        // Subsequent artwork/network rows must not move the viewer's focus.
         initialFocusFollowsTop = false,
+        initialContentReady = initialHomeRowsReady,
         onContentLaidOut = { if (isActive && startupSnapshotReady) application?.onTvUiReady() },
         browseLayout = browseLayout,
         progressResolver = progressResolver,

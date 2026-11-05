@@ -40,6 +40,8 @@ import org.junit.Test
 class TvHomeRailMutationTest {
     @get:Rule val rule = createAndroidComposeRule<TorveTestHostActivity>()
     private var rows by mutableStateOf(listOf(row("continue", 1, 2, 3), row("watchlist", 4, 5)))
+    private var startupReady by mutableStateOf(false)
+    private var startupRegistrations = 0
 
     @Before fun waitForApplicationDependencies() {
         assertTrue((rule.activity.application as TorveApp).koinReady.await(15, TimeUnit.SECONDS))
@@ -110,33 +112,40 @@ class TvHomeRailMutationTest {
 
     private fun openStartupRows() {
         rows = emptyList()
+        startupReady = false
+        startupRegistrations = 0
         rule.setContent {
             MaterialTheme {
                 var enter by remember { mutableStateOf(true) }
                 TvMediaRails(
                     rails = rows, railFocusRequester = remember { FocusRequester() },
-                    onMediaClick = {}, onFirstContentRequester = {}, onContentFocused = { enter = false },
+                    onMediaClick = {}, onFirstContentRequester = { startupRegistrations++ }, onContentFocused = { enter = false },
                     screenId = "home_startup", presentationMode = TvRailsPresentationMode.CatalogHero,
                     focusExclusive = true, shouldAutoFocus = enter, loading = rows.isEmpty(),
+                    initialContentReady = startupReady,
                     initialFocusFollowsTop = false, browseLayout = TvBrowseLayout.POSTER_ONLY,
                     heroOverlay = { Text("Home") },
                 )
             }
         }
         rule.runOnIdle { rows = listOf(row("streaming_services", 8, 9)) }
-        focused(8)
+        rule.onNodeWithTag("tv_initial_content_pending").assertIsDisplayed()
+        node(8).assertDoesNotExist()
+        rule.runOnIdle { assertTrue("A temporary target must not consume root entry", startupRegistrations == 0) }
     }
 
-    @Test fun startupKeepsItsFirstSelectionWhileEarlierRowsArriveInStages() {
+    @Test fun startupWaitsForLocalRowsThenEntersTheTopInsteadOfProviders() {
         openStartupRows()
         rule.runOnIdle { rows = listOf(row("watchlist", 7), row("streaming_services", 8, 9)) }
-        focused(8)
+        node(7).assertDoesNotExist()
         rule.runOnIdle {
             rows = listOf(row("continue", 1, 2), row("up_next", 3), row("upcoming_schedule", 4),
                 row("available", 5), row("downloads", 6), row("recently_added", 10),
                 row("watchlist", 7), row("streaming_services", 8, 9))
+            startupReady = true
         }
-        focused(8)
+        focused(1)
+        rule.runOnIdle { assertTrue(startupRegistrations > 0) }
     }
 
     @Test fun lateRowsDoNotCancelRepeatedRemoteRowTransitions() {
@@ -152,10 +161,21 @@ class TvHomeRailMutationTest {
 
     @Test fun startupStopsFollowingTheTopAsSoonAsTheViewerNavigates() {
         openStartupRows()
-        node(8).performKeyInput { pressKey(Key.DirectionRight) }
-        focused(9)
-        rule.runOnIdle { rows = listOf(row("continue", 1, 2), row("streaming_services", 8, 9)) }
-        focused(9)
+        rule.runOnIdle {
+            rows = listOf(row("continue", 1, 2), row("streaming_services", 8, 9))
+            startupReady = true
+        }
+        focused(1)
+        node(1).performKeyInput { pressKey(Key.DirectionRight) }
+        focused(2)
+        rule.runOnIdle { rows = listOf(row("late", 7)) + rows }
+        focused(2)
+    }
+
+    @Test fun emptyLocalRowsReleaseEntryWithoutWaitingForRemoteCatalogues() {
+        openStartupRows()
+        rule.runOnIdle { startupReady = true }
+        focused(8)
     }
 
     @Test fun returningToHomeKeepsTheRememberedRowAndCard() {

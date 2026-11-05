@@ -335,7 +335,16 @@ internal fun TvMediaRails(
     initialFocusFollowsTop: Boolean = false,
     wrapRowFocus: Boolean = false,
     onContentLaidOut: (() -> Unit)? = null,
+    initialContentReady: Boolean = true,
 ) {
+    if (!initialContentReady) {
+        // Do not register a temporary provider/loading target with TvRoot.
+        // It would consume the one-shot Home entry before its top rows exist.
+        Box(modifier = modifier.fillMaxSize().testTag("tv_initial_content_pending"), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = Amber)
+        }
+        return
+    }
     val catalogHeroMode = presentationMode == TvRailsPresentationMode.CatalogHero
     val libraryHeroMode = presentationMode == TvRailsPresentationMode.LibraryHero
     val settingsViewModel: SettingsViewModel = koinInject()

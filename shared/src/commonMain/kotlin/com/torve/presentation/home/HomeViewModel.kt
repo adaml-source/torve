@@ -404,6 +404,7 @@ class HomeViewModel(
                             recentlyWatched = emptyList(),
                             searchResults = emptyList(),
                             isLoading = true,
+                            initialPersonalRowsLoaded = false,
                         ) }
                     }
                     wasLocked = nowLocked
@@ -1031,6 +1032,7 @@ class HomeViewModel(
                 CatalogShelf(id = "your_watchlist", title = "Your Watchlist", items = it)
             },
             isLoading = if (watching.isNotEmpty() || visibleWatchlist.isNotEmpty()) false else current.isLoading,
+            initialPersonalRowsLoaded = true,
         ) }
         persistHomeSnapshot(_state.value)
     }
@@ -1143,7 +1145,11 @@ class HomeViewModel(
                             val initialWatchlist = watchlistDeferred.await()
                             withContext(Dispatchers.Main) { publishInitialPersonalRows(initialContinue, initialWatchlist) }
                         } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { /* The normal load can still publish these rows. */ }
+                        catch (_: Exception) {
+                            // A failed local read must not hold Home entry forever.
+                            // The normal load can still publish these rows later.
+                            updateHomeFor(loadingOwner) { it.copy(initialPersonalRowsLoaded = true) }
+                        }
                     }
                     val historyDeferred = async {
                         try {
@@ -1765,10 +1771,10 @@ class HomeViewModel(
                     "HOME_TAB state_transition state=error ${e::class.simpleName}: ${sanitizeNetworkDiagnosticText(e.message)}"
                 }
                 if (!keepContentVisible) {
-                    updateHomeFor(loadingOwner) { it.copy(isLoading = false, error = homeContentLoadErrorMessage(e)) }
+                    updateHomeFor(loadingOwner) { it.copy(isLoading = false, error = homeContentLoadErrorMessage(e), initialPersonalRowsLoaded = true) }
                     scheduleHomeRetry()
                 } else {
-                    updateHomeFor(loadingOwner) { it.copy(isLoading = false) }
+                    updateHomeFor(loadingOwner) { it.copy(isLoading = false, initialPersonalRowsLoaded = true) }
                 }
             }
         }
