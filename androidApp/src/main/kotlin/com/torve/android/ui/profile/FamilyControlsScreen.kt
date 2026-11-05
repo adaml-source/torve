@@ -22,7 +22,10 @@ import org.koin.compose.koinInject
 import kotlinx.coroutines.delay
 
 @Composable
-fun FamilyAppGate(content: @Composable () -> Unit) {
+fun FamilyAppGate(
+    loadingContent: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
     val vm: FamilyControlsViewModel = koinInject()
     val state by vm.state.collectAsState()
     val contentKey = vm.controls.contentSessionKey()
@@ -44,7 +47,10 @@ fun FamilyAppGate(content: @Composable () -> Unit) {
         onDispose { lifecycle.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(vm) { while (true) { vm.controls.updateSession(); delay(15_000) } }
-    if (!state.access.loaded) { Box(Modifier.fillMaxSize()) { CircularProgressIndicator() }; return }
+    if (!state.access.loaded) {
+        if (loadingContent != null) loadingContent() else Box(Modifier.fillMaxSize()) { CircularProgressIndicator() }
+        return
+    }
     if (state.access.needsUnlock && !(state.access.parentAuthorized && vm.controls.needsAccountSignIn())) {
         FamilyControlsScreen(lockedProfilePicker = true, vm = vm)
     } else key(vm.controls.contentSessionKey()) { content() }

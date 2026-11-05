@@ -59,6 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.java.KoinJavaComponent.getKoin
 
@@ -346,7 +347,7 @@ class TvMainActivity : AppCompatActivity() {
             }
             val readySettings = settings
             if (readySettings == null) {
-                androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth())
+                com.torve.android.tv.TvAppLoadingScreen(onRetry = ::restartTorve, onCancel = ::exitTorve)
                 return@setContent
             }
             val appearance by readySettings.state.collectAsState()
@@ -374,12 +375,30 @@ class TvMainActivity : AppCompatActivity() {
             }
             TorveTheme(themeMode = appearance.themeMode) {
                 com.torve.android.ui.community.PersonalAppearanceProvider {
-                com.torve.android.ui.profile.FamilyAppGate {
-                TvRoot(
-                    appLink = pendingAppLink,
-                    onAppLinkConsumed = { pendingAppLink = null },
-                    inputFocusRecoveryNonce = inputFocusRecoveryNonce,
-                )
+                com.torve.android.ui.profile.FamilyAppGate(
+                    loadingContent = { com.torve.android.tv.TvAppLoadingScreen(::restartTorve, ::exitTorve) },
+                ) {
+                    var initialUiReady by remember { mutableStateOf(false) }
+                    val homePrepared by androidx.compose.runtime.produceState(false, preparation, pendingAppLink != null) {
+                        try {
+                            val prepared = preparation.home.await()
+                            if (pendingAppLink == null) prepared.homeViewModel.state.first { it.initialPersonalRowsLoaded }
+                            value = true
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (error: Exception) { android.util.Log.w("TvStartup", "preparation failed: ${error::class.simpleName}") }
+                    }
+                    com.torve.android.tv.TvAppStartupGate(
+                        ready = initialUiReady && appearance.playbackSettingsLoaded,
+                        onRetry = ::restartTorve, onCancel = ::exitTorve,
+                    ) { startupVisible ->
+                        if (homePrepared) TvRoot(
+                            appLink = pendingAppLink,
+                            onAppLinkConsumed = { pendingAppLink = null },
+                            inputFocusRecoveryNonce = inputFocusRecoveryNonce,
+                            onInitialUiReady = { initialUiReady = true },
+                            startupUiVisible = startupVisible,
+                        )
+                    }
                 }
                 }
                 if (showAppControlDialog) {

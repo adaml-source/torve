@@ -294,6 +294,8 @@ fun TvRoot(
     appLink: TorveAppLink? = null,
     onAppLinkConsumed: () -> Unit = {},
     inputFocusRecoveryNonce: Int = 0,
+    onInitialUiReady: () -> Unit = {},
+    startupUiVisible: Boolean = true,
 ) {
     LaunchedEffect(Unit) {
         com.torve.android.debug.AnrDebugLogger.log("STARTUP TvRoot composable entered")
@@ -425,9 +427,9 @@ fun TvRoot(
         }
     }
 
-    LaunchedEffect(signedInUserId, lastCredentialImportEpoch, credentialNudgeDismissed) {
+    LaunchedEffect(signedInUserId, lastCredentialImportEpoch, credentialNudgeDismissed, startupUiVisible) {
         showCredentialTransferNudge = false
-        if (signedInUserId == null || credentialNudgeDismissed) return@LaunchedEffect
+        if (!startupUiVisible || signedInUserId == null || credentialNudgeDismissed) return@LaunchedEffect
         delay(1_200L)
         val shouldShow = withContext(Dispatchers.IO) {
             runCatching { transferRecoveryProvider.snapshot().shouldShowRecoveryCard }
@@ -480,6 +482,7 @@ fun TvRoot(
         if (selectedTopRoute != TvRoutes.HOME || isSubRouteActive) {
             withFrameNanos { }
             (context.applicationContext as? com.torve.android.TorveApp)?.onTvUiReady()
+            onInitialUiReady()
         }
     }
 
@@ -2907,6 +2910,7 @@ fun TvRoot(
                                 }
                             },
                             isActive = isHomeVisible,
+                            onInitialUiReady = onInitialUiReady,
                             onFirstContentRequester = { registerFirstContentFocus(TvRoutes.HOME, it) },
                             onContentFocused = { markContentFocused(TvRoutes.HOME, it) },
                             registerFocusHandle = { handle -> registerTopLevelFocusHandle(TvRoutes.HOME, handle) },
@@ -3659,7 +3663,7 @@ fun TvRoot(
     )
 
     /* ── Notification overlay — above everything (hero, rail, content) ──────── */
-    pendingUnlockFeature?.let { feature ->
+    pendingUnlockFeature?.takeIf { startupUiVisible }?.let { feature ->
         TvLifetimeUnlockDialog(
             feature = feature,
             onUnlock = {
@@ -3728,7 +3732,7 @@ fun TvRoot(
 
     TvBackgroundWorkOverlay(backgroundWorkStatus)
 
-    if (showCredentialTransferNudge) {
+    if (startupUiVisible && showCredentialTransferNudge) {
         TvCredentialTransferNudge(
             onGoToSettings = {
                 showCredentialTransferNudge = false
@@ -3755,7 +3759,7 @@ fun TvRoot(
         )
     }
 
-    availableAppUpdate?.let { update ->
+    availableAppUpdate?.takeIf { startupUiVisible }?.let { update ->
         AlertDialog(
             onDismissRequest = { availableAppUpdate = null },
             title = {

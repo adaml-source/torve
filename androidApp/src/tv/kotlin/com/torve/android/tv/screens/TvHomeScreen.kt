@@ -140,6 +140,7 @@ internal fun TvHomeScreen(
     onWebReplayClick: (String) -> Unit = {},
     onWebReplaySettingsClick: () -> Unit = {},
     onWebReplaysClick: () -> Unit = {},
+    onInitialUiReady: () -> Unit = {},
 ) {
     val replayCatalogue: com.torve.data.replays.WebReplayCatalogue = koinInject()
     val replayState by replayCatalogue.state.collectAsState()
@@ -234,18 +235,19 @@ internal fun TvHomeScreen(
     val rails = railSnapshot.rails
     val initialHomeRowsReady = state.initialPersonalRowsLoaded &&
         railSnapshot.state?.initialPersonalRowsLoaded == true && sectionConfigs.isNotEmpty()
-    val startupSnapshotReady = railSnapshot.state === state && !state.isLoading && sectionConfigs.isNotEmpty()
+    val startupSnapshotReady = initialHomeRowsReady && railSnapshot.state === state
     val application = androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.torve.android.TorveApp
 
     val replayRails = if (replayState.enabled && replayState.owner == ids.currentDataUserId() && replayState.events.isNotEmpty()) listOf(
         TvContentRail("web_replays", "Sports Replays", replayState.events.take(20).map { it.mediaItem() },
             cardStyle = TvCardStyle.BACKDROP)) else emptyList()
 
-    LaunchedEffect(startupSnapshotReady, rails.isEmpty(), replayRails.isEmpty(), isActive) {
+    LaunchedEffect(startupSnapshotReady, rails.isEmpty(), replayRails.isEmpty(), state.isLoading, isActive) {
         // A resolved empty/setup page is also usable. It has no card-layout callback.
-        if (isActive && startupSnapshotReady && rails.isEmpty() && replayRails.isEmpty()) {
+        if (isActive && startupSnapshotReady && !state.isLoading && rails.isEmpty() && replayRails.isEmpty()) {
             androidx.compose.runtime.withFrameNanos { }
             application?.onTvUiReady()
+            onInitialUiReady()
         }
     }
 
@@ -429,7 +431,12 @@ internal fun TvHomeScreen(
         // Subsequent artwork/network rows must not move the viewer's focus.
         initialFocusFollowsTop = false,
         initialContentReady = initialHomeRowsReady,
-        onContentLaidOut = { if (isActive && startupSnapshotReady) application?.onTvUiReady() },
+        onContentLaidOut = {
+            if (isActive && startupSnapshotReady) {
+                application?.onTvUiReady()
+                onInitialUiReady()
+            }
+        },
         browseLayout = browseLayout,
         progressResolver = progressResolver,
         contextMenuActionsForItem = contextMenuActionsForItem,
