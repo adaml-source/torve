@@ -104,6 +104,7 @@ import com.torve.android.tv.TV_ROW_END_GUTTER
 import com.torve.android.tv.TvImagePrefetcher
 import com.torve.android.tv.settings.rememberTvPosterRatingsPreference
 import com.torve.android.tv.focus.TvFocusTargetId
+import com.torve.android.tv.focus.TvFocusOrigin
 import com.torve.android.tv.focus.rememberRegisteredTvFocusRequester
 import com.torve.android.tv.focus.rememberTvModalFocusRestoreController
 import com.torve.android.tv.focus.TvScreenFocusHandle
@@ -384,6 +385,7 @@ internal fun TvMediaRails(
     val ordinaryRowBringIntoViewSpec = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
     val signature = remember(rails) { rails.joinToString("|") { r -> "${r.key}:${r.items.joinToString(",") { it.tvRailItemKey() }}" } }
     var contextMenuState by remember { mutableStateOf<TvMediaContextMenuState?>(null) }
+    var pendingRemovalOrigin by remember(screenId) { mutableStateOf<TvFocusOrigin?>(null) }
     var activeExclusiveRowKey by remember(screenId) {
         mutableStateOf(focusMemory.lastFocusedRowKey)
     }
@@ -444,7 +446,13 @@ internal fun TvMediaRails(
     }
     val followInitialTop = initialFocusFollowsTop && initialTopEntryPending
     val contentModifier = modifier.onPreviewKeyEvent { event ->
-        if (event.type == KeyEventType.KeyDown) initialTopEntryPending = false
+        if (event.type == KeyEventType.KeyDown) {
+            initialTopEntryPending = false
+            if (contextMenuState == null && pendingRemovalOrigin != null) {
+                pendingRemovalOrigin = null
+                modalFocusRestoreController.clearPendingRestore()
+            }
+        }
         false
     }
     var rowFocusJob by remember(screenId) { mutableStateOf<Job?>(null) }
@@ -770,6 +778,7 @@ internal fun TvMediaRails(
 
     val autoFocusNavigationSignal = remember(signature, shouldAutoFocus, autoFocusRequestNonce) { navigationSignal }
     LaunchedEffect(signature, shouldAutoFocus, autoFocusRequestNonce, followInitialTop) {
+        if (pendingRemovalOrigin != null) return@LaunchedEffect
         if (!shouldAutoFocus && !followInitialTop) return@LaunchedEffect
         if (rails.isEmpty()) return@LaunchedEffect
         if (navigationSignal != autoFocusNavigationSignal) return@LaunchedEffect
@@ -815,6 +824,7 @@ internal fun TvMediaRails(
     }
 
     LaunchedEffect(signature) {
+        if (pendingRemovalOrigin != null) return@LaunchedEffect
         if (followInitialTop) return@LaunchedEffect
         val origin = focusBeforeRailsUpdate ?: return@LaunchedEffect
         withFrameNanos { }
@@ -843,8 +853,42 @@ internal fun TvMediaRails(
         }
     }
 
+    LaunchedEffect(signature, pendingRemovalOrigin) {
+        val origin = pendingRemovalOrigin ?: return@LaunchedEffect
+        // The persistence/refresh callback can finish after the menu has closed.
+        // Retain its original position even if Compose temporarily focuses row start.
+        if (rails.firstOrNull { it.key == origin.rowKey }?.items?.any { it.tvRailItemKey() == origin.itemKey } == true) {
+            kotlinx.coroutines.delay(4_000)
+            if (pendingRemovalOrigin == origin) {
+                pendingRemovalOrigin = null
+                modalFocusRestoreController.requestRestore(origin)
+            }
+            return@LaunchedEffect
+        }
+        val destination = tvRailFocusDestination(rails, origin.rowKey, null, origin.itemIndex, origin.rowIndex)
+            ?: return@LaunchedEffect
+        rowFocusJob?.cancel()
+        modalFocusRestoreController.clearPendingRestore()
+        if (effectiveFocusExclusive) activeExclusiveRowKey = destination.rowKey
+        repeat(30) {
+            withFrameNanos { }
+            if (pendingRemovalOrigin != origin || contextMenuState != null) return@LaunchedEffect
+            columnListState.scrollToItem(columnIndex(destination.rowIndex))
+            rowListStateByKey[destination.rowKey]?.scrollToItem(destination.itemIndex)
+            withFrameNanos { }
+            val expected = "${destination.rowKey}:${destination.itemIndex}"
+            if (focusedCardKey == expected) {
+                pendingRemovalOrigin = null
+                return@LaunchedEffect
+            }
+            requesterMap[expected]?.let { runCatching { it.requestFocus() } }
+        }
+        pendingRemovalOrigin = null
+    }
+
     LaunchedEffect(contextMenuState, modalFocusRestoreController.pendingRestore?.restoreToken, signature) {
         if (contextMenuState != null) return@LaunchedEffect
+        if (pendingRemovalOrigin != null) return@LaunchedEffect
         val origin = modalFocusRestoreController.pendingRestore
         if (effectiveFocusExclusive && origin != null) {
             val destination = tvRailFocusDestination(rails, origin.rowKey, origin.itemKey, origin.itemIndex, origin.rowIndex, restoreFocusAcrossRows)
@@ -1717,6 +1761,10 @@ internal fun TvMediaRails(
                     state = menuState,
                     onDismiss = { dismissContextMenu(restoreFocus = true) },
                     onAction = { action ->
+                        if (action.id == "continue_watching_visibility") {
+                            pendingRemovalOrigin = modalFocusRestoreController.pendingRestore
+                                ?.takeIf { it.rowKey.contains("continue_watching") }
+                        }
                         if (action.id == "focus_preview_row") previewMenuRow?.let { row ->
                             com.torve.android.tv.settings.setTvFocusPreview(context, settingsState.personalDataUserId,
                                 "row:$previewPage:$row", !previewPolicy.enabled(previewPage, row))

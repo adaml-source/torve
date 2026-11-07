@@ -81,7 +81,6 @@ import com.torve.android.tv.components.TvPosterRatingPills
 import com.torve.android.tv.settings.rememberTvPosterRatingsPreference
 import com.torve.android.tv.focus.TvScreenFocusHandle
 import com.torve.android.tv.nav.TvRoutes
-import com.torve.android.tv.toMediaItemOrNull
 import com.torve.android.ui.components.PreferredRatingPills
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.AmberLight
@@ -98,7 +97,6 @@ import com.torve.android.catalog.CatalogRailsBootstrapPayload
 import com.torve.android.catalog.CatalogRailsBootstrapRail
 import com.torve.android.catalog.PUBLIC_CATALOG_RAILS_USER_ID
 import com.torve.android.catalog.catalogRailsBootstrapKey
-import com.torve.android.tv.isTvCatalogProgress
 import com.torve.data.ai.KeywordSearchResult
 import com.torve.data.ai.KeywordSearchService
 import com.torve.data.auth.AuthClient
@@ -245,10 +243,12 @@ internal fun TvCatalogRailsScreen(
     val ratingsEnricher: RatingsEnricher = koinInject()
     val keywordSearchService: KeywordSearchService = koinInject()
     val homeViewModel: HomeViewModel = koinInject()
+    val watchingViewModel: com.torve.presentation.watching.WatchingHubViewModel = koinInject()
     val settingsViewModel: SettingsViewModel = koinInject()
     val prefsRepo: com.torve.domain.repository.PreferencesRepository = koinInject()
     val secretStore: com.torve.domain.integrations.IntegrationSecretStore = koinInject()
     val homeState by homeViewModel.state.collectAsState()
+    val watchingState by watchingViewModel.state.collectAsState()
     val settingsState by settingsViewModel.state.collectAsState()
     val focusMemory = rememberTvFocusMemory()
     if (!settingsState.tmdbCatalogueEnabled) {
@@ -594,7 +594,7 @@ internal fun TvCatalogRailsScreen(
     }
 
     val continueWatchingLabel = stringResource(R.string.tv_section_continue_watching)
-    var enrichedInjectedRailItems by remember(mediaType) {
+    var enrichedInjectedRailItems by remember(mediaType, catalogOwner) {
         mutableStateOf<Map<String, List<MediaItem>>>(emptyMap())
     }
     var attemptedInjectedRatingKeys by remember(mediaType, catalogRatingPrefs.enabledProviders) {
@@ -604,30 +604,22 @@ internal fun TvCatalogRailsScreen(
     val continueWatchingRail = remember(
         homeState.continueWatching,
         homeState.continueWatchingRatings,
+        watchingState.personalDataUserId,
+        watchingState.upNext,
+        watchingState.hiddenContinueWatchingKeys,
+        catalogOwner,
+        settingsState.showRemainingEpisodes,
         targetMediaType,
         continueWatchingLabel,
     ) {
-        val items = homeState.continueWatching
-            .filter { it.mediaType == targetMediaType }
-            .sortedByDescending { it.updatedAt }
-            .mapNotNull { it.toMediaItemOrNull() }
-            .take(20)
-            .withEnrichedRatingsFrom(homeState.continueWatchingRatings)
-        if (items.isEmpty()) null
-        else TvContentRail(
-            key = "continue_watching_$mediaType",
-            title = continueWatchingLabel,
-            items = items,
-            cardStyle = TvCardStyle.POSTER,
-            progressByMediaId = homeState.continueWatching
-                .filter { it.isTvCatalogProgress() && it.mediaType == targetMediaType && it.progressPercent > 0f }
-                .associate { it.mediaId to it.progressPercent },
-        )
+        buildTvCatalogContinueWatchingRail(homeState, watchingState, catalogOwner, mediaType,
+            continueWatchingLabel, settingsState.showRemainingEpisodes)
     }
     val injectedRails = remember(continueWatchingRail) { listOfNotNull(continueWatchingRail) }
     val displayInjectedRails = remember(injectedRails, enrichedInjectedRailItems) {
         injectedRails.map { rail ->
-            enrichedInjectedRailItems[rail.key]?.let { items -> rail.copy(items = items) } ?: rail
+            // Enrichment supplies ratings, never an older membership/order snapshot.
+            mergeCatalogRatingItems(listOf(rail), enrichedInjectedRailItems[rail.key].orEmpty()).single()
         }
     }
 
