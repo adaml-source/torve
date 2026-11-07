@@ -5,6 +5,8 @@ import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 import android.content.Context
 import android.util.Log
 import com.torve.domain.diagnostics.DiagnosticsRedactor
+import com.torve.domain.model.isHiddenFromContinueWatching
+import com.torve.domain.model.isCatalogPlaybackIdentity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -704,6 +706,7 @@ fun TvRoot(
         tvPrefs.edit().remove(prefKey).apply()
     }
     val progressByMediaId = remember { mutableStateMapOf<String, Float>() }
+    var hiddenContinueWatchingKeys by remember(signedInUserId, activeProfileId) { mutableStateOf(emptySet<String>()) }
 
     /* ── Clearlogo cache: lazy-fetch logos for focused browse items ─────────────────── */
     val logoCache = remember { mutableStateMapOf<String, String?>() }
@@ -849,6 +852,18 @@ fun TvRoot(
     }
 
     var searchSeedQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(signedInUserId, activeProfileId) {
+        if (!isSignedIn) return@LaunchedEffect
+        suspend fun reloadVisibility() {
+            try { hiddenContinueWatchingKeys = watchProgressRepo.getContinueWatchingHiddenKeys() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Preserve the last known visibility while storage recovers. */ }
+        }
+        reloadVisibility()
+        watchProgressRepo.progressChanges.collect {
+            reloadVisibility()
+        }
+    }
     var activeNotification by remember { mutableStateOf<TvNotification?>(null) }
 
     // ── Restore progress banner (non-blocking) ──
@@ -2318,6 +2333,8 @@ fun TvRoot(
     val chooseSourceLabel = stringResource(R.string.tv_action_choose_source)
     val unlockPremiumLabel = stringResource(TvPremiumAccess.UNLOCK_WITH_LIFETIME_LABEL_RES)
     val dismissRecommendationLabel = stringResource(R.string.gap_recommendation_hide)
+    val removeContinueLabel = stringResource(R.string.tv_action_remove_continue)
+    val restoreContinueLabel = stringResource(R.string.tv_action_restore_continue)
 
     val contextMenuActionsForItem: (MediaItem, Float?) -> List<TvMediaContextMenuAction> = { item, railProgress ->
         val progress = resolvedProgress(item, railProgress)
@@ -2363,6 +2380,8 @@ fun TvRoot(
             if (isShow) {
                 add(TvMediaContextMenuAction(id = TV_CONTEXT_ACTION_GO_TO_SEASONS, label = goToSeasonsLabel))
             }
+            if (item.id.isCatalogPlaybackIdentity()) add(TvMediaContextMenuAction(id = "continue_watching_visibility",
+                label = if (item.isHiddenFromContinueWatching(hiddenContinueWatchingKeys)) restoreContinueLabel else removeContinueLabel))
             add(
                 TvMediaContextMenuAction(
                     id = TV_CONTEXT_ACTION_TOGGLE_WATCHLIST,
@@ -2447,6 +2466,15 @@ fun TvRoot(
                     progress < TV_CONTEXT_WATCHED_THRESHOLD
                 val isWatched = (progress ?: 0f) >= TV_CONTEXT_WATCHED_THRESHOLD
                 when (action.id) {
+                    "continue_watching_visibility" -> rootScope.launch {
+                        try {
+                            val hide = !item.isHiddenFromContinueWatching(hiddenContinueWatchingKeys)
+                            watchProgressRepo.setContinueWatchingHidden(item, hide)
+                            hiddenContinueWatchingKeys = watchProgressRepo.getContinueWatchingHiddenKeys()
+                            TvNotificationQueue.post(context.getString(if (hide) R.string.tv_continue_removed else R.string.tv_continue_restored))
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { TvNotificationQueue.post(context.getString(R.string.tv_continue_update_failed), NotificationType.ERROR) }
+                    }
                     "recommendation_dismiss" -> recommendationViewModel.dismissRecommendation(item)
                     TV_CONTEXT_ACTION_PLAY -> {
                         pushFocusReturnEntry(selectedTopRoute)
@@ -2811,11 +2839,14 @@ fun TvRoot(
                             onWebReplayClick = { navController.navigate("web_replay/${android.net.Uri.encode(it)}") },
                             onWebReplaySettingsClick = { navController.navigate("web_replay_settings") },
                             onWebReplaysClick = { navController.navigate("web_replays") },
-                            onEpisodeClick = { next -> next.show.tmdbId?.let { id ->
+                            onEpisodeClick = { next ->
                                 pushFocusReturnEntry(TvRoutes.HOME)
-                                navController.navigate(TvRoutes.details("tv", id, focusEpisodes = true,
-                                    season = next.season, episode = next.episode.episodeNumber))
-                            } },
+                                if (!navController.openExtensionDetailIfNeeded(next.show, tv = true,
+                                        season = next.season, episode = next.episode.episodeNumber)) {
+                                    next.show.tmdbId?.let { id -> navController.navigate(TvRoutes.details("tv", id, focusEpisodes = true,
+                                        season = next.season, episode = next.episode.episodeNumber)) }
+                                }
+                            },
                             railFocusRequester = railFocusRequester,
                             headerFocusRequester = heroPrimaryActionRequester,
                             onMediaClick = { item ->

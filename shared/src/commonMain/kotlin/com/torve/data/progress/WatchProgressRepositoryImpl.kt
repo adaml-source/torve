@@ -19,6 +19,8 @@ import com.torve.db.TorveDatabase
 import com.torve.domain.integrations.IntegrationSecretKey
 import com.torve.domain.integrations.IntegrationSecretStore
 import com.torve.domain.model.MediaType
+import com.torve.domain.model.MediaItem
+import com.torve.domain.model.continueWatchingIdentityKeys
 import com.torve.domain.model.WatchProgress
 import com.torve.domain.player.PlaybackViewingCoverage
 import com.torve.domain.player.ViewedRange
@@ -294,6 +296,26 @@ class WatchProgressRepositoryImpl(
         }
     }
 
+    override suspend fun getContinueWatchingHiddenKeys(): Set<String> = withContext(ioDispatcher +
+        com.torve.data.auth.capturePersonalDataScope(userIdProvider)) {
+        database.torveQueries.getPreferenceKeys(userIdProvider.currentDataUserId()).executeAsList()
+            .filter { it.startsWith(HIDDEN_CONTINUE_PREFIX) }.map { it.removePrefix(HIDDEN_CONTINUE_PREFIX) }.toSet()
+    }
+
+    override suspend fun setContinueWatchingHidden(item: MediaItem, hidden: Boolean) = withContext(ioDispatcher +
+        com.torve.data.auth.capturePersonalDataScope(userIdProvider)) {
+        val user = userIdProvider.currentDataUserId()
+        database.torveQueries.transaction {
+            item.continueWatchingIdentityKeys().forEach { alias ->
+                val key = HIDDEN_CONTINUE_PREFIX + alias
+                if (hidden) database.torveQueries.setPreference(user, key, "true")
+                else database.torveQueries.deletePreference(user, key)
+            }
+        }
+        _progressChanges.tryEmit(Unit)
+        Unit
+    }
+
     override suspend fun deleteProgress(mediaId: String) = withContext(ioDispatcher) {
         database.torveQueries.deletePlaybackCoverage(userIdProvider.currentDataUserId(), mediaId)
         database.torveQueries.deleteProgressByMediaId(
@@ -429,6 +451,7 @@ class WatchProgressRepositoryImpl(
     }
 
     private companion object {
+        const val HIDDEN_CONTINUE_PREFIX = "continue_watching_hidden_v1:"
         const val DEFAULT_IMPORTED_EPISODE_DURATION_MS = 45L * 60L * 1_000L
         const val DEFAULT_IMPORTED_MOVIE_DURATION_MS = 120L * 60L * 1_000L
     }

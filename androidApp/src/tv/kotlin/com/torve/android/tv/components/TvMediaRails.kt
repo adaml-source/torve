@@ -1514,6 +1514,9 @@ internal fun TvMediaRails(
                                                 onFocused = onItemFocused,
                                                 progress = progress,
                                                 showTitles = forcePosterTitles || showTitlesOnCards,
+                                                onContextMenuRequested = { anchorBounds ->
+                                                    openContextMenu(item, progress, target, anchorBounds, rowListState)
+                                                },
                                                 showTmdbRating = showTmdbRating,
                                                 ratingPrefs = tvCardRatingPrefs,
                                                 showRatings = showPosterRatings,

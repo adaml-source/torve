@@ -1,6 +1,7 @@
 package com.torve.domain.repository
 
 import com.torve.domain.model.WatchProgress
+import com.torve.domain.model.MediaItem
 import com.torve.domain.player.PlaybackViewingCoverage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -25,6 +26,9 @@ interface WatchProgressRepository {
         saveProgress(progress)
     }
     suspend fun getAllProgress(): List<WatchProgress>
+    suspend fun getContinueWatchingHiddenKeys(): Set<String> = emptySet()
+    /** Hiding is reversible and must preserve watched history and resume evidence. */
+    suspend fun setContinueWatchingHidden(item: MediaItem, hidden: Boolean) = Unit
     suspend fun deleteProgress(mediaId: String)
     suspend fun clearAllProgress()
     suspend fun syncFromTrakt()

@@ -4,7 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +33,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -68,6 +72,7 @@ private fun MediaItem.upcomingScheduleMetadata(): String? {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun TvBackdropCard(
     item: MediaItem,
@@ -80,12 +85,14 @@ fun TvBackdropCard(
     showTmdbRating: Boolean = true,
     ratingPrefs: RatingDisplayPrefs,
     showRatings: Boolean = true,
+    onContextMenuRequested: ((Rect?) -> Unit)? = null,
 ) {
     if (item.catalogueNotice != null) {
         com.torve.android.ui.community.CatalogueNoticeCard(item, modifier.width(width), onFocused)
         return
     }
     var focused by remember { mutableStateOf(false) }
+    var anchorBounds by remember { mutableStateOf<Rect?>(null) }
     val scale by animateFloatAsState(targetValue = if (focused) 1.025f else 1f, label = "backdropScale")
     val borderColor by animateColorAsState(
         targetValue = if (focused) AmberLight else Color.Transparent,
@@ -96,17 +103,29 @@ fun TvBackdropCard(
 
     Column(
         modifier = modifier
+            .testTag("catalog_backdrop_card:${item.id}")
             .width(width)
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
+            .onGloballyPositioned { anchorBounds = it.boundsInWindow() }
             .onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
             }
-            .clickable(
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown || onContextMenuRequested == null) return@onPreviewKeyEvent false
+                val longCenter = (event.key == Key.DirectionCenter || event.key == Key.Enter) &&
+                    event.nativeKeyEvent.repeatCount > 0
+                if (event.key == Key.Menu || longCenter) {
+                    onContextMenuRequested(anchorBounds)
+                    true
+                } else false
+            }
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = { if (!com.torve.android.ui.community.CommunityNotices.handle(item)) onClick() },
+                onLongClick = onContextMenuRequested?.let { request -> { request(anchorBounds) } },
             ),
         verticalArrangement = Arrangement.spacedBy(if (showTitles) 7.dp else 0.dp),
     ) {

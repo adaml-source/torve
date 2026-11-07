@@ -2401,4 +2401,9 @@
     <string name="detail_watch_ads">Mit Werbung</string>
     <string name="detail_library_help">Über Mediathek-Anfragen</string>
     <string name="detail_library_not_in_library">Nicht in der Mediathek</string>
+    <string name="tv_action_remove_continue">Aus „Weiterschauen“ entfernen</string>
+    <string name="tv_action_restore_continue">In „Weiterschauen“ anzeigen</string>
+    <string name="tv_continue_removed">Aus „Weiterschauen“ entfernt. Verlauf und Wiedergabeposition bleiben gespeichert.</string>
+    <string name="tv_continue_restored">Wird wieder in „Weiterschauen“ angezeigt, wenn noch ungesehene Folgen vorhanden sind.</string>
+    <string name="tv_continue_update_failed">„Weiterschauen“ konnte nicht aktualisiert werden. Bitte erneut versuchen.</string>
 </resources>

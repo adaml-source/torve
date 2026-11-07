@@ -21,7 +21,8 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class WatchingEpisode(val show: MediaItem, val season: Int, val episode: Episode,
     val date: LocalDate?, val remainingAired: Int = 0, val resume: Boolean = false, val watched: Boolean = false,
-    val positionMs: Long? = null, val progressPercent: Float? = null)
+    val positionMs: Long? = null, val progressPercent: Float? = null,
+    val started: Boolean = false, val activityAt: Long = 0)
 
 enum class WatchingHubError { PARTIAL_REFRESH, REFRESH_FAILED, MARK_FAILED }
 data class WatchingHubState(val loading: Boolean = false, val upNext: List<WatchingEpisode> = emptyList(),
@@ -29,7 +30,8 @@ data class WatchingHubState(val loading: Boolean = false, val upNext: List<Watch
     val today: LocalDate = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date,
     val markingEpisodes: Set<String> = emptySet(), val hideSpoilers: Boolean = false,
     val episodeNotificationsEnabled: Boolean = false, val personalDataUserId: String? = null,
-    val errorKind: WatchingHubError? = null, val showRemainingEpisodes: Boolean = true)
+    val errorKind: WatchingHubError? = null, val showRemainingEpisodes: Boolean = true,
+    val hiddenContinueWatchingKeys: Set<String> = emptySet())
 
 class WatchingHubViewModel(private val metadata: MetadataRepository, private val history: WatchHistoryRepository,
     private val progress: WatchProgressRepository, private val watchlist: WatchlistRepository,
@@ -77,6 +79,9 @@ class WatchingHubViewModel(private val metadata: MetadataRepository, private val
             _state.update { it.copy(loading = true, error = null, errorKind = null) }
             try {
                 val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+                val hidden = progress.getContinueWatchingHiddenKeys()
+                _state.update { it.copy(hiddenContinueWatchingKeys = hidden,
+                    upNext = it.upNext.filterNot { value -> value.show.isHiddenFromContinueWatching(hidden) }) }
                 // Restore the presentation before unrelated settings reads or library work.
                 // Profile/SQLite reads must not stop SwiftUI from drawing cached images.
                 val saved = if (_state.value.upNext.isEmpty() && _state.value.calendar.isEmpty()) snapshots?.read() else null
@@ -91,7 +96,7 @@ class WatchingHubViewModel(private val metadata: MetadataRepository, private val
                 // are applied again, so saved cards cannot bypass a changed profile or lock.
                 if (_state.value.upNext.isEmpty() && _state.value.calendar.isEmpty()) {
                     if (saved != null && person == userIds.currentDataUserId()) _state.update { it.copy(
-                        upNext = saved.upNext.filter { value -> allowed(value) },
+                        upNext = saved.upNext.filter { value -> allowed(value) && !value.show.isHiddenFromContinueWatching(hidden) },
                         calendar = saved.calendar.filter { value -> allowed(value) && value.date != null &&
                             value.date >= today.minus(7, DateTimeUnit.DAY) && value.date <= today.plus(30, DateTimeUnit.DAY) },
                         hideSpoilers = true,
@@ -170,13 +175,16 @@ class WatchingHubViewModel(private val metadata: MetadataRepository, private val
                             } ?: savedWatchingResume(show, local, watched)
                             val calendar = episodes.filter { it.date != null && it.date >= today.minus(7, DateTimeUnit.DAY) &&
                                 it.date <= today.plus(30, DateTimeUnit.DAY) }.map { it.copy(watched = (it.season to it.episode.episodeNumber) in watched) }
-                            next to calendar
+                            next?.takeUnless { it.show.isHiddenFromContinueWatching(hidden) }
+                                ?.copy(started = local?.positionMs?.let { it > 0 } == true || watched.isNotEmpty(),
+                                activityAt = seed.activityAt) to calendar
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
                             failures++
                             failedShows += key
                             val fallback = savedWatchingResume(retainedShow, local, watched)?.takeIf { allowed(it) }
-                            fallback to emptyList<WatchingEpisode>()
+                            fallback?.takeUnless { it.show.isHiddenFromContinueWatching(hidden) }
+                                ?.copy(started = true, activityAt = seed.activityAt) to emptyList<WatchingEpisode>()
                         }
                     }
                     if (person == userIds.currentDataUserId()) {

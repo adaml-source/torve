@@ -55,6 +55,7 @@ private data class TvHomeWatchingState(
     val personalDataUserId: String? = null,
     val upNext: List<com.torve.presentation.watching.WatchingEpisode> = emptyList(),
     val hideSpoilers: Boolean = false,
+    val hiddenContinueWatchingKeys: Set<String> = emptySet(),
 )
 
 private data class TvHomeRailsInputs(
@@ -157,7 +158,7 @@ internal fun TvHomeScreen(
     val groupDefinitions by (services?.catalogGroups?.groups ?: emptyGroups).collectAsState()
     val watchingFlow = services?.watching?.state ?: emptyWatching
     val homeWatchingFlow = remember(watchingFlow) {
-        watchingFlow.map { TvHomeWatchingState(it.personalDataUserId, it.upNext, it.hideSpoilers) }
+        watchingFlow.map { TvHomeWatchingState(it.personalDataUserId, it.upNext, it.hideSpoilers, it.hiddenContinueWatchingKeys) }
             .distinctUntilChanged()
     }
     val rawWatchingState by homeWatchingFlow.collectAsState(TvHomeWatchingState())
@@ -221,6 +222,7 @@ internal fun TvHomeScreen(
                     providerLogos = providerLogos,
                     catalogGroups = groupDefinitions,
                     upNext = watchingState.upNext,
+                    hiddenContinueWatchingKeys = watchingState.hiddenContinueWatchingKeys,
                     hideSpoilers = watchingState.hideSpoilers,
                     showRemainingEpisodes = showRemainingEpisodes,
                 )
@@ -391,8 +393,9 @@ internal fun TvHomeScreen(
             }
         },
         onRailMediaClick = { railKey, item ->
-            if (railKey == "up_next" && onEpisodeClick != null) {
-                watchingState.upNext.firstOrNull { it.show.id == item.id }?.let(onEpisodeClick)
+            if ((railKey == "up_next" || railKey == "continue_watching") && onEpisodeClick != null &&
+                watchingState.upNext.any { it.show.id == item.id }) {
+                watchingState.upNext.first { it.show.id == item.id }.let(onEpisodeClick)
                 true
             } else {
             val watchedSourceRail = state.becauseYouWatched.firstOrNull { shelf ->
@@ -500,6 +503,7 @@ internal fun buildTvHomeRails(
     upNext: List<com.torve.presentation.watching.WatchingEpisode> = emptyList(),
     hideSpoilers: Boolean = false,
     showRemainingEpisodes: Boolean = true,
+    hiddenContinueWatchingKeys: Set<String> = emptySet(),
 ): List<TvContentRail> {
     val orderIndex = homeLayoutOrder.withIndex().associate { it.value to it.index }
     val addonShelfVisibility = state.addonShelfVisibility
@@ -534,6 +538,7 @@ internal fun buildTvHomeRails(
     )
 
     val rails = mutableListOf<TvContentRail>()
+    val continuing = com.torve.presentation.watching.continueWatchingEntries(state.continueWatching, upNext, hiddenContinueWatchingKeys)
     val sources = com.torve.presentation.home.catalogGroupSources(state, customSections)
     val groupRails = catalogGroups.filter { it.pinned }.mapNotNull { group ->
         val items = com.torve.domain.model.mergeCatalogGroup(group, sources)
@@ -544,7 +549,19 @@ internal fun buildTvHomeRails(
     renderItems.forEach { item ->
         when (item) {
             is BuiltInHomeItem -> {
-                if (item.config.section == HomeSection.UP_NEXT) {
+                if (item.config.section == HomeSection.CONTINUE_WATCHING) {
+                    val visible = continuing.take(20)
+                    if (visible.isNotEmpty()) rails += TvContentRail("continue_watching",
+                        item.config.customTitle ?: item.config.section.defaultTitle,
+                        visible.map { entry -> entry.item.copy(overview = entry.season?.let { season ->
+                            "S$season E${entry.episode} · ${entry.item.overview.orEmpty()}"
+                        } ?: entry.item.overview) }.withEnrichedRatingsFrom(state.continueWatchingRatings),
+                        cardStyle = TvCardStyle.BACKDROP, allowCrossRailDuplicates = true,
+                        // Zero belongs to the next episode; never borrow the last episode's completed bar.
+                        progressByMediaId = visible.associate { entry -> entry.item.id to (entry.progressPercent ?: 0f) },
+                        remainingEpisodesByMediaId = if (showRemainingEpisodes) visible.filter { it.remainingAired > 0 }
+                            .associate { it.item.id to it.remainingAired } else emptyMap())
+                } else if (item.config.section == HomeSection.UP_NEXT) {
                     if (upNext.isNotEmpty()) rails += TvContentRail("up_next", "Up Next", upNext.map { next ->
                         next.show.copy(title = "S${next.season} E${next.episode.episodeNumber} · ${next.show.title}",
                             overview = "${if (hideSpoilers && !next.watched) "Episode ${next.episode.episodeNumber}" else next.episode.name} · ${next.remainingAired} aired episodes left. ${next.show.overview.orEmpty()}")

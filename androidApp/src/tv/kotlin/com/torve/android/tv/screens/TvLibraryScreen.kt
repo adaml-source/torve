@@ -225,6 +225,14 @@ internal fun TvLibraryScreen(
 ) {
     val progressHome: com.torve.presentation.home.HomeViewModel = koinInject()
     val progressState by progressHome.state.collectAsState()
+    val watching: com.torve.presentation.watching.WatchingHubViewModel = koinInject()
+    val watchingState by watching.state.collectAsState()
+    val userIds: com.torve.data.auth.UserIdProvider = koinInject()
+    val currentWatching = watchingState.takeIf { it.personalDataUserId == userIds.currentDataUserId() }
+    val continuing = remember(progressState.continueWatching, currentWatching) {
+        com.torve.presentation.watching.continueWatchingEntries(progressState.continueWatching,
+            currentWatching?.upNext.orEmpty(), currentWatching?.hiddenContinueWatchingKeys.orEmpty())
+    }
     // Defer Jellyfin ViewModel creation until the tab is actually selected
     // Verified: rememberSaveable preserves tab selection across navigation (e.g. return from Details)
     // Keep the original saved integer type; its index always names the full
@@ -359,14 +367,13 @@ internal fun TvLibraryScreen(
                 registerFocusHandle = registerFocusHandle,
             )
             TvLibraryTab.CONTINUE -> FavoritesContent(
-                favoriteMediaItems = progressState.continueWatching.map { entry -> MediaItem(id = entry.mediaId, type = entry.mediaType,
-                    title = entry.showTitle ?: entry.title, posterUrl = entry.posterUrl, backdropUrl = entry.backdropUrl) },
+                favoriteMediaItems = continuing.map { it.item },
                 railFocusRequester = railFocusRequester, headerFocusRequester = selectedTabRequester,
-                onMediaClick = { item -> val progress = progressState.continueWatching.firstOrNull { it.mediaId == item.id }; onOpenEpisode(item, progress?.seasonNumber, progress?.episodeNumber) },
+                onMediaClick = { item -> val entry = continuing.firstOrNull { it.item.id == item.id }; onOpenEpisode(item, entry?.season, entry?.episode) },
                 onFirstContentRequester = {}, onContentFocused = onContentFocused, onMediaFocused = onMediaFocused,
                 onSeeAll = null, heroOverlay = heroOverlay, shouldAutoFocus = false,
                 contextMenuActionsForItem = contextMenuActionsForItem, onContextMenuAction = onContextMenuAction,
-                progressResolver = { item, _ -> progressState.continueWatching.firstOrNull { it.mediaId == item.id }?.progressPercent }, registerFocusHandle = registerFocusHandle,
+                progressResolver = { item, _ -> continuing.firstOrNull { it.item.id == item.id }?.let { it.progressPercent ?: 0f } }, registerFocusHandle = registerFocusHandle,
                 titlePrefix = "Continue watching")
             TvLibraryTab.HISTORY -> HistoryContent(
                 railFocusRequester, selectedTabRequester, onMediaClick, onOpenEpisode,

@@ -16,6 +16,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TvHomeRailsConfigurationTest {
+    @Test fun continueWatchingIncludesTheNextEpisodeOfAStartedShowAndTargetsItsOwnProgress() {
+        val show = media("tt5875444", MediaType.SERIES).copy(tmdbId = 95480, title = "Slow Horses")
+        val next = com.torve.presentation.watching.WatchingEpisode(show, 3,
+            com.torve.domain.model.Episode(3), null, started = true, activityAt = 100, remainingAired = 4)
+        val rail = buildTvHomeRails(HomeUiState(),
+            listOf(HomeSectionConfig(HomeSection.CONTINUE_WATCHING, true, 0)), emptyList(), emptyList(), upNext = listOf(next)).single()
+        assertEquals("continue_watching", rail.key)
+        assertEquals("tt5875444", rail.items.single().id)
+        assertTrue(rail.items.single().overview.orEmpty().startsWith("S3 E3"))
+        assertEquals(mapOf("tt5875444" to 0f), rail.progressByMediaId)
+        assertEquals(mapOf("tt5875444" to 4), rail.remainingEpisodesByMediaId)
+    }
+
+    @Test fun removingAStartedShowHidesItFromContinueWatchingAfterRefresh() {
+        val show = media("tt5875444", MediaType.SERIES).copy(tmdbId = 95480)
+        val next = com.torve.presentation.watching.WatchingEpisode(show, 3,
+            com.torve.domain.model.Episode(3), null, started = true)
+        val rails = buildTvHomeRails(HomeUiState(),
+            listOf(HomeSectionConfig(HomeSection.CONTINUE_WATCHING, true, 0)), emptyList(), emptyList(),
+            upNext = listOf(next), hiddenContinueWatchingKeys = setOf("SERIES:tmdb:95480"))
+        assertTrue(rails.isEmpty())
+    }
+
     @Test fun calendarEpisodesRemainVisibleAfterTheirShowAppearsInTheWatchlist() {
         val show = MediaItem("95480", tmdbId = 95480, title = "Slow Horses", type = MediaType.SERIES)
         val episodes = (6..7).map { show.copy(id = "trakt-calendar:95480:6:$it:date", title = "Slow Horses - S6E$it") }

@@ -266,6 +266,11 @@ internal fun TvSeeAllScreen(
     var addonOffset by remember(railKey) { mutableIntStateOf(0) }
     val addonSeenKeys = remember(railKey) { mutableSetOf<String>() }
     val watchProgressRepo: WatchProgressRepository = koinInject()
+    val continuingHub: com.torve.presentation.watching.WatchingHubViewModel? =
+        if (railKey.startsWith("continue_watching")) koinInject() else null
+    val continuingState = continuingHub?.state?.collectAsState()?.value
+    val continuingIds: com.torve.data.auth.UserIdProvider = koinInject()
+    val currentContinuing = continuingState?.takeIf { it.personalDataUserId == continuingIds.currentDataUserId() }
     val libraryOverlayService: LibraryOverlayService = koinInject()
     val ratingsEnricher: RatingsEnricher = koinInject()
     val prefsRepo: PreferencesRepository = koinInject()
@@ -789,11 +794,11 @@ internal fun TvSeeAllScreen(
                     .groupBy { "${it.mediaType.name}:${it.mediaId}" }
                     .mapNotNull { (_, entries) -> entries.maxByOrNull { it.updatedAt } }
                     .sortedByDescending { it.updatedAt }
-                val baseItems = mergedProgress
+                val baseItems = com.torve.presentation.watching.continueWatchingEntries(mergedProgress,
+                    currentContinuing?.upNext.orEmpty(), currentContinuing?.hiddenContinueWatchingKeys.orEmpty())
                     .asSequence()
-                    .filter { targetType == null || it.mediaType == targetType }
-                    .mapNotNull { it.toMediaItemOrNull() }
-                    .filter { it.tmdbId != null }
+                    .map { it.item }
+                    .filter { targetType == null || it.type == targetType }
                     .distinctBy { it.seeAllStableKey() }
                     .toList()
                 val mergedItems = coroutineScope {
@@ -1062,12 +1067,13 @@ internal fun TvSeeAllScreen(
         }
     }
 
-    LaunchedEffect(railKey, mediaType, providerQuerySignature, catalogQuerySignature) {
+    LaunchedEffect(railKey, mediaType, providerQuerySignature, catalogQuerySignature,
+        currentContinuing?.upNext, currentContinuing?.hiddenContinueWatchingKeys) {
         if (isProviderSearchRail && providerDefaultRegion == null) return@LaunchedEffect
         if (isProviderDiscoveryRail && selectedProviderRegions.isEmpty()) return@LaunchedEffect
         if (isStreamingCatalogRail && providerRegionQueries.isEmpty()) return@LaunchedEffect
         val cached = TvSeeAllCache.get(cacheKey)
-        if (cached != null && shouldRestoreTvSeeAllCache(railKey, cached)) {
+        if (!railKey.startsWith("continue_watching") && cached != null && shouldRestoreTvSeeAllCache(railKey, cached)) {
             items.clear()
             items.addAll(cached.items)
             filterOptionItems.clear()

@@ -2553,4 +2553,9 @@
     <string name="upgrade_matchFrameRate_desc">Request a display refresh rate that matches the video. Some TVs briefly blank when switching.</string>
     <string name="upgrade_keepSubtitlesAboveControls">Keep subtitles above controls</string>
     <string name="upgrade_keepSubtitlesAboveControls_desc">Keep subtitles visible while playback controls are open.</string>
+    <string name="tv_action_remove_continue">Remove from Continue Watching</string>
+    <string name="tv_action_restore_continue">Show in Continue Watching</string>
+    <string name="tv_continue_removed">Removed from Continue Watching. Your watched history and resume point are saved.</string>
+    <string name="tv_continue_restored">Restored to Continue Watching if episodes remain unwatched.</string>
+    <string name="tv_continue_update_failed">Could not update Continue Watching. Please try again.</string>
 </resources>
