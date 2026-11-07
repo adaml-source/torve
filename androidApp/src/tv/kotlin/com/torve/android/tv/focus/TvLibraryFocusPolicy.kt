@@ -24,6 +24,7 @@ internal object TvLibraryFocusPolicy {
         TvLibraryTab.FAVORITES,
         TvLibraryTab.CONTINUE,
         TvLibraryTab.HISTORY,
+        TvLibraryTab.VOD,
     )
 
     fun normalizeIndex(index: Int): Int = index.coerceIn(0, visibleTabs.lastIndex)

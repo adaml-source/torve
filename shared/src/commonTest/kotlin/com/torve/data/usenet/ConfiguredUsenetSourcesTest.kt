@@ -12,6 +12,16 @@ import kotlinx.coroutines.test.*
 import kotlin.test.*
 
 class ConfiguredUsenetSourcesTest {
+    @Test fun connectionQuotaFailureExplainsTheProblemWithoutReenteringCredentials() = runTest {
+        val client = HttpClient(MockEngine { error("A rate-limited connection must not start an indexer request") })
+        try {
+            val provider = ConfiguredUsenetSources(NewznabClient(client), TorBoxUsenetClient(client),
+                { throw com.torve.data.panda.PandaApiException("rate_limited", "Too many secret reads", 429) }, { "alice" })
+            val result = provider.search(MediaType.SERIES, "tt1234567", 3, 2, StreamPreferences())
+            assertTrue(result.streams.isEmpty())
+            assertEquals(listOf("Saved Usenet connections are temporarily rate-limited. Try again later."), result.sourceErrors)
+        } finally { client.close() }
+    }
     private val rows = listOf(NzbIndexerRow("custom", "https://first.example", "first-key"),
         NzbIndexerRow("custom", "https://videothek.example/api", "second-key"))
     private fun config(indexers: List<NzbIndexerRow> = rows, owner: String = "alice") =

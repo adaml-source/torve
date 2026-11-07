@@ -1109,11 +1109,12 @@ class DetailViewModel(
                 _state.value.seasonDetail?.seasonNumber != next.season
             )
         _state.update {
+            val sourceEpisode = it.sourceEpisodeAfterPreferredRefresh(next, pinnedPlaybackEpisode)
             it.copy(
                 nextEpisode = next,
                 selectedSeason = if (keepSelectedSeason) it.selectedSeason else next.season,
-                streamContextSeason = pinnedPlaybackEpisode?.first ?: next.season,
-                streamContextEpisode = pinnedPlaybackEpisode?.second ?: next.episode,
+                streamContextSeason = sourceEpisode.first,
+                streamContextEpisode = sourceEpisode.second,
             )
         }
         if (seasonNeedsLoading) {

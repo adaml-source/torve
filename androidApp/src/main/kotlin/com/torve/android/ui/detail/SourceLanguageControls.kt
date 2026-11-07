@@ -30,6 +30,8 @@ import org.koin.compose.koinInject
 class SourceLanguagePicker internal constructor(
     private val inspector: AndroidSourceTrackInspector,
     private val scope: CoroutineScope,
+    initialInspectionBudget: Int = AndroidSourceTrackInspector.BATCH_SIZE,
+    private val inspectionBatchSize: Int = AndroidSourceTrackInspector.BATCH_SIZE,
 ) {
     var language by mutableStateOf("SETTING")
     var provider by mutableStateOf("ALL")
@@ -39,7 +41,7 @@ class SourceLanguagePicker internal constructor(
     var unavailable by mutableIntStateOf(0); private set
     var remaining by mutableIntStateOf(0); private set
     private val attempted = mutableSetOf<String>()
-    private var budget = AndroidSourceTrackInspector.BATCH_SIZE
+    private var budget = initialInspectionBudget
     private var job: Job? = null
     var streams by mutableStateOf<List<ParsedStream>>(emptyList()); internal set
     var preferredLanguage by mutableStateOf(""); internal set
@@ -57,12 +59,17 @@ class SourceLanguagePicker internal constructor(
 
     fun checkMore(retry: Boolean = false) {
         job?.cancel()
-        if (retry) { attempted.clear(); inspector.retryFailed(); unavailable = 0; budget = AndroidSourceTrackInspector.BATCH_SIZE }
+        if (retry) { attempted.clear(); inspector.retryFailed(); unavailable = 0; budget = inspectionBatchSize }
         job = scope.launch { checkBatch() }
     }
 
     internal fun start() { if (job?.isActive != true) job = scope.launch { checkBatch() } }
     internal fun stop() { job?.cancel(); job = null }
+
+    internal fun updateRemaining() {
+        remaining = streams.filter { !inspector.cached(it).trackLanguagesVerified && inspector.canInspect(it) }
+            .distinctBy(inspector::key).count { inspector.key(it) !in attempted }
+    }
 
     internal suspend fun checkBatch() {
         fun pending() = streams.filter { !inspector.cached(it).trackLanguagesVerified && inspector.canInspect(it) }
@@ -78,26 +85,31 @@ class SourceLanguagePicker internal constructor(
         } finally { remaining = pending().size; activelyChecking = false }
     }
 
-    fun nextBatch() { budget += AndroidSourceTrackInspector.BATCH_SIZE; checkMore() }
+    fun nextBatch() { budget += inspectionBatchSize; checkMore() }
 }
 
 @Composable
 fun rememberSourceLanguagePicker(streams: List<ParsedStream>, enabled: Boolean = true,
-    sessionKey: String = "", externalChecking: Boolean = false): SourceLanguagePicker {
+    sessionKey: String = "", externalChecking: Boolean = false, autoInspect: Boolean = true): SourceLanguagePicker {
     val inspector = koinInject<AndroidSourceTrackInspector>()
     val settings = koinInject<SettingsViewModel>().state.collectAsState().value
     val revision by inspector.revision.collectAsState()
     val scope = rememberCoroutineScope()
     val owner = inspector.owner()
-    val picker = remember(owner, sessionKey) { SourceLanguagePicker(inspector, scope) }
+    val picker = remember(owner, sessionKey, autoInspect) {
+        SourceLanguagePicker(inspector, scope,
+            initialInspectionBudget = if (autoInspect) AndroidSourceTrackInspector.BATCH_SIZE else 0,
+            inspectionBatchSize = if (autoInspect) AndroidSourceTrackInspector.BATCH_SIZE else 2)
+    }
     picker.streams = remember(streams, revision, owner) { streams.map(inspector::cached) }
     picker.preferredLanguage = PlaybackLanguagePolicy.preferredLanguage(settings.preferredAudioLanguage, settings.appLanguage.code)
     picker.allowSubtitles = settings.allowSubtitleLanguageFallback
     picker.externalChecking = externalChecking
     // Metadata updates do not start another batch; only new source identities do.
     val identities = streams.map(inspector::key)
-    LaunchedEffect(identities, enabled, picker, externalChecking) {
-        if (enabled && !externalChecking) picker.start() else picker.stop()
+    LaunchedEffect(identities, enabled, picker, externalChecking, autoInspect) {
+        if (enabled && !externalChecking && autoInspect) picker.start()
+        else { picker.stop(); picker.updateRemaining() }
     }
     DisposableEffect(picker) { onDispose { picker.stop() } }
     return picker

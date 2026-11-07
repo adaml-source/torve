@@ -83,7 +83,9 @@ class ConfiguredUsenetSources(
         val owner = currentOwner()
         val config = try { readSettings() } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { return StreamFetchResult(emptyList(), sourceErrors = listOf(
-            "Could not load saved Usenet connections. Open Usenet settings and try again.")) }
+            if (error is PandaApiException && error.httpStatus == 429)
+                "Saved Usenet connections are temporarily rate-limited. Try again later."
+            else "Could not load saved Usenet connections. Open Usenet settings and try again.")) }
         if (config == null || !config.enabled) return StreamFetchResult(emptyList())
         checkOwner(owner, config)
         if (type !in setOf(MediaType.MOVIE, MediaType.SERIES) || !Regex("tt\\d+").matches(imdbId))

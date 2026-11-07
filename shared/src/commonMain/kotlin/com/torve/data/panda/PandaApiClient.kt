@@ -24,6 +24,7 @@ class PandaApiClient(
     }
 
     private var cachedSchema: PandaSchema? = null
+    private val configSecrets = PandaConfigSecretCache()
 
     suspend fun getPandaSchema(): PandaSchema {
         cachedSchema?.let { return it }
@@ -141,7 +142,7 @@ class PandaApiClient(
             header("Authorization", "Bearer $pandaToken")
         }
         checkResponse(response)
-        return response.body()
+        return response.body<PandaConfigRecord>().also { configSecrets.observe(it) }
     }
 
     /**
@@ -169,7 +170,7 @@ class PandaApiClient(
             header("X-Panda-Config-Id", configId)
         }
         checkResponse(response)
-        return response.body()
+        return response.body<PandaConfigRecord>().also { configSecrets.observe(it) }
     }
 
     /**
@@ -178,15 +179,16 @@ class PandaApiClient(
      * is the single path back to the plaintext values. Auth must be the
      * Torve JWT of the config owner — management or manifest tokens get
      * rejected (403 / 401). Treat the response as device-private and never
-     * cache it where it can be inspected.
+     * cache it where it can be inspected. Repeated runtime reads share a short-lived,
+     * bearer-scoped memory cache; config revisions and successful writes invalidate it.
      */
-    suspend fun getConfigSecrets(configId: String, torveJwt: String): PandaConfigSecrets {
+    suspend fun getConfigSecrets(configId: String, torveJwt: String): PandaConfigSecrets = configSecrets.get(configId, torveJwt) {
         val response: HttpResponse = httpClient.get("$BASE_URL/api/v1/configs/me/secrets") {
             header("Authorization", "Bearer $torveJwt")
             header("X-Panda-Config-Id", configId)
         }
         checkResponse(response)
-        return response.body()
+        response.body()
     }
 
     suspend fun updateConfig(
@@ -201,7 +203,8 @@ class PandaApiClient(
             setBody(json.encodeToString(PandaConfigPatch.serializer(), patch))
         }
         checkResponse(response)
-        return response.body()
+        configSecrets.invalidate(configId)
+        return response.body<PandaConfigRecord>().also { configSecrets.observe(it) }
     }
 
     suspend fun deleteConfig(configId: String, bearerToken: String) {
@@ -210,6 +213,7 @@ class PandaApiClient(
             header("X-Panda-Config-Id", configId)
         }
         checkResponse(response)
+        configSecrets.invalidate(configId)
     }
 
     /** Rotate the manifest (panda) token. Old manifest URL returns 404 after success. */

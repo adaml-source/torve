@@ -264,7 +264,10 @@ fun TvDetailsScreen(
     val languagePicker = com.torve.android.ui.detail.rememberSourceLanguagePicker(state.streams,
         enabled = state.showStreamPicker && !state.isResolving && state.preparing == null,
         sessionKey = "$type:$id:${state.streamContextSeason}:${state.streamContextEpisode}",
-        externalChecking = state.isInspectingSourceLanguages)
+        externalChecking = state.isInspectingSourceLanguages,
+        // Opening a TV source list must not start a batch of native media readers.
+        // Release hints remain available; the user can explicitly check file tracks.
+        autoInspect = false)
     var didAutoPlay by rememberSaveable(type, id) { mutableStateOf(false) }
     var pendingDownloadAction by remember { mutableStateOf<DownloadAction>(DownloadAction.None) }
     var resolvingEpisodeTarget by remember(type, id) { mutableStateOf<Pair<Int, Int>?>(null) }
