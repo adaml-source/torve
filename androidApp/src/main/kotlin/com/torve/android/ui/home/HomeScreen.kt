@@ -17,6 +17,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import com.torve.domain.model.isHiddenFromContinueWatching
+import com.torve.presentation.watching.ContinueWatchingEntry
+import com.torve.presentation.watching.continueWatchingEntries
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,6 +89,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -184,6 +189,12 @@ fun HomeScreen(
     val ids: com.torve.data.auth.UserIdProvider = koinInject()
     val watchingState = rawWatchingState.takeIf { it.personalDataUserId == ids.currentDataUserId() }
         ?: com.torve.presentation.watching.WatchingHubState()
+    var continueManagement by remember(watchingState.personalDataUserId) { mutableStateOf<MediaItem?>(null) }
+    continueManagement?.let { item -> ContinueWatchingManager(item) { continueManagement = null } }
+    val continuing = remember(state.continueWatching, watchingState.upNext, watchingState.hiddenContinueWatchingKeys, mediaType) {
+        continueWatchingEntries(state.continueWatching, watchingState.upNext, watchingState.hiddenContinueWatchingKeys)
+            .filter { mediaType == "all" || it.item.type == if (mediaType == "tv") MediaType.SERIES else MediaType.MOVIE }
+    }
     val settingsState by settingsViewModel.state.collectAsState()
     var recommendationFeedback by remember(settingsState.personalDataUserId) { mutableStateOf<MediaItem?>(null) }
     recommendationFeedback?.let { item ->
@@ -274,9 +285,9 @@ fun HomeScreen(
             )
         }
     }
-    val filteredContinueWatching = remember(state.continueWatching, mediaType) {
-        if (mediaType == "all") state.continueWatching
-        else state.continueWatching.filter { progress ->
+    val filteredContinueWatching = remember(state.continueWatching, mediaType, watchingState.hiddenContinueWatchingKeys) {
+        state.continueWatching.filter { progress ->
+            !progress.toSeeAllMediaItem().isHiddenFromContinueWatching(watchingState.hiddenContinueWatchingKeys) &&
             when (mediaType) {
                 "tv" -> progress.mediaType == MediaType.SERIES
                 "movie" -> progress.mediaType == MediaType.MOVIE
@@ -525,7 +536,7 @@ fun HomeScreen(
                             }
 
                             HomeSection.CONTINUE_WATCHING -> if (isSignedIn) {
-                                if (filteredContinueWatching.isNotEmpty()) {
+                                if (continuing.isNotEmpty()) {
                                     item(key = "continue_watching") {
                                         androidx.compose.runtime.CompositionLocalProvider(
                                             LocalCardStyle provides sectionStyle,
@@ -535,14 +546,9 @@ fun HomeScreen(
                                                 title = title,
                                                 action = stringResource(R.string.home_see_all),
                                                 onActionClick = {
-                                                    if (mediaType == "all") {
-                                                        onSeeAllClick("continue_watching")
-                                                    } else {
-                                                        val key = "continue_watching_$mediaType"
-                                                        SeeAllViewModel.pendingItems[key] =
-                                                            title to filteredContinueWatching.map { it.toSeeAllMediaItem() }
-                                                        onSeeAllClick("shelf:$key")
-                                                    }
+                                                    val key = "continue_watching_$mediaType"
+                                                    SeeAllViewModel.pendingItems[key] = title to continuing.map { it.item }
+                                                    onSeeAllClick("shelf:$key")
                                                 },
                                             )
                                             val watchingRowState = rememberLazyListState()
@@ -558,11 +564,17 @@ fun HomeScreen(
                                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             ) {
-                                                itemsIndexed(filteredContinueWatching, key = { _, it -> it.mediaId }) { index, progress ->
+                                                itemsIndexed(continuing, key = { _, it -> "${it.item.type}:${it.item.id}" }) { index, entry ->
                                                     ContinueWatchingCard(
-                                                        progress = progress,
-                                                        onClick = { onContinueWatchingClick(progress) },
-                                                        ratings = state.continueWatchingRatings[progress.mediaId],
+                                                        entry = entry,
+                                                        onClick = {
+                                                            val episode = entry.asWatchingEpisodeOrNull()
+                                                            if (episode != null) onEpisodeClick(episode)
+                                                            else filteredContinueWatching.firstOrNull { it.mediaId == entry.item.id }
+                                                                ?.let(onContinueWatchingClick) ?: onMediaClick(entry.item)
+                                                        },
+                                                        onManage = { continueManagement = entry.item },
+                                                        ratings = entry.item.ratings ?: state.continueWatchingRatings[entry.item.id],
                                                         refreshRating = isActive && index == refreshIndex,
                                                     )
                                                 }
@@ -1229,20 +1241,23 @@ private fun SingleHeroBanner(
 // Continue Watching Card — Landscape thumbnail with progress
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ContinueWatchingCard(
-    progress: WatchProgress,
+    entry: ContinueWatchingEntry,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     ratings: MediaRatings? = null,
     refreshRating: Boolean = false,
+    onManage: (() -> Unit)? = null,
 ) {
     val ratingPrefs = LocalRatingPrefs.current
-    val currentRatings = rememberMobileCurrentRatings(progress.toSeeAllMediaItem().copy(ratings = ratings), refreshRating)
+    val currentRatings = rememberMobileCurrentRatings(entry.item.copy(ratings = ratings), refreshRating)
     Column(
         modifier = modifier
             .width(220.dp)
-            .clickable(onClick = onClick),
+            .testTag("continue_watching_card:${entry.item.id}")
+            .combinedClickable(onClick = onClick, onLongClick = onManage),
     ) {
         Box(
             modifier = Modifier
@@ -1251,14 +1266,18 @@ fun ContinueWatchingCard(
                 .clip(RoundedCornerShape(8.dp)),
         ) {
             // Content-policy hardening: placeholder items get no real image
-            val cwImageModel = if (progress.isContentPlaceholder) null
-                else progress.backdropUrl ?: progress.posterUrl
+            val cwImageModel = if (entry.item.isContentPlaceholder) null
+                else entry.item.backdropUrl ?: entry.item.posterUrl
             AsyncImage(
                 model = cwImageModel,
-                contentDescription = if (progress.isContentPlaceholder) null else progress.title,
+                contentDescription = if (entry.item.isContentPlaceholder) null else entry.item.title,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
+
+            if (onManage != null) IconButton(onClick = onManage, modifier = Modifier.align(Alignment.TopStart)) {
+                Icon(Icons.Rounded.MoreHoriz, contentDescription = stringResource(R.string.continue_watching_manage))
+            }
 
             // Rating pills at top-right
             if (currentRatings != null && ratingPrefs.allowRatingsOnLandscapeCards) {
@@ -1285,7 +1304,7 @@ fun ContinueWatchingCard(
 
             // Progress bar — amber, thin, at absolute bottom
             LinearProgressIndicator(
-                progress = { progress.progressPercent },
+                progress = { entry.progressPercent ?: 0f },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(3.dp)
@@ -1314,15 +1333,15 @@ fun ContinueWatchingCard(
 
         Spacer(Modifier.height(6.dp))
         Text(
-            text = progress.title,
+            text = entry.item.title,
             style = MaterialTheme.typography.titleSmall,
             color = Torve.colors.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (progress.showTitle != null) {
+        if (entry.season != null && entry.episode != null) {
             Text(
-                text = "S${progress.seasonNumber}E${progress.episodeNumber}",
+                text = "S${entry.season}E${entry.episode}",
                 style = MaterialTheme.typography.bodySmall,
                 color = Torve.colors.textTertiary,
             )

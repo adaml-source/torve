@@ -901,6 +901,8 @@ fun DetailScreen(
                                 renderSecondaryActions(emptyList())
                             }
 
+                            com.torve.android.ui.home.ContinueWatchingManagementButton(item)
+
                             // Errors
                             StreamFilterUiText.visibleErrorMessage(
                                 error = if (state.streams.isEmpty()) state.streamsError else null,

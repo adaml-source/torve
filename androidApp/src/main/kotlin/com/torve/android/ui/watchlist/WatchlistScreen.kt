@@ -4,6 +4,10 @@ import com.torve.android.ui.community.parityLabel as localizedUiText
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import com.torve.presentation.watching.ContinueWatchingEntry
+import com.torve.presentation.watching.continueWatchingEntries
+import com.torve.android.ui.home.asWatchingEpisodeOrNull
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -132,8 +136,19 @@ fun WatchlistScreen(
     var menu by remember { mutableStateOf(false) }
     val progressRepository: com.torve.domain.repository.WatchProgressRepository = koinInject()
     val progress by produceState<List<WatchProgress>>(emptyList(), settingsState.personalDataUserId, watchlistSection) {
+        value = emptyList()
         value = progressRepository.getInProgress(100)
+        progressRepository.progressChanges.collect { value = progressRepository.getInProgress(100) }
     }
+    val watching: com.torve.presentation.watching.WatchingHubViewModel = koinInject()
+    val rawWatching by watching.state.collectAsState()
+    val ids: com.torve.data.auth.UserIdProvider = koinInject()
+    val currentWatching = rawWatching.takeIf { it.personalDataUserId == ids.currentDataUserId() }
+    val continuing = remember(progress, currentWatching) {
+        continueWatchingEntries(progress, currentWatching?.upNext.orEmpty(), currentWatching?.hiddenContinueWatchingKeys.orEmpty())
+    }
+    var continueManagement by remember(settingsState.personalDataUserId) { mutableStateOf<MediaItem?>(null) }
+    continueManagement?.let { item -> com.torve.android.ui.home.ContinueWatchingManager(item) { continueManagement = null } }
     var loadedLibraryOwner by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(settingsState.personalDataUserId) {
         val owner = settingsState.personalDataUserId ?: return@LaunchedEffect
@@ -231,7 +246,11 @@ fun WatchlistScreen(
                     }
                 }
                 when (watchlistSection) {
-                    1 -> InProgressTab(progress, true, onContinueWatchingClick)
+                    1 -> InProgressTab(continuing, true, onItemClick = { entry ->
+                        val episode = entry.asWatchingEpisodeOrNull()
+                        if (episode != null) onEpisode(episode)
+                        else progress.firstOrNull { it.mediaId == entry.item.id }?.let(onContinueWatchingClick) ?: onMediaClick(entry.item)
+                    }, onManage = { continueManagement = it.item })
                     2 -> com.torve.android.ui.community.LibraryCollectionScreen("history", onBack = { watchlistSection = 0 },
                         onOpen = { row, _ -> onOpenEpisode(MediaItem(id = row.mediaId, type = if (row.mediaType == "tv") MediaType.SERIES else MediaType.MOVIE, title = row.title, posterUrl = row.artwork), row.season.takeIf { it > 0 }, row.episode.takeIf { it > 0 }) },
                         onPlay = { _, _ -> }, onSetup = onToolsClick)
@@ -532,9 +551,10 @@ private fun WatchlistTab(
 
 @Composable
 private fun InProgressTab(
-    items: List<WatchProgress>,
+    items: List<ContinueWatchingEntry>,
     isLoaded: Boolean,
-    onItemClick: (WatchProgress) -> Unit,
+    onItemClick: (ContinueWatchingEntry) -> Unit,
+    onManage: (ContinueWatchingEntry) -> Unit,
 ) {
     if (!isLoaded) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -567,33 +587,36 @@ private fun InProgressTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(items, key = { it.mediaId }) { progress ->
+        items(items, key = { "${it.item.type}:${it.item.id}" }) { entry ->
             ContinueWatchingCard(
-                progress = progress,
-                onClick = { onItemClick(progress) },
+                entry = entry,
+                onClick = { onItemClick(entry) },
+                onManage = { onManage(entry) },
             )
         }
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ContinueWatchingCard(
-    progress: WatchProgress,
+    entry: ContinueWatchingEntry,
     onClick: () -> Unit,
+    onManage: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onManage)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Poster — content-policy: no real artwork for placeholder items
         AsyncImage(
-            model = if (progress.isContentPlaceholder) null else progress.posterUrl,
-            contentDescription = if (progress.isContentPlaceholder) null else progress.title,
+            model = if (entry.item.isContentPlaceholder) null else entry.item.posterUrl,
+            contentDescription = if (entry.item.isContentPlaceholder) null else entry.item.title,
             modifier = Modifier
                 .width(70.dp)
                 .aspectRatio(2f / 3f)
@@ -605,25 +628,25 @@ private fun ContinueWatchingCard(
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = progress.title,
+                text = entry.item.title,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (progress.seasonNumber != null && progress.episodeNumber != null) {
+            val season = entry.season
+            val episode = entry.episode
+            if (season != null && episode != null) {
                 Text(
-                    stringResource(R.string.episode_format, progress.seasonNumber!!, progress.episodeNumber!!),
+                    stringResource(R.string.episode_format, season, episode),
                     style = MaterialTheme.typography.bodySmall,
                     color = Amber,
                 )
             }
             Spacer(Modifier.height(8.dp))
             // Progress bar
-            val progressPercent = if (progress.durationMs > 0) {
-                (progress.positionMs.toFloat() / progress.durationMs).coerceIn(0f, 1f)
-            } else 0f
+            val progressPercent = entry.progressPercent ?: 0f
             LinearProgressIndicator(
                 progress = { progressPercent },
                 modifier = Modifier
@@ -634,12 +657,15 @@ private fun ContinueWatchingCard(
                 trackColor = Obsidian,
             )
             Spacer(Modifier.height(4.dp))
-            val remaining = ((progress.durationMs - progress.positionMs) / 60000).toInt()
             Text(
-                localizedUiText("${remaining}min remaining"),
+                stringResource(R.string.continue_watching_manage),
                 style = MaterialTheme.typography.labelSmall,
                 color = Torve.colors.textTertiary,
             )
+        }
+        androidx.compose.material3.IconButton(onClick = onManage) {
+            Icon(androidx.compose.material.icons.Icons.Rounded.MoreHoriz,
+                contentDescription = stringResource(R.string.continue_watching_manage))
         }
     }
 }

@@ -1149,9 +1149,8 @@ fun TorveNavGraph(
                             onWebReplayClick = { navController.navigate("web_replay/${Uri.encode(it)}") },
                             showHeader = false,
                             onYourShowsClick = { navController.navigate("your_shows") },
-                            onEpisodeClick = { episode -> episode.show.tmdbId?.let { id ->
-                                navController.navigate("detail/tv/$id?season=${episode.season}&episode=${episode.episode.episodeNumber}")
-                            } },
+                            onEpisodeClick = { episode -> navController.navigateToDetail(episode.show,
+                                season = episode.season, episode = episode.episode.episodeNumber) },
                             onMediaClick = { item -> navController.navigateToDetail(item) },
                             onContinueWatchingClick = ::openContinueWatching,
                             onSeeAllClick = { sectionId ->
@@ -1237,9 +1236,7 @@ fun TorveNavGraph(
                                 onLibraryCollection = { navController.navigate("library_collection/$it") },
                                 onOpenEpisode = { item, season, episode -> navController.navigateToDetail(item, season, episode) },
                                 onEpisode = { value ->
-                                    val id = value.show.tmdbId ?: value.show.id.extractTmdbIdOrNull()
-                                    if (id != null) navController.navigate("detail/tv/$id?season=${value.season}&episode=${value.episode.episodeNumber}")
-                                    else navController.navigateToDetail(value.show)
+                                    navController.navigateToDetail(value.show, season = value.season, episode = value.episode.episodeNumber)
                                 },
                                 downloadsContent = { downloadBack ->
                                     DownloadCatalogueScreen(onBack = downloadBack,
@@ -2018,9 +2015,7 @@ fun TorveNavGraph(
                 com.torve.android.ui.product.MobileWatchingHubScreen(
                     onBack = { navController.popBackStack() }, initialCalendar = entry.arguments?.getBoolean("calendar") == true,
                     onEpisode = { episode ->
-                        val tmdb = episode.show.tmdbId ?: episode.show.id.extractTmdbIdOrNull()
-                        if (tmdb != null) navController.navigate("detail/tv/$tmdb?season=${episode.season}&episode=${episode.episode.episodeNumber}")
-                        else navController.navigateToDetail(episode.show)
+                        navController.navigateToDetail(episode.show, season = episode.season, episode = episode.episode.episodeNumber)
                     })
             }
             composable("catalog_groups") {

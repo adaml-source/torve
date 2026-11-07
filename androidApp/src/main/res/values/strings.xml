@@ -2558,4 +2558,6 @@
     <string name="tv_continue_removed">Removed from Continue Watching. Your watched history and resume point are saved.</string>
     <string name="tv_continue_restored">Restored to Continue Watching if episodes remain unwatched.</string>
     <string name="tv_continue_update_failed">Could not update Continue Watching. Please try again.</string>
+    <string name="continue_watching_manage">Manage Continue Watching</string>
+    <string name="continue_watching_history_kept">Your watched history and resume position stay saved. You can restore this title from its details.</string>
 </resources>

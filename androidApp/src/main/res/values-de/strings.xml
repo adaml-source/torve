@@ -2406,4 +2406,6 @@
     <string name="tv_continue_removed">Aus „Weiterschauen“ entfernt. Verlauf und Wiedergabeposition bleiben gespeichert.</string>
     <string name="tv_continue_restored">Wird wieder in „Weiterschauen“ angezeigt, wenn noch ungesehene Folgen vorhanden sind.</string>
     <string name="tv_continue_update_failed">„Weiterschauen“ konnte nicht aktualisiert werden. Bitte erneut versuchen.</string>
+    <string name="continue_watching_manage">Weiterschauen verwalten</string>
+    <string name="continue_watching_history_kept">Verlauf und Wiedergabeposition bleiben gespeichert. Du kannst den Titel über seine Detailseite wieder hinzufügen.</string>
 </resources>
