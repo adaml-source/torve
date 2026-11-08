@@ -88,6 +88,7 @@ class ExoPlayerEngine(
     @androidx.annotation.VisibleForTesting
     internal fun pendingRequestHeadersForTest(): Map<String, String> = pendingRequestHeaders
     private val delayProcessor = DelayAudioProcessor()
+    private var changingAudioDelay = false
     val equalizerProcessor = EqualizerAudioProcessor()
 
     /** Set by the player screen to enable codec-error fallback at the stream level. */
@@ -171,6 +172,9 @@ class ExoPlayerEngine(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            // The intentional stop/prepare below is neither completion nor a
+            // failed live tune. Do not trigger episode/fallback handling for it.
+            if (changingAudioDelay && playbackState == Player.STATE_IDLE) return
             _state = _state.copy(
                 isBuffering = playbackState == Player.STATE_BUFFERING,
                 isIdle = playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED,
@@ -466,6 +470,7 @@ class ExoPlayerEngine(
 
     fun initialize() {
         createPlayer(preferSoftwareAudioDecoding = false)
+        com.torve.data.replays.ReplayPlaybackActivity.retain(this)
         setAudioOutputPreferences(audioPassthroughEnabled, preferSurroundCodecs, liveAudioOutputMode)
     }
 
@@ -481,12 +486,13 @@ class ExoPlayerEngine(
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
-            ): DefaultAudioSink {
-                return DefaultAudioSink.Builder(context)
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                val sink = DefaultAudioSink.Builder(context)
                     .setAudioProcessorChain(
                         DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor, equalizerProcessor),
                     )
                     .build()
+                return DelayCompatibleAudioSink(sink) { delayProcessor.getDelayMs() != 0 }
             }
 
             override fun buildTextRenderers(
@@ -1787,7 +1793,10 @@ class ExoPlayerEngine(
 
     override fun release() {
         cancelAudioReadinessTimeout()
-        val player = exoPlayer ?: return
+        val player = exoPlayer ?: run {
+            com.torve.data.replays.ReplayPlaybackActivity.release(this)
+            return
+        }
         exoPlayer = null
         runCatching {
             player.removeListener(exoListener)
@@ -1801,6 +1810,7 @@ class ExoPlayerEngine(
         onCodecError = null
         onLiveAudioCompatibilityFailure = null
         persistedTerminalFailureHint = null
+        com.torve.data.replays.ReplayPlaybackActivity.release(this)
     }
 
     override fun addListener(listener: PlayerListener) {
@@ -1833,7 +1843,27 @@ class ExoPlayerEngine(
     override fun getSubtitleDelay(): Int = subtitleDelayMs
 
     override fun setAudioDelay(delayMs: Int) {
+        val previous = delayProcessor.getDelayMs()
         delayProcessor.setDelayMs(delayMs)
+        val target = delayProcessor.getDelayMs()
+        if (previous == target) return
+        val player = exoPlayer ?: return
+        if (player.currentMediaItem == null) return
+        // Re-prime from this position for every change. A seek to the exact
+        // current position can be ignored by Media3, leaving queued audio and
+        // previously skipped samples in place. Encoded passthrough/offload also
+        // needs renderer capabilities rechecked when entering/leaving PCM delay.
+        // Keep the player, surface, session, tracks, source and paused state.
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val playWhenReady = player.playWhenReady
+        val seekable = !player.isCurrentMediaItemLive || player.isCurrentMediaItemSeekable
+        changingAudioDelay = true
+        try {
+            player.stop()
+            if (seekable) player.seekTo(position) else player.seekToDefaultPosition()
+            player.prepare()
+            player.playWhenReady = playWhenReady
+        } finally { changingAudioDelay = false }
     }
 
     override fun getAudioDelay(): Int = delayProcessor.getDelayMs()

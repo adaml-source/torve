@@ -28,6 +28,7 @@ class WebReplayCatalogue internal constructor(
     private val profiles: suspend () -> List<UserProfile> = { emptyList() },
     private val copyConfiguration: suspend (String, ReplayConfiguration) -> Unit = { _, _ -> error("Sign in to copy websites between profiles.") },
     private val savedConfiguration: () -> Unit = {},
+    private val playbackSessions: StateFlow<Set<Any>> = ReplayPlaybackActivity.sessions,
 ) {
     companion object {
         internal const val SETTINGS = "web_replays_v1_settings"
@@ -67,6 +68,8 @@ class WebReplayCatalogue internal constructor(
     private var job: Job? = null
     private var pendingRefreshTicket: Long? = null
     private var activeSignature: Triple<String, ContentPolicyState, String>? = null
+    private data class DeferredRequest(val force: Boolean, val more: Boolean)
+    private var deferredRequest: DeferredRequest? = null
     private fun localKey(key: String) = if (owner() == UserIdProvider.SIGNED_OUT_USER_ID) "web_replays_guest_$key" else key
     private suspend fun readLocal(key: String) = if (local != null) local.getString(localKey(key)) else prefs.getString(key)
     private suspend fun writeLocal(key: String, value: String) {
@@ -76,6 +79,20 @@ class WebReplayCatalogue internal constructor(
         val signature = Triple(owner(), policy(), filter.profileOwnerKey())
         if (job?.isActive != true || activeSignature != signature) refresh()
     } } }
+    init { scope.launch {
+        playbackSessions.map { it.isNotEmpty() }.distinctUntilChanged().collect { active ->
+            if (active) {
+                if (job?.isActive == true) {
+                    deferredRequest = DeferredRequest(force = true, more = false)
+                    ++ticket; job?.cancel(); pendingRefreshTicket = null
+                    _state.value = _state.value.copy(loading = false)
+                }
+            } else deferredRequest?.let { pending ->
+                deferredRequest = null
+                request(pending.force, pending.more)
+            }
+        }
+    } }
 
     private suspend fun load(expected: String) {
         filter.awaitProfileBoundary()
@@ -117,6 +134,7 @@ class WebReplayCatalogue internal constructor(
             visible, loading, nextPages.keys.any { it in activeIds } && visible.size < 400, error)
     }
     fun refresh() {
+        if (playbackSessions.value.isNotEmpty()) { request(); return }
         val running = job
         val signature = Triple(owner(), policy(), filter.profileOwnerKey())
         if (running?.isActive == true && activeSignature == signature) {
@@ -138,6 +156,12 @@ class WebReplayCatalogue internal constructor(
     fun reload() = request(force = true)
     fun loadMore() { if (!_state.value.loading && _state.value.hasMore) request(more = true) }
     private fun request(force: Boolean = false, more: Boolean = false) {
+        if (playbackSessions.value.isNotEmpty()) {
+            val pending = deferredRequest
+            deferredRequest = DeferredRequest(force || pending?.force == true,
+                more && pending?.more != false)
+            return
+        }
         pendingRefreshTicket = null
         job?.cancel(); val current = ++ticket; val expected = owner()
         activeSignature = Triple(expected, policy(), filter.profileOwnerKey())

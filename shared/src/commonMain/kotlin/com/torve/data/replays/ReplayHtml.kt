@@ -36,8 +36,6 @@ internal object ReplayHtml {
             return whitespace.replace(unescape(result.toString()), " ").trim()
         }
     }
-    private val tagPattern = Regex("<(/?)([A-Za-z][A-Za-z0-9:_-]*)((?:\"[^\"]*\"|'[^']*'|[^'\">])*)>")
-    private val attribute = Regex("([A-Za-z_:][A-Za-z0-9_:.-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
     private val whitespace = Regex("\\s+")
     private val entity = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|amp|quot|apos|lt|gt|nbsp);")
     private val rawTags = setOf("script", "style")
@@ -45,30 +43,113 @@ internal object ReplayHtml {
     fun parse(html: String, checkpoint: () -> Unit = {}): Node {
         require(html.length <= 2_000_000) { "The website page is too large." }
         val root = Node("document", checkpoint = checkpoint); val stack = mutableListOf(root)
-        var offset = 0; var nodes = 0
+        var offset = 0; var nodes = 0; var textStart = 0
+        fun appendText(end: Int) {
+            val node = stack.last()
+            val count = minOf(end - textStart, 32_768 - node.raw.length)
+            if (count > 0) node.raw += html.substring(textStart, textStart + count)
+        }
         while (offset < html.length && nodes < 30_000) {
-            if (nodes and 63 == 0) checkpoint()
-            val match = tagPattern.find(html, offset) ?: break
-            stack.last().raw += html.substring(offset, match.range.first).take(32_768)
-            offset = match.range.last + 1
-            val tag = match.groupValues[2].lowercase()
-            if (match.groupValues[1] == "/") {
+            if (offset and 1023 == 0) checkpoint()
+            if (html[offset] != '<') { offset++; continue }
+            val start = offset++
+            if (html.startsWith("<!--", start)) {
+                appendText(start)
+                while (offset < html.length && !html.startsWith("-->", offset)) {
+                    if (offset and 1023 == 0) checkpoint()
+                    offset++
+                }
+                offset = minOf(html.length, offset + 3); textStart = offset
+                continue
+            }
+            val closing = offset < html.length && html[offset] == '/'
+            if (closing) offset++
+            if (offset >= html.length || !html[offset].isAsciiLetter()) continue
+            val nameStart = offset++
+            while (offset < html.length && html[offset].isTagName()) {
+                if (offset and 1023 == 0) checkpoint()
+                offset++
+            }
+            val tag = html.substring(nameStart, offset).lowercase()
+            val attrsStart = offset
+            var quote: Char? = null
+            while (offset < html.length) {
+                if (offset and 1023 == 0) checkpoint()
+                val ch = html[offset]
+                if (quote != null) { if (ch == quote) quote = null }
+                else if (ch == '\'' || ch == '"') quote = ch
+                else if (ch == '>') break
+                offset++
+            }
+            if (offset == html.length) break
+            val end = offset++
+            appendText(start); textStart = offset
+            if (closing) {
                 val index = stack.indexOfLast { it.tag == tag }
                 if (index > 0) while (stack.size > index) stack.removeAt(stack.lastIndex)
                 continue
             }
-            val attrs = attribute.findAll(match.groupValues[3]).take(80).associate { a ->
-                a.groupValues[1].lowercase() to unescape(a.groups[2]?.value ?: a.groups[3]?.value ?: a.groups[4]?.value.orEmpty())
-            }
+            val attrs = attributes(html, attrsStart, end, checkpoint)
+            if (nodes and 63 == 0) checkpoint()
             val node = Node(tag, attrs, checkpoint); stack.last().children += node; nodes++
             if (tag in rawTags) {
-                val end = html.indexOf("</$tag", offset, ignoreCase = true)
-                node.raw = html.substring(offset, if (end < 0) html.length else end)
-                offset = if (end < 0) html.length else (html.indexOf('>', end).takeIf { it >= 0 }?.plus(1) ?: html.length)
-            } else if (tag !in void && !match.groupValues[3].trimEnd().endsWith('/') && stack.size < 64) stack += node
+                val content = offset
+                val closeTag = "</$tag"
+                while (offset < html.length && !(html.startsWith(closeTag, offset, ignoreCase = true) &&
+                        html.getOrNull(offset + tag.length + 2)?.let { it.isWhitespace() || it == '>' } == true)) {
+                    if (offset and 1023 == 0) checkpoint()
+                    offset++
+                }
+                node.raw = html.substring(content, offset)
+                while (offset < html.length && html[offset] != '>') {
+                    if (offset and 1023 == 0) checkpoint()
+                    offset++
+                }
+                offset = minOf(html.length, offset + 1); textStart = offset
+            } else {
+                var tail = end - 1
+                while (tail >= attrsStart && html[tail].isWhitespace()) tail--
+                if (tag !in void && html.getOrNull(tail) != '/' && stack.size < 64) stack += node
+            }
         }
+        if (nodes < 30_000) appendText(html.length)
         return root
     }
+    // Scan the original string once. Android's regex matcher makes a native copy
+    // of its entire input; a new matcher per tag exhausted Fire OS's native heap.
+    private fun attributes(html: String, start: Int, end: Int, checkpoint: () -> Unit): Map<String, String> {
+        val result = linkedMapOf<String, String>(); var at = start; var count = 0
+        while (at < end && count < 80) {
+            if (at and 1023 == 0) checkpoint()
+            val ch = html[at]
+            if (!(ch.isAsciiLetter() || ch == '_' || ch == ':')) { at++; continue }
+            val nameStart = at++
+            while (at < end && (html[at].isTagName() || html[at] == '.')) {
+                if (at and 1023 == 0) checkpoint()
+                at++
+            }
+            val nameEnd = at
+            while (at < end && html[at].isWhitespace()) at++
+            if (at >= end || html[at] != '=') continue
+            at++
+            while (at < end && html[at].isWhitespace()) at++
+            val quote = html.getOrNull(at)?.takeIf { it == '\'' || it == '"' }
+            if (quote != null) at++
+            val valueStart = at
+            while (at < end && if (quote != null) html[at] != quote else !html[at].isWhitespace()) {
+                if (at and 1023 == 0) checkpoint()
+                at++
+            }
+            // Bound individual values before decoding, as well as the page/tree.
+            result[html.substring(nameStart, nameEnd).take(128).lowercase()] =
+                unescape(html.substring(valueStart, minOf(at, valueStart + 32_768)))
+            count++
+            if (quote != null && at < end) at++
+        }
+        return result
+    }
+    private fun Char.isAsciiLetter() = this in 'A'..'Z' || this in 'a'..'z'
+    private fun Char.isTagName() = isAsciiLetter() || this in '0'..'9' || this == ':' || this == '_' || this == '-'
     fun unescape(value: String): String = if ('&' !in value) value else entity.replace(value) {
         when (val name = it.groupValues[1]) {
             "amp" -> "&"; "quot" -> "\""; "apos" -> "'"; "lt" -> "<"; "gt" -> ">"; "nbsp" -> " "

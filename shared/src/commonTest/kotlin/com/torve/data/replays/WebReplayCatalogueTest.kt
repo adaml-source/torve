@@ -14,6 +14,36 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WebReplayCatalogueTest {
+    @Test fun pausedDecoderCancelsCatalogueAndDefersRefreshUntilAllPlayersClose() = runTest {
+        val gate = CompletableDeferred<Unit>(); var calls = 0; var cancelled = 0
+        val f = Fixture(this) {
+            calls++
+            try { gate.await(); respond(card()) } catch (e: CancellationException) { cancelled++; throw e }
+        }; f.config()
+        try {
+            runCurrent(); assertEquals(1, calls)
+            val first = Any(); val second = Any()
+            f.sessions.value = setOf(first); runCurrent()
+            assertEquals(1, cancelled); assertFalse(f.store.state.value.loading)
+            repeat(5) { f.store.reload(); f.store.refresh(); runCurrent() }
+            assertEquals(1, calls)
+            f.sessions.value = setOf(first, second); runCurrent()
+            f.sessions.value = setOf(second); runCurrent(); assertEquals(1, calls)
+            gate.complete(Unit); f.sessions.value = emptySet(); runCurrent()
+            assertEquals(2, calls); assertEquals(1, f.store.state.value.events.size)
+        } finally { gate.complete(Unit); f.close() }
+    }
+    @Test fun playbackAlreadyOpenPreventsStartupCatalogueRequests() = runTest {
+        var calls = 0
+        val f = Fixture(this) { calls++; respond(card()) }; f.config()
+        try {
+            f.sessions.value = setOf(Any()); runCurrent(); assertEquals(0, calls)
+            f.store.reload(); f.config(enabled = false)
+            f.sessions.value = emptySet(); runCurrent()
+            assertEquals(0, calls); assertFalse(f.store.state.value.enabled)
+        } finally { f.close() }
+    }
+
     @Test fun repeatedSettingsRefreshesDoNotCancelTheWebsiteAlreadyLoading() = runTest {
         val gate = CompletableDeferred<Unit>(); var calls = 0
         val f = Fixture(this) { calls++; gate.await(); respond(card()) }; f.config()
@@ -68,7 +98,8 @@ class WebReplayCatalogueTest {
         }
         val client = HttpClient(MockEngine(MockEngineConfig().apply { dispatcher = UnconfinedTestDispatcher(scope.testScheduler); addHandler(handler) }))
         val repo = WebReplayRepository(client, UnconfinedTestDispatcher(scope.testScheduler))
-        val store = WebReplayCatalogue(prefs, repo, { owner }, changes, policy = { policy }, scope = scope.backgroundScope, now = { 1_000_000 })
+        val sessions = MutableStateFlow<Set<Any>>(emptySet())
+        val store = WebReplayCatalogue(prefs, repo, { owner }, changes, policy = { policy }, scope = scope.backgroundScope, now = { 1_000_000 }, playbackSessions = sessions)
         fun config(owner: String = this.owner, enabled: Boolean = true, websites: List<ReplayWebsite> = listOf(site)) {
             storage.getOrPut(owner) { mutableMapOf() }[WebReplayCatalogue.SETTINGS] = Json.encodeToString(ReplayConfiguration(enabled, websites))
         }

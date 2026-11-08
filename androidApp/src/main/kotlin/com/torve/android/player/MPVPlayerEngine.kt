@@ -135,6 +135,7 @@ class MPVPlayerEngine(
         MPVLib.observeProperty("vo-delayed-frame-count", MPVLib.MPV_FORMAT_INT64)
 
         initialized = true
+        com.torve.data.replays.ReplayPlaybackActivity.retain(this)
         applyAudioOutputPreferences()
         Log.i(TAG, "Initialized mpv live config videoSync=$liveVideoSyncMode gpuApi=opengl hwdec=auto-safe ao=audiotrack")
         return true
@@ -612,6 +613,7 @@ class MPVPlayerEngine(
         MPVLib.removeObserver(this)
         MPVLib.destroy()
         initialized = false
+        com.torve.data.replays.ReplayPlaybackActivity.release(this)
     }
 
     override fun addListener(listener: PlayerListener) {
