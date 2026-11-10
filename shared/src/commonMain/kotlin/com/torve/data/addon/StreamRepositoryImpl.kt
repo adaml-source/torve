@@ -240,7 +240,7 @@ class StreamRepositoryImpl(
         // the extension-only startup cache. Settings changes cannot leave an indexer cached out.
         val usenetSearch = async {
             if (allowUsenet && fetchPolicy == StreamFetchPolicy.FULL)
-                configuredUsenet!!.search(type, imdbId, season, episode, preferences)
+                configuredUsenet!!.search(type, imdbId, season, episode, preferences, title = title)
             else StreamFetchResult(emptyList())
         }
         val request = StreamRequestKey(

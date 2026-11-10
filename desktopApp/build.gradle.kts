@@ -94,7 +94,7 @@ val bundledVlcLinuxDir = layout.projectDirectory.dir("runtime/linux/vlc")
 // remember a build flag. Environment/property overrides remain available for
 // staging and QA, but the public Torve feed is the safe release default.
 val officialDesktopUpdateFeed = "https://api.torve.app/releases/appcast.xml"
-val desktopReleaseVersion = providers.gradleProperty("torveMsiVersion").orElse("1.6.0").get()
+val desktopReleaseVersion = providers.gradleProperty("torveMsiVersion").orElse("1.7.16").get()
 val desktopUpdateFeedUrl = providers.environmentVariable("TORVE_UPDATE_FEED")
     .orElse(providers.gradleProperty("torveUpdateFeed"))
     .orElse(officialDesktopUpdateFeed)

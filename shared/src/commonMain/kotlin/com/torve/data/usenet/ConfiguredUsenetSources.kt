@@ -79,7 +79,7 @@ class ConfiguredUsenetSources(
     suspend fun hasSources(): Boolean = readSettings()?.let { it.enabled && it.indexers.isNotEmpty() } == true
 
     suspend fun search(type: MediaType, imdbId: String, season: Int?, episode: Int?,
-        preferences: StreamPreferences): StreamFetchResult {
+        preferences: StreamPreferences, title: String? = null): StreamFetchResult {
         val owner = currentOwner()
         val config = try { readSettings() } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { return StreamFetchResult(emptyList(), sourceErrors = listOf(
@@ -99,7 +99,7 @@ class ConfiguredUsenetSources(
                     val name = runCatching { Url(row.url).host }.getOrDefault("NZB indexer")
                     try {
                         val items = withTimeout(12_000) {
-                            newznab.searchTitle(row.url, row.apiKey, imdbId, season, episode)
+                            newznab.searchTitle(row.url, row.apiKey, imdbId, season, episode, title)
                         }
                         checkOwner(owner, config)
                         val streams = items.filter { item ->

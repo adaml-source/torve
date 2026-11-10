@@ -25,10 +25,85 @@ class NewznabClientScopeTest {
         try {
             val urls = listOf("https://indexer.example", "https://indexer.example/api",
                 "https://indexer.example/api/", "https://indexer.example/newznab/api.php",
-                "https://indexer.example/newznab", "https://indexer.example/api?apikey=old&t=caps#docs")
+                "https://indexer.example/newznab", "https://indexer.example/api?apikey=old&t=caps#docs",
+                "https://indexer.example/api/v1/api")
             urls.forEach { NewznabClient(http).browse(it, "test-key +&", "5060") }
-            assertEquals(listOf("/api", "/api", "/api", "/newznab/api.php", "/newznab/api", "/api"), paths)
+            assertEquals(listOf("/api", "/api", "/api", "/newznab/api.php", "/newznab/api", "/api", "/api/v1/api"), paths)
         } finally { http.close() }
+    }
+
+    @Test fun emptyImdbLookupFallsBackToTitleWithTheSameEpisodeAndApiPath() = runTest {
+        val requests = mutableListOf<io.ktor.http.Url>()
+        val http = HttpClient(MockEngine { request ->
+            requests += request.url
+            assertEquals("/api/v1/api", request.url.encodedPath)
+            assertEquals("tvsearch", request.url.parameters["t"])
+            assertEquals("6", request.url.parameters["season"])
+            assertEquals("3", request.url.parameters["ep"])
+            assertEquals("fixture-key +&", request.url.parameters["apikey"])
+            if (request.url.parameters["imdbid"] != null) respond("<rss><channel/></rss>")
+            else {
+                assertEquals("Slow Horses", request.url.parameters["q"])
+                respond("""<rss><channel><item><title>Slow.Horses.S06E03.GERMAN.1080p</title>
+                    <enclosure url="/getnzb?r=fixture-key&amp;id=release"/></item></channel></rss>""")
+            }
+        })
+        try {
+            val rows = NewznabClient(http).searchTitle("https://indexer.example/api/v1/api", "fixture-key +&",
+                "tt5875444", 6, 3, title = " Slow Horses ")
+            assertEquals(2, requests.size)
+            assertEquals("5875444", requests.first().parameters["imdbid"])
+            assertEquals(null, requests.last().parameters["imdbid"])
+            assertEquals("Slow.Horses.S06E03.GERMAN.1080p", rows.single().title)
+        } finally { http.close() }
+    }
+
+    @Test fun movieTitleFallbackKeepsMovieSearchWithoutEpisodeParameters() = runTest {
+        var calls = 0
+        val http = HttpClient(MockEngine { request ->
+            calls++
+            assertEquals("movie", request.url.parameters["t"])
+            assertEquals(null, request.url.parameters["season"])
+            assertEquals(null, request.url.parameters["ep"])
+            if (calls == 2) assertEquals("Example Movie", request.url.parameters["q"])
+            respond("<rss><channel/></rss>")
+        })
+        try {
+            NewznabClient(http).searchTitle("https://indexer.example", "fixture", "tt1234567", title = "Example Movie")
+            assertEquals(2, calls)
+        } finally { http.close() }
+    }
+
+    @Test fun successfulImdbResultsAndMissingTitlesDoNotCauseAdditionalSearches() = runTest {
+        for (hasResults in listOf(true, false)) {
+            var calls = 0
+            val http = HttpClient(MockEngine {
+                calls++
+                respond(if (hasResults) "<rss><channel><item><title>Example</title><link>/one.nzb</link></item></channel></rss>"
+                    else "<rss><channel/></rss>")
+            })
+            try {
+                NewznabClient(http).searchTitle("https://indexer.example", "fixture", "tt1234567",
+                    title = if (hasResults) "Example" else " ")
+                assertEquals(1, calls)
+            } finally { http.close() }
+        }
+    }
+
+    @Test fun authenticationAndQuotaFailuresAreNotRetriedByTitle() = runTest {
+        for (status in listOf(HttpStatusCode.OK, HttpStatusCode.Forbidden, HttpStatusCode.TooManyRequests)) {
+            var calls = 0
+            val http = HttpClient(MockEngine {
+                calls++
+                respond("""<error code="100" description="Incorrect user credentials"/>""", status)
+            })
+            try {
+                assertFailsWith<IllegalStateException> {
+                    NewznabClient(http).searchTitle("https://indexer.example", "fixture", "tt1234567", title = "Example")
+                }
+                assertEquals(1, calls)
+            } finally { http.close() }
+        }
     }
 
     @Test fun indexerRejectionsKeepTheirStatusWithoutExposingCredentials() = runTest {

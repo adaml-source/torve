@@ -12,6 +12,34 @@ import kotlinx.coroutines.test.*
 import kotlin.test.*
 
 class ConfiguredUsenetSourcesTest {
+    @Test fun titleFallbackRetainsEpisodeAndImdbContradictionChecks() = runTest {
+        val requests = mutableListOf<Url>()
+        val client = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                requests += request.url
+                if (request.url.parameters["q"] == null) respond("<rss><channel/></rss>")
+                else {
+                    assertEquals("Slow Horses", request.url.parameters["q"])
+                    assertEquals("6", request.url.parameters["season"])
+                    assertEquals("3", request.url.parameters["ep"])
+                    respond(rss("Slow.Horses.S06E03.GERMAN.1080p", "right") +
+                        rss("Slow.Horses.S06E04.GERMAN.1080p", "wrong-episode") +
+                        rss("Other.Show.S06E03.GERMAN.1080p", "wrong-show").replace("</item>",
+                            """<newznab:attr name="imdb" value="7654321"/></item>"""))
+                }
+            }
+        }))
+        try {
+            val provider = ConfiguredUsenetSources(NewznabClient(client), TorBoxUsenetClient(client),
+                { config(rows.take(1)) }, { "alice" })
+            val result = provider.search(MediaType.SERIES, "tt5875444", 6, 3, StreamPreferences(), title = "Slow Horses")
+            assertEquals(2, requests.size)
+            assertEquals("Slow.Horses.S06E03.GERMAN.1080p", result.streams.single().fileName)
+            assertEquals(ConfiguredNzbSource("alice", "https://first.example", 6, 3), result.streams.single().configuredNzb)
+        } finally { client.close() }
+    }
+
     @Test fun connectionQuotaFailureExplainsTheProblemWithoutReenteringCredentials() = runTest {
         val client = HttpClient(MockEngine { error("A rate-limited connection must not start an indexer request") })
         try {

@@ -44,17 +44,27 @@ class NewznabClient(
     }
 
     suspend fun searchTitle(baseUrl: String, apiKey: String, imdbId: String,
-        season: Int? = null, episode: Int? = null): List<NewznabItem> {
+        season: Int? = null, episode: Int? = null, title: String? = null): List<NewznabItem> {
         require(Regex("tt\\d+").matches(imdbId)) { "This title needs an IMDb identifier for NZB lookup." }
-        val url = buildUrl(baseUrl, buildMap {
+        val params = buildMap {
             put("apikey", apiKey)
             put("t", if (season == null) "movie" else "tvsearch")
             put("imdbid", imdbId.removePrefix("tt"))
             put("extended", "1"); put("o", "xml"); put("limit", "100")
             season?.let { put("season", it.toString()) }
             episode?.let { put("ep", it.toString()) }
-        })
-        return parseItems(fetchOrNull(url) ?: return emptyList(), baseUrl, apiKey).sortedByPubDateDesc()
+        }
+        val byId = parseItems(fetchOrNull(buildUrl(baseUrl, params)) ?: return emptyList(), baseUrl, apiKey)
+        val query = title?.trim().orEmpty()
+        if (byId.isNotEmpty() || query.isBlank()) return byId.sortedByPubDateDesc()
+
+        // Some indexers have release names before they have linked IMDb metadata.
+        // Retry an empty, successful lookup once by title, keeping the episode fixed.
+        // Authentication, quota and transport errors propagate without another request.
+        val queryUrl = URLBuilder(buildUrl(baseUrl, params + ("q" to query))).apply {
+            parameters.remove("imdbid")
+        }.buildString()
+        return parseItems(fetchOrNull(queryUrl) ?: return emptyList(), baseUrl, apiKey).sortedByPubDateDesc()
     }
 
     /**
