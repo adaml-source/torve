@@ -23,8 +23,12 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -39,7 +43,14 @@ import com.torve.domain.player.PlayerEngine
 import com.torve.domain.player.PlayerListener
 import com.torve.domain.player.PlayerState
 import com.torve.domain.player.TrackDescription
+import java.io.IOException
 import java.util.Locale
+
+internal fun inferExternalSubtitleMimeType(url: String): String = when {
+    url.contains(".vtt", ignoreCase = true) -> MimeTypes.TEXT_VTT
+    url.contains(".ttml", ignoreCase = true) || url.contains(".xml", ignoreCase = true) -> MimeTypes.APPLICATION_TTML
+    else -> MimeTypes.APPLICATION_SUBRIP
+}
 
 /**
  * PlayerEngine backed by ExoPlayer (Media3 1.5.1).
@@ -83,11 +94,13 @@ class ExoPlayerEngine(
      * picks a provider URL. Used by the LAN-library route to attach
      * `X-Torve-Lan-Auth` to the desktop hub's stream URL.
      */
+    internal val playbackRequestAuthentication = com.torve.android.files.PlaybackRequestAuthentication()
     private var pendingRequestHeaders: Map<String, String> = emptyMap()
     /** Test-only accessor — the Android instrumentation test reads this. */
     @androidx.annotation.VisibleForTesting
     internal fun pendingRequestHeadersForTest(): Map<String, String> = pendingRequestHeaders
     private val delayProcessor = DelayAudioProcessor()
+    private var changingAudioDelay = false
     val equalizerProcessor = EqualizerAudioProcessor()
 
     /** Set by the player screen to enable codec-error fallback at the stream level. */
@@ -171,6 +184,9 @@ class ExoPlayerEngine(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            // The intentional stop/prepare below is neither completion nor a
+            // failed live tune. Do not trigger episode/fallback handling for it.
+            if (changingAudioDelay && playbackState == Player.STATE_IDLE) return
             _state = _state.copy(
                 isBuffering = playbackState == Player.STATE_BUFFERING,
                 isIdle = playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED,
@@ -466,6 +482,7 @@ class ExoPlayerEngine(
 
     fun initialize() {
         createPlayer(preferSoftwareAudioDecoding = false)
+        com.torve.data.replays.ReplayPlaybackActivity.retain(this)
         setAudioOutputPreferences(audioPassthroughEnabled, preferSurroundCodecs, liveAudioOutputMode)
     }
 
@@ -481,12 +498,13 @@ class ExoPlayerEngine(
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
-            ): DefaultAudioSink {
-                return DefaultAudioSink.Builder(context)
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                val sink = DefaultAudioSink.Builder(context)
                     .setAudioProcessorChain(
                         DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor, equalizerProcessor),
                     )
                     .build()
+                return DelayCompatibleAudioSink(sink) { delayProcessor.getDelayMs() != 0 }
             }
 
             override fun buildTextRenderers(
@@ -554,7 +572,7 @@ class ExoPlayerEngine(
         currentRendererPrefersSoftwareAudio = preferSoftwareAudioDecoding
     }
 
-    private fun rebuildPlayerForAudioProfile(reason: String) {
+    private fun rebuildPlayerForAudioProfile(reason: String, restoreMedia: Boolean = true) {
         val previousPlayer = exoPlayer
         val mediaUri = currentUrl ?: previousPlayer?.currentMediaItem?.localConfiguration?.uri?.toString()
         val resumePositionMs = previousPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
@@ -580,7 +598,7 @@ class ExoPlayerEngine(
             "LiveTune rebuild: channel=${currentPlaybackContext?.displayName.orEmpty()} " +
                 "reason=$reason softwareAudio=$preferSoftwareAudioDecoding",
         )
-        mediaUri?.let { uri ->
+        mediaUri?.takeIf { restoreMedia }?.let { uri ->
             exoPlayer?.apply {
                 setPlaybackSource(uri)
                 prepare()
@@ -660,6 +678,13 @@ class ExoPlayerEngine(
         play(url)
     }
 
+    internal fun reloadWithSubtitles(url: String, externalSubtitles: List<ExternalSubtitle>) {
+        val player = exoPlayer ?: return
+        val positionMs = player.currentPosition.takeIf { player.isCurrentMediaItemSeekable }
+        pendingExternalSubtitles = externalSubtitles
+        play(url, positionMs, player.playWhenReady)
+    }
+
     override fun setNextRequestHeaders(headers: Map<String, String>) {
         // Defensive copy — caller can reuse / mutate their map after
         // staging without affecting the captured value.
@@ -670,7 +695,9 @@ class ExoPlayerEngine(
     // see line ~1257 where they're consumed before MediaSource build.
     override val supportsRequestHeaders: Boolean = true
 
-    override fun play(url: String) {
+    override fun play(url: String) = play(url, positionMs = null, startPlaying = true)
+
+    private fun play(url: String, positionMs: Long?, startPlaying: Boolean) {
         currentUrl = url
         compatibleModeFallbackAttempted = false
         alternateTrackFallbackAttempted = false
@@ -703,7 +730,7 @@ class ExoPlayerEngine(
         }
         applyRememberedCompatibilityHintIfAvailable()
         if (currentRendererPrefersSoftwareAudio != preferSoftwareAudioDecoding) {
-            rebuildPlayerForAudioProfile("apply_playback_profile")
+            rebuildPlayerForAudioProfile("apply_playback_profile", restoreMedia = false)
         }
         cancelAudioReadinessTimeout()
         applyTuneSnapshot(liveTuneStateMachine.begin(SystemClock.elapsedRealtime()))
@@ -723,8 +750,9 @@ class ExoPlayerEngine(
             stop()
             clearMediaItems()
             setPlaybackSource(url)
+            positionMs?.let { seekTo(it) }
+            playWhenReady = startPlaying
             prepare()
-            playWhenReady = true
         }
         _state = _state.copy(isIdle = false, isBuffering = true)
         notifyStateChanged()
@@ -1372,7 +1400,8 @@ class ExoPlayerEngine(
         pendingExternalSubtitles = emptyList()
         // Capture and consume headers before the MediaSource build so a
         // build failure doesn't carry them across.
-        val headers = pendingRequestHeaders
+        val scopedOrigin = pendingRequestHeaders["Torve-Internal-Origin-Scope"]
+        val headers = pendingRequestHeaders.filterKeys { it != "Torve-Internal-Origin-Scope" }
         pendingRequestHeaders = emptyMap()
         val builder = MediaItem.Builder().setUri(url)
         if (subtitleConfigs.isNotEmpty()) {
@@ -1395,11 +1424,28 @@ class ExoPlayerEngine(
             // Custom HTTP data source so `X-Torve-Lan-Auth` (and any
             // other staged header) is attached to every request the
             // player issues for this URL.
-            val httpFactory = DefaultHttpDataSource.Factory()
-                .setDefaultRequestProperties(headers)
-                .setAllowCrossProtocolRedirects(false)
+            val httpFactory: DataSource.Factory = if (scopedOrigin == url) {
+                com.torve.android.files.OriginBoundDataSource.Factory(url, headers)
+            } else DefaultHttpDataSource.Factory().setDefaultRequestProperties(headers).setAllowCrossProtocolRedirects(false)
+            val localSubtitles = subtitleConfigs.map { it.uri }.filter { it.scheme == "file" }.toSet()
+            val dataSourceFactory = if (localSubtitles.isEmpty()) httpFactory else {
+                // Media3 uses one factory for the stream and its sidecars. Only
+                // the explicitly attached subtitle files may bypass HTTP.
+                ResolvingDataSource.Factory(
+                    DefaultDataSource.Factory(context, httpFactory),
+                    object : ResolvingDataSource.Resolver {
+                        override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
+                            val uri = dataSpec.uri
+                            if (uri.scheme != "http" && uri.scheme != "https" && uri !in localSubtitles) {
+                                throw IOException("Unsupported playback URI")
+                            }
+                            return dataSpec
+                        }
+                    },
+                )
+            }
             val mediaSourceFactory = DefaultMediaSourceFactory(context)
-                .setDataSourceFactory(httpFactory)
+                .setDataSourceFactory(dataSourceFactory)
             setMediaSource(mediaSourceFactory.createMediaSource(builder.build()))
         } else {
             setMediaItem(builder.build())
@@ -1417,7 +1463,7 @@ class ExoPlayerEngine(
         if (subs.isEmpty()) return emptyList()
         return subs.mapNotNull { sub ->
             val parsedUri = runCatching { Uri.parse(sub.url) }.getOrNull() ?: return@mapNotNull null
-            val mime = sub.mimeType ?: inferSubtitleMimeType(sub.url)
+            val mime = sub.mimeType ?: inferExternalSubtitleMimeType(sub.url)
             MediaItem.SubtitleConfiguration.Builder(parsedUri)
                 .setMimeType(mime)
                 .apply {
@@ -1426,16 +1472,6 @@ class ExoPlayerEngine(
                     setSelectionFlags(C.SELECTION_FLAG_DEFAULT.inv().and(0))
                 }
                 .build()
-        }
-    }
-
-    private fun inferSubtitleMimeType(url: String): String {
-        val lower = url.lowercase()
-        return when {
-            lower.contains(".vtt") -> MimeTypes.TEXT_VTT
-            lower.contains(".srt") -> MimeTypes.APPLICATION_SUBRIP
-            lower.contains(".ttml") || lower.contains(".xml") -> MimeTypes.APPLICATION_TTML
-            else -> MimeTypes.APPLICATION_SUBRIP  // default for extensionless Stremio/OS URLs
         }
     }
 
@@ -1785,8 +1821,13 @@ class ExoPlayerEngine(
     }
 
     override fun release() {
+        playbackRequestAuthentication.clear()
+        pendingRequestHeaders = emptyMap()
         cancelAudioReadinessTimeout()
-        val player = exoPlayer ?: return
+        val player = exoPlayer ?: run {
+            com.torve.data.replays.ReplayPlaybackActivity.release(this)
+            return
+        }
         exoPlayer = null
         runCatching {
             player.removeListener(exoListener)
@@ -1800,6 +1841,7 @@ class ExoPlayerEngine(
         onCodecError = null
         onLiveAudioCompatibilityFailure = null
         persistedTerminalFailureHint = null
+        com.torve.data.replays.ReplayPlaybackActivity.release(this)
     }
 
     override fun addListener(listener: PlayerListener) {
@@ -1832,7 +1874,27 @@ class ExoPlayerEngine(
     override fun getSubtitleDelay(): Int = subtitleDelayMs
 
     override fun setAudioDelay(delayMs: Int) {
+        val previous = delayProcessor.getDelayMs()
         delayProcessor.setDelayMs(delayMs)
+        val target = delayProcessor.getDelayMs()
+        if (previous == target) return
+        val player = exoPlayer ?: return
+        if (player.currentMediaItem == null) return
+        // Re-prime from this position for every change. A seek to the exact
+        // current position can be ignored by Media3, leaving queued audio and
+        // previously skipped samples in place. Encoded passthrough/offload also
+        // needs renderer capabilities rechecked when entering/leaving PCM delay.
+        // Keep the player, surface, session, tracks, source and paused state.
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val playWhenReady = player.playWhenReady
+        val seekable = !player.isCurrentMediaItemLive || player.isCurrentMediaItemSeekable
+        changingAudioDelay = true
+        try {
+            player.stop()
+            if (seekable) player.seekTo(position) else player.seekToDefaultPosition()
+            player.prepare()
+            player.playWhenReady = playWhenReady
+        } finally { changingAudioDelay = false }
     }
 
     override fun getAudioDelay(): Int = delayProcessor.getDelayMs()

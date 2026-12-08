@@ -1,5 +1,7 @@
 package com.torve.android.ui.player
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
@@ -194,7 +196,7 @@ fun TvTrackSelectionOverlay(
                     if (onSubtitleDelay != null) {
                         item(key = "subtitle_delay") {
                             TvTrackRow(
-                                label = "Subtitle Delay",
+                                label = localizedUiText("Subtitle Delay"),
                                 isSelected = false,
                                 leadingIcon = Icons.Default.Timer,
                                 onClick = { dismissKey++; onSubtitleDelay() },
@@ -215,7 +217,7 @@ fun TvTrackSelectionOverlay(
                     if (audioTracks.isEmpty()) {
                         item(key = "no_audio_tracks") {
                             Text(
-                                text = "No audio tracks available.",
+                                text = localizedUiText("No audio tracks available."),
                                 color = Silver,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
@@ -246,80 +248,16 @@ fun TvAudioDelayOverlay(
     onSave: (Int) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit,
-) {
-    BackHandler(onBack = onDismiss)
+) = TvDelayAdjustmentStrip(
+    title = stringResource(R.string.player_audio_delay),
+    currentDelayMs = currentDelayMs,
+    range = -2000..2000,
+    onPreviewDelay = onPreviewDelay,
+    onSave = onSave,
+    onReset = onReset,
+    onDismiss = onDismiss,
+)
 
-    var localDelay by remember(currentDelayMs) { mutableIntStateOf(currentDelayMs) }
-    val sliderFocusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) {
-        requestFocusWithRetry(sliderFocusRequester)
-    }
-
-    val delayLabel = stringResource(R.string.player_audio_delay_value, localDelay)
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 36.dp, vertical = 30.dp),
-        contentAlignment = Alignment.BottomEnd,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth(0.46f)
-                .widthIn(min = 360.dp, max = 560.dp)
-                .border(1.dp, Silver.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
-                .clip(RoundedCornerShape(16.dp))
-                .background(Charcoal.copy(alpha = 0.94f))
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            DelayOverlayHeading(
-                title = stringResource(R.string.player_audio_delay),
-                value = delayLabel,
-            )
-            TvDpadSlider(
-                value = localDelay,
-                range = -2000..2000,
-                step = 100,
-                label = stringResource(R.string.player_audio_delay),
-                formatValue = { delayLabel },
-                focusRequester = sliderFocusRequester,
-                onValueChange = { value ->
-                    localDelay = value
-                    onPreviewDelay(value)
-                },
-                onCenterClick = {
-                    onSave(localDelay)
-                },
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                TvOverlayActionButton(
-                    label = "Save",
-                    selected = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSave(localDelay) },
-                )
-                TvOverlayActionButton(
-                    label = stringResource(R.string.common_reset),
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        localDelay = 0
-                        onReset()
-                    },
-                )
-                TvOverlayActionButton(
-                    label = stringResource(R.string.common_close),
-                    modifier = Modifier.weight(1f),
-                    onClick = onDismiss,
-                )
-            }
-        }
-    }
-}
 @Composable
 fun TvSubtitleDelayOverlay(
     currentDelayMs: Int,
@@ -327,75 +265,15 @@ fun TvSubtitleDelayOverlay(
     onReset: () -> Unit,
     onDismiss: () -> Unit,
     onPreviewDelay: ((Int) -> Unit)? = null,
-) {
-    BackHandler(onBack = onDismiss)
-    var localDelay by remember(currentDelayMs) { mutableIntStateOf(currentDelayMs) }
-    val sliderFocusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) { requestFocusWithRetry(sliderFocusRequester) }
-
-    val delayLabel = run {
-        val sign = if (localDelay >= 0) "+" else ""
-        "$sign${localDelay / 1000}.${(kotlin.math.abs(localDelay) % 1000) / 100}s"
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 36.dp, vertical = 30.dp),
-        contentAlignment = Alignment.BottomEnd,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth(0.46f)
-                .widthIn(min = 360.dp, max = 560.dp)
-                .border(1.dp, Silver.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
-                .clip(RoundedCornerShape(16.dp))
-                .background(Charcoal.copy(alpha = 0.94f))
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            DelayOverlayHeading(
-                title = "Subtitle Delay",
-                value = delayLabel,
-            )
-            TvDpadSlider(
-                value = localDelay,
-                range = -10000..10000,
-                step = 100,
-                label = "Subtitle Delay",
-                formatValue = { delayLabel },
-                focusRequester = sliderFocusRequester,
-                onValueChange = {
-                    localDelay = it
-                    onPreviewDelay?.invoke(it)
-                },
-                onCenterClick = { onSave(localDelay) },
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                TvOverlayActionButton(
-                    label = "Save",
-                    selected = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSave(localDelay) },
-                )
-                TvOverlayActionButton(
-                    label = stringResource(R.string.common_reset),
-                    modifier = Modifier.weight(1f),
-                    onClick = { localDelay = 0; onReset() },
-                )
-                TvOverlayActionButton(
-                    label = stringResource(R.string.common_close),
-                    modifier = Modifier.weight(1f),
-                    onClick = onDismiss,
-                )
-            }
-        }
-    }
-}
+) = TvDelayAdjustmentStrip(
+    title = localizedUiText("Subtitle delay"),
+    currentDelayMs = currentDelayMs,
+    range = -10000..10000,
+    onPreviewDelay = { onPreviewDelay?.invoke(it) },
+    onSave = onSave,
+    onReset = onReset,
+    onDismiss = onDismiss,
+)
 
 @Composable
 fun TvEqualizerOverlay(
@@ -446,7 +324,7 @@ fun TvEqualizerOverlay(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "Use D-pad Left/Right to adjust. Back closes.",
+                text = localizedUiText("Use D-pad Left/Right to adjust. Back closes."),
                 style = MaterialTheme.typography.bodySmall,
                 color = Silver,
                 modifier = Modifier.padding(top = 6.dp, bottom = 14.dp),
@@ -471,7 +349,7 @@ fun TvEqualizerOverlay(
 
                 item(key = "preset_header") {
                     Text(
-                        text = "Presets",
+                        text = localizedUiText("Presets"),
                         style = MaterialTheme.typography.titleMedium,
                         color = Snow,
                         modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
@@ -496,7 +374,7 @@ fun TvEqualizerOverlay(
 
                 item(key = "bands_header") {
                     Text(
-                        text = "Bands",
+                        text = localizedUiText("Bands"),
                         style = MaterialTheme.typography.titleMedium,
                         color = Snow,
                         modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
@@ -661,7 +539,7 @@ fun TvDpadSlider(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = label,
+            text = localizedUiText(label),
             style = MaterialTheme.typography.titleSmall,
             color = if (enabled) Snow else Silver,
         )
@@ -762,7 +640,7 @@ private fun TvTrackRow(
                 )
             }
             Text(
-                text = label,
+                text = localizedUiText(label),
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (isSelected || focused) Snow else Silver,
             )
@@ -838,7 +716,7 @@ private fun TvOverlayTabChip(
             .padding(horizontal = 18.dp, vertical = 10.dp),
     ) {
         Text(
-            text = label,
+            text = localizedUiText(label),
             style = MaterialTheme.typography.titleMedium,
             color = if (isSelected || focused) Snow else Silver,
             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
@@ -898,7 +776,7 @@ private fun TvOverlayActionButton(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = label,
+            text = localizedUiText(label),
             style = MaterialTheme.typography.bodyLarge,
             color = if (focused || selected) Snow else Silver,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -1155,21 +1033,21 @@ fun TvSubtitleSearchOverlay(
                     color = Snow,
                     fontWeight = FontWeight.Bold,
                 )
-                Text("Smart Match · OpenSubtitles + Addons", style = MaterialTheme.typography.bodySmall, color = Silver)
+                Text(localizedUiText("Smart Match · OpenSubtitles + Addons"), style = MaterialTheme.typography.bodySmall, color = Silver)
             }
 
             when (state) {
-                SubtitleFetchState.Loading -> SubtitlePickerMessage("Searching for subtitles…", onDismiss, showProgress = true)
+                SubtitleFetchState.Loading -> SubtitlePickerMessage(localizedUiText("Searching for subtitles…"), onDismiss, showProgress = true)
                 SubtitleFetchState.NoKey -> SubtitlePickerMessage(
-                    "No subtitle source available.\n\nInstall a subtitle addon, or add an OpenSubtitles.com API key in Settings → Advanced.",
+                    localizedUiText("No subtitle source available.\n\nInstall a subtitle addon, or add an OpenSubtitles.com API key in Settings → Advanced."),
                     onDismiss,
                 )
                 SubtitleFetchState.Error -> SubtitlePickerMessage(
-                    "Subtitle search failed.\nCheck your connection, subtitle addons, and OpenSubtitles key.",
+                    localizedUiText("Subtitle search failed.\nCheck your connection, subtitle addons, and OpenSubtitles key."),
                     onDismiss,
                 )
                 SubtitleFetchState.Empty -> SubtitlePickerMessage(
-                    "No subtitles found for this title from the configured providers.",
+                    localizedUiText("No subtitles found for this title from the configured providers."),
                     onDismiss,
                 )
                 SubtitleFetchState.Idle -> Unit
@@ -1374,7 +1252,7 @@ fun TvSubtitleSearchOverlay(
                         }
                     }
 
-                    Text("MATCHING AGAINST", color = Amber, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    Text(localizedUiText("MATCHING AGAINST"), color = Amber, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     Text(
                         text = state.matchingRelease,
                         color = Snow,
@@ -1383,7 +1261,7 @@ fun TvSubtitleSearchOverlay(
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (state.movieHashAvailable) "Exact-file hash available" else "Release-name matching (file hash unavailable)",
+                        text = localizedUiText(if (state.movieHashAvailable) "Exact-file hash available" else "Release-name matching (file hash unavailable)"),
                         color = Silver,
                         style = MaterialTheme.typography.labelSmall,
                     )
@@ -1397,7 +1275,7 @@ fun TvSubtitleSearchOverlay(
                     )
                     if (!state.hasStrongMatch) {
                         Text(
-                            "No strong release match found. Showing best available subtitles.",
+                            localizedUiText("No strong release match found. Showing best available subtitles."),
                             color = AmberLight,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(bottom = 3.dp),
@@ -1520,8 +1398,8 @@ fun TvSubtitleSearchOverlay(
                         if (displayEntries.isEmpty()) {
                             item {
                                 Text(
-                                    if (state.isLoadingMore) "Searching additional OpenSubtitles pages…"
-                                    else "No subtitles match the active filters. Choose Search more or relax a filter.",
+                                    localizedUiText(if (state.isLoadingMore) "Searching additional OpenSubtitles pages…"
+                                    else "No subtitles match the active filters. Choose Search more or relax a filter."),
                                     color = Silver,
                                 )
                             }
@@ -1538,7 +1416,7 @@ fun TvSubtitleSearchOverlay(
                             "$marker ${it.description}"
                         }.ifBlank { candidate.matchExplanation }
                         Text(
-                            text = "Why this matches  ·  $explanation",
+                            text = localizedUiText("Why this matches  ·  $explanation"),
                             color = Silver,
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 2,
@@ -1549,31 +1427,6 @@ fun TvSubtitleSearchOverlay(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun DelayOverlayHeading(
-    title: String,
-    value: String,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = Snow,
-            fontWeight = FontWeight.Bold,
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium,
-            color = Amber,
-            fontWeight = FontWeight.Bold,
-        )
     }
 }
 
@@ -1599,23 +1452,14 @@ private fun ColumnScope.SubtitlePickerMessage(
                 Spacer(Modifier.height(16.dp))
             }
             Text(
-                message,
+                localizedUiText(message),
                 color = Silver,
                 style = MaterialTheme.typography.bodyLarge,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
             Spacer(Modifier.height(16.dp))
-            SubtitleFilterPill(
-                label = "Back",
-                isSelected = false,
-                modifier = Modifier.focusRequester(requester),
-                onFocused = { focusSeen = true },
-                onLeft = {},
-                onRight = {},
-                onUp = {},
-                onDown = {},
-                onClick = onDismiss,
-            )
+            com.torve.android.ui.components.BackButton(onClick = onDismiss,
+                modifier = Modifier.focusRequester(requester), onFocused = { focusSeen = true })
         }
     }
 }
@@ -1792,12 +1636,12 @@ private fun SmartSubtitleResultRow(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                candidate.matchQuality.displayLabel,
+                localizedUiText(candidate.matchQuality.displayLabel),
                 color = if (focused) Obsidian else Amber,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
             )
-            if (!enabled) Text("NOT SELECTABLE", color = secondary, style = MaterialTheme.typography.labelSmall)
+            if (!enabled) Text(localizedUiText("NOT SELECTABLE"), color = secondary, style = MaterialTheme.typography.labelSmall)
         }
         Text(
             candidate.matchExplanation,
@@ -1932,7 +1776,7 @@ private fun LegacyTvSubtitleSearchOverlay(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Smart Match · OpenSubtitles + Addons",
+                    text = localizedUiText("Smart Match · OpenSubtitles + Addons"),
                     style = MaterialTheme.typography.bodySmall,
                     color = Silver,
                 )
@@ -1944,14 +1788,14 @@ private fun LegacyTvSubtitleSearchOverlay(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(color = Amber, modifier = Modifier.size(48.dp))
                             Spacer(Modifier.height(16.dp))
-                            Text("Searching for subtitles…", color = Silver, style = MaterialTheme.typography.bodyLarge)
+                            Text(localizedUiText("Searching for subtitles…"), color = Silver, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }
                 SubtitleFetchState.NoKey -> {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Text(
-                            "No subtitle source available.\n\nEither install a subtitle addon in Settings → Addons,\nor add an OpenSubtitles.com API key in Settings → Advanced.",
+                            localizedUiText("No subtitle source available.\n\nEither install a subtitle addon in Settings → Addons,\nor add an OpenSubtitles.com API key in Settings → Advanced."),
                             color = Silver,
                             style = MaterialTheme.typography.bodyLarge,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -1961,7 +1805,7 @@ private fun LegacyTvSubtitleSearchOverlay(
                 SubtitleFetchState.Error -> {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Text(
-                            "Subtitle search failed.\nCheck your connection, subtitle addons, and OpenSubtitles key.",
+                            localizedUiText("Subtitle search failed.\nCheck your connection, subtitle addons, and OpenSubtitles key."),
                             color = Silver,
                             style = MaterialTheme.typography.bodyLarge,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -1971,7 +1815,7 @@ private fun LegacyTvSubtitleSearchOverlay(
                 SubtitleFetchState.Empty -> {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Text(
-                            "No subtitles found for this title from the configured providers.",
+                            localizedUiText("No subtitles found for this title from the configured providers."),
                             color = Silver,
                             style = MaterialTheme.typography.bodyLarge,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -2023,7 +1867,7 @@ private fun LegacyTvSubtitleSearchOverlay(
                     }
 
                     Text(
-                        text = "MATCHING AGAINST",
+                        text = localizedUiText("MATCHING AGAINST"),
                         color = Amber,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
@@ -2036,7 +1880,7 @@ private fun LegacyTvSubtitleSearchOverlay(
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (state.movieHashAvailable) "Exact-file hash available" else "Release-name matching (file hash unavailable)",
+                        text = localizedUiText(if (state.movieHashAvailable) "Exact-file hash available" else "Release-name matching (file hash unavailable)"),
                         color = Silver,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(bottom = 3.dp),
@@ -2051,7 +1895,7 @@ private fun LegacyTvSubtitleSearchOverlay(
                     )
                     if (!state.hasStrongMatch) {
                         Text(
-                            text = "No strong release match found. Showing best available subtitles.",
+                            text = localizedUiText("No strong release match found. Showing best available subtitles."),
                             color = AmberLight,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(bottom = 3.dp),
@@ -2074,12 +1918,12 @@ private fun LegacyTvSubtitleSearchOverlay(
                     ) {
                         item(key = "sort") {
                             SubtitleFilterPill(
-                                label = when (sortMode) {
+                                label = localizedUiText(when (sortMode) {
                                     SubtitleSortMode.SMART_MATCH -> "Smart Match"
                                     SubtitleSortMode.RATING -> "Rating"
                                     SubtitleSortMode.DOWNLOADS -> "Downloads"
                                     SubtitleSortMode.NEWEST -> "Newest"
-                                },
+                                }),
                                 isSelected = true,
                                 modifier = Modifier
                                     .focusRequester(firstRowRequester)
@@ -2101,11 +1945,11 @@ private fun LegacyTvSubtitleSearchOverlay(
                         }
                         item(key = "load-more") {
                             SubtitleFilterPill(
-                                label = when {
+                                label = localizedUiText(when {
                                     state.isLoadingMore -> "Searching more…"
                                     state.canLoadMore -> "Search more"
                                     else -> "All available pages loaded"
-                                },
+                                }),
                                 isSelected = false,
                                 modifier = Modifier
                                     .focusRequester(loadMoreRequester)
@@ -2123,7 +1967,7 @@ private fun LegacyTvSubtitleSearchOverlay(
                         }
                         item(key = "strong") {
                             SubtitleFilterPill(
-                                "Strong only",
+                                localizedUiText("Strong only"),
                                 strongOnly,
                                 modifier = Modifier
                                     .focusRequester(strongFilterRequester)
@@ -2138,20 +1982,20 @@ private fun LegacyTvSubtitleSearchOverlay(
                                 onClick = { strongOnly = !strongOnly },
                             )
                         }
-                        item(key = "trusted") { SubtitleFilterPill("Trusted", trustedOnly, modifier = moveToLanguageRow, onClick = { trustedOnly = !trustedOnly }) }
-                        item(key = "automated") { SubtitleFilterPill("Exclude AI/MT", excludeAutomated, modifier = moveToLanguageRow, onClick = { excludeAutomated = !excludeAutomated }) }
+                        item(key = "trusted") { SubtitleFilterPill(localizedUiText("Trusted"), trustedOnly, modifier = moveToLanguageRow, onClick = { trustedOnly = !trustedOnly }) }
+                        item(key = "automated") { SubtitleFilterPill(localizedUiText("Exclude AI/MT"), excludeAutomated, modifier = moveToLanguageRow, onClick = { excludeAutomated = !excludeAutomated }) }
                         item(key = "rating") {
                             SubtitleFilterPill(
-                                minimumRating?.let { "Rating ${it.toInt()}+" } ?: "Any rating",
+                                localizedUiText(minimumRating?.let { "Rating ${it.toInt()}+" } ?: "Any rating"),
                                 minimumRating != null,
                                 modifier = moveToLanguageRow,
                                 onClick = { minimumRating = when (minimumRating) { null -> 8.0; 8.0 -> 9.0; else -> null } },
                             )
                         }
-                        item(key = "sdh") { SubtitleFilterPill("SDH", hearingImpairedOnly, modifier = moveToLanguageRow, onClick = { hearingImpairedOnly = !hearingImpairedOnly }) }
-                        item(key = "forced") { SubtitleFilterPill("Forced", forcedOnly, modifier = moveToLanguageRow, onClick = { forcedOnly = !forcedOnly }) }
-                        item(key = "poor") { SubtitleFilterPill("Include poor", showPoorMatches, modifier = moveToLanguageRow, onClick = { showPoorMatches = !showPoorMatches }) }
-                        item(key = "rejected") { SubtitleFilterPill("Show rejected", showRejected, modifier = moveToLanguageRow, onClick = { showRejected = !showRejected }) }
+                        item(key = "sdh") { SubtitleFilterPill(localizedUiText("SDH"), hearingImpairedOnly, modifier = moveToLanguageRow, onClick = { hearingImpairedOnly = !hearingImpairedOnly }) }
+                        item(key = "forced") { SubtitleFilterPill(localizedUiText("Forced"), forcedOnly, modifier = moveToLanguageRow, onClick = { forcedOnly = !forcedOnly }) }
+                        item(key = "poor") { SubtitleFilterPill(localizedUiText("Include poor"), showPoorMatches, modifier = moveToLanguageRow, onClick = { showPoorMatches = !showPoorMatches }) }
+                        item(key = "rejected") { SubtitleFilterPill(localizedUiText("Show rejected"), showRejected, modifier = moveToLanguageRow, onClick = { showRejected = !showRejected }) }
                     }
 
                     if (languages.size > 1) {
@@ -2165,7 +2009,7 @@ private fun LegacyTvSubtitleSearchOverlay(
                         ) {
                             item(key = "all") {
                                 SubtitleFilterPill(
-                                    "All languages",
+                                    localizedUiText("All languages"),
                                     selectedLanguage == null,
                                     modifier = Modifier
                                         .focusRequester(firstLanguageRequester)
@@ -2197,7 +2041,7 @@ private fun LegacyTvSubtitleSearchOverlay(
                         fun addSection(label: String, values: List<SubtitleCandidate>) {
                             if (values.isEmpty()) return
                             item(key = "header-$label") {
-                                Text(label, color = Amber, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Text(localizedUiText(label), color = Amber, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                             }
                             itemsIndexed(values, key = { idx, sub -> "$label-$idx-${sub.osFileId}-${sub.directUrl}" }) { idx, sub ->
                                 SubtitleResultRow(
@@ -2215,18 +2059,18 @@ private fun LegacyTvSubtitleSearchOverlay(
                         addSection("REJECTED — WRONG TITLE OR EPISODE", rejected)
                         if (filtered.isEmpty()) item {
                             Text(
-                                if (state.isLoadingMore) "Searching additional OpenSubtitles pages…"
-                                else "No subtitles match the active filters. Choose Search more or relax a filter.",
+                                localizedUiText(if (state.isLoadingMore) "Searching additional OpenSubtitles pages…"
+                                else "No subtitles match the active filters. Choose Search more or relax a filter."),
                                 color = Silver,
                             )
                         }
                     }
                     focusedCandidate?.let { candidate ->
                         Text(
-                            text = buildString {
+                            text = localizedUiText(buildString {
                                 append(if (candidate.rankingReasons.any { it.startsWith("-") }) "Match evidence: " else "Why Torve ranked this: ")
                                 append(candidate.rankingReasons.take(4).joinToString("  ·  "))
-                            },
+                            }),
                             color = Silver,
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 2,
@@ -2581,38 +2425,38 @@ private fun SubtitleResultRow(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = candidate.matchTier.displayLabel,
+                text = localizedUiText(candidate.matchTier.displayLabel),
                 color = if (focused) Obsidian else Amber,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "Match ${candidate.matchScore}/100",
+                text = localizedUiText("Match ${candidate.matchScore}/100"),
                 color = subColor,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
             )
             if (!enabled) {
                 Text(
-                    text = "NOT SELECTABLE",
+                    text = localizedUiText("NOT SELECTABLE"),
                     color = if (focused) Obsidian else Silver,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                 )
             }
             if (candidate.fromTrusted == true) {
-                Text("✓ Trusted", color = if (focused) Obsidian else Amber, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Text(localizedUiText("✓ Trusted"), color = if (focused) Obsidian else Amber, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             }
             if (candidate.hearingImpaired == true) {
-                Text("SDH", color = subColor, style = MaterialTheme.typography.labelSmall)
+                Text(localizedUiText("SDH"), color = subColor, style = MaterialTheme.typography.labelSmall)
             }
             if (candidate.forced == true) {
-                Text("Forced", color = subColor, style = MaterialTheme.typography.labelSmall)
+                Text(localizedUiText("Forced"), color = subColor, style = MaterialTheme.typography.labelSmall)
             }
             if (candidate.aiTranslated == true) {
-                Text("AI", color = subColor, style = MaterialTheme.typography.labelSmall)
+                Text(localizedUiText("AI"), color = subColor, style = MaterialTheme.typography.labelSmall)
             }
-            if (candidate.machineTranslated == true) Text("MT", color = subColor, style = MaterialTheme.typography.labelSmall)
+            if (candidate.machineTranslated == true) Text(localizedUiText("MT"), color = subColor, style = MaterialTheme.typography.labelSmall)
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -2629,17 +2473,17 @@ private fun SubtitleResultRow(
             )
             candidate.ratings?.let { rating ->
                 Text(
-                    text = buildString {
+                    text = localizedUiText(buildString {
                         append(String.format("%.1f ★", rating))
                         candidate.voteCount?.let { append(" ($it votes)") }
-                    },
+                    }),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (focused) Obsidian else Amber,
                 )
             }
             candidate.downloadCount?.let { downloads ->
                 Text(
-                    text = "${compactCount(downloads)} downloads",
+                    text = localizedUiText("${compactCount(downloads)} downloads"),
                     style = MaterialTheme.typography.labelSmall,
                     color = subColor,
                 )

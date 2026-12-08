@@ -24,6 +24,8 @@ import io.ktor.http.isSuccess
 import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -49,6 +51,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 
 data class AuthUser(
     val id: String = "",
@@ -99,6 +103,7 @@ class AuthClient(
 ) {
     companion object {
         const val KEY_AUTH_EMAIL = "auth_email"
+        private const val KEY_REFRESH_RETRY_ID = "auth_refresh_retry_id"
         const val KEY_AUTH_USER_ID = "auth_user_id"
         const val KEY_AUTH_ACCESS_TOKEN = "auth_access_token"
         const val KEY_AUTH_REFRESH_TOKEN = "auth_refresh_token"
@@ -216,10 +221,19 @@ class AuthClient(
      * Refresh is serialized so only one refresh request can run at a time.
      */
     suspend fun getValidAccessToken(): String? {
-        return authStateMutex.withLock {
+        return authStateMutex.withLock { validAccessTokenLocked() }
+    }
+
+    /** A token and its owner are checked under the same lock as sign-in. */
+    suspend fun getValidAccessTokenForUser(expectedUserId: String): String? = authStateMutex.withLock {
+        if (_authUser.value?.id?.equals(expectedUserId, ignoreCase = true) != true) return@withLock null
+        validAccessTokenLocked().takeIf { _authUser.value?.id?.equals(expectedUserId, ignoreCase = true) == true }
+    }
+
+    private suspend fun validAccessTokenLocked(): String? {
             migrateTokensIfNeededLocked()
             val currentAccessToken = secureStorage.getString(KEY_AUTH_ACCESS_TOKEN)
-                ?: return@withLock if (!secureStorage.getString(KEY_AUTH_REFRESH_TOKEN).isNullOrBlank()) {
+                ?: return if (!secureStorage.getString(KEY_AUTH_REFRESH_TOKEN).isNullOrBlank()) {
                     val refreshResult = refreshTokensLocked()
                     if (refreshResult.success) secureStorage.getString(KEY_AUTH_ACCESS_TOKEN) else null
                 } else {
@@ -227,16 +241,16 @@ class AuthClient(
                 }
             val expiresAt = secureStorage.getString(KEY_TOKEN_EXPIRES_AT)?.toLongOrNull() ?: 0L
             val now = Clock.System.now().toEpochMilliseconds()
-            if (expiresAt > 0 && now >= expiresAt - REFRESH_BUFFER_MS) {
+            val hasPendingRefresh = secureStorage.getString(KEY_REFRESH_RETRY_ID) != null
+            if (hasPendingRefresh || (expiresAt > 0 && now >= expiresAt - REFRESH_BUFFER_MS)) {
                 val refreshResult = refreshTokensLocked()
-                return@withLock if (refreshResult.success) {
+                return if (refreshResult.success) {
                     secureStorage.getString(KEY_AUTH_ACCESS_TOKEN)
                 } else {
                     null
                 }
             }
-            currentAccessToken
-        }
+            return currentAccessToken
     }
 
     suspend fun getCurrentUser(): AuthUser? {
@@ -246,6 +260,15 @@ class AuthClient(
         val name = localSettingsRepository.getString(KEY_AUTH_DISPLAY_NAME)
         val verified = localSettingsRepository.getString(KEY_AUTH_IS_VERIFIED)?.toBoolean() ?: false
         return AuthUser(id = id, email = email, displayName = name, isVerified = verified)
+    }
+
+    /** Restore local identity before network refresh. This does not grant a subscription. */
+    @Throws(Exception::class)
+    suspend fun restoreCachedSessionUser(): AuthUser? = authStateMutex.withLock {
+        migrateTokensIfNeededLocked()
+        val user = if (hasStoredSessionLocked()) getCurrentUser()?.takeIf { it.id.isNotBlank() } else null
+        _authUser.value = user
+        user
     }
 
     /**
@@ -533,12 +556,22 @@ class AuthClient(
     /**
      * Attempt to restore a valid session on app startup.
      */
-    suspend fun restoreSession(): Boolean {
-        authStateMutex.withLock {
-            migrateTokensIfNeededLocked()
+    suspend fun restoreSession(): Boolean = authStateMutex.withLock {
+        // A cold start/update must not rotate a still-valid token. Keep the
+        // cached identity through transient network failures; an authoritative
+        // rejection clears the stored session inside validAccessTokenLocked.
+        migrateTokensIfNeededLocked()
+        // Legacy installs may not have persisted an expiry. Validate those
+        // once rather than assuming that an old access token is still valid.
+        val savedExpiry = secureStorage.getString(KEY_TOKEN_EXPIRES_AT)?.toLongOrNull() ?: 0L
+        if (savedExpiry <= 0L && !secureStorage.getString(KEY_AUTH_ACCESS_TOKEN).isNullOrBlank()) {
+            refreshTokensLocked()
+        } else {
+            validAccessTokenLocked()
         }
-        if (!isLoggedIn()) return false
-        return refreshTokens().success
+        val user = if (hasStoredSessionLocked()) getCurrentUser()?.takeIf { it.id.isNotBlank() } else null
+        _authUser.value = user
+        user != null
     }
 
     private suspend fun migrateTokensIfNeededLocked() {
@@ -549,6 +582,7 @@ class AuthClient(
             mapOf(
                 KEY_AUTH_ACCESS_TOKEN to oldAccessToken,
                 KEY_AUTH_REFRESH_TOKEN to oldRefreshToken,
+                KEY_REFRESH_RETRY_ID to null,
             ),
         )
         localSettingsRepository.remove(KEY_AUTH_ACCESS_TOKEN)
@@ -568,6 +602,7 @@ class AuthClient(
                 KEY_AUTH_ACCESS_TOKEN to response.tokens.access_token,
                 KEY_AUTH_REFRESH_TOKEN to refreshToken,
                 KEY_TOKEN_EXPIRES_AT to expiresAt.toString(),
+                KEY_REFRESH_RETRY_ID to null,
             ),
         )
         localSettingsRepository.setString(KEY_AUTH_USER_ID, response.user.id)
@@ -593,6 +628,7 @@ class AuthClient(
                 KEY_AUTH_ACCESS_TOKEN to null,
                 KEY_AUTH_REFRESH_TOKEN to null,
                 KEY_TOKEN_EXPIRES_AT to null,
+                KEY_REFRESH_RETRY_ID to null,
             ),
         )
         localSettingsRepository.remove(KEY_AUTH_USER_ID)
@@ -603,19 +639,27 @@ class AuthClient(
         _authUser.value = null
     }
 
-    private suspend fun refreshTokensLocked(): AuthResult {
+    @OptIn(ExperimentalUuidApi::class)
+    private suspend fun refreshTokensLocked(): AuthResult = withContext(NonCancellable) {
+        // Refresh tokens are single-use. Once a request can reach the server,
+        // complete its response/persistence even if the originating screen is
+        // cancelled. Otherwise the next launch reuses a revoked old token.
+        // The HTTP client's request/connect timeouts still bound this work.
         val refreshToken = secureStorage.getString(KEY_AUTH_REFRESH_TOKEN)
             ?.takeIf { it.isNotBlank() }
-            ?: return AuthResult(success = false, error = "No refresh token")
+            ?: return@withContext AuthResult(success = false, error = "No refresh token")
 
-        return try {
+        try {
             val device = deviceRegistrationProvider()
             val trustHeaders = clientTrustHeaders()
+            val retryId = secureStorage.getString(KEY_REFRESH_RETRY_ID) ?: Uuid.random().toString()
+            // Save the attempt before sending so a lost response or process restart can resume it.
+            secureStorage.updateStrings(mapOf(KEY_REFRESH_RETRY_ID to retryId))
             val resp = httpClient.post("${baseUrl()}/auth/refresh") {
                 contentType(ContentType.Application.Json)
                 appendInstallationHeader(device.installation_id)
                 trustHeaders?.appendTo(this)
-                setBody(RefreshDto(refresh_token = refreshToken, device = device))
+                setBody(RefreshDto(refresh_token = refreshToken, retry_id = retryId, device = device))
             }
             if (!resp.status.isSuccess()) {
                 val errorBody = runCatching { resp.body<ErrorDto>() }.getOrNull()
@@ -624,13 +668,13 @@ class AuthClient(
                 if (shouldInvalidateSession(resp.status)) {
                     invalidateSessionLocked(message)
                 }
-                return AuthResult(success = false, error = message)
+                return@withContext AuthResult(success = false, error = message)
             }
 
             val authResp: AuthResponseDto = resp.body()
             validateAuthResponse(authResp, requireRefreshToken = true)?.let { validationError ->
                 invalidateSessionLocked(validationError.error ?: "Session expired, please log in again")
-                return validationError
+                return@withContext validationError
             }
             persistAuthLocked(authResp)
             authResp.toAuthResult()
@@ -722,6 +766,7 @@ private data class ResendVerificationDto(val email: String)
 @Serializable
 private data class RefreshDto(
     val refresh_token: String,
+    val retry_id: String,
     val device: DeviceRegistrationDto? = null,
 )
 

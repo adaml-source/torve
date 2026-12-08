@@ -1,5 +1,7 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -153,7 +155,7 @@ fun LiveEpgGuideOverlay(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Recordings managed on desktop",
+                    text = localizedUiText("Recordings managed on desktop"),
                     color = Silver,
                     fontSize = 12.sp,
                 )

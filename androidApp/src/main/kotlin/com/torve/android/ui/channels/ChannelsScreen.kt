@@ -1,5 +1,7 @@
 package com.torve.android.ui.channels
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import android.content.res.Configuration
 
 import androidx.compose.foundation.background
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -33,11 +36,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import com.torve.android.ui.components.MobileGlassButton as Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,7 +50,8 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.torve.android.ui.components.MobileGlassIconButton as IconButton
+import com.torve.android.ui.components.mobileGlassSurface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -88,6 +93,11 @@ fun ChannelsScreen(
     viewModel: ChannelsViewModel = koinInject(),
 ) {
     val state by viewModel.state.collectAsState()
+    val availableCountries = remember(state.availableCountries, state.selectedCountries, state.allCategories,
+        state.categories, state.groupedChannels) { MobileChannelCountryFilter.available(state) }
+    val countryCategories = remember(state.categories, state.selectedCountries) {
+        MobileChannelCountryFilter.categories(state.categories, state.selectedCountries)
+    }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     Box(
@@ -146,7 +156,8 @@ fun ChannelsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (state.playlists.size > 1) {
@@ -157,24 +168,25 @@ fun ChannelsScreen(
                             items(state.playlists, key = { it.id }) { playlist ->
                                 val selected = state.selectedPlaylistId == playlist.id
                                 FilterChip(
+                                    modifier = Modifier.mobileGlassSurface(RoundedCornerShape(16.dp), selected = selected, quiet = !selected),
                                     selected = selected,
                                     onClick = { viewModel.selectPlaylist(playlist.id) },
                                     label = {
                                         Text(
                                             playlist.name,
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = if (selected) Amber else Snow,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = AmberSubtle,
+                                        selectedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
                                         selectedLabelColor = Amber,
-                                        containerColor = Gunmetal,
+                                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
                                         labelColor = Snow,
                                     ),
                                     border = FilterChipDefaults.filterChipBorder(
-                                        borderColor = MaterialTheme.colorScheme.background,
-                                        selectedBorderColor = Amber.copy(alpha = 0.3f),
+                                        borderColor = androidx.compose.ui.graphics.Color.Transparent,
+                                        selectedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
                                         enabled = true,
                                         selected = selected,
                                     ),
@@ -203,6 +215,21 @@ fun ChannelsScreen(
                             Spacer(Modifier.weight(1f))
                         }
                     }
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (state.selectedSubTab == ChannelsSubTab.LIVE || state.selectedSubTab == ChannelsSubTab.GUIDE) {
+                        ChannelCountryChip(state.selectedCountries, Modifier.weight(1f)) { viewModel.setCountryFilterVisible(true) }
+                        IconButton(onClick = { viewModel.setFilterSheetVisible(true) }) {
+                            Icon(
+                                Icons.Rounded.FilterList,
+                                contentDescription = stringResource(R.string.channels_filter_sort_cd),
+                                tint = Torve.colors.textSecondary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                    if (state.selectedSubTab != ChannelsSubTab.LIVE && state.selectedSubTab != ChannelsSubTab.GUIDE) Spacer(Modifier.weight(1f))
                     IconButton(onClick = { viewModel.toggleCategoryManager() }) {
                         Icon(
                             Icons.Rounded.Tune,
@@ -230,19 +257,18 @@ fun ChannelsScreen(
                 // ── Content ──
                 when (state.selectedSubTab) {
                     ChannelsSubTab.LIVE -> ChannelsLiveContent(
-                        categories = state.categories,
+                        categories = countryCategories,
                         expandedCategories = state.expandedCategories,
                         searchQuery = state.searchQuery,
-                        searchResults = state.searchResults,
-                        recentChannels = state.recentlyViewedChannels,
-                        favoriteChannels = state.favorites,
+                        searchResults = state.searchResults.filter { MobileChannelCountryFilter.matches(it, state.selectedCountries) },
+                        recentChannels = state.recentlyViewedChannels.filter { MobileChannelCountryFilter.matches(it, state.selectedCountries) },
+                        favoriteChannels = state.favorites.filter { MobileChannelCountryFilter.matches(it, state.selectedCountries) },
                         isLoading = state.isLoadingChannels,
                         viewMode = state.viewMode,
                         onToggleCategory = { viewModel.toggleCategoryExpanded(it) },
                         onSearchQueryChange = { viewModel.updateSearchQuery(it) },
                         onClearSearch = { viewModel.clearSearch() },
                         onToggleViewMode = { viewModel.toggleViewMode() },
-                        onFilterClick = { viewModel.toggleFilterSheet() },
                         onChannelPlay = { channel ->
                             viewModel.recordChannelViewed(channel)
                             onChannelPlay(channel)
@@ -259,15 +285,11 @@ fun ChannelsScreen(
                         onChannelFavorite = { viewModel.toggleFavorite(it) },
                     )
 
-                    // EPG grid surfaced as a top-level sub-tab. Was
-                    // previously only reachable by starting playback
-                    // and tapping the small TV icon overlay.
-                    // selectSubTab() pre-builds guideProgrammes so the
-                    // grid isn't empty on first switch.
-                    ChannelsSubTab.GUIDE -> ChannelsGuideContent(
-                        channels = state.channels,
-                        guideProgrammes = state.guideProgrammes,
-                        isLoading = state.isLoadingChannels && state.guideProgrammes.isEmpty(),
+                    ChannelsSubTab.GUIDE -> MobileChannelsGuide(
+                        state = state,
+                        categories = countryCategories,
+                        onGroupSelected = viewModel::loadCategoryChannels,
+                        onRetry = viewModel::retryGuideLoad,
                         onChannelPlay = { channel ->
                             viewModel.recordChannelViewed(channel)
                             onChannelPlay(channel)
@@ -321,7 +343,20 @@ fun ChannelsScreen(
                 activeSort = state.activeSort,
                 onFilterSelected = { viewModel.setFilter(it) },
                 onSortSelected = { viewModel.setSort(it) },
-                onDismiss = { viewModel.toggleFilterSheet() },
+                onDismiss = { viewModel.setFilterSheetVisible(false) },
+            )
+        }
+
+        if (state.showCountryFilter) {
+            ChannelCountryDialog(
+                availableCountries = availableCountries,
+                selectedCountries = state.selectedCountries.map(com.torve.presentation.channels.CategoryNameCleaner::normalizeCountryCode).toSet(),
+                onCountryToggle = { country ->
+                    val selected = state.selectedCountries.map(com.torve.presentation.channels.CategoryNameCleaner::normalizeCountryCode).toSet()
+                    viewModel.setCountryFilter(if (country in selected) selected - country else selected + country)
+                },
+                onClearCountries = { viewModel.clearCountryFilter() },
+                onDismiss = { viewModel.setCountryFilterVisible(false) },
             )
         }
 
@@ -397,7 +432,7 @@ internal fun AddPlaylistDialog(
                         selected = !isXtream,
                         onClick = { onTypeChange("m3u") },
                         shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    ) { Text("URL", color = MaterialTheme.colorScheme.onSurface) }
+                    ) { Text(localizedUiText("URL"), color = MaterialTheme.colorScheme.onSurface) }
                     SegmentedButton(
                         selected = isXtream,
                         onClick = { onTypeChange("xtream") },
@@ -437,7 +472,7 @@ internal fun AddPlaylistDialog(
                     }
                     epgCheckMessage?.let { message ->
                         Text(
-                            text = message,
+                            text = localizedUiText(message),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (epgCheckSuccess == true) Amber else MaterialTheme.colorScheme.error,
                         )
@@ -470,7 +505,7 @@ internal fun AddPlaylistDialog(
                     }
                     epgCheckMessage?.let { message ->
                         Text(
-                            text = message,
+                            text = localizedUiText(message),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (epgCheckSuccess == true) Amber else MaterialTheme.colorScheme.error,
                         )
@@ -520,7 +555,7 @@ private fun StyledTextField(
     val peekTransformation = com.torve.android.ui.components.rememberPeekPasswordTransformation(value)
     Column {
         Text(
-            text = label,
+            text = localizedUiText(label),
             style = MaterialTheme.typography.labelMedium,
             color = Torve.colors.textTertiary,
             modifier = Modifier.padding(bottom = 4.dp),
@@ -528,8 +563,8 @@ private fun StyledTextField(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(8.dp))
-                .padding(start = 12.dp, end = if (isSensitive) 4.dp else 12.dp, top = 10.dp, bottom = 10.dp),
+                .heightIn(min = 52.dp).mobileGlassSurface(RoundedCornerShape(16.dp), quiet = true)
+                .padding(start = 14.dp, end = if (isSensitive) 2.dp else 14.dp, top = if (isSensitive) 2.dp else 14.dp, bottom = if (isSensitive) 2.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BasicTextField(
@@ -555,10 +590,10 @@ private fun StyledTextField(
                 },
             )
             if (isSensitive && value.isNotEmpty()) {
-                IconButton(onClick = { revealed = !revealed }, modifier = Modifier.size(32.dp)) {
+                androidx.compose.material3.IconButton(onClick = { revealed = !revealed }, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = if (revealed) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                        contentDescription = if (revealed) "Hide" else "Show",
+                        contentDescription = localizedUiText(if (revealed) "Hide" else "Show"),
                         tint = Torve.colors.textTertiary,
                         modifier = Modifier.size(18.dp),
                     )

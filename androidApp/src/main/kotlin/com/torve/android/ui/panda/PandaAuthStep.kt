@@ -1,5 +1,7 @@
 package com.torve.android.ui.panda
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -24,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,13 +84,8 @@ fun PandaAuthStep(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        Text(
-            provider?.let { stringResource(R.string.panda_setup_auth_title, it.name) }
-                ?: stringResource(R.string.panda_setup_auth_choose_title),
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = Snow,
-        )
+        Text(stringResource(R.string.panda_connections_title),
+            style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Snow)
         Spacer(Modifier.height(6.dp))
         Text(
             stringResource(R.string.panda_setup_auth_inline_hint),
@@ -96,67 +94,30 @@ fun PandaAuthStep(
         )
         Spacer(Modifier.height(16.dp))
 
+        PandaButton(
+            onClick = { viewModel.selectSetupMode(com.torve.presentation.panda.PandaSetupMode.USENET_ONLY) },
+            modifier = Modifier.fillMaxWidth().then(entryFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier),
+        ) { Text(stringResource(R.string.panda_setup_type_usenet_title)) }
+        Spacer(Modifier.height(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             state.providers.filter { it.id != "none" }.forEach { item ->
                 val selected = item.id == provider?.id
-                val connected = state.debridApiKeys[item.id]?.isNotBlank() == true
-                val enabledForUse = state.debridProviderEnabled[item.id] ?: true
                 val providerCardRequester = remember(item.id) { FocusRequester() }
-                val providerInteractionSource = remember(item.id) { MutableInteractionSource() }
-                val providerFocused by providerInteractionSource.collectIsFocusedAsState()
-                val providerShape = RoundedCornerShape(12.dp)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(providerCardRequester)
-                        .clip(providerShape)
-                        .background(if (selected) Amber.copy(alpha = 0.15f) else Gunmetal)
-                        .border(
-                            width = 1.dp,
-                            color = if (providerFocused) Amber else Steel.copy(alpha = 0.22f),
-                            shape = providerShape,
-                        )
-                        .clickable(
-                            interactionSource = providerInteractionSource,
-                            indication = null,
-                        ) { viewModel.selectProvider(item) }
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(item.name, color = Snow, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            when {
-                                !connected -> "Not connected"
-                                enabledForUse -> "Connected · Enabled for use"
-                                else -> "Connected · Disabled"
-                            },
-                            color = Silver,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (connected) {
-                        Icon(
-                            Icons.Default.Check,
-                            null,
-                            tint = if (enabledForUse) Amber else Steel,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-
+                PandaChoiceCard(
+                    title = item.name,
+                    description = state.debridStatusLabel(item.id),
+                    selected = selected,
+                    onClick = { viewModel.selectProvider(item) },
+                    modifier = Modifier.focusRequester(providerCardRequester),
+                )
                 if (selected) {
-                    SelectedProviderAuthControls(
-                        state = state,
-                        viewModel = viewModel,
-                        provider = item,
-                        entryFocusRequester = entryFocusRequester,
-                        providerCardRequester = providerCardRequester,
-                    )
+                    SelectedProviderAuthControls(state, viewModel, item,
+                        providerCardRequester = providerCardRequester)
                 }
             }
         }
     }
+
 }
 
 @Composable
@@ -168,9 +129,9 @@ private fun SelectedProviderAuthControls(
     providerCardRequester: FocusRequester,
 ) {
     val supportsOAuth = "oauth" in provider.authMethods
-    val providerConnected = state.debridApiKeys[provider.id]?.isNotBlank() == true ||
-        (state.selectedProvider?.id == provider.id && state.debridApiKey.isNotBlank())
-    val providerEnabled = state.debridProviderEnabled[provider.id] ?: true
+    val providerConnected = state.hasDebridCredential(provider.id)
+    val providerVerified = state.isDebridVerified(provider.id)
+    val providerEnabled = state.isDebridEnabled(provider.id)
     val reauthenticateRequester = remember(provider.id, ProviderActionId.REAUTHENTICATE) { FocusRequester() }
     val disconnectRequester = remember(provider.id, ProviderActionId.DISCONNECT) { FocusRequester() }
     val enabledToggleRequester = remember(provider.id, ProviderActionId.ENABLED_TOGGLE) { FocusRequester() }
@@ -194,7 +155,6 @@ private fun SelectedProviderAuthControls(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(Gunmetal.copy(alpha = 0.72f))
-            .border(1.dp, Amber.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -208,9 +168,10 @@ private fun SelectedProviderAuthControls(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Default.Check, null, tint = Amber, modifier = Modifier.size(18.dp))
+                Icon(if (providerVerified) Icons.Default.Check else Icons.Default.VpnKey,
+                    null, tint = Amber, modifier = Modifier.size(18.dp))
                 Text(
-                    stringResource(R.string.panda_setup_auth_connected),
+                    state.debridStatusLabel(provider.id),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = Amber,
@@ -218,17 +179,23 @@ private fun SelectedProviderAuthControls(
                 )
                 if (state.existingCredentialDetected) {
                     Text(
-                        "Existing credentials",
+                        localizedUiText("Existing credentials"),
                         style = MaterialTheme.typography.bodySmall,
                         color = Silver,
                     )
                 }
             }
+            PandaProviderAction(
+                text = localizedUiText(if (state.authLoading) "Checking connection…" else "Check connection"),
+                onClick = { viewModel.validateApiKey() },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !state.authLoading && state.apiKeyInput.isNotBlank(),
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FocusRingOutlinedButton(
+                PandaProviderAction(
                     text = stringResource(R.string.storage_reauth_action),
                     onClick = {
                         pendingAction = ProviderActionId.REAUTHENTICATE
@@ -237,7 +204,7 @@ private fun SelectedProviderAuthControls(
                     modifier = Modifier.weight(1f),
                     entryFocusRequester = effectiveReauthenticateRequester,
                 )
-                FocusRingOutlinedButton(
+                PandaProviderAction(
                     text = stringResource(R.string.common_disconnect),
                     onClick = {
                         pendingAction = ProviderActionId.DISCONNECT
@@ -245,10 +212,9 @@ private fun SelectedProviderAuthControls(
                     },
                     modifier = Modifier.weight(1f),
                     entryFocusRequester = disconnectRequester,
-                    destructive = true,
                 )
-                FocusRingOutlinedButton(
-                    text = if (providerEnabled) "Disable for use" else "Enable for use",
+                PandaProviderAction(
+                    text = localizedUiText(if (providerEnabled) "Disable for use" else "Enable for use"),
                     onClick = {
                         pendingAction = ProviderActionId.ENABLED_TOGGLE
                         viewModel.setDebridProviderEnabled(provider.id, !providerEnabled)
@@ -266,13 +232,13 @@ private fun SelectedProviderAuthControls(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FocusRingFilterChip(
+                    PandaAuthMethodChip(
                         selected = state.authMethod == "oauth",
                         onClick = { viewModel.setAuthMethod("oauth") },
                         label = stringResource(R.string.panda_setup_auth_oauth),
                         entryFocusRequester = entryFocusRequester,
                     )
-                    FocusRingFilterChip(
+                    PandaAuthMethodChip(
                         selected = state.authMethod == "apikey",
                         onClick = { viewModel.setAuthMethod("apikey") },
                         label = stringResource(R.string.panda_setup_auth_apikey),
@@ -292,55 +258,21 @@ private fun SelectedProviderAuthControls(
         }
 
         state.error?.let { error ->
-            Text(error, color = Ruby, style = MaterialTheme.typography.bodySmall)
+            Text(localizedUiText(error), color = Ruby, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
 
 @Composable
-private fun FocusRingOutlinedButton(
+private fun PandaProviderAction(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     entryFocusRequester: FocusRequester? = null,
-    destructive: Boolean = false,
+    enabled: Boolean = true,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(12.dp)
-    OutlinedButton(
-        onClick = onClick,
-        modifier = modifier
-            .then(entryFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            .heightIn(min = 48.dp)
-            .clip(shape)
-            .border(
-                width = 1.dp,
-                color = when {
-                    isFocused -> Amber
-                    destructive -> Ruby.copy(alpha = 0.72f)
-                    else -> Steel.copy(alpha = 0.45f)
-                },
-                shape = shape,
-            ),
-        shape = shape,
-        border = null,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-        interactionSource = interactionSource,
-    ) {
-        Text(
-            text = text,
-            color = when {
-                isFocused -> Amber
-                destructive -> Ruby
-                else -> Snow
-            },
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 12.sp,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Clip,
-        )
+    PandaButton(onClick, modifier.then(entryFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier), enabled = enabled) {
+        Text(text, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 2)
     }
 }
 
@@ -351,34 +283,14 @@ private enum class ProviderActionId {
 }
 
 @Composable
-private fun FocusRingFilterChip(
+private fun PandaAuthMethodChip(
     selected: Boolean,
     onClick: () -> Unit,
     label: String,
     entryFocusRequester: FocusRequester? = null,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(8.dp)
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(label) },
-        modifier = Modifier
-            .then(entryFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            .clip(shape)
-            .border(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) Amber else Steel.copy(alpha = 0.45f),
-                shape = shape,
-            ),
-        interactionSource = interactionSource,
-        border = null,
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = Amber.copy(alpha = 0.2f),
-            selectedLabelColor = Amber,
-        ),
-    )
+    PandaChip(selected, onClick, label,
+        Modifier.then(entryFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier))
 }
 
 @Composable
@@ -422,45 +334,23 @@ private fun OAuthSection(
             )
             Spacer(Modifier.height(8.dp))
 
-            // Code with copy button
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { clipboard.setText(AnnotatedString(deviceCode.userCode)) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    deviceCode.userCode,
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = Amber,
-                    letterSpacing = 4.sp,
-                    textAlign = TextAlign.Center,
-                )
+            PandaButton({ clipboard.setText(AnnotatedString(deviceCode.userCode)) }) {
+                Text(deviceCode.userCode, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(8.dp))
-                Icon(
-                    Icons.Default.ContentCopy,
-                    contentDescription = "Copy code",
-                    tint = Silver,
-                    modifier = Modifier.size(20.dp),
-                )
+                Icon(Icons.Default.ContentCopy, stringResource(R.string.common_copy), Modifier.size(20.dp))
             }
 
             Spacer(Modifier.height(16.dp))
-            Button(
+            PandaButton(
                 onClick = {
                     clipboard.setText(AnnotatedString(deviceCode.userCode))
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(deviceCode.verificationUrl))
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(intent)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Amber),
             ) {
                 Text(
                     stringResource(R.string.panda_setup_auth_open_browser),
-                    color = Gunmetal,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -481,11 +371,11 @@ private fun OAuthSection(
         }
     } else {
         // Failed to start — show retry
-        OutlinedButton(
+        PandaButton(
             onClick = { viewModel.startOAuth() },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(stringResource(R.string.panda_setup_retry), color = Amber)
+            Text(stringResource(R.string.panda_setup_retry))
         }
     }
 }
@@ -514,28 +404,23 @@ private fun ApiKeySection(
             ),
         )
         Spacer(Modifier.height(12.dp))
-        Button(
+        PandaButton(
             onClick = { viewModel.validateApiKey() },
             enabled = state.apiKeyInput.isNotBlank() && !state.authLoading,
             modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = Amber),
-            shape = RoundedCornerShape(12.dp),
         ) {
             if (state.authLoading) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
-                    color = Gunmetal,
                     strokeWidth = 2.dp,
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     stringResource(R.string.panda_setup_auth_validating),
-                    color = Gunmetal,
                 )
             } else {
                 Text(
                     stringResource(R.string.panda_setup_auth_validate),
-                    color = Gunmetal,
                     fontWeight = FontWeight.SemiBold,
                 )
             }

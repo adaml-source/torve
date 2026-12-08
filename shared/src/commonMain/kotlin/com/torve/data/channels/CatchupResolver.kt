@@ -24,7 +24,7 @@ import kotlinx.datetime.toLocalDateTime
  * - {Y}, {m}, {d}, {H}, {M}, {S} — date/time components (UTC)
  * - {timestamp} — UTC epoch seconds
  */
-class CatchupResolver {
+class CatchupResolver(private val onResolved: (String, String) -> Unit = { _, _ -> }) {
 
     fun canCatchup(channel: Channel): Boolean {
         return channel.supportsCatchupArchive
@@ -74,7 +74,7 @@ class CatchupResolver {
                 val template = channel.catchupSource ?: return null
                 replacePlaceholders(template, startSec, endSec, durationSec)
             }
-        }
+        }.also { onResolved(channel.url, it) }
     }
 
     private fun replacePlaceholders(

@@ -59,6 +59,7 @@ dependencies {
     implementation(libs.jna.platform)
     implementation(libs.vlcj)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.kotlinx.datetime)
     // NewPipeExtractor â€” pure-JVM YouTube URL resolver, used as the
     // first-line fallback in TrailerOverlay. YouTube periodically breaks
     // its parser; bump this pin when trailers stop playing. The
@@ -74,6 +75,7 @@ dependencies {
 
     testImplementation(kotlin("test"))
     testImplementation(kotlin("test-junit"))
+    testImplementation(libs.kotlinx.coroutines.test)
 }
 
 val bundledVlcDirectory = layout.projectDirectory.dir("runtime/windows/vlc")
@@ -92,6 +94,7 @@ val bundledVlcLinuxDir = layout.projectDirectory.dir("runtime/linux/vlc")
 // remember a build flag. Environment/property overrides remain available for
 // staging and QA, but the public Torve feed is the safe release default.
 val officialDesktopUpdateFeed = "https://api.torve.app/releases/appcast.xml"
+val desktopReleaseVersion = providers.gradleProperty("torveMsiVersion").orElse("1.8.0").get()
 val desktopUpdateFeedUrl = providers.environmentVariable("TORVE_UPDATE_FEED")
     .orElse(providers.gradleProperty("torveUpdateFeed"))
     .orElse(officialDesktopUpdateFeed)
@@ -421,7 +424,7 @@ tasks.register("verifyPackagedDesktopUpdateMetadata") {
     description = "Checks that the packaged desktop launcher contains the release version and updater feed."
     dependsOn("createDistributable", "verifyDesktopUpdateFeed")
     val packagedConfig = layout.buildDirectory.file("compose/binaries/main/app/Torve/app/Torve.cfg")
-    val expectedVersion = (project.findProperty("torveMsiVersion") as String?) ?: "1.3.12"
+    val expectedVersion = desktopReleaseVersion
     inputs.file(packagedConfig)
     inputs.property("expectedDesktopVersion", expectedVersion)
     inputs.property("expectedDesktopUpdateFeed", desktopUpdateFeedUrl)
@@ -449,7 +452,7 @@ tasks.register("packageMsiCloseApp") {
     // Single source of truth shared with compose.desktop.application
     // (jvmArgs `-Dtorve.desktop.version` + packageVersion). Override per
     // build via `-PtorveMsiVersion=X.Y.Z`.
-    val torveVersion = (project.findProperty("torveMsiVersion") as String?) ?: "1.3.12"
+    val torveVersion = desktopReleaseVersion
     val wixResourceDir = layout.projectDirectory.dir("wix-resources")
     val licenseFile = layout.projectDirectory.file("LICENSE")
     val iconFile = layout.projectDirectory.file("src/main/resources/torve.ico")
@@ -643,7 +646,7 @@ compose.desktop {
         // consumed by the packageMsiCloseApp task and the Compose Desktop
         // packageVersion below, so the JVM-reported version, the MSI's
         // ProductVersion, and the in-app About panel all stay in lockstep.
-        val torveAppVersion = (project.findProperty("torveMsiVersion") as String?) ?: "1.3.12"
+        val torveAppVersion = desktopReleaseVersion
         // Auto-update feed URL — baked into the packaged build so the
         // in-app updater works out of the box for end users without
         // any TORVE_UPDATE_FEED env-var ceremony. The runtime resolver
@@ -705,24 +708,14 @@ compose.desktop {
             // jdk.httpserver - local-LAN library server used by TV clients
             // jdk.unsupported - sun.misc.Unsafe used transitively by some libs
             modules("java.sql", "java.net.http", "jdk.httpserver", "jdk.crypto.ec", "jdk.unsupported")
-            // All three host families. The Compose Gradle plugin only
-            // produces formats it can actually build on the current host
-            // (Windows can't sign a DMG; Linux can't make MSIs), but
-            // listing them all keeps a single source of truth so CI
-            // matrix jobs don't each have to redeclare.
-            targetFormats(
-                // Windows
-                TargetFormat.Exe,
-                TargetFormat.Msi,
-                // macOS â€” DMG is the canonical install bundle. Notarization
-                // requires Developer ID + altool; not part of this task,
-                // see release/ for the wiring once certs are provisioned.
-                TargetFormat.Dmg,
-                // Linux â€” Deb covers Debian/Ubuntu, AppImage is the
-                // distro-agnostic single-file path.
-                TargetFormat.Deb,
-                TargetFormat.AppImage,
-            )
+            // AppImage fails configuration on macOS even when only an Apple
+            // shared-framework task is requested. Declare host-supported formats.
+            when {
+                isWindowsHost() -> targetFormats(TargetFormat.Exe, TargetFormat.Msi)
+                isLinuxHost() -> targetFormats(TargetFormat.Deb, TargetFormat.AppImage)
+                "mac" in hostOsName() -> targetFormats(TargetFormat.Dmg)
+                else -> throw GradleException("Unsupported desktop packaging host: ${hostOsName()}")
+            }
             packageName = "Torve"
             packageVersion = torveAppVersion
             vendor = "Torve"

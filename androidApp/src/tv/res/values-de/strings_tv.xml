@@ -1,5 +1,9 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="tv_plex_unavailable">"Auf Plex nicht verfügbar"</string>
+    <string name="tv_exit_confirmation">Torve beenden?</string>
+    <string name="tv_plex_available">Auf Plex verfügbar</string>
+    <string name="tv_plex_audio_languages">Ton: %1$s</string>
     <string name="tv_nav_iptv">Kan\u00e4le</string>
     <string name="tv_nav_search">Suche</string>
     <string name="tv_nav_library">Bibliothek</string>
@@ -26,7 +30,7 @@
     <string name="tv_hero_subtitle_library">Deine gespeicherten Titel</string>
     <string name="tv_hero_subtitle_settings">Passe dein Erlebnis an</string>
 
-    <string name="tv_action_play">Abspielen</string>
+    <string name="tv_action_play">"Wiedergeben"</string>
     <string name="tv_streams_pick">Stream w\u00e4hlen</string>
     <string name="tv_watchlist_add_to">Hinzuf\u00fcgen zu\u2026</string>
     <string name="tv_watchlist_local_only">Nur Merkliste (lokal)</string>
@@ -53,7 +57,7 @@
     <string name="tv_genre_drama">Drama</string>
     <string name="tv_genre_animation">Animation</string>
     <string name="tv_genre_action_adventure">Action &amp; Abenteuer</string>
-    <string name="tv_genre_sci_fi_fantasy">Sci-Fi &amp; Fantasy</string>
+    <string name="tv_genre_sci_fi_fantasy">"Science-Fiction und Fantasy"</string>
     <string name="tv_genre_crime">Krimi</string>
 
     <!-- Episode picker -->
@@ -67,8 +71,8 @@
     <string name="tv_settings_section_account">Konto</string>
     <string name="tv_settings_section_app">App</string>
     <string name="tv_settings_section_about">\u00dcber</string>
-    <string name="tv_settings_cloud_service">Cloud-Dienst</string>
-    <string name="tv_settings_trakt">Trakt</string>
+    <string name="tv_settings_cloud_service">"Cloud-Dienst"</string>
+    <string name="tv_settings_trakt">"Trakt"</string>
     <string name="tv_settings_phone_pairing">Telefon-Kopplung</string>
     <string name="tv_settings_language">Sprache</string>
     <string name="tv_settings_playback_quality">Wiedergabequalit\u00e4t</string>
@@ -97,13 +101,13 @@
     <string name="tv_iptv_no_playlists_subtitle">F\u00fcge eine M3U-Playlist auf deinem Telefon hinzu und synchronisiere sie zum TV</string>
     <string name="tv_iptv_all_channels">Alle Kan\u00e4le</string>
     <string name="tv_iptv_channels_count">%d Kan\u00e4le</string>
-    <string name="tv_iptv_now_playing">L\u00e4uft gerade</string>
+    <string name="tv_iptv_now_playing">"Jetzt im Kino"</string>
     <string name="tv_iptv_no_channels_in_group">Keine Kan\u00e4le in dieser Gruppe</string>
     <string name="tv_iptv_search_hint">Kan\u00e4le suchen\u2026</string>
     <string name="tv_iptv_filter_all">Alle</string>
-    <string name="tv_iptv_filter_hd">HD</string>
+    <string name="tv_iptv_filter_hd">"HD"</string>
     <string name="tv_iptv_filter_fhd">FHD</string>
-    <string name="tv_iptv_filter_4k">4K</string>
+    <string name="tv_iptv_filter_4k">"4K"</string>
     <string name="tv_iptv_filter_favorites">Favoriten</string>
     <string name="tv_iptv_preview">Vorschau</string>
     <string name="tv_iptv_hold_to_favorite">OK gedr\u00fcckt halten zum Favorisieren</string>
@@ -128,7 +132,7 @@
     <string name="tv_settings_mode_ios_desc">Kopple dein iPhone, um Einstellungen zu synchronisieren</string>
     <string name="tv_settings_mode_tv_only">Nur TV \u2014 keine Telefon-App</string>
     <string name="tv_settings_mode_tv_only_desc">Alles direkt auf deinem TV einrichten</string>
-    <string name="tv_settings_simkl">SIMKL</string>
+    <string name="tv_settings_simkl">"SIMKL"</string>
     <string name="tv_settings_change_provider">Cloud-Anbieter</string>
     <string name="tv_settings_sync_note">Um Startseiten-Layout, Kartenstile und Bewertungsquellen anzupassen \u2014 konfiguriere in der mobilen App und tippe auf Synchronisieren.</string>
 
@@ -156,7 +160,7 @@
     <string name="tv_notification_welcome">Willkommen bei Torve TV! Navigiere \u00fcber die linke Leiste.</string>
     <string name="tv_restore_account_data">Kontodaten werden wiederhergestellt\u2026</string>
     <string name="tv_restore_playlists_count">%1$d/%2$d Playlists</string>
-    <string name="tv_action_resume">Fortsetzen</string>
+    <string name="tv_action_resume">"Fortsetzen"</string>
     <string name="tv_action_start_over">Von vorn starten</string>
     <string name="tv_action_go_to_seasons">Zu Staffeln</string>
     <string name="tv_action_add_favorites">Zu Favoriten hinzuf\u00fcgen</string>
@@ -205,9 +209,9 @@
 
     <!-- Channels section -->
     <string name="tv_settings_section_channels">Kan\u00e4le</string>
-    <string name="tv_settings_add_playlist">Playlist hinzuf\u00fcgen</string>
-    <string name="tv_settings_playlist_name">Playlist-Name</string>
-    <string name="tv_settings_playlist_url">Playlist-URL</string>
+    <string name="tv_settings_add_playlist">"Playlist hinzufügen"</string>
+    <string name="tv_settings_playlist_name">"Playlistname"</string>
+    <string name="tv_settings_playlist_url">"Playlist-URL"</string>
     <string name="tv_settings_playlist_save">Playlist speichern</string>
     <string name="tv_settings_playlist_type_m3u">M3U-Playlist</string>
     <string name="tv_settings_playlist_type_xtream">Anbieter-Login</string>
@@ -221,22 +225,22 @@
 
     <!-- Integrations section -->
     <string name="tv_settings_section_integrations">Integrationen</string>
-    <string name="tv_settings_omdb">OMDB</string>
+    <string name="tv_settings_omdb">"OMDB"</string>
     <string name="tv_settings_omdb_api_key">OMDB-API-Schl\u00fcssel</string>
     <string name="tv_settings_omdb_test">OMDB testen</string>
-    <string name="tv_settings_mdblist">MDBList</string>
+    <string name="tv_settings_mdblist">"MDBList"</string>
     <string name="tv_settings_mdblist_api_key">MDBList-API-Schl\u00fcssel</string>
-    <string name="tv_settings_jellyfin">Jellyfin</string>
+    <string name="tv_settings_jellyfin">"Jellyfin"</string>
     <string name="tv_settings_jellyfin_url">Jellyfin-Server-URL</string>
     <string name="tv_settings_jellyfin_api_key">Jellyfin-API-Schl\u00fcssel</string>
     <string name="tv_settings_jellyfin_test">Jellyfin testen</string>
-    <string name="tv_settings_plex">Plex</string>
+    <string name="tv_settings_plex">"Plex"</string>
     <string name="tv_settings_plex_url">Plex-Server-URL</string>
     <string name="tv_settings_plex_token">Plex-Zugriffstoken</string>
     <string name="tv_settings_plex_test">Plex testen</string>
-    <string name="tv_settings_kodi">Kodi</string>
+    <string name="tv_settings_kodi">"Kodi"</string>
     <string name="tv_settings_kodi_name">Name</string>
-    <string name="tv_settings_kodi_ip">Host / IP</string>
+    <string name="tv_settings_kodi_ip">"Hostname / IP-Adresse"</string>
     <string name="tv_settings_kodi_port">Port</string>
     <string name="tv_settings_kodi_add">Kodi-Host hinzuf\u00fcgen</string>
     <string name="tv_settings_kodi_test">Testen</string>
@@ -335,7 +339,7 @@
     <string name="tv_live_coming_soon">Demn\u00e4chst</string>
     <string name="tv_live_no_programme_data">Keine Programmdaten</string>
     <string name="tv_live_settings">Einstellungen</string>
-    <string name="tv_live_playlists">Playlists</string>
+    <string name="tv_live_playlists">"Playlists"</string>
     <string name="tv_live_countries">L\u00e4nder</string>
     <string name="tv_live_select_all">Alle ausw\u00e4hlen</string>
     <string name="tv_live_clear_all">Alle l\u00f6schen</string>
@@ -352,8 +356,8 @@
     <!-- Channel manager -->
     <string name="tv_settings_manage_channels">Kan\u00e4le verwalten</string>
     <string name="tv_settings_manage_channels_sub">Kanalgruppen nach Land ein- oder ausblenden</string>
-    <string name="tv_settings_show_all">Alle anzeigen</string>
-    <string name="tv_settings_hide_all">Alle ausblenden</string>
+    <string name="tv_settings_show_all">"Alle anzeigen"</string>
+    <string name="tv_settings_hide_all">"Alle ausblenden"</string>
     <string name="tv_settings_channels_visible">%1$d / %2$d sichtbar</string>
     <string name="tv_settings_no_categories">Keine Kanalgruppen geladen \u2014 zuerst eine Playlist ausw\u00e4hlen</string>
 
@@ -384,7 +388,7 @@
     <string name="tv_settings_select_language">Sprache ausw\u00e4hlen</string>
 
     <!-- Library tabs -->
-    <string name="tv_library_tab_watchlist">Merkliste</string>
+    <string name="tv_library_tab_watchlist">"Watchlist"</string>
     <string name="tv_library_tab_downloads">Downloads</string>
     <string name="tv_library_tab_recordings">Aufnahmen</string>
     <string name="tv_library_recordings_coming_soon">Live-TV-Aufnahmen \u2014 demn\u00e4chst</string>
@@ -452,10 +456,10 @@
     <string name="tv_live_audio_prefer_surround">Surround-Spuren bevorzugen</string>
     <string name="tv_live_audio_prefer_surround_desc">Mehrkanalton gegen\u00fcber Stereo priorisieren</string>
     <string name="tv_notification_device_removed_data_cleared">Dieser Fernseher wurde aus deinen aktiven Ger\u00e4ten entfernt. Lokale Torve-Daten wurden gel\u00f6scht.</string>
-    <string name="tv_notification_setup_sync_premium_verify_failed">Setup sync could not refresh account access on this TV.</string>
-    <string name="tv_notification_setup_sync_premium_device_blocked">Setup sync is waiting for this TV device registration.</string>
-    <string name="tv_notification_setup_sync_premium_required">This TV needs account setup before receiving setup sync.</string>
-    <string name="tv_notification_setup_sync_premium_offline">Connect to Torve before receiving setup sync.</string>
+    <string name="tv_notification_setup_sync_premium_verify_failed">Die Einrichtungssynchronisierung konnte den Kontozugriff auf diesem TV nicht aktualisieren.</string>
+    <string name="tv_notification_setup_sync_premium_device_blocked">Die Einrichtungssynchronisierung wartet auf die Registrierung dieses TVs.</string>
+    <string name="tv_notification_setup_sync_premium_required">Richte auf diesem TV zuerst dein Konto ein, um die Einrichtung zu synchronisieren.</string>
+    <string name="tv_notification_setup_sync_premium_offline">Verbinde dich mit Torve, um die Einrichtung zu synchronisieren.</string>
     <string name="tv_notification_invalid_settings_data">Ung\u00fcltige Einstellungsdaten: %1$s</string>
     <string name="tv_notification_sync_import_failed">Sync-Import fehlgeschlagen: %1$s</string>
     <string name="tv_notification_settings_synced">Einstellungen synchronisiert: %1$s</string>
@@ -468,8 +472,8 @@
     <string name="tv_notification_sync_summary_progress">%1$d Fortschrittseintr\u00e4ge</string>
     <string name="tv_notification_sync_error">Sync-Fehler: %1$s</string>
     <string name="tv_notification_downloads_completed">%1$d Downloads abgeschlossen</string>
-    <string name="tv_unlock_purchase_phone_title">Torve is free software</string>
-    <string name="tv_unlock_purchase_phone_body">Torve is free software. No subscriptions. No paid tiers.</string>
+    <string name="tv_unlock_purchase_phone_title">Torve ist kostenlos</string>
+    <string name="tv_unlock_purchase_phone_body">Torve ist kostenlos. Keine Abos. Keine kostenpflichtigen Stufen.</string>
     <string name="tv_action_got_it">Verstanden</string>
     <string name="tv_home_on_now">Jetzt live</string>
     <string name="tv_home_available_now">Jetzt verf\u00fcgbar</string>
@@ -506,14 +510,14 @@
     <string name="tv_auth_sign_out_second_press_hint">Erfordert einen zweiten Druck, um versehentliches Abmelden zu vermeiden.</string>
     <string name="tv_settings_pair_phone_title">Mit dem Telefon anmelden</string>
     <string name="tv_settings_pair_phone_subtitle">Scanne einen QR-Code mit der Torve-App auf deinem Telefon - kein Tippen n\u00f6tig.</string>
-    <string name="tv_purchase_verifying_premium">Access refresh received.</string>
-    <string name="tv_purchase_restore_started">Access refresh started.</string>
-    <string name="tv_purchase_cancelled">No purchase required.</string>
-    <string name="tv_purchase_verification_pending">Account access refresh is already pending.</string>
-    <string name="tv_purchase_billing_managed_by">No billing is required.</string>
-    <string name="tv_purchase_choose_billing_store">Torve is free software. No billing is required.</string>
-    <string name="tv_settings_receive_credentials_import_desc">Zeige einen einmaligen Kopplungscode, um Debrid-, Plex- und Panda-Secrets ohne Tippen zu importieren.</string>
-    <string name="tv_settings_receive_credentials_tv_desc">Zeige einen einmaligen Kopplungscode, damit Desktop oder Telefon Debrid-, Plex- und Panda-Zugangsdaten ohne Tippen auf der Fernbedienung senden k\u00f6nnen.</string>
+    <string name="tv_purchase_verifying_premium">Zugriffsaktualisierung empfangen.</string>
+    <string name="tv_purchase_restore_started">Zugriffsaktualisierung gestartet.</string>
+    <string name="tv_purchase_cancelled">"Kein Kauf erforderlich."</string>
+    <string name="tv_purchase_verification_pending">Der Kontozugriff wird bereits aktualisiert.</string>
+    <string name="tv_purchase_billing_managed_by">"Keine Abrechnung erforderlich."</string>
+    <string name="tv_purchase_choose_billing_store">Torve ist kostenlos. Keine Abrechnung erforderlich.</string>
+    <string name="tv_settings_receive_credentials_import_desc">Einen einmaligen Kopplungscode anzeigen, um Anbieterzugänge ohne Eingabe zu importieren.</string>
+    <string name="tv_settings_receive_credentials_tv_desc">Einen einmaligen Kopplungscode anzeigen, um Anbieterzugänge vom Computer oder Telefon an diesen Fernseher zu senden.</string>
     <string name="tv_settings_open_transfer_arrow">\u00dcbertragung \u00f6ffnen &gt;</string>
     <string name="tv_settings_open_diagnostics_arrow">Diagnose \u00f6ffnen &gt;</string>
     <string name="tv_settings_debrid_connecting_to">Verbinde mit %1$s...</string>
@@ -534,7 +538,7 @@
     <string name="tv_season_watched">S%1$d angesehen</string>
     <string name="tv_settings_custom_epg_url">Benutzerdefinierte EPG-URL (optional)</string>
     <string name="tv_settings_channels_count_pending">Sender wurden noch nicht gezählt. Wenn Programmdaten fehlen, verwende unten EPG aktualisieren.</string>
-    <string name="tv_settings_import_refresh_subtitle">Kontoeinrichtung, Wiedergabelisten, Anbieterzugangsdaten, Favoriten und Panda-Status aktualisieren. Wenn Sender oder Programmdaten weiterhin fehlen, öffne Sender und führe EPG aktualisieren aus.</string>
+    <string name="tv_settings_import_refresh_subtitle">Konto, Wiedergabelisten, Anbieterzugänge, Favoriten und Verbindungsstatus aktualisieren. Fehlen Sender oder Programmdaten, öffne Kanäle und aktualisiere den Programmführer.</string>
     <string name="tv_settings_open_panda_setup">Streaming-Einrichtung öffnen</string>
     <string name="tv_notification_setup_sync_refresh_failed">Die Einrichtungssynchronisierung konnte den Kontostatus nicht aktualisieren. Mit der empfangenen Einrichtung wird fortgefahren.</string>
     <string name="tv_unlock_purchase_options_title">Torve ist freie Software</string>
@@ -542,4 +546,7 @@
     <string name="tv_unlock_go_to_premium">Weiter</string>
     <string name="tv_settings_account_refreshed_epg_hint">Kontoeinrichtung aktualisiert. Wenn Sender oder Programmdaten weiterhin fehlen, öffne Einstellungen &gt; Sender und wähle EPG aktualisieren.</string>
     <string name="tv_update_available">Torve %1$s ist verfügbar und kann heruntergeladen werden.</string>
+    <string name="tv_settings_iptv_auto_reload">Live-Streams automatisch neu laden</string>
+    <string name="tv_settings_iptv_auto_reload_on">An · Lädt unterbrochene oder beendete IPTV-Streams neu</string>
+    <string name="tv_settings_iptv_auto_reload_off">Aus · Wähle Stream neu laden, um die Wiedergabe neu zu starten</string>
 </resources>

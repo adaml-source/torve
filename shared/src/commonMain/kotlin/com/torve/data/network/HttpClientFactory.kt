@@ -53,18 +53,18 @@ object HttpClientFactory {
         }
     }
 
-    fun createTmdb(): HttpClient = HttpClient(platformTmdbHttpEngine()) {
+    fun createTmdb(logRequests: Boolean = true): HttpClient = HttpClient(platformTmdbHttpEngine()) {
         install(ContentNegotiation) {
             json(json)
         }
 
         install(HttpTimeout) {
-            requestTimeoutMillis = DEFAULT_REQUEST_TIMEOUT_MS
+            requestTimeoutMillis = if (com.torve.data.metadata.platformMetadataBackendBaseUrl() != null) 90_000L else DEFAULT_REQUEST_TIMEOUT_MS
             connectTimeoutMillis = DEFAULT_CONNECT_TIMEOUT_MS
-            socketTimeoutMillis = DEFAULT_SOCKET_TIMEOUT_MS
+            socketTimeoutMillis = if (com.torve.data.metadata.platformMetadataBackendBaseUrl() != null) 90_000L else DEFAULT_SOCKET_TIMEOUT_MS
         }
 
-        install(Logging) {
+        if (logRequests) install(Logging) {
             level = LogLevel.HEADERS
             // Authorization carries Bearer tokens for every integration
             // (Panda manifest + management, Trakt, Simkl, debrid, Torve
@@ -86,7 +86,11 @@ object HttpClientFactory {
 
     private fun isSensitiveHeader(name: String): Boolean =
         name.equals("Authorization", ignoreCase = true) ||
-            name.equals("X-Api-Key", ignoreCase = true)
+            name.equals("X-Api-Key", ignoreCase = true) ||
+            name.equals("Api-Key", ignoreCase = true) ||
+            name.equals("X-Plex-Token", ignoreCase = true) ||
+            name.equals("Cookie", ignoreCase = true) ||
+            name.equals("Set-Cookie", ignoreCase = true)
 }
 
 internal fun HttpClientConfig<*>.configureEpgStreamingClient() {

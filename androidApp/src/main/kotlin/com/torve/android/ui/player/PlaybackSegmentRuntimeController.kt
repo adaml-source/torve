@@ -9,7 +9,6 @@ import com.torve.android.BuildConfig
 import com.torve.data.addon.SourceContinuationSessionStore
 import com.torve.domain.model.MediaType
 import com.torve.domain.model.NextEpisodeMode
-import com.torve.domain.model.WatchProgress
 import com.torve.domain.player.MediaIdentityFactory
 import com.torve.domain.player.MediaChapter
 import com.torve.domain.player.MediaIdentity
@@ -22,7 +21,6 @@ import com.torve.domain.player.PlaybackSegmentUiState
 import com.torve.domain.player.SegmentActionMode
 import com.torve.domain.player.SegmentType
 import com.torve.domain.player.SegmentBoundaryCorrection
-import com.torve.domain.repository.WatchProgressRepository
 import com.torve.presentation.settings.SettingsUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -92,7 +90,6 @@ internal class PlaybackSegmentRuntimeController {
 
     private var analysisKey: String? = null
     private var analysisJob: Job? = null
-    private var completionPersisted = false
     private var currentIdentity: MediaIdentity? = null
     private var pendingCorrection: SegmentBoundaryCorrection? = null
 
@@ -100,7 +97,6 @@ internal class PlaybackSegmentRuntimeController {
         input: PlaybackSegmentRuntimeInput,
         settings: PlaybackSegmentSettings,
         engine: PlaybackSegmentEngine,
-        watchProgressRepository: WatchProgressRepository,
         scope: CoroutineScope,
         onAutomaticSeek: (Long) -> Unit,
     ) {
@@ -129,24 +125,6 @@ internal class PlaybackSegmentRuntimeController {
                 if (BuildConfig.DEBUG) Log.d("PlaybackSegments", "auto-skip type=${segment.type} confidence=${segment.confidence}")
             }
         }
-        if (state.markWatched && !completionPersisted && input.mediaId.isNotBlank() && input.durationMs > 0L) {
-            completionPersisted = true
-            scope.launch {
-                watchProgressRepository.markWatchedAtMeaningfulContentEnd(
-                    WatchProgress(
-                        mediaId = input.mediaId,
-                        mediaType = input.mediaType,
-                        title = input.title,
-                        posterUrl = input.posterUrl.takeIf(String::isNotBlank),
-                        backdropUrl = input.backdropUrl.takeIf(String::isNotBlank),
-                        positionMs = input.positionMs,
-                        durationMs = input.durationMs,
-                        seasonNumber = input.seasonNumber,
-                        episodeNumber = input.episodeNumber,
-                    ),
-                )
-            }
-        }
     }
 
     fun dismissActiveAfterManualSkip() {
@@ -170,7 +148,6 @@ internal class PlaybackSegmentRuntimeController {
         val newKey = "$episodeKey|${input.currentUrl.substringBefore('#')}|${input.durationMs}|$chapterKey"
         if (analysisKey == newKey) return
         analysisKey = newKey
-        completionPersisted = false
         stateMachine.resetForNewEpisode()
         if (input.positionMs > RESUME_ACTION_SUPPRESSION_POSITION_MS) {
             stateMachine.suppressAutomaticActionsForResume()

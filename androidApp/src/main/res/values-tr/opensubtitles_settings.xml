@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="opensubtitles_key_missing">Kayıtlı API anahtarı yok</string>
+    <string name="opensubtitles_key_device">API anahtarı bu cihaza kaydedildi.</string>
+    <string name="opensubtitles_key_synced">API anahtarı kaydedildi ve bu profille eşitlendi.</string>
+    <string name="opensubtitles_key_sync_failed">API anahtarı bu cihaza kaydedildi. Hesap eşitlemesi başarısız oldu.</string>
+    <string name="opensubtitles_key_removed">API anahtarı kaldırıldı.</string>
+    <string name="opensubtitles_key_remove_failed">Eşitlenen API anahtarı kaldırılamadı. Tekrar dene.</string>
+    <string name="opensubtitles_key_save_failed">API anahtarı kaydedilemedi. Tekrar dene.</string>
+    <string name="opensubtitles_key_test_saved">Kayıtlı anahtarı test et</string>
+    <string name="opensubtitles_key_remove">API anahtarını kaldır</string>
+    <string name="opensubtitles_key_verified">OpenSubtitles altyazı araması çalışıyor.</string>
+    <string name="opensubtitles_key_rejected">OpenSubtitles API anahtarını reddetti.</string>
+    <string name="opensubtitles_key_rate_limited">OpenSubtitles istekleri sınırlıyor. Daha sonra tekrar dene.</string>
+    <string name="opensubtitles_key_test_failed">OpenSubtitles’a ulaşılamadı. Bağlantını kontrol edip tekrar dene.</string>
+</resources>

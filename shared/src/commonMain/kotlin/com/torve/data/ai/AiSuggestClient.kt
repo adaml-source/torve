@@ -3,6 +3,7 @@ package com.torve.data.ai
 import com.torve.data.metadata.TmdbGenres
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -10,11 +11,17 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
 import kotlinx.datetime.Clock
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+
+class AiSuggestionException(message: String) : IllegalStateException(message)
 
 @Serializable
 data class AiSuggestResult(
@@ -30,6 +37,8 @@ data class AiSuggestResult(
     val specificTitles: List<AiSpecificTitle> = emptyList(),
     val personName: String? = null,
     val personRole: String? = null, // "acting" or "directing"
+    val excludedGenreIds: List<Int> = emptyList(),
+    val moodId: String? = null,
 )
 
 @Serializable
@@ -37,6 +46,7 @@ data class AiSpecificTitle(
     val title: String = "",
     val year: Int? = null,
     val mediaType: String? = null,
+    val imdbId: String? = null,
 )
 
 class AiSuggestClient(private val httpClient: HttpClient) {
@@ -50,32 +60,57 @@ class AiSuggestClient(private val httpClient: HttpClient) {
     private var cachedGeminiModelTimestamp: Long = 0
     private val modelCacheDurationMs = 24 * 60 * 60 * 1000L
 
-    suspend fun suggest(provider: AiProvider, apiKey: String, phrase: String): AiSuggestResult {
+    suspend fun suggest(provider: AiProvider, apiKey: String, phrase: String): AiSuggestResult =
+        suggest(provider, apiKey, phrase, customRow = false)
+
+    internal suspend fun suggest(
+        provider: AiProvider,
+        apiKey: String,
+        phrase: String,
+        customRow: Boolean,
+        useCatalogueInstructions: Boolean = false,
+    ): AiSuggestResult {
+        if (AppleAiConsent.required && !AppleAiConsent.request(provider.name)) {
+            throw AiSuggestionException("AI request cancelled. No text was sent to the AI provider.")
+        }
         return try {
-            val systemPrompt = buildSystemPrompt()
+            val extensionOnly = com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly && !useCatalogueInstructions
+            val systemPrompt = when {
+                customRow -> CUSTOM_ROW_INSTRUCTIONS
+                extensionOnly -> APPLE_TITLE_SEARCH_INSTRUCTIONS
+                else -> buildSystemPrompt()
+            }
             // Privacy backstop: redact secret-shaped substrings (API
             // keys, Panda tokenized URLs, local filesystem paths) before
             // forwarding the user's phrase. The provider's own API key
             // still goes via the HTTP Authorization header — that is
             // necessary and stays out of scope of the sanitizer.
             val sanitizedPhrase = AiPayloadSanitizer.sanitize(phrase)
+            val maxTokens = if (customRow || extensionOnly) 4_500 else 500
+            val timeoutMs = if (customRow || extensionOnly) 60_000L else 30_000L
+            val requestTimeoutMs = timeoutMs.takeIf { customRow || extensionOnly }
 
-            val text = when (provider) {
-                AiProvider.CLAUDE -> callClaude(apiKey, systemPrompt, sanitizedPhrase)
+            val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(timeoutMs) { when (provider) {
+                AiProvider.CLAUDE -> callClaude(apiKey, systemPrompt, sanitizedPhrase, maxTokens, requestTimeoutMs)
                 AiProvider.CHATGPT -> callOpenAiCompatible(
                     url = "https://api.openai.com/v1/chat/completions",
                     model = "gpt-4o-mini",
                     apiKey = apiKey,
                     systemPrompt = systemPrompt,
                     userMessage = sanitizedPhrase,
+                    maxTokens = maxTokens,
+                    requestTimeoutMs = requestTimeoutMs,
                 )
-                AiProvider.GEMINI -> callGemini(apiKey, systemPrompt, sanitizedPhrase)
+                AiProvider.GEMINI -> callGemini(apiKey, systemPrompt, sanitizedPhrase, requestTimeoutMs)
                 AiProvider.PERPLEXITY -> callOpenAiCompatible(
                     url = "https://api.perplexity.ai/chat/completions",
                     model = "sonar",
                     apiKey = apiKey,
                     systemPrompt = systemPrompt,
                     userMessage = sanitizedPhrase,
+                    maxTokens = maxTokens,
+                    requestTimeoutMs = requestTimeoutMs,
                 )
                 AiProvider.DEEPSEEK -> callOpenAiCompatible(
                     url = "https://api.deepseek.com/chat/completions",
@@ -83,11 +118,21 @@ class AiSuggestClient(private val httpClient: HttpClient) {
                     apiKey = apiKey,
                     systemPrompt = systemPrompt,
                     userMessage = sanitizedPhrase,
+                    maxTokens = maxTokens,
+                    requestTimeoutMs = requestTimeoutMs,
                 )
             }
 
+            } }
             val jsonStr = extractJson(text)
-            jsonParser.decodeFromString<AiSuggestResult>(jsonStr)
+            if (customRow || extensionOnly) decodeTitleSuggestions(jsonStr)
+            else jsonParser.decodeFromString<AiSuggestResult>(jsonStr)
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            throw AiSuggestionException("The AI service did not respond in time. Try again or choose another provider in Settings.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: SerializationException) {
+            throw AiSuggestionException("The AI provider returned an unreadable response. Try again or choose another provider in Settings.")
         } catch (e: Exception) {
             val message = when {
                 e.message?.contains("401") == true || e.message?.contains("403") == true ->
@@ -98,22 +143,61 @@ class AiSuggestClient(private val httpClient: HttpClient) {
                     "The AI service is not responding. Try again or switch providers in Settings."
                 e.message?.contains("quota") == true ->
                     "API quota exceeded. Check your ${provider.name} account billing."
-                else -> "AI search failed: ${e.message?.take(100) ?: "Unknown error"}"
+                else -> "The AI request failed. Check your selected provider and API key in Settings."
             }
-            throw Exception(message)
+            throw AiSuggestionException(message)
         }
+    }
+
+    private fun decodeTitleSuggestions(text: String): AiSuggestResult {
+        val response = jsonParser.parseToJsonElement(text).jsonObject
+        val titles = response["specificTitles"] as? JsonArray
+            ?: return jsonParser.decodeFromJsonElement(AiSuggestResult.serializer(), response)
+        val expandedTitles = titles.map { title ->
+            if (title is JsonArray) JsonObject(TITLE_FIELDS.zip(title).toMap()) else title
+        }
+        return jsonParser.decodeFromJsonElement(
+            AiSuggestResult.serializer(), JsonObject(response + ("specificTitles" to JsonArray(expandedTitles))),
+        )
+    }
+
+    private companion object {
+        val TITLE_FIELDS = listOf("title", "year", "mediaType", "imdbId")
+        val APPLE_TITLE_SEARCH_INSTRUCTIONS = """
+Find real, released films or TV shows that match the complete request, including themes, genre, people, settings, dates, and exclusions.
+For a broad category, provide a substantial list of confident matches. Aim for 50 or more when the category supports it, across release years and including titles whose names omit the theme. For a request describing a specific title, return the best matching title. Honor a requested result count when enough titles match. Finish with complete, valid JSON.
+Honor the requested media type. When a broad search is open to movies and TV shows, include both types if each has relevant matches.
+List the strongest matches first and include each title once. The client verifies titles against installed catalogues. Use each title's exact published name, original release year, and media type ("movie" or "tv"). Include its IMDb ID when you know it with confidence. Omit the ID when unsure. Use an empty list when you cannot identify a confident match.
+
+Use compact lists to keep the response fast. Each entry is [published title, original release year, media type, optional IMDb ID].
+Return only this JSON object:
+{"mode":"specific","title":"A short name for the results","specificTitles":[["Published title",2000,"movie","tt1234567"]]}
+        """.trimIndent()
+        val CUSTOM_ROW_INSTRUCTIONS = """
+Curate a list of real, released films and TV shows from the user's description. Select the actual titles yourself, including for broad requests such as Christmas movies, Marvel movies, Batman movies or DC Comics adaptations. Match the whole description, including franchise or continuity, media type, themes, tone, people, dates, ratings and exclusions. Distinguish a cinematic universe from adaptations outside that continuity when the request specifies one. Never invent a title or substitute an unrelated recommendation.
+
+The order of specificTitles is the exact order the user will see. For story chronology, order by the principal events in the fictional timeline. For release order, order by actual original release. For recommended watch order, choose a sequence that respects continuity and preserves intended reveals. For a complete franchise list, include every matching released entry you can identify confidently. Honor an explicit result count such as "top 100" and return fewer if there are fewer confident matches that meet all restrictions. For an ordinary recommendation request without a count, return up to sixteen best matches. Avoid duplicates.
+
+Use compact lists to keep the response fast. Each entry is [exact published title, original release year, media type ("movie" or "tv")].
+Return only this JSON object:
+{"title":"A short name for the list","specificTitles":[["Published title",2000,"movie"]]}
+        """.trimIndent()
     }
 
     // ── Claude Messages API ──
 
-    private suspend fun callClaude(apiKey: String, systemPrompt: String, phrase: String): String {
+    private suspend fun callClaude(apiKey: String, systemPrompt: String, phrase: String, maxTokens: Int, requestTimeoutMs: Long?): String {
         val requestBody = ClaudeMessagesRequest(
             model = "claude-haiku-4-5-20251001",
-            maxTokens = 500,
+            maxTokens = maxTokens,
             system = systemPrompt,
             messages = listOf(ClaudeMessage(role = "user", content = phrase)),
         )
         val httpResponse = httpClient.post("https://api.anthropic.com/v1/messages") {
+            if (requestTimeoutMs != null) timeout {
+                requestTimeoutMillis = requestTimeoutMs
+                socketTimeoutMillis = requestTimeoutMs
+            }
             header("x-api-key", apiKey)
             header("anthropic-version", "2023-06-01")
             header("content-type", "application/json")
@@ -135,6 +219,8 @@ class AiSuggestClient(private val httpClient: HttpClient) {
         apiKey: String,
         systemPrompt: String,
         userMessage: String,
+        maxTokens: Int,
+        requestTimeoutMs: Long?,
     ): String {
         val requestBody = OpenAiChatRequest(
             model = model,
@@ -142,9 +228,13 @@ class AiSuggestClient(private val httpClient: HttpClient) {
                 OpenAiMessage(role = "system", content = systemPrompt),
                 OpenAiMessage(role = "user", content = userMessage),
             ),
-            maxTokens = 500,
+            maxTokens = maxTokens,
         )
         val httpResponse = httpClient.post(url) {
+            if (requestTimeoutMs != null) timeout {
+                requestTimeoutMillis = requestTimeoutMs
+                socketTimeoutMillis = requestTimeoutMs
+            }
             header("Authorization", "Bearer $apiKey")
             header("content-type", "application/json")
             setBody(requestBody)
@@ -159,7 +249,7 @@ class AiSuggestClient(private val httpClient: HttpClient) {
 
     // ── Google Gemini API ──
 
-    private suspend fun callGemini(apiKey: String, systemPrompt: String, phrase: String): String {
+    private suspend fun callGemini(apiKey: String, systemPrompt: String, phrase: String, requestTimeoutMs: Long?): String {
         val requestBody = GeminiRequest(
             systemInstruction = GeminiContent(
                 parts = listOf(GeminiPart(text = systemPrompt)),
@@ -187,6 +277,10 @@ class AiSuggestClient(private val httpClient: HttpClient) {
         for (model in candidateModels) {
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
             val httpResponse = httpClient.post(url) {
+                if (requestTimeoutMs != null) timeout {
+                    requestTimeoutMillis = requestTimeoutMs
+                    socketTimeoutMillis = requestTimeoutMs
+                }
                 header("x-goog-api-key", apiKey)
                 header("content-type", "application/json")
                 setBody(requestBody)
@@ -301,7 +395,7 @@ CRITICAL RULES — STRICT EXTRACTION ONLY:
 - personRole: "acting" for actors, "directing" for directors/filmmakers
 - For decade references: "90s" → yearFrom:1990, yearTo:1999
 - "new" or "recent" → yearFrom:current_year-2, sortBy:"primary_release_date.desc"
-- "best" or "top" → sortBy:"vote_average.desc", minRating:7.0
+- "best" or "top" → sortBy:"vote_average.desc". A requested count (for example, "top 100") is a list length. Set minRating only when the user gives a rating threshold or asks for highly rated results without a count.
 
 How to choose between PERSON_CREDITS vs PERSON_FILTERED:
 - "movies with Adam Sandler" → PERSON_CREDITS (no extra constraints, show full filmography)

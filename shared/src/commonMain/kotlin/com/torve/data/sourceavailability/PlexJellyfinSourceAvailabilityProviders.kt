@@ -19,17 +19,12 @@ import com.torve.domain.sourceavailability.SourceAvailabilitySignal
  */
 class PlexSourceAvailabilityProvider(
     private val service: PlexLibraryOverlayService,
-    private val prefs: PreferencesRepository,
-    private val secretStore: IntegrationSecretStore,
 ) : SourceAvailabilityProvider {
 
     override val kind: SourceAvailabilityKind = SourceAvailabilityKind.PLEX
 
     override suspend fun probe(tmdbId: Int, mediaType: MediaType): SourceAvailabilitySignal? {
-        val url = runCatching { prefs.getString("plex_server_url") }.getOrNull()
-        val token = runCatching { secretStore.get(IntegrationSecretKey.PLEX_ACCESS_TOKEN) }.getOrNull()
-        if (url.isNullOrBlank() || token.isNullOrBlank()) return null
-        val present = runCatching { service.isInLibrary(tmdbId, mediaType) }.getOrDefault(false)
+        val present = service.isInLibrary(tmdbId, mediaType)
         return if (present) {
             SourceAvailabilitySignal(
                 kind = SourceAvailabilityKind.PLEX,

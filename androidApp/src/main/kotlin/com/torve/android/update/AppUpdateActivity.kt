@@ -552,9 +552,7 @@ private fun UpdateInstallScreen(
                                 ),
                             )
                         }
-                        Button(onClick = onBack) {
-                            Text(stringResource(R.string.app_update_back))
-                        }
+                        com.torve.android.ui.components.BackButton(onClick = onBack)
                     }
                 }
             }

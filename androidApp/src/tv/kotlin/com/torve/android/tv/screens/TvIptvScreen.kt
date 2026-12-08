@@ -1,11 +1,25 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
+import com.torve.android.tv.components.tvLiquidGlass
+
 import android.util.Log
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,27 +39,36 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key as compositionKey
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -53,8 +76,11 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -66,9 +92,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import com.torve.android.R
+import com.torve.android.tv.NotificationType
 import com.torve.android.tv.TV_PAGE_BOTTOM_GUTTER
 import com.torve.android.tv.TV_PAGE_CONTENT_GUTTER
+import com.torve.android.tv.TvNotificationQueue
 import com.torve.android.catalog.LiveBootstrapJson
 import com.torve.android.catalog.LiveBootstrapShelf
 import com.torve.android.catalog.LiveBootstrapShelfEntry
@@ -95,41 +124,53 @@ import com.torve.domain.repository.DeviceLocalSettingsRepository
 import com.torve.presentation.channels.EpgState
 import com.torve.presentation.channels.userMessage
 import com.torve.presentation.channels.ChannelsViewModel
+import com.torve.domain.model.channelIdentityCandidates
+import com.torve.presentation.channels.CategoryNameCleaner
+import com.torve.presentation.channels.ChannelsFilterType
 import com.torve.android.ui.player.ActivePlaybackState
 import com.torve.presentation.tvhome.TvHomeOutcomeViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import org.koin.compose.koinInject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 
-private val IPTV_CATEGORY_PANEL_WIDTH = 280.dp
-private const val PREVIEW_WEIGHT = 0.26f
-private const val GRID_WEIGHT = 0.74f
-private const val MAX_FORWARD_HOURS = 12
+private val IPTV_CATEGORY_PANEL_WIDTH = 208.dp
+private const val MAX_FORWARD_HOURS = 72
 private const val PAGE_DURATION_MS = IPTV_EPG_WINDOW_HOURS * 60L * 60L * 1000L
-private const val MAX_PAGE_OFFSET = MAX_FORWARD_HOURS / IPTV_EPG_WINDOW_HOURS
 private const val IPTV_SCREEN_CACHE_KEY = "tv_iptv_screen_state"
 private const val IPTV_STARTUP_LOG_TAG = "TvStartupRecovery"
 private const val TV_STAGED_SHELF_WARMUP_DELAY_MS = 1_200L
 private const val IPTV_VISIBLE_EPG_CHANNEL_LIMIT = 260
+
+private class IptvGuideProjection(
+    val channels: List<EnrichedChannel>,
+    val programmes: Map<String, List<EpgProgramme>>,
+    val coverageCount: Int,
+)
 private val iptvHeaderTimeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 private val iptvHeaderDateFormat = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
 
 private enum class FocusZone {
     CHANNEL_LIST,
     EPG_GRID,
+    GUIDE_TOOLS,
 }
 
 private enum class LeftFocusTarget {
     SEARCH,
     MANAGE,
+    OPTIONS,
     CATEGORY,
 }
 
@@ -143,11 +184,17 @@ private data class TvIptvScreenCacheState(
     val focusedChannelId: String? = null,
     val selectedChannelId: String? = null,
     val focusedZone: String = FocusZone.CHANNEL_LIST.name,
-    val leftFocusTarget: String = LeftFocusTarget.SEARCH.name,
+    val leftFocusTarget: String = LeftFocusTarget.CATEGORY.name,
     val focusedChannelIndex: Int = 0,
     val lastGridRowIndex: Int = 0,
     val lastGridColIndex: Int = 0,
     val windowPageOffset: Int = 0,
+    val guideAnchorMs: Long? = null,
+    val guideMode: String = TvChannelGuideMode.AUTO.name,
+    val eventFilter: String = TvChannelEventFilter.ACTIVE.name,
+    val quality: String = ChannelsFilterType.ALL.name,
+    val country: String? = null,
+    val sort: String = TvChannelBrowseSort.RECOMMENDED.name,
 )
 
 private data class UnifiedIptvSearchResult(
@@ -170,8 +217,8 @@ private fun unifiedIptvSearch(
             val playlistId = enriched.channel.playlistId
             selectedPlaylistId.isNullOrBlank() || playlistId.isBlank() || playlistId == selectedPlaylistId
         }
-        .filter { isPlayableIptvChannel(it.channel) }
-        .distinctBy { stableChannelId(it.channel) }
+        .filter { isPlayableTvBrowseChannel(it.channel) }
+        .distinctBy { tvChannelBrowseKey(it.channel) }
     if (needle.isBlank()) {
         return UnifiedIptvSearchResult(needle, playlistNameMatches = false, channels = activeChannels)
     }
@@ -236,7 +283,7 @@ private fun TvEmptyChannelsAction(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = label,
+            text = localizedUiText(label),
             color = if (focused) Snow else Silver,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
@@ -244,7 +291,9 @@ private fun TvEmptyChannelsAction(
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
+internal val tvIptvBackgroundBrush = Brush.linearGradient(listOf(Obsidian, Color(0xFF171D2D), Obsidian))
+
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun TvIptvScreen(
     railFocusRequester: FocusRequester,
@@ -252,6 +301,7 @@ fun TvIptvScreen(
     onChannelPlay: (Channel) -> Unit,
     onProgrammePlayFromBeginning: (Channel, EpgProgramme, String) -> Unit,
     onOpenEpgSettings: () -> Unit = {},
+    onOpenChannelSources: () -> Unit = onOpenEpgSettings,
     onOpenAccountSettings: () -> Unit = {},
     isSignedIn: Boolean = true,
     onFirstContentRequester: (FocusRequester) -> Unit,
@@ -260,12 +310,16 @@ fun TvIptvScreen(
     outcomeViewModel: TvHomeOutcomeViewModel = koinInject(),
     localSettingsRepo: DeviceLocalSettingsRepository = koinInject(),
     shouldAutoFocus: Boolean = true,
+    autoFocusRequestNonce: Int = 0,
     isActive: Boolean = true,
     isSubRouteActive: Boolean = false,
     isRailFocused: Boolean = false,
     isRailExpanded: Boolean = false,
     onCollapseRail: () -> Unit = {},
     onNavigateUp: () -> Unit = {},
+    drawBackground: Boolean = true,
+    playbackReturnChannel: Channel? = null,
+    onPlaybackReturnHandled: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -283,10 +337,22 @@ fun TvIptvScreen(
     var focusedChannel by remember { mutableStateOf<EnrichedChannel?>(null) }
     var focusedProgramme by remember { mutableStateOf<EpgProgramme?>(null) }
     var windowPageOffset by rememberSaveable { mutableIntStateOf(cachedScreenState.windowPageOffset) }
+    var guideAnchorMs by rememberSaveable { mutableStateOf(cachedScreenState.guideAnchorMs) }
+    var guideMode by rememberSaveable { mutableStateOf(runCatching { TvChannelGuideMode.valueOf(cachedScreenState.guideMode) }.getOrDefault(TvChannelGuideMode.AUTO)) }
+    var eventFilter by rememberSaveable { mutableStateOf(runCatching { TvChannelEventFilter.valueOf(cachedScreenState.eventFilter) }.getOrDefault(TvChannelEventFilter.ACTIVE)) }
+    var browseQuality by rememberSaveable { mutableStateOf(runCatching { ChannelsFilterType.valueOf(cachedScreenState.quality) }.getOrDefault(ChannelsFilterType.ALL)) }
+    var browseCountry by rememberSaveable { mutableStateOf(cachedScreenState.country) }
+    var browseSort by rememberSaveable { mutableStateOf(runCatching { TvChannelBrowseSort.valueOf(cachedScreenState.sort) }.getOrDefault(TvChannelBrowseSort.RECOMMENDED)) }
+    var showBrowseOptions by remember { mutableStateOf(false) }
+    var showGuideDayPicker by remember { mutableStateOf(false) }
+    var leftPanelFocusToken by remember { mutableIntStateOf(0) }
+    val guideToolbarFocusRequester = remember { FocusRequester() }
+    val guideDayFocusRequester = remember { FocusRequester() }
+    var lastGuideToolRequester by remember { mutableStateOf(guideToolbarFocusRequester) }
     var lastLeftFocusTarget by rememberSaveable {
         mutableStateOf(
             runCatching { LeftFocusTarget.valueOf(cachedScreenState.leftFocusTarget) }
-                .getOrDefault(LeftFocusTarget.SEARCH),
+                .getOrDefault(LeftFocusTarget.CATEGORY),
         )
     }
     var focusedZone by rememberSaveable {
@@ -295,20 +361,36 @@ fun TvIptvScreen(
                 .getOrDefault(FocusZone.CHANNEL_LIST),
         )
     }
+    var pendingGroupFocusReturn by remember { mutableStateOf(false) }
+    var actualFocusedGroupName by remember { mutableStateOf<String?>(null) }
+    val currentScreenActive by rememberUpdatedState(isActive)
+    val currentRailFocused by rememberUpdatedState(isRailFocused)
     var focusedChannelIndex by rememberSaveable { mutableIntStateOf(cachedScreenState.focusedChannelIndex) }
     var lastGridRowIndex by rememberSaveable { mutableIntStateOf(cachedScreenState.lastGridRowIndex) }
     var lastGridColIndex by rememberSaveable { mutableIntStateOf(cachedScreenState.lastGridColIndex) }
     var gridFocusRequestToken by rememberSaveable { mutableIntStateOf(0) }
     var guideProgrammeActionTarget by remember { mutableStateOf<GuideProgrammeActionTarget?>(null) }
-    var lastPageChangeMs by remember { mutableLongStateOf(0L) }
+    var modalReturnZone by remember { mutableStateOf(FocusZone.CHANNEL_LIST) }
+    var modalReturnLeftTarget by remember { mutableStateOf(LeftFocusTarget.CATEGORY) }
+    var modalReturnGuideRequester by remember { mutableStateOf(guideToolbarFocusRequester) }
+    var pendingLeftFocusTarget by remember { mutableStateOf<LeftFocusTarget?>(null) }
     var wasActive by remember { mutableStateOf(false) }
 
     val sidebarFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
     val manageFocusRequester = remember { FocusRequester() }
+    val optionsFocusRequester = remember { FocusRequester() }
     val sidebarListState = rememberLazyListState()
+    var groupFocusMovePending by remember { mutableStateOf(false) }
+    var screenCenterY by remember { mutableFloatStateOf(0f) }
+    var groupViewportTop by remember { mutableFloatStateOf(0f) }
+    var groupViewportHeight by remember { mutableFloatStateOf(0f) }
+    val groupCenter = (screenCenterY - groupViewportTop).coerceIn(0f, groupViewportHeight)
+    val groupBringIntoViewSpec = remember(groupCenter) { TvChannelCenterBringIntoViewSpec(groupCenter.takeIf { it > 0f }) }
     var iptvSearchFieldFocused by remember { mutableStateOf(false) }
-    val iptvFocusManager = LocalFocusManager.current
+    var iptvSearchEditing by remember { mutableStateOf(false) }
+    var pendingSearchFocus by remember { mutableStateOf(false) }
+    var openSearchEditor by remember { mutableStateOf(false) }
     val iptvKeyboardController = LocalSoftwareKeyboardController.current
     val liveShelfSessionCacheKey = remember(state.selectedPlaylistId, state.xxxEnabled) {
         liveShelvesCacheKey(state.selectedPlaylistId, state.xxxEnabled)
@@ -323,8 +405,13 @@ fun TvIptvScreen(
     var restoringShelfNames by remember(liveShelfSessionCacheKey) { mutableStateOf(emptySet<String>()) }
     var requestedListFocusCatalogKey by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(isActive, focusedZone) {
-        TvIptvRailState.hideRail.value = isActive && focusedZone == FocusZone.EPG_GRID
+    val showCategoryPanel = isRailFocused || focusedZone == FocusZone.CHANNEL_LIST || pendingGroupFocusReturn
+    val contentStartPadding by animateDpAsState(
+        targetValue = if (showCategoryPanel) TV_PAGE_CONTENT_GUTTER else 24.dp,
+        animationSpec = tween(160), label = "channelsContentInset",
+    )
+    LaunchedEffect(isActive, focusedZone, isRailFocused, pendingGroupFocusReturn) {
+        TvIptvRailState.hideRail.value = isActive && !isRailFocused && (!showCategoryPanel || pendingGroupFocusReturn)
     }
     LaunchedEffect(
         focusedChannelId,
@@ -335,6 +422,7 @@ fun TvIptvScreen(
         lastGridRowIndex,
         lastGridColIndex,
         windowPageOffset,
+        guideAnchorMs, guideMode, eventFilter, browseQuality, browseCountry, browseSort,
     ) {
         TvScreenCache.put(
             IPTV_SCREEN_CACHE_KEY,
@@ -347,6 +435,12 @@ fun TvIptvScreen(
                 lastGridRowIndex = lastGridRowIndex,
                 lastGridColIndex = lastGridColIndex,
                 windowPageOffset = windowPageOffset,
+                guideAnchorMs = guideAnchorMs,
+                guideMode = guideMode.name,
+                eventFilter = eventFilter.name,
+                quality = browseQuality.name,
+                country = browseCountry,
+                sort = browseSort.name,
             ),
         )
     }
@@ -358,28 +452,6 @@ fun TvIptvScreen(
         }
     }
 
-    BackHandler(enabled = isActive) {
-        when {
-            iptvSearchFieldFocused -> {
-                iptvKeyboardController?.hide()
-                iptvFocusManager.clearFocus()
-            }
-            state.showFilterSheet -> viewModel.toggleFilterSheet()
-            state.showCategoryManager -> viewModel.toggleCategoryManager()
-            focusedZone == FocusZone.EPG_GRID -> {
-                focusedZone = FocusZone.CHANNEL_LIST
-                lastLeftFocusTarget = LeftFocusTarget.CATEGORY
-                TvIptvRailState.hideRail.value = false
-            }
-            else -> {
-                focusedZone = FocusZone.CHANNEL_LIST
-                TvIptvRailState.hideRail.value = false
-                Log.d("TvIptvFocus", "back_to_rail route_callback")
-                onNavigateUp()
-            }
-        }
-    }
-
     LaunchedEffect(state.playlists) {
         if (state.playlists.isNotEmpty() && state.selectedPlaylistId == null) {
             viewModel.selectPlaylist(state.playlists.first().id)
@@ -387,13 +459,14 @@ fun TvIptvScreen(
     }
 
     if (!state.isLoading && !state.isLoadingChannels && state.playlists.isEmpty()) {
+        val syncFailure = LocalContext.current.getString(R.string.error_channel_load_failed)
         val primaryActionRequester = remember(isSignedIn) { FocusRequester() }
         // Publish the requester on every composition so the root never retains
         // the detached normal-sidebar requester while this empty state is shown.
         onFirstContentRequester(primaryActionRequester)
-        LaunchedEffect(primaryActionRequester, shouldAutoFocus, isRailFocused) {
-            if (shouldAutoFocus && !isRailFocused) {
-                delay(60L)
+        LaunchedEffect(primaryActionRequester, isActive, isSubRouteActive, shouldAutoFocus, autoFocusRequestNonce) {
+            if (isActive && !isSubRouteActive && shouldAutoFocus) {
+                withFrameNanos { }
                 runCatching { primaryActionRequester.requestFocus() }
             }
         }
@@ -433,14 +506,19 @@ fun TvIptvScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 TvEmptyChannelsAction(
                     label = stringResource(
-                        if (isSignedIn) R.string.tv_iptv_sync_sources else R.string.tv_iptv_sign_in_action,
+                        when {
+                            !isSignedIn -> R.string.tv_iptv_sign_in_action
+                            state.isSyncingSavedPlaylists -> R.string.integrations_syncing
+                            else -> R.string.tv_iptv_sync_sources
+                        },
                     ),
                     focusRequester = primaryActionRequester,
                     onFocused = { onContentFocused(primaryActionRequester) },
                     onClick = {
                         if (isSignedIn) {
-                            viewModel.loadPlaylists(recoverEmptyCatalog = true)
-                            viewModel.loadFavorites()
+                            viewModel.syncSavedPlaylists {
+                                TvNotificationQueue.post(syncFailure, NotificationType.ERROR)
+                            }
                         } else {
                             onOpenAccountSettings()
                         }
@@ -472,23 +550,28 @@ fun TvIptvScreen(
         return
     }
 
-    onFirstContentRequester(sidebarFocusRequester)
-
     val allChannelsLabel = stringResource(R.string.tv_iptv_all_channels)
     val favoritesLabel = stringResource(R.string.tv_iptv_favorites)
     val recentlyViewedLabel = stringResource(R.string.tv_iptv_recently_viewed)
 
-    // TV-side IPTV search — local substring match against category +
-    // channel names. Empty query falls through to the unfiltered list.
-    // Kept in this screen rather than the VM because the VM's
-    // searchQuery flow runs a debounced repository.searchChannels
-    // call meant for the mobile global search; TV just needs a
-    // visible client-side filter on the categories the user can D-pad
-    // through.
     var iptvSearchQuery by rememberSaveable { mutableStateOf("") }
+    // Keep result updates and their focus restoration out of the keyboard session.
+    var iptvSearchDraft by remember { mutableStateOf(iptvSearchQuery) }
+    val requestedSearch = iptvSearchQuery.trim()
+    val searchPlaylistId = state.selectedPlaylistId
+    val repositoryMatches by compositionKey(searchPlaylistId, requestedSearch) {
+        produceState(emptyList<Channel>()) {
+            if (searchPlaylistId == null || requestedSearch.length < 2) return@produceState
 
-    LaunchedEffect(iptvSearchQuery) {
-        viewModel.updateSearchQuery(iptvSearchQuery)
+            delay(300L)
+            try {
+                value = viewModel.searchLiveChannels(searchPlaylistId, requestedSearch)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Cached categories and guide matches are still available.
+            }
+        }
     }
 
     val baseDisplayCategories = remember(
@@ -496,6 +579,9 @@ fun TvIptvScreen(
         state.favorites,
         state.recentlyViewedChannels,
         state.selectedCountries,
+        state.selectedPlaylistId,
+        state.xxxEnabled,
+        browseCountry, browseQuality, eventFilter,
         allChannelsLabel,
         favoritesLabel,
         recentlyViewedLabel,
@@ -503,16 +589,26 @@ fun TvIptvScreen(
         val actualCategories = state.categories
             .filter { it.channels.isNotEmpty() || it.channelCount > 0 }
             .filterNot { it.name.startsWith("VOD:", ignoreCase = true) || it.name.equals("VOD", ignoreCase = true) }
+            .filter { state.xxxEnabled || !CategoryNameCleaner.isAdultCategory(it.name) }
+            .filter { browseCountry == null || CategoryNameCleaner.categoryCountryCode(it)?.let(::tvNormalizeCountry) == browseCountry }
             .sortedWith(compareBy<ChannelCategory>({ (it.countryCode ?: "ZZZ").uppercase() }, { it.name.lowercase() }))
 
-        val filteredFavorites = state.favorites.filter {
-            channelMatchesCountryFilter(it, state.selectedCountries)
-        }
-        val filteredRecentlyViewed = state.recentlyViewedChannels.filter {
-            channelMatchesCountryFilter(it, state.selectedCountries)
-        }
+        fun personalChannels(channels: List<Channel>) = tvBrowseChannels(
+            channels.filter {
+                (it.playlistId.isBlank() || it.playlistId == state.selectedPlaylistId) &&
+                    (state.xxxEnabled || !CategoryNameCleaner.isAdultChannel(it)) &&
+                    channelMatchesCountryFilter(it, state.selectedCountries)
+            }.map { EnrichedChannel(it) },
+            eventFilter = eventFilter, quality = browseQuality, country = browseCountry, preserveOrder = true,
+        )
+        val filteredFavorites = personalChannels(state.favorites)
+        val filteredRecentlyViewed = personalChannels(state.recentlyViewedChannels)
 
         buildList {
+            add(ChannelCategory(name = favoritesLabel, channelCount = filteredFavorites.size,
+                channels = filteredFavorites, countryCode = "\u2764"))
+            add(ChannelCategory(name = recentlyViewedLabel, channelCount = filteredRecentlyViewed.size,
+                channels = filteredRecentlyViewed, countryCode = "\u23F2"))
             val totalChannelCount = actualCategories.sumOf { if (it.channels.isNotEmpty()) it.channels.size else it.channelCount }
             if (totalChannelCount > 0) {
                 add(
@@ -520,26 +616,6 @@ fun TvIptvScreen(
                         name = allChannelsLabel,
                         channelCount = totalChannelCount,
                         channels = emptyList(), // loaded on demand when selected
-                    ),
-                )
-            }
-            if (filteredFavorites.isNotEmpty()) {
-                add(
-                    ChannelCategory(
-                        name = favoritesLabel,
-                        channelCount = filteredFavorites.size,
-                        channels = filteredFavorites.map { EnrichedChannel(channel = it) },
-                        countryCode = "\u2764",
-                    ),
-                )
-            }
-            if (filteredRecentlyViewed.isNotEmpty()) {
-                add(
-                    ChannelCategory(
-                        name = recentlyViewedLabel,
-                        channelCount = filteredRecentlyViewed.size,
-                        channels = filteredRecentlyViewed.map { EnrichedChannel(channel = it) },
-                        countryCode = "\u23F2",
                     ),
                 )
             }
@@ -552,12 +628,11 @@ fun TvIptvScreen(
     // keystroke concatenate, hash, deduplicate and scan the complete catalog
     // before a frame could be drawn. Keep cached categories immediate and do
     // the cancellable projection away from the UI thread.
-    val displayCategories by produceState(
+    val searchedDisplayCategories by produceState(
         initialValue = baseDisplayCategories,
-        iptvSearchQuery,
+        requestedSearch,
         baseDisplayCategories,
-        state.searchQuery,
-        state.searchResults,
+        repositoryMatches,
         state.playlists,
         state.selectedPlaylistId,
         state.channels,
@@ -566,21 +641,15 @@ fun TvIptvScreen(
         state.guideProgrammes,
         loadedShelvesByCategory,
     ) {
-        val requestedQuery = iptvSearchQuery.trim()
-        if (requestedQuery.isBlank()) {
+        if (requestedSearch.isBlank()) {
             value = baseDisplayCategories
             return@produceState
         }
 
         delay(120L)
-        val repositoryMatches = if (state.searchQuery.trim() == requestedQuery) {
-            state.searchResults
-        } else {
-            emptyList()
-        }
         value = withContext(Dispatchers.Default) {
             val search = unifiedIptvSearch(
-                query = requestedQuery,
+                query = requestedSearch,
                 selectedPlaylistId = state.selectedPlaylistId,
                 playlists = state.playlists,
                 channels = state.channels +
@@ -631,6 +700,10 @@ fun TvIptvScreen(
         }
     }
 
+    // The unfiltered catalog is already cheap and ready. Read it directly so a
+    // one-frame-old search projection cannot briefly select an empty pinned row.
+    val displayCategories = if (iptvSearchQuery.isBlank()) baseDisplayCategories else searchedDisplayCategories
+
     LaunchedEffect(hasRenderableCatalog, state.isLoading, state.isLoadingChannels, state.selectedPlaylistId) {
         if (hasRenderableCatalog) {
             android.util.Log.d(
@@ -652,7 +725,10 @@ fun TvIptvScreen(
     }
     val maxCategoryIndex = (displayCategories.lastIndex).coerceAtLeast(0)
 
-    LaunchedEffect(displayCategories) {
+    LaunchedEffect(displayCategories, hasRenderableCatalog) {
+        // Pinned personal groups exist before the first catalog arrives. They
+        // must not replace the saved group while that initial load is pending.
+        if (!hasRenderableCatalog) return@LaunchedEffect
         if (displayCategories.isEmpty()) {
             focusedChannelId = null
             selectedChannelId = null
@@ -664,13 +740,15 @@ fun TvIptvScreen(
         val persistedGroupName = state.selectedGroup
             ?.let { persisted -> displayCategories.firstOrNull { it.name.equals(persisted, ignoreCase = true) }?.name }
         if (focusedCurrent == null || displayCategories.none { it.name == focusedCurrent }) {
-            focusedChannelId = persistedGroupName ?: displayCategories[focusedChannelIndex].name
+            focusedChannelId = persistedGroupName ?: displayCategories.firstOrNull {
+                it.channelCount > 0 && it.name != allChannelsLabel
+            }?.name ?: displayCategories[focusedChannelIndex].name
         }
         val current = selectedChannelId
         if (current == null || displayCategories.none { it.name == current }) {
             selectedChannelId = persistedGroupName ?: focusedChannelId
         }
-        persistedGroupName?.let { restoredGroup ->
+        focusedChannelId?.let { restoredGroup ->
             val restoredIndex = displayCategories.indexOfFirst { it.name == restoredGroup }
             if (restoredIndex >= 0) {
                 focusedChannelIndex = restoredIndex
@@ -682,11 +760,11 @@ fun TvIptvScreen(
         }
     }
 
-    val focusedGroupIndex = remember(displayCategories, focusedChannelId, focusedChannelIndex) {
+    val focusedGroupIndex = remember(displayCategories, focusedChannelId, focusedChannelIndex, state.selectedGroup) {
         if (displayCategories.isEmpty()) {
             -1
         } else {
-            displayCategories.indexOfFirst { it.name == focusedChannelId }.takeIf { it >= 0 }
+            displayCategories.indexOfFirst { it.name == (focusedChannelId ?: state.selectedGroup) }.takeIf { it >= 0 }
                 ?: focusedChannelIndex.coerceIn(0, maxCategoryIndex)
         }
     }
@@ -713,17 +791,19 @@ fun TvIptvScreen(
     }
 
     fun focusedCategoryRequester(): FocusRequester {
-        val targetIndex = focusedGroupIndex.takeIf { it >= 0 }
+        val targetIndex = displayCategories.indexOfFirst { it.name == (focusedChannelId ?: state.selectedGroup) }.takeIf { it >= 0 }
             ?: focusedChannelIndex.coerceIn(0, maxCategoryIndex)
         return categoryRequesterAt(targetIndex)
     }
 
     fun leftEntryRequester(): FocusRequester = when {
-        displayCategories.isEmpty() -> searchFocusRequester
-        lastLeftFocusTarget == LeftFocusTarget.SEARCH -> searchFocusRequester
+        displayCategories.isEmpty() || lastLeftFocusTarget == LeftFocusTarget.SEARCH -> searchFocusRequester
+        lastLeftFocusTarget == LeftFocusTarget.OPTIONS -> optionsFocusRequester
         lastLeftFocusTarget == LeftFocusTarget.MANAGE -> manageFocusRequester
         else -> focusedCategoryRequester()
     }
+
+    SideEffect { onFirstContentRequester(leftEntryRequester()) }
 
     LaunchedEffect(state.selectedPlaylistId) {
         if (!state.selectedPlaylistId.isNullOrBlank()) {
@@ -734,39 +814,46 @@ fun TvIptvScreen(
     LaunchedEffect(displayCategories, focusedGroupIndex, lastLeftFocusTarget) {
         if (displayCategories.isEmpty()) {
             lastLeftFocusTarget = LeftFocusTarget.SEARCH
-            onFirstContentRequester(searchFocusRequester)
-            if (isActive && !isRailFocused && !iptvSearchFieldFocused) {
+            if (isActive && !isRailFocused && !iptvSearchFieldFocused && !iptvSearchEditing) {
                 delay(32)
-                runCatching { searchFocusRequester.requestFocus() }
+                if (!iptvSearchFieldFocused && !iptvSearchEditing) {
+                    runCatching { searchFocusRequester.requestFocus() }
+                }
             }
-        } else {
-            onFirstContentRequester(leftEntryRequester())
         }
     }
 
-    val channelsInGroup = remember(
+    val rawChannelsInGroup = remember(
         focusedCategory,
-        state.categories,
         loadedShelvesByCategory,
-        state.selectedCountries,
     ) {
         val cat = focusedCategory ?: return@remember emptyList()
         val loadedShelf = loadedShelvesByCategory[cat.name]
-        if (cat.channels.isNotEmpty()) {
-            cat.channels
-        } else if (cat.name == allChannelsLabel && cat.channelCount > 0) {
-            val loaded = loadedShelvesByCategory.values.flatMap { it.channels }
-            loaded.ifEmpty {
-                state.categories
-                    .filter { it.channels.isNotEmpty() }
-                    .flatMap { it.channels }
-            }
-        } else if (loadedShelf != null) {
-            loadedShelf.channels
-        } else {
-            emptyList()
-        }.filter { enriched -> isPlayableIptvChannel(enriched.channel) }
+        cat.channels.ifEmpty { loadedShelf?.channels.orEmpty() }
     }
+    val browseProjectionKey = "${state.selectedPlaylistId}|${focusedCategory?.name}|$eventFilter|$browseQuality|$browseCountry|$browseSort"
+    val browseProjection by produceState(initialValue = Pair<String?, List<EnrichedChannel>>(null, emptyList()),
+        browseProjectionKey, rawChannelsInGroup, focusedCategory, state.selectedCountries, state.xxxEnabled,
+        state.hiddenCategories, state.hiddenChannels, browseCountry, browseQuality, eventFilter, browseSort) {
+        val projected = withContext(Dispatchers.Default) {
+            val categoryCountry = focusedCategory?.let(CategoryNameCleaner::categoryCountryCode)
+            val hiddenGroups = state.hiddenCategories.map(String::lowercase).toSet()
+            tvBrowseChannels(
+                channels = rawChannelsInGroup.filter { (channel) ->
+                    (state.xxxEnabled || !CategoryNameCleaner.isAdultChannel(channel)) &&
+                        channelMatchesCountryFilter(channel, state.selectedCountries, categoryCountry) &&
+                        channelIdentityCandidates(channel).none(state.hiddenChannels::contains) &&
+                        (hiddenGroups.isEmpty() || CategoryNameCleaner.clean(channel.groupTitle ?: "Ungrouped").name.lowercase() !in hiddenGroups)
+                },
+                eventFilter = eventFilter, quality = browseQuality, country = browseCountry,
+                categoryCountry = categoryCountry, sort = browseSort,
+                preserveOrder = focusedCategory?.name in listOf(favoritesLabel, recentlyViewedLabel),
+            )
+        }
+        value = browseProjectionKey to projected
+    }
+    val isBrowseProjectionReady = browseProjection.first == browseProjectionKey
+    val channelsInGroup = if (isBrowseProjectionReady) browseProjection.second else emptyList()
     // Recompute the anchor every 30 s so the EPG timeline tracks real time.
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -775,10 +862,44 @@ fun TvIptvScreen(
             nowMs = System.currentTimeMillis()
         }
     }
-    val windowAnchorMs = remember(nowMs) { alignedHalfHour(nowMs) }
+    val currentWindowAnchorMs = remember(nowMs) { alignedHalfHour(nowMs) }
+    val windowAnchorMs = guideAnchorMs ?: currentWindowAnchorMs
     val windowStartMs = windowAnchorMs + (windowPageOffset * PAGE_DURATION_MS)
     val windowEndMs = windowStartMs + PAGE_DURATION_MS
     val activePlaylistId = state.selectedPlaylistId.orEmpty()
+    val shelfProgrammes = focusedCategory?.let { loadedShelvesByCategory[it.name]?.programmes }.orEmpty()
+    val guideProjection by compositionKey(activePlaylistId) {
+        val cachedProgrammes = state.guideProgrammes
+        val directProgrammes = visibleDirectProgrammes
+        produceState<IptvGuideProjection?>(null, channelsInGroup, cachedProgrammes, shelfProgrammes, directProgrammes) {
+            value = withContext(Dispatchers.Default) {
+                val programmes = mergeEpgProgrammeMaps(
+                    primary = mergeEpgProgrammeMaps(cachedProgrammes, shelfProgrammes),
+                    secondary = directProgrammes,
+                )
+                val coverage = if (programmes.isEmpty()) 0 else channelsInGroup.count { enriched ->
+                    ensureActive()
+                    val channel = enriched.channel
+                    epgChannelLookupKeys(channel.playlistId.ifBlank { activePlaylistId }, channel)
+                        .any { key -> !programmes[key].isNullOrEmpty() }
+                }
+                IptvGuideProjection(channelsInGroup, programmes, coverage)
+            }
+        }
+    }
+    val effectiveProgrammes = guideProjection?.programmes.orEmpty()
+    val currentGuideProjection = guideProjection?.takeIf { it.channels === channelsInGroup }
+    val guideCoverageCount = currentGuideProjection?.coverageCount ?: 0
+    val isGuideLoading = state.epgState is EpgState.Loading ||
+        (state.epgState != EpgState.NotConfigured && currentGuideProjection == null)
+    val showGuide = tvShouldShowChannelGuide(guideMode, channelsInGroup.size, guideCoverageCount, isGuideLoading)
+    val guideUnavailable = guideMode == TvChannelGuideMode.GUIDE && !showGuide && channelsInGroup.isNotEmpty() && isBrowseProjectionReady
+    val modalOpen = showBrowseOptions || showGuideDayPicker || guideProgrammeActionTarget != null
+    val favoriteIds = remember(state.favorites) { state.favorites.mapTo(mutableSetOf()) { stableChannelId(it) } }
+    val availableBrowseCountries = remember(state.availableCountries, state.categories) {
+        (state.availableCountries + state.categories.mapNotNull(CategoryNameCleaner::categoryCountryCode))
+            .filter { it.length in 2..3 && it.all(Char::isLetter) }.map(::tvNormalizeCountry).distinct().sorted()
+    }
 
     LaunchedEffect(activePlaylistId, channelsInGroup, state.epgState) {
         visibleDirectProgrammes = emptyMap()
@@ -791,6 +912,7 @@ fun TvIptvScreen(
                 channels = queryChannels,
             )
         }.getOrDefault(emptyMap())
+        ensureActive()
         visibleDirectProgrammes = programmes
         Log.i(
             "ChannelsEPG",
@@ -799,10 +921,42 @@ fun TvIptvScreen(
         )
     }
 
-    suspend fun requestListFocus(reason: String = "unspecified") {
-        if (isRailFocused) return
+    fun focusOffscreenGroup(targetIndex: Int, direction: Int) {
+        if (groupFocusMovePending || targetIndex !in displayCategories.indices) return
+        groupFocusMovePending = true
+        scope.launch {
+            try {
+                val layout = sidebarListState.layoutInfo
+                val edge = if (direction > 0) layout.visibleItemsInfo.lastOrNull() else layout.visibleItemsInfo.firstOrNull()
+                if (edge != null) {
+                    val distance = if (direction > 0) edge.offset + edge.size * 2 - layout.viewportEndOffset
+                    else edge.offset - edge.size - layout.viewportStartOffset
+                    sidebarListState.scrollBy(distance.toFloat())
+                }
+                delay(48)
+                if (sidebarListState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
+                    sidebarListState.scrollToItem(targetIndex)
+                    delay(48)
+                }
+                if (focusedZone == FocusZone.CHANNEL_LIST && !showBrowseOptions && !showGuideDayPicker && guideProgrammeActionTarget == null) {
+                    runCatching { categoryRequesterAt(targetIndex).requestFocus() }
+                }
+            } finally {
+                groupFocusMovePending = false
+            }
+        }
+    }
+
+    suspend fun requestListFocus(reason: String, allowRailFocus: Boolean = false) {
+        if (!hasRenderableCatalog || iptvSearchEditing) return
+        if (showBrowseOptions || showGuideDayPicker || guideProgrammeActionTarget != null) return
+        if (isRailFocused && !allowRailFocus) return
         if (displayCategories.isEmpty()) return
-        val itemIndex = (focusedGroupIndex.takeIf { it >= 0 } ?: focusedChannelIndex).coerceIn(0, maxCategoryIndex)
+        // Allow the persisted group restoration effect to commit before the first
+        // request can turn the initial Favorites fallback into a user selection.
+        if (focusedChannelId == null) delay(48)
+        val itemIndex = (displayCategories.indexOfFirst { it.name == (focusedChannelId ?: state.selectedGroup) }.takeIf { it >= 0 }
+            ?: focusedChannelIndex).coerceIn(0, maxCategoryIndex)
         val targetCategory = displayCategories.getOrNull(itemIndex)
         val targetRequester = categoryRequesterAt(itemIndex)
         val lazyItemIndex = itemIndex
@@ -810,51 +964,106 @@ fun TvIptvScreen(
         if (lazyItemIndex !in visibleItemIndexes) {
             runCatching { sidebarListState.scrollToItem(lazyItemIndex) }
         }
-        // Wait one frame for the LazyColumn to compose the scrolled-in item so its
-        // FocusRequester is attached before we request focus. Without this delay
-        // requestFocus silently fails when the target item hasn't been laid out yet.
-        delay(48)
-        val focusedSelected = runCatching { targetRequester.requestFocus() }
-            .onFailure {
-                Log.w("TvIptvFocus", "requestListFocus failed reason=$reason target=${targetCategory?.name}: ${it.message}")
+        // The animated panel may still be composing or have zero width. Keep the
+        // return intent until its real group target accepts focus, rather than
+        // treating a non-throwing focus request as a successful handoff.
+        repeat(32) {
+            if (!currentScreenActive || (currentRailFocused && !allowRailFocus) ||
+                showBrowseOptions || showGuideDayPicker || guideProgrammeActionTarget != null ||
+                (reason == "focus_list_zone" && !pendingGroupFocusReturn) ||
+                (focusedZone != FocusZone.CHANNEL_LIST && !pendingGroupFocusReturn)) return
+            withFrameNanos { }
+            if (sidebarListState.layoutInfo.visibleItemsInfo.any { it.index == lazyItemIndex }) {
+                runCatching { targetRequester.requestFocus() }
+                if (targetCategory != null && actualFocusedGroupName == targetCategory.name) {
+                    Log.d("TvIptvFocus", "requestListFocus reason=$reason index=$itemIndex success=true")
+                    return
+                }
             }
-            .isSuccess
-        Log.d(
-            "TvIptvFocus",
-            "requestListFocus reason=$reason index=$itemIndex target=${targetCategory?.name.orEmpty()} " +
-                "success=$focusedSelected zone=$focusedZone rail=$isRailFocused active=$isActive",
-        )
-        if (!focusedSelected) {
-            runCatching { sidebarFocusRequester.requestFocus() }
+        }
+        Log.w("TvIptvFocus", "requestListFocus not accepted reason=$reason target=${targetCategory?.name}")
+        runCatching {
+            if (allowRailFocus) searchFocusRequester.requestFocus() else sidebarFocusRequester.requestFocus()
         }
     }
 
-    suspend fun requestLeftPanelFocus(reason: String = "unspecified") {
-        if (isRailFocused) return
-        when (lastLeftFocusTarget) {
+    suspend fun requestLeftPanelFocus(
+        reason: String,
+        target: LeftFocusTarget = lastLeftFocusTarget,
+        allowRailFocus: Boolean = false,
+    ) {
+        if (!hasRenderableCatalog) return
+        if (showBrowseOptions || showGuideDayPicker || guideProgrammeActionTarget != null) return
+        if (isRailFocused && !allowRailFocus) return
+        when (target) {
             LeftFocusTarget.SEARCH -> {
                 delay(32)
+                if (iptvSearchEditing) return
+                lastLeftFocusTarget = target
                 runCatching { searchFocusRequester.requestFocus() }
                     .onFailure { Log.w("TvIptvFocus", "requestSearchFocus failed reason=$reason: ${it.message}") }
             }
             LeftFocusTarget.MANAGE -> {
                 delay(32)
+                lastLeftFocusTarget = target
                 runCatching { manageFocusRequester.requestFocus() }
                     .onFailure { Log.w("TvIptvFocus", "requestManageFocus failed reason=$reason: ${it.message}") }
             }
+            LeftFocusTarget.OPTIONS -> {
+                delay(48)
+                lastLeftFocusTarget = target
+                val result = runCatching { optionsFocusRequester.requestFocus() }
+                Log.d("TvIptvFocus", "requestOptionsFocus reason=$reason success=${result.getOrDefault(false)}")
+            }
             LeftFocusTarget.CATEGORY -> {
+                lastLeftFocusTarget = target
                 if (displayCategories.isEmpty()) {
                     lastLeftFocusTarget = LeftFocusTarget.SEARCH
                     delay(32)
                     runCatching { searchFocusRequester.requestFocus() }
                 } else {
-                    requestListFocus(reason)
+                    requestListFocus(reason, allowRailFocus)
                 }
             }
         }
     }
 
-    LaunchedEffect(focusedZone, lastLeftFocusTarget, shouldAutoFocus) {
+    LaunchedEffect(leftPanelFocusToken) {
+        if (leftPanelFocusToken > 0 && isActive && !modalOpen) {
+            requestLeftPanelFocus("explicit_return", pendingLeftFocusTarget ?: lastLeftFocusTarget)
+            pendingLeftFocusTarget = null
+        }
+    }
+
+    LaunchedEffect(pendingSearchFocus, isActive, modalOpen, showCategoryPanel) {
+        if (!pendingSearchFocus || !isActive || modalOpen || !showCategoryPanel) return@LaunchedEffect
+        // The menu held focus and may have been covering a collapsed sidebar.
+        // Focus the search control after it attaches before opening its editor.
+        repeat(32) {
+            withFrameNanos { }
+            runCatching { searchFocusRequester.requestFocus() }
+            if (iptvSearchFieldFocused) {
+                pendingSearchFocus = false
+                openSearchEditor = true
+                return@LaunchedEffect
+            }
+        }
+        pendingSearchFocus = false
+    }
+
+    LaunchedEffect(isActive, isSubRouteActive, isRailFocused, shouldAutoFocus, autoFocusRequestNonce,
+        displayCategories, focusedGroupIndex, hasRenderableCatalog, modalOpen) {
+        if (!isActive || isSubRouteActive || !isRailFocused || !shouldAutoFocus || modalOpen || iptvSearchEditing) return@LaunchedEffect
+        focusedZone = FocusZone.CHANNEL_LIST
+        if (hasRenderableCatalog) {
+            requestLeftPanelFocus("rail_entry", allowRailFocus = true)
+        } else {
+            withFrameNanos { }
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(focusedZone, lastLeftFocusTarget, shouldAutoFocus, hasRenderableCatalog) {
         if (!isActive || isRailFocused) return@LaunchedEffect
         if (!shouldAutoFocus) return@LaunchedEffect
         if (focusedZone == FocusZone.CHANNEL_LIST && lastLeftFocusTarget == LeftFocusTarget.CATEGORY) {
@@ -866,14 +1075,13 @@ fun TvIptvScreen(
         return when {
             category.channels.isNotEmpty() -> true
             category.channelCount == 0 -> true
-            category.name == allChannelsLabel -> category.channels.isNotEmpty() || loadedShelvesByCategory.isNotEmpty()
             else -> loadedShelvesByCategory.containsKey(category.name)
         }
     }
 
     fun restoreShelfIfNeeded(category: ChannelCategory, enterGridWhenReady: Boolean = false) {
         val playlistId = state.selectedPlaylistId ?: return
-        if (category.name == allChannelsLabel || category.channels.isNotEmpty() || category.channelCount == 0) return
+        if (category.channels.isNotEmpty() || category.channelCount == 0) return
         if (loadedShelvesByCategory.containsKey(category.name)) return
         if (restoringShelfNames.contains(category.name)) {
             if (enterGridWhenReady) {
@@ -892,10 +1100,12 @@ fun TvIptvScreen(
             val userId = withContext(kotlinx.coroutines.Dispatchers.IO) {
                 localSettingsRepo.getString(AuthClient.KEY_AUTH_USER_ID)
             }
-            val restoredShelf = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val restoredShelf = if (categoryName == allChannelsLabel) {
+                LiveShelfLoad(channels = viewModel.getAllLiveChannelsForBrowse(playlistId), programmes = emptyMap())
+            } else withContext(kotlinx.coroutines.Dispatchers.IO) {
                 userId?.let { readLiveBootstrapShelf(localSettingsRepo, it, playlistId, categoryName) }
                     ?: run {
-                        val channels = viewModel.getChannelsForCategoryDirect(playlistId, categoryName)
+                        val channels = viewModel.getChannelsForCategoryDirect(playlistId, categoryName, includeAdult = true)
                         if (channels.isEmpty()) {
                             null
                         } else {
@@ -907,10 +1117,11 @@ fun TvIptvScreen(
                             }
                         }
                     }
-            }?.filterAdult(allowAdult = state.xxxEnabled)
+            }
+            val visibleShelf = restoredShelf?.filterAdult(allowAdult = state.xxxEnabled)
 
-            if (restoredShelf != null) {
-                loadedShelvesByCategory = loadedShelvesByCategory + (categoryName to restoredShelf)
+            if (visibleShelf != null) {
+                loadedShelvesByCategory = loadedShelvesByCategory + (categoryName to visibleShelf)
                 TvScreenCache.put(liveShelfSessionCacheKey, loadedShelvesByCategory)
             } else if (pendingGridEntryName == categoryName) {
                 pendingGridEntryName = null
@@ -931,24 +1142,30 @@ fun TvIptvScreen(
     }
 
     fun focusListZone() {
+        pendingGroupFocusReturn = true
+        actualFocusedGroupName = null
         focusedZone = FocusZone.CHANNEL_LIST
         lastLeftFocusTarget = LeftFocusTarget.CATEGORY
         onContentFocused(focusedCategoryRequester())
         scope.launch {
-            delay(50)
-            requestListFocus("focus_list_zone")
+            try {
+                requestListFocus("focus_list_zone")
+            } finally {
+                pendingGroupFocusReturn = false
+            }
         }
     }
 
     fun focusGridZone() {
         if (displayCategories.isEmpty()) return
-        val selectedIndex = focusedChannelIndex.coerceIn(0, maxCategoryIndex)
+        val selectedIndex = (focusedGroupIndex.takeIf { it >= 0 } ?: focusedChannelIndex).coerceIn(0, maxCategoryIndex)
         val targetCategory = displayCategories[selectedIndex]
         focusedChannelId = targetCategory.name
         val selectionChanged = selectedChannelId != targetCategory.name
         selectedChannelId = targetCategory.name
         if (selectionChanged) {
             windowPageOffset = 0
+            guideAnchorMs = null
             lastGridRowIndex = 0
             lastGridColIndex = -1
         } else if (targetCategory.channelCount > 0) {
@@ -959,9 +1176,83 @@ fun TvIptvScreen(
             restoreShelfIfNeeded(targetCategory, enterGridWhenReady = true)
             return
         }
+        actualFocusedGroupName = null
         focusedZone = FocusZone.EPG_GRID
         onContentFocused(focusedCategoryRequester())
         gridFocusRequestToken += 1
+    }
+
+    fun rememberModalReturnFocus() {
+        modalReturnZone = focusedZone
+        modalReturnLeftTarget = lastLeftFocusTarget
+        modalReturnGuideRequester = lastGuideToolRequester
+    }
+
+    fun openBrowseOptions() {
+        rememberModalReturnFocus()
+        showBrowseOptions = true
+    }
+
+    fun searchChannels() {
+        showBrowseOptions = false
+        guideProgrammeActionTarget = null
+        pendingGroupFocusReturn = false
+        lastLeftFocusTarget = LeftFocusTarget.SEARCH
+        focusedZone = FocusZone.CHANNEL_LIST
+        pendingSearchFocus = true
+    }
+
+    fun openProgrammeActions(channel: Channel, programme: EpgProgramme?) {
+        rememberModalReturnFocus()
+        val resolvedReplayUrl = programme?.let { viewModel.resolveCatchupUrl(channel, it) }
+        guideProgrammeActionTarget = GuideProgrammeActionTarget(channel, programme,
+            resolvedReplayUrl.takeIf { TvLivePlaybackPolicy.canOfferReplay(programme, resolvedReplayUrl, System.currentTimeMillis()) })
+    }
+
+    fun restoreBrowseFocus() {
+        focusedZone = modalReturnZone
+        if (modalReturnZone == FocusZone.EPG_GRID) {
+            if (channelsInGroup.isNotEmpty()) gridFocusRequestToken += 1
+            else focusListZone()
+        } else if (modalReturnZone == FocusZone.GUIDE_TOOLS) {
+            val requester = modalReturnGuideRequester
+            scope.launch { delay(60); runCatching { requester.requestFocus() } }
+        } else {
+            pendingLeftFocusTarget = modalReturnLeftTarget
+            leftPanelFocusToken += 1
+        }
+    }
+
+    fun jumpGuide(startMs: Long?) {
+        guideAnchorMs = startMs
+        windowPageOffset = 0
+        lastGridColIndex = -1
+        if (focusedZone == FocusZone.EPG_GRID) gridFocusRequestToken += 1
+    }
+
+    fun pageGuide(delta: Int) {
+        val next = windowStartMs + delta * PAGE_DURATION_MS
+        val now = System.currentTimeMillis()
+        if (next < now - 7 * 24 * 60 * 60_000L || next > now + MAX_FORWARD_HOURS * 60 * 60_000L) return
+        jumpGuide(next)
+    }
+
+    LaunchedEffect(channelsInGroup, isBrowseProjectionReady, modalOpen) {
+        if (isActive && !isRailFocused && !modalOpen && focusedZone == FocusZone.EPG_GRID &&
+            isBrowseProjectionReady && channelsInGroup.isEmpty() && focusedCategory?.name !in restoringShelfNames) {
+            focusListZone()
+        }
+    }
+
+    BackHandler(enabled = isActive && !modalOpen) {
+        when {
+            iptvSearchFieldFocused -> {
+                iptvKeyboardController?.hide()
+                focusListZone()
+            }
+            focusedZone != FocusZone.CHANNEL_LIST -> focusListZone()
+            else -> { pendingGroupFocusReturn = false; onNavigateUp() }
+        }
     }
 
     LaunchedEffect(pendingGridEntryName, loadedShelvesByCategory) {
@@ -977,14 +1268,16 @@ fun TvIptvScreen(
         focusGridZone()
     }
 
-    LaunchedEffect(isActive, isRailFocused, state.selectedPlaylistId, displayCategories.size, focusedZone, shouldAutoFocus) {
+    LaunchedEffect(isActive, isRailFocused, state.selectedPlaylistId, displayCategories.size, focusedGroupIndex, focusedZone, shouldAutoFocus, hasRenderableCatalog) {
         val focusKey = "${state.selectedPlaylistId.orEmpty()}:${displayCategories.size}"
         if (
             isActive &&
             !isRailFocused &&
             shouldAutoFocus &&
+            hasRenderableCatalog &&
             displayCategories.isNotEmpty() &&
             focusedZone == FocusZone.CHANNEL_LIST &&
+            !iptvSearchEditing &&
             requestedListFocusCatalogKey != focusKey
         ) {
             requestedListFocusCatalogKey = focusKey
@@ -993,7 +1286,7 @@ fun TvIptvScreen(
         }
     }
 
-    LaunchedEffect(channelsInGroup, focusedChannelId) {
+    LaunchedEffect(channelsInGroup, focusedChannelId, state.selectedChannel) {
         if (channelsInGroup.isEmpty()) {
             focusedChannel = null
             focusedProgramme = null
@@ -1006,105 +1299,36 @@ fun TvIptvScreen(
         val stillVisible = channelsInGroup.firstOrNull { it.channel.url == currentFocused }
         val persistedSelectedChannel = state.selectedChannel
         val restoredFocused = persistedSelectedChannel?.let { persisted ->
-            channelsInGroup.firstOrNull { stableChannelId(it.channel) == stableChannelId(persisted) }
+            channelsInGroup.firstOrNull { tvChannelBrowseKey(it.channel) == tvChannelBrowseKey(persisted) }
+                ?: channelsInGroup.firstOrNull { stableChannelId(it.channel) == stableChannelId(persisted) }
         }
-        val nextFocused = stillVisible ?: restoredFocused ?: channelsInGroup[lastGridRowIndex]
+        // The selected channel can arrive after the locally cached group. While
+        // the user is still in the sidebar, let that saved selection replace the
+        // initial first-row preview. Once browsing rows, preserve their focus.
+        val nextFocused = if (focusedZone == FocusZone.CHANNEL_LIST && restoredFocused != null) {
+            restoredFocused
+        } else {
+            stillVisible ?: restoredFocused ?: channelsInGroup[lastGridRowIndex]
+        }
+        lastGridRowIndex = channelsInGroup.indexOf(nextFocused).coerceAtLeast(0)
         restoredFocused?.let { restored ->
-            lastGridRowIndex = channelsInGroup.indexOf(restored).coerceAtLeast(0)
             android.util.Log.d(
                 IPTV_STARTUP_LOG_TAG,
                 "Restored persisted TV channel selection channel=${restored.channel.name} group=${focusedChannelId.orEmpty()} row=$lastGridRowIndex",
             )
         }
         focusedChannel = nextFocused
-        val lookupPlaylistId = nextFocused.channel.playlistId
-            .takeIf { it.isNotBlank() }
-            ?: activePlaylistId
-        val shelfProgrammes = focusedCategory
-            ?.let { loadedShelvesByCategory[it.name]?.programmes }
-            .orEmpty()
-        val effectiveProgrammes = mergeEpgProgrammeMaps(
-            primary = mergeEpgProgrammeMaps(
-                primary = state.guideProgrammes,
-                secondary = shelfProgrammes,
-            ),
-            secondary = visibleDirectProgrammes,
-        )
-        val programmes = programmesForEpgChannel(
-            programmesByChannelKey = effectiveProgrammes,
-            playlistId = lookupPlaylistId,
-            channel = nextFocused.channel,
-        )
-        focusedProgramme = programmes.firstOrNull { it.endTime > windowStartMs && it.startTime < windowEndMs }
-            ?: nextFocused.currentProgramme
     }
 
-    LaunchedEffect(windowStartMs, windowEndMs, focusedChannel, state.guideProgrammes, visibleDirectProgrammes, loadedShelvesByCategory, focusedCategory, activePlaylistId) {
+    LaunchedEffect(windowStartMs, windowEndMs, focusedChannel, guideProjection, activePlaylistId) {
         val ch = focusedChannel ?: return@LaunchedEffect
-        val lookupPlaylistId = ch.channel.playlistId
-            .takeIf { it.isNotBlank() }
-            ?: activePlaylistId
-        val shelfProgrammes = focusedCategory
-            ?.let { loadedShelvesByCategory[it.name]?.programmes }
-            .orEmpty()
-        val effectiveProgrammes = mergeEpgProgrammeMaps(
-            primary = mergeEpgProgrammeMaps(
-                primary = state.guideProgrammes,
-                secondary = shelfProgrammes,
-            ),
-            secondary = visibleDirectProgrammes,
-        )
         val programmes = programmesForEpgChannel(
             programmesByChannelKey = effectiveProgrammes,
-            playlistId = lookupPlaylistId,
+            playlistId = ch.channel.playlistId.ifBlank { activePlaylistId },
             channel = ch.channel,
         )
         focusedProgramme = programmes.firstOrNull { it.endTime > windowStartMs && it.startTime < windowEndMs }
             ?: ch.currentProgramme
-    }
-
-    LaunchedEffect(channelsInGroup, state.guideProgrammes, visibleDirectProgrammes, loadedShelvesByCategory, focusedCategory, activePlaylistId) {
-        if (channelsInGroup.isEmpty()) return@LaunchedEffect
-        val shelfProgrammes = focusedCategory
-            ?.let { loadedShelvesByCategory[it.name]?.programmes }
-            .orEmpty()
-        val effectiveProgrammes = mergeEpgProgrammeMaps(
-            primary = mergeEpgProgrammeMaps(
-                primary = state.guideProgrammes,
-                secondary = shelfProgrammes,
-            ),
-            secondary = visibleDirectProgrammes,
-        )
-        val matched = channelsInGroup.count { enriched ->
-            val lookupPlaylistId = enriched.channel.playlistId
-                .takeIf { it.isNotBlank() }
-                ?: activePlaylistId
-            programmesForEpgChannel(effectiveProgrammes, lookupPlaylistId, enriched.channel).isNotEmpty()
-        }
-        if (com.torve.android.BuildConfig.DEBUG) {
-            val sample = channelsInGroup.take(5).joinToString(separator = ";") { enriched ->
-                val lookupPlaylistId = enriched.channel.playlistId
-                    .takeIf { it.isNotBlank() }
-                    ?: activePlaylistId
-                val programmeCount = programmesForEpgChannel(
-                    programmesByChannelKey = effectiveProgrammes,
-                    playlistId = lookupPlaylistId,
-                    channel = enriched.channel,
-                ).size
-                val lookupCount = epgChannelLookupKeys(
-                    playlistId = lookupPlaylistId,
-                    channel = enriched.channel,
-                ).size
-                "id=${stableChannelId(enriched.channel).take(12)} keys=$lookupCount programmes=$programmeCount"
-            }
-            Log.d(
-                "ChannelsEPG",
-                    "visible_match category=${focusedCategory?.name.orEmpty()} channels=${channelsInGroup.size} " +
-                    "matched=$matched stateKeys=${state.guideProgrammes.size} shelfKeys=${shelfProgrammes.size} " +
-                    "directKeys=${visibleDirectProgrammes.size} mergedKeys=${effectiveProgrammes.size} playlist=$activePlaylistId " +
-                    "window=${Date(windowStartMs)}..${Date(windowEndMs)} tz=${TimeZone.getDefault().id} sample=[$sample]",
-            )
-        }
     }
 
     LaunchedEffect(isActive) {
@@ -1113,7 +1337,7 @@ fun TvIptvScreen(
             return@LaunchedEffect
         }
 
-        if (!wasActive && !isRailFocused && shouldAutoFocus) {
+        if (!wasActive && !isRailFocused && shouldAutoFocus && playbackReturnChannel == null) {
             delay(60)
             if (focusedZone == FocusZone.EPG_GRID && channelsInGroup.isNotEmpty()) {
                 gridFocusRequestToken += 1
@@ -1125,22 +1349,61 @@ fun TvIptvScreen(
         wasActive = true
     }
 
-    // Restore focus to the correct zone when returning from player sub-route.
-    // TvRoot's generic focus restore always lands on the sidebar requester;
-    // this overrides it by redirecting to the saved focusedZone.
+    // Let navigation restore its focus first, then scroll to the tuned channel.
+    val playbackReturnGroup by rememberUpdatedState(focusedCategory?.name)
+    val playbackReturnRows by rememberUpdatedState(
+        channelsInGroup.takeIf { isBrowseProjectionReady && focusedCategory?.let(::isCategoryShelfReady) == true },
+    )
     var wasSubRouteActive by remember { mutableStateOf(isSubRouteActive) }
-    LaunchedEffect(isSubRouteActive) {
-        if (wasSubRouteActive && !isSubRouteActive && isActive) {
-            // Returning from player — restore focus to the correct browse zone
-            delay(120) // let TvRoot's generic restore settle first, then override
-            Log.d("TvIptv", "Sub-route exit: restoring focus to zone=$focusedZone")
-            if (focusedZone == FocusZone.EPG_GRID && channelsInGroup.isNotEmpty()) {
-                gridFocusRequestToken += 1
-            } else {
-                requestLeftPanelFocus("sub_route_return")
-            }
-        }
+    LaunchedEffect(isSubRouteActive, isActive, playbackReturnChannel) {
+        val returning = wasSubRouteActive && !isSubRouteActive
         wasSubRouteActive = isSubRouteActive
+        if (!isActive || isSubRouteActive || (!returning && playbackReturnChannel == null)) return@LaunchedEffect
+        delay(120)
+
+        if (playbackReturnChannel != null) {
+            val watched = playbackReturnChannel
+            val target = focusedCategory?.takeIf { tvPlaybackReturnRow(rawChannelsInGroup, watched) >= 0 }
+                ?: displayCategories.firstOrNull {
+                    it.channelCount > 0 && categoryMatchesGroup(it, watched.groupTitle.orEmpty()) &&
+                        (it.channels.isEmpty() || tvPlaybackReturnRow(it.channels, watched) >= 0)
+                }
+                ?: displayCategories.firstOrNull { tvPlaybackReturnRow(it.channels, watched) >= 0 }
+            if (target != null) {
+                if (focusedChannelId != target.name) {
+                    focusedChannelId = target.name
+                    focusedChannelIndex = displayCategories.indexOf(target)
+                    selectedChannelId = target.name
+                    windowPageOffset = 0
+                    guideAnchorMs = null
+                }
+                restoreShelfIfNeeded(target)
+                val rows = withTimeoutOrNull(1_500L) {
+                    snapshotFlow { playbackReturnRows.takeIf { playbackReturnGroup == target.name } }
+                        .filterNotNull().first()
+                }
+                val row = tvPlaybackReturnRow(rows.orEmpty(), watched)
+                if (row >= 0) {
+                    focusedChannel = rows?.get(row)
+                    focusedProgramme = null
+                    lastGridRowIndex = row
+                    lastGridColIndex = -1
+                    pendingGroupFocusReturn = false
+                    actualFocusedGroupName = null
+                    focusedZone = FocusZone.EPG_GRID
+                    gridFocusRequestToken += 1
+                    onPlaybackReturnHandled()
+                    return@LaunchedEffect
+                }
+            }
+            onPlaybackReturnHandled()
+        }
+
+        if (focusedZone == FocusZone.EPG_GRID && playbackReturnRows.orEmpty().isNotEmpty()) {
+            gridFocusRequestToken += 1
+        } else {
+            requestLeftPanelFocus("sub_route_return")
+        }
     }
 
     // When the PersistentPlaybackBar is dismissed via Stop, it clears the session
@@ -1162,438 +1425,261 @@ fun TvIptvScreen(
         prevSessionNonNull = hasSession
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF1D2448).copy(alpha = 0.42f),
-                        Obsidian.copy(alpha = 0.98f),
-                    ),
-                    center = androidx.compose.ui.geometry.Offset(1480f, 80f),
-                    radius = 1500f,
-                ),
-            ),
-    ) {
+    Box(Modifier.fillMaxSize()
+        .then(if (drawBackground) Modifier.background(tvIptvBackgroundBrush) else Modifier)
+        .testTag("channels-browser")
+        .onGloballyPositioned { screenCenterY = it.boundsInRoot().center.y }) {
         Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = TV_PAGE_CONTENT_GUTTER, end = 24.dp, top = 26.dp, bottom = TV_PAGE_BOTTOM_GUTTER),
+            modifier = Modifier.fillMaxSize()
+                .padding(start = contentStartPadding, end = 24.dp, top = 22.dp, bottom = TV_PAGE_BOTTOM_GUTTER),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            val isGuideMode = focusedZone == FocusZone.EPG_GRID
-            if (!isGuideMode) {
+            AnimatedVisibility(
+                visible = showCategoryPanel,
+                enter = expandHorizontally(animationSpec = tween(160), expandFrom = Alignment.Start) + fadeIn(tween(160)),
+                exit = shrinkHorizontally(animationSpec = tween(160), shrinkTowards = Alignment.Start) + fadeOut(tween(160)),
+            ) {
             Column(
-                modifier = Modifier
-                    .width(IPTV_CATEGORY_PANEL_WIDTH)
-                    .fillMaxHeight()
-                    .padding(top = 48.dp)
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Charcoal.copy(alpha = 0.76f),
-                                Obsidian.copy(alpha = 0.92f),
-                            ),
-                        ),
-                    )
-                    .border(1.dp, Steel.copy(alpha = 0.26f), RoundedCornerShape(26.dp))
+                modifier = Modifier.width(IPTV_CATEGORY_PANEL_WIDTH).fillMaxHeight()
                     .focusRequester(sidebarFocusRequester)
-                    .focusProperties {
-                        canFocus = focusedZone == FocusZone.CHANNEL_LIST
-                        // When focus enters the sidebar from outside (nav rail / first-content
-                        // routing), redirect to the focused category instead of the search
-                        // field. Without this the focusGroup forwards to the first focusable
-                        // child — the search input — and the user has to D-pad right twice +
-                        // back to actually land on a channel category on first entry.
-                        enter = { leftEntryRequester() }
-                    }
+                    .focusProperties { enter = { leftEntryRequester() } }
                     .focusGroup()
-                    .onFocusChanged { state ->
-                        if (!isActive || focusedZone != FocusZone.CHANNEL_LIST) return@onFocusChanged
-                        if (state.isFocused) {
-                            scope.launch {
-                                requestLeftPanelFocus("sidebar_container_focused")
-                            }
-                        }
-                    }
                     .onPreviewKeyEvent { event ->
-                        if (!isActive || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        if (!isActive || modalOpen || iptvSearchEditing || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         when (event.key) {
                             Key.DirectionRight -> {
-                                if (focusedZone != FocusZone.CHANNEL_LIST) return@onPreviewKeyEvent false
-                                if (lastLeftFocusTarget == LeftFocusTarget.CATEGORY) {
-                                    focusGridZone()
-                                }
-                                true
+                                if (lastLeftFocusTarget == LeftFocusTarget.CATEGORY) { focusGridZone(); true }
+                                else false
                             }
-
+                            Key.Menu -> { openBrowseOptions(); true }
                             Key.DirectionLeft -> {
-                                runCatching { railFocusRequester.requestFocus() }
-                                true
+                                if (lastLeftFocusTarget == LeftFocusTarget.MANAGE) false
+                                else { runCatching { railFocusRequester.requestFocus() }; true }
                             }
-
                             else -> false
                         }
-                    }
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
-                Text(
-                    text = "CATEGORIES",
-                    color = Silver.copy(alpha = 0.72f),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-                )
-                com.torve.android.ui.components.TorveSearchField(
-                    value = iptvSearchQuery,
-                    onValueChange = { iptvSearchQuery = it },
-                    placeholder = stringResource(R.string.tv_iptv_search_hint),
-                    showFocusRing = true,
-                    editOnClick = true,
-                    onMoveDownFromEdit = {
-                        lastLeftFocusTarget = LeftFocusTarget.MANAGE
-                        runCatching { manageFocusRequester.requestFocus() }
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .focusRequester(searchFocusRequester)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                com.torve.android.ui.components.TorveSearchField(
+                    value = iptvSearchDraft,
+                    onValueChange = {
+                        iptvSearchDraft = it
+                        if (!iptvSearchEditing) iptvSearchQuery = it
+                    },
+                    placeholder = stringResource(R.string.tv_iptv_search_hint),
+                    showFocusRing = true, editOnClick = true,
+                    startEditingSignal = if (openSearchEditor) 1 else 0,
+                    onEditingChanged = { editing ->
+                        val wasEditing = iptvSearchEditing
+                        iptvSearchEditing = editing
+                        if (editing) openSearchEditor = false
+                        else if (wasEditing) iptvSearchQuery = iptvSearchDraft
+                    },
+                    showClearButton = !iptvSearchEditing,
+                    modifier = Modifier.fillMaxWidth().height(38.dp).focusRequester(searchFocusRequester)
                         .focusProperties {
-                            left = railFocusRequester
-                            up = searchFocusRequester
-                            down = manageFocusRequester
-                            right = searchFocusRequester
-                            canFocus = focusedZone == FocusZone.CHANNEL_LIST
+                            left = railFocusRequester; up = searchFocusRequester; down = optionsFocusRequester
+                            right = searchFocusRequester; canFocus = focusedZone == FocusZone.CHANNEL_LIST
                         }
                         .onFocusChanged {
                             iptvSearchFieldFocused = it.hasFocus
-                            if (it.hasFocus) {
-                                lastLeftFocusTarget = LeftFocusTarget.SEARCH
-                                onContentFocused(searchFocusRequester)
-                            }
+                            if (it.hasFocus) { lastLeftFocusTarget = LeftFocusTarget.SEARCH; onContentFocused(searchFocusRequester) }
                         },
                 )
-                Spacer(Modifier.height(8.dp))
-                IptvPanelActionRow(
-                    icon = Icons.Filled.Settings,
-                    label = stringResource(R.string.tv_iptv_manage_channels),
-                    onClick = {
-                        lastLeftFocusTarget = LeftFocusTarget.MANAGE
-                        onOpenEpgSettings()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.dp)
-                        .focusRequester(manageFocusRequester)
-                        .focusProperties {
-                            left = railFocusRequester
-                            up = searchFocusRequester
-                            down = categoryFocusRequesters.firstOrNull() ?: searchFocusRequester
-                            right = manageFocusRequester
-                            canFocus = focusedZone == FocusZone.CHANNEL_LIST
-                        },
-                    onFocused = {
-                        lastLeftFocusTarget = LeftFocusTarget.MANAGE
-                        onContentFocused(manageFocusRequester)
-                    },
-                )
-                Spacer(Modifier.height(10.dp))
-                LazyColumn(
-                    state = sidebarListState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                ) {
-                    itemsIndexed(
-                        items = displayCategories,
-                        key = { index, cat -> "cat_${index}_${cat.name}" },
-                    ) { index, category ->
-                        val categoryRequester = categoryRequesterAt(index)
-                        IptvCategoryItem(
-                            category = category,
-                            isSelected = index == selectedGroupIndex,
-                            guideOwnsFocus = focusedZone == FocusZone.EPG_GRID,
-                            modifier = Modifier
-                                .focusRequester(categoryRequester)
-                                .focusProperties {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    IptvPanelActionRow(Icons.Filled.Tune, localizedUiText("Filters"), onClick = { openBrowseOptions() },
+                        modifier = Modifier.weight(1f).height(32.dp).focusRequester(optionsFocusRequester)
+                            .focusProperties {
+                                left = railFocusRequester; up = searchFocusRequester; right = manageFocusRequester
+                                down = categoryFocusRequesters.firstOrNull() ?: searchFocusRequester
+                                canFocus = focusedZone == FocusZone.CHANNEL_LIST
+                            },
+                        onFocused = { lastLeftFocusTarget = LeftFocusTarget.OPTIONS; onContentFocused(optionsFocusRequester) })
+                    IptvPanelActionRow(Icons.Filled.Settings, localizedUiText("Manage"), onClick = onOpenEpgSettings,
+                        modifier = Modifier.width(102.dp).height(32.dp).focusRequester(manageFocusRequester)
+                            .focusProperties {
+                                left = optionsFocusRequester; up = searchFocusRequester; right = manageFocusRequester
+                                down = categoryFocusRequesters.firstOrNull() ?: searchFocusRequester
+                                canFocus = focusedZone == FocusZone.CHANNEL_LIST
+                            },
+                        onFocused = { lastLeftFocusTarget = LeftFocusTarget.MANAGE; onContentFocused(manageFocusRequester) })
+                }
+                Text(localizedUiText("Channel groups"), color = Silver, fontSize = 10.sp, lineHeight = 13.sp)
+                CompositionLocalProvider(LocalBringIntoViewSpec provides groupBringIntoViewSpec) {
+                    LazyColumn(state = sidebarListState,
+                        modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds().testTag("channels-groups")
+                            .onGloballyPositioned { groupViewportTop = it.positionInRoot().y; groupViewportHeight = it.size.height.toFloat() }) {
+                        itemsIndexed(displayCategories, key = { _, category -> category.name }) { index, category ->
+                            val requester = categoryRequesterAt(index)
+                            IptvCategoryItem(
+                                category = category, isSelected = index == selectedGroupIndex,
+                                guideOwnsFocus = focusedZone != FocusZone.CHANNEL_LIST && !pendingGroupFocusReturn,
+                                modifier = Modifier.focusRequester(requester).focusProperties {
                                     left = railFocusRequester
-                                    up = if (index > 0) categoryRequesterAt(index - 1) else manageFocusRequester
-                                    down = if (index < displayCategories.lastIndex) {
-                                        categoryRequesterAt(index + 1)
-                                    } else {
-                                        categoryRequester
-                                    }
-                                    canFocus = focusedZone == FocusZone.CHANNEL_LIST
+                                    up = if (index > 0) categoryRequesterAt(index - 1) else optionsFocusRequester
+                                    down = if (index < displayCategories.lastIndex) categoryRequesterAt(index + 1) else requester
+                                    canFocus = focusedZone == FocusZone.CHANNEL_LIST || pendingGroupFocusReturn
+                                }.onFocusChanged {
+                                    if (it.isFocused) actualFocusedGroupName = category.name
+                                    else if (actualFocusedGroupName == category.name) actualFocusedGroupName = null
+                                }.onPreviewKeyEvent { event ->
+                                    if (event.type != KeyEventType.KeyDown || focusedZone != FocusZone.CHANNEL_LIST) return@onPreviewKeyEvent false
+                                    val direction = when (event.key) { Key.DirectionDown -> 1; Key.DirectionUp -> -1; else -> 0 }
+                                    val target = index + direction
+                                    if (direction != 0 && target in displayCategories.indices &&
+                                        sidebarListState.layoutInfo.visibleItemsInfo.none { it.index == target }) {
+                                        focusOffscreenGroup(target, direction)
+                                        true
+                                    } else false
                                 },
-                            onFocused = {
-                                lastLeftFocusTarget = LeftFocusTarget.CATEGORY
-                                focusedChannelIndex = index
-                                focusedChannelId = category.name
-                                selectedChannelId = category.name
-                                if (!isCategoryShelfReady(category)) {
-                                    restoreShelfIfNeeded(category)
-                                }
-                                focusedZone = FocusZone.CHANNEL_LIST
-                                onContentFocused(categoryRequester)
-                                Log.d("TvIptvFocus", "category_focused index=$index name=${category.name}")
-                            },
-                            onClick = {
-                                lastLeftFocusTarget = LeftFocusTarget.CATEGORY
-                                focusedChannelIndex = index
-                                focusedChannelId = category.name
-                                selectedChannelId = category.name
-                                if (!isCategoryShelfReady(category)) {
-                                    restoreShelfIfNeeded(category, enterGridWhenReady = true)
-                                } else {
-                                    focusGridZone()
-                                }
-                            },
-                        )
+                                onFocused = {
+                                    actualFocusedGroupName = category.name
+                                    lastLeftFocusTarget = LeftFocusTarget.CATEGORY
+                                    focusedChannelIndex = index
+                                    val changed = focusedChannelId != category.name
+                                    focusedChannelId = category.name
+                                    selectedChannelId = category.name
+                                    if (changed) { lastGridRowIndex = 0; lastGridColIndex = -1; guideMode = TvChannelGuideMode.AUTO }
+                                    if (category.name != allChannelsLabel && !isCategoryShelfReady(category)) restoreShelfIfNeeded(category)
+                                    focusedZone = FocusZone.CHANNEL_LIST
+                                    pendingGroupFocusReturn = false
+                                    onContentFocused(requester)
+                                },
+                                onClick = { focusGridZone() },
+                            )
+                        }
                     }
                 }
             }
+
             }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(30.dp)),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                TvIptvHeader(
-                    channelCount = channelsInGroup.size,
-                    groupName = focusedCategory?.name,
-                    showGroupName = isGuideMode,
-                )
-
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TvIptvHeader(channelCount = channelsInGroup.size, groupName = focusedCategory?.name, showGroupName = true)
                 TvEpgPreviewPanel(
-                    focusedChannel = focusedChannel,
-                    focusedProgramme = focusedProgramme,
-                    isActive = isActive && !isSubRouteActive,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(PREVIEW_WEIGHT),
+                    focusedChannel = focusedChannel, focusedProgramme = focusedProgramme,
+                    isActive = isActive && !isSubRouteActive, epgState = state.epgState,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(GRID_WEIGHT)
-                        .focusProperties { canFocus = focusedZone == FocusZone.EPG_GRID }
-                        .focusGroup()
-                        .onPreviewKeyEvent { event ->
-                            if (!isActive || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                            when (event.key) {
-                                Key.DirectionLeft -> {
-                                    if (focusedZone != FocusZone.EPG_GRID) return@onPreviewKeyEvent false
-                                    // Throttle: grid already has 50ms vertical throttle;
-                                    // use the same token-increment pattern (one move per event,
-                                    // coalesced via gridFocusRequestToken LaunchedEffect + 60ms delay).
-                                    if (lastGridColIndex > 0) {
-                                        lastGridColIndex -= 1
-                                        gridFocusRequestToken += 1
-                                        return@onPreviewKeyEvent true
-                                    }
-                                    if (windowPageOffset > 0) {
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastPageChangeMs < 250L) return@onPreviewKeyEvent true
-                                        lastPageChangeMs = now
-                                        windowPageOffset -= 1
-                                        lastGridColIndex = -1
-                                        gridFocusRequestToken += 1
-                                        return@onPreviewKeyEvent true
-                                    }
-                                    focusListZone()
-                                    true
-                                }
-
-                                else -> false
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    TvChannelGuideToolbar(
+                        showGuide = showGuide, windowStartMs = windowStartMs,
+                        firstFocusRequester = guideToolbarFocusRequester, dayFocusRequester = guideDayFocusRequester,
+                        isFocusEnabled = isActive && !pendingGroupFocusReturn && !pendingSearchFocus && !openSearchEditor,
+                        onFocused = { requester ->
+                            if (!pendingSearchFocus && !openSearchEditor) {
+                                focusedZone = FocusZone.GUIDE_TOOLS
+                                lastGuideToolRequester = requester
+                                onContentFocused(requester)
                             }
                         },
-                ) {
-                    val shelfProgrammes = focusedCategory
-                        ?.let { loadedShelvesByCategory[it.name]?.programmes }
-                        .orEmpty()
-                    val effectiveProgrammes = remember(state.guideProgrammes, shelfProgrammes, visibleDirectProgrammes) {
-                        mergeEpgProgrammeMaps(
-                            primary = mergeEpgProgrammeMaps(
-                                primary = state.guideProgrammes,
-                                secondary = shelfProgrammes,
-                            ),
-                            secondary = visibleDirectProgrammes,
-                        )
-                    }
-                    TvEpgGrid(
-                        channels = channelsInGroup,
-                        guideProgrammes = effectiveProgrammes,
-                        isGuideLoading = state.epgState is EpgState.Loading,
-                        playlistId = activePlaylistId,
-                        windowStartMs = windowStartMs,
-                        windowEndMs = windowEndMs,
-                        canPageBackward = windowPageOffset > 0,
-                        canPageForward = windowPageOffset < MAX_PAGE_OFFSET,
-                        focusRowIndex = lastGridRowIndex,
-                        focusColIndex = lastGridColIndex,
-                        focusRequestToken = gridFocusRequestToken,
-                        isFocusEnabled = focusedZone == FocusZone.EPG_GRID,
-                        onChannelFocused = { channel, programme ->
-                            focusedChannel = channel
-                            focusedProgramme = programme ?: channel.currentProgramme
-                        },
-                        onGridCellFocused = { rowIndex, colIndex ->
-                            lastGridRowIndex = rowIndex
-                            lastGridColIndex = colIndex
-                            focusedZone = FocusZone.EPG_GRID
-                        },
-                        onMoveVertical = { delta ->
-                            val targetRow = (lastGridRowIndex + delta)
-                                .coerceIn(0, (channelsInGroup.lastIndex).coerceAtLeast(0))
-                            if (targetRow != lastGridRowIndex) {
-                                lastGridRowIndex = targetRow
-                                gridFocusRequestToken += 1
-                            }
-                            focusedZone = FocusZone.EPG_GRID
-                        },
-                        onChannelPlay = { channel ->
-                            viewModel.recordChannelViewed(channel)
-                            onChannelPlay(channel)
-                        },
-                        onProgrammeActions = { channel, programme ->
-                            val resolvedReplayUrl = programme?.let {
-                                viewModel.resolveCatchupUrl(channel, it)
-                            }
-                            val replayUrl = resolvedReplayUrl.takeIf {
-                                TvLivePlaybackPolicy.canOfferReplay(
-                                    programme = programme,
-                                    replayUrl = resolvedReplayUrl,
-                                    nowMs = System.currentTimeMillis(),
-                                )
-                            }
-                            guideProgrammeActionTarget = GuideProgrammeActionTarget(
-                                channel = channel,
-                                programme = programme,
-                                replayUrl = replayUrl,
-                            )
-                        },
-                        onTimeForward = {
-                            val now = System.currentTimeMillis()
-                            if (windowPageOffset < MAX_PAGE_OFFSET && now - lastPageChangeMs >= 250L) {
-                                lastPageChangeMs = now
-                                windowPageOffset += 1
-                                lastGridColIndex = -1
-                                gridFocusRequestToken += 1
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                        channelColumnWidth = if (isGuideMode) 310.dp else 178.dp,
+                        onMoveDown = { focusedZone = FocusZone.EPG_GRID; gridFocusRequestToken += 1 },
+                        onMoveLeft = { focusListZone() },
+                        onSelectList = { guideMode = TvChannelGuideMode.LIST; lastGridColIndex = -1 },
+                        onSelectGuide = { guideMode = TvChannelGuideMode.GUIDE; lastGridColIndex = -1 },
+                        onNow = { jumpGuide(null) },
+                        onTonight = { jumpGuide(tvGuideTonightStart(System.currentTimeMillis())) },
+                        onDay = { rememberModalReturnFocus(); showGuideDayPicker = true },
+                        onPrevious = { pageGuide(-1) }, onNext = { pageGuide(1) },
                     )
-
+                    if (!showGuide) Text(localizedUiText("${eventFilter.label} · ${if (browseQuality == ChannelsFilterType.ALL) "All qualities" else filterLabel(browseQuality)}"),
+                        color = Silver, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 8.dp).weight(1f))
+                }
+                if (guideUnavailable) Text(localizedUiText("No programme information is supplied for this group. You can still watch its channels."),
+                    color = Silver, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 2)
+                Box(Modifier.fillMaxWidth().weight(1f).onPreviewKeyEvent { event ->
+                    if (isActive && !modalOpen && event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft &&
+                        focusedZone == FocusZone.EPG_GRID) {
+                        if (lastGridColIndex > 0 && showGuide) { lastGridColIndex -= 1; gridFocusRequestToken += 1 }
+                        else focusListZone()
+                        true
+                    } else false
+                }) {
+                    TvEpgGrid(
+                        channels = channelsInGroup, guideProgrammes = effectiveProgrammes,
+                        isGuideLoading = isGuideLoading, playlistId = activePlaylistId,
+                        windowStartMs = windowStartMs, windowEndMs = windowEndMs,
+                        canPageBackward = true, canPageForward = windowStartMs < nowMs + MAX_FORWARD_HOURS * 60 * 60_000L,
+                        focusRowIndex = lastGridRowIndex, focusColIndex = lastGridColIndex,
+                        focusRequestToken = gridFocusRequestToken,
+                        isFocusEnabled = focusedZone == FocusZone.EPG_GRID && isActive && !isSubRouteActive,
+                        showGuide = showGuide, favoriteIds = favoriteIds, showEmptyMessage = false,
+                        onChannelFocused = { channel, programme ->
+                            if (!pendingGroupFocusReturn) {
+                                focusedChannel = channel; focusedProgramme = programme
+                            }
+                        },
+                        onGridCellFocused = { row, col ->
+                            if (!pendingGroupFocusReturn && !pendingSearchFocus && !openSearchEditor) {
+                                lastGridRowIndex = row; lastGridColIndex = col; focusedZone = FocusZone.EPG_GRID
+                            }
+                        },
+                        onGridFocusRequester = onContentFocused,
+                        focusCenterInRoot = screenCenterY.takeIf { it > 0f },
+                        onMoveVertical = { delta ->
+                            if (delta < 0 && lastGridRowIndex == 0) {
+                                focusedZone = FocusZone.GUIDE_TOOLS
+                                scope.launch { delay(50); runCatching { guideToolbarFocusRequester.requestFocus() } }
+                            } else {
+                                val target = (lastGridRowIndex + delta).coerceIn(0, channelsInGroup.lastIndex.coerceAtLeast(0))
+                                if (target != lastGridRowIndex) { lastGridRowIndex = target; gridFocusRequestToken += 1 }
+                            }
+                        },
+                        onChannelPlay = { channel -> viewModel.recordChannelViewed(channel); onChannelPlay(channel) },
+                        onProgrammeActions = { channel, programme -> openProgrammeActions(channel, programme) },
+                        onTimeForward = { pageGuide(1) }, modifier = Modifier.fillMaxSize(), channelColumnWidth = 178.dp,
+                    )
                     if (channelsInGroup.isEmpty()) {
                         val categoryName = focusedCategory?.name.orEmpty()
-                        val isRestoring = categoryName.isNotBlank() && restoringShelfNames.contains(categoryName)
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .background(Graphite.copy(alpha = 0.72f), MaterialTheme.shapes.medium)
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (isRestoring) {
-                                CircularProgressIndicator(color = Amber)
-                            }
-                            Text(
-                                text = when {
-                                    categoryName.isBlank() -> stringResource(R.string.tv_live_no_programme_data)
-                                    isRestoring -> "Restoring cached channels for $categoryName"
-                                    focusedCategory?.channelCount == 0 -> "No channels in $categoryName"
-                                    else -> "$categoryName is not cached yet. Channels will appear after the background cache finishes."
-                                },
-                                color = Snow,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                            )
+                        val restoring = categoryName in restoringShelfNames || !isBrowseProjectionReady
+                        Column(Modifier.align(Alignment.Center).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (restoring) CircularProgressIndicator(color = Amber)
+                            Text(localizedUiText(when {
+                                restoring -> "Loading $categoryName…"
+                                categoryName == favoritesLabel -> "Your favorite channels appear here"
+                                categoryName == recentlyViewedLabel -> "Channels you watch appear here"
+                                else -> "No channels match these filters"
+                            }), color = Snow, fontSize = 14.sp, textAlign = TextAlign.Center)
+                            Text(localizedUiText(if (categoryName == favoritesLabel) "Open a channel’s Menu and choose Add to Favorites."
+                                else if (eventFilter == TvChannelEventFilter.ACTIVE) "Finished events are available in Filters."
+                                else "Change the country, quality or event filter to see more channels."),
+                                color = Silver, fontSize = 11.sp, textAlign = TextAlign.Center)
                         }
-                    }
-
-                    when (val epgState = state.epgState) {
-                        EpgState.Loading -> {
-                            Column(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .background(Graphite.copy(alpha = 0.7f), MaterialTheme.shapes.medium)
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.Center,
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                CircularProgressIndicator(color = Amber)
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = state.epgRefreshProgress?.let {
-                                        it.userMessage()
-                                    } ?: stringResource(R.string.tv_iptv_loading_epg),
-                                    color = Silver,
-                                )
-                            }
-                        }
-
-                        EpgState.NotConfigured -> {
-                            Column(
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = 12.dp)
-                                    .background(Graphite.copy(alpha = 0.7f), MaterialTheme.shapes.small)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.tv_iptv_epg_not_configured),
-                                    color = Silver,
-                                    textAlign = TextAlign.Center,
-                                )
-                                TvIptvControlChip(
-                                    label = stringResource(R.string.tv_iptv_open_settings),
-                                    onClick = onOpenEpgSettings,
-                                )
-                            }
-                        }
-
-                        is EpgState.Error -> {
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = 12.dp)
-                                    .background(Graphite.copy(alpha = 0.75f), MaterialTheme.shapes.small)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = epgState.message,
-                                    color = Silver,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                TvIptvControlChip(
-                                    label = stringResource(R.string.common_retry),
-                                    onClick = { viewModel.retryGuideLoad() },
-                                )
-                            }
-                        }
-
-                        is EpgState.Loaded -> Unit
                     }
                 }
-
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(localizedUiText("OK Watch · Menu Options · Back Groups"), color = Silver, fontSize = 10.sp, lineHeight = 13.sp)
+                    Text(localizedUiText(if (guideCoverageCount == 0) "No programme guide" else "Guide: $guideCoverageCount of ${channelsInGroup.size} channels"), color = Silver, fontSize = 10.sp, lineHeight = 13.sp)
+                }
+                if (state.epgState is EpgState.Loading) Text(localizedUiText(state.epgRefreshProgress?.userMessage() ?: "Updating programme guide…"), color = Silver, fontSize = 10.sp)
             }
         }
 
         heroOverlay?.invoke()
+
+        if (showBrowseOptions) {
+            TvChannelBrowseOptions(
+                quality = browseQuality, country = browseCountry, countries = availableBrowseCountries,
+                eventFilter = eventFilter, sort = browseSort, playlists = state.playlists,
+                selectedPlaylistId = state.selectedPlaylistId, epgState = state.epgState,
+                showAdultChannels = state.xxxEnabled, onShowAdultChannels = viewModel::setXxxEnabled,
+                onQuality = { browseQuality = it }, onCountry = { browseCountry = it },
+                onEvents = { eventFilter = it }, onSort = { browseSort = it },
+                onPlaylist = { id -> focusedChannelId = null; selectedChannelId = null; lastGridRowIndex = 0; viewModel.selectPlaylist(id) },
+                onRetryGuide = { viewModel.retryGuideLoad() },
+                onSearchChannels = ::searchChannels,
+                onManageSources = { showBrowseOptions = false; lastLeftFocusTarget = LeftFocusTarget.MANAGE; onOpenChannelSources() },
+                onManageGroups = { showBrowseOptions = false; lastLeftFocusTarget = LeftFocusTarget.MANAGE; onOpenEpgSettings() },
+                onDismiss = { showBrowseOptions = false; restoreBrowseFocus() },
+            )
+        }
+        if (showGuideDayPicker) {
+            TvChannelGuideDayPicker(nowMs = System.currentTimeMillis(),
+                onDay = { start -> jumpGuide(start); showGuideDayPicker = false; restoreBrowseFocus() },
+                onDismiss = { showGuideDayPicker = false; restoreBrowseFocus() })
+        }
 
         guideProgrammeActionTarget?.let { target ->
             TvGuideProgrammeActionOverlay(
@@ -1619,9 +1705,12 @@ fun TvIptvScreen(
                 // Android TV recording is exposed only when a platform recording
                 // service is configured. No such service is bound in this build.
                 onRecord = null,
+                onSearchChannels = ::searchChannels,
+                isFavorite = stableChannelId(target.channel) in favoriteIds,
+                onToggleFavorite = { viewModel.toggleFavorite(target.channel) },
                 onDismiss = {
                     guideProgrammeActionTarget = null
-                    gridFocusRequestToken += 1
+                    restoreBrowseFocus()
                 },
             )
         }
@@ -1693,16 +1782,18 @@ private fun LiveBootstrapShelf.toLiveShelfLoad(playlistId: String): LiveShelfLoa
     return LiveShelfLoad(channels = channels, programmes = programmes)
 }
 
-private fun mergeEpgProgrammeMaps(
+private suspend fun mergeEpgProgrammeMaps(
     primary: Map<String, List<EpgProgramme>>,
     secondary: Map<String, List<EpgProgramme>>,
 ): Map<String, List<EpgProgramme>> {
     if (primary.isEmpty()) return secondary
     if (secondary.isEmpty()) return primary
+    if (primary === secondary) return primary
 
+    val context = currentCoroutineContext()
     val merged = linkedMapOf<String, List<EpgProgramme>>()
-    (primary.keys + secondary.keys).forEach { key ->
-        val primaryProgrammes = primary[key].orEmpty()
+    primary.forEach { (key, primaryProgrammes) ->
+        context.ensureActive()
         val secondaryProgrammes = secondary[key].orEmpty()
         val programmes = when {
             primaryProgrammes.isEmpty() -> secondaryProgrammes
@@ -1716,6 +1807,10 @@ private fun mergeEpgProgrammeMaps(
         if (programmes.isNotEmpty()) {
             merged[key] = programmes
         }
+    }
+    secondary.forEach { (key, programmes) ->
+        context.ensureActive()
+        if (key !in primary && programmes.isNotEmpty()) merged[key] = programmes
     }
     return merged
 }
@@ -1740,25 +1835,19 @@ private fun IptvPanelActionRow(
                 indication = null,
                 onClick = onClick,
             )
-            .border(
-                width = if (focused) 2.dp else 1.dp,
-                color = if (focused) Amber else Steel.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(16.dp),
-            )
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (focused) Amber.copy(alpha = 0.17f) else Graphite.copy(alpha = 0.18f))
-            .padding(horizontal = 12.dp),
+            .tvLiquidGlass(focused, cornerRadius = 10.dp, focusScale = 1.02f)
+            .padding(horizontal = if (label.isBlank()) 8.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = null,
+            contentDescription = (if (label.isBlank()) "Manage channels and programme guide" else null)?.let { localizedUiText(it) },
             tint = if (focused) Amber else Silver,
             modifier = Modifier.size(17.dp),
         )
         Text(
-            text = label,
+            text = localizedUiText(label),
             color = if (focused) Snow else Silver,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
@@ -1784,23 +1873,21 @@ private fun TvIptvHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(36.dp),
+            .height(30.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(Charcoal.copy(alpha = 0.34f))
-                .border(1.dp, Steel.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                .tvLiquidGlass(cornerRadius = 999.dp, quiet = true)
                 .padding(horizontal = 12.dp, vertical = 7.dp),
         ) {
             Text(
-                text = if (showGroupName && !groupName.isNullOrBlank()) {
-                    "$groupName · $channelCount channels"
+                text = localizedUiText(if (showGroupName && !groupName.isNullOrBlank()) {
+                    "$groupName · $channelCount shown"
                 } else {
-                    "$channelCount channels"
-                },
+                    "$channelCount shown"
+                }),
                 color = Silver,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
@@ -1810,9 +1897,7 @@ private fun TvIptvHeader(
         }
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(Charcoal.copy(alpha = 0.34f))
-                .border(1.dp, Steel.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                .tvLiquidGlass(cornerRadius = 999.dp, quiet = true)
                 .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1839,12 +1924,7 @@ private fun TvIptvHeader(
 
 internal fun LiveShelfLoad.filterAdult(allowAdult: Boolean): LiveShelfLoad {
     if (allowAdult) return this
-    val adultKeywords = setOf("xxx", "adult", "18+", "porn", "erotic")
-    val filteredChannels = channels.filter { enriched ->
-        val group = enriched.channel.groupTitle.orEmpty().lowercase()
-        val name = enriched.channel.name.lowercase()
-        adultKeywords.none { keyword -> group.contains(keyword) || name.contains(keyword) }
-    }
+    val filteredChannels = channels.filterNot { CategoryNameCleaner.isAdultChannel(it.channel) }
     if (filteredChannels.size == channels.size) return this
     val visibleKeys = filteredChannels.flatMap { enriched ->
         epgChannelLookupKeys(
@@ -1856,26 +1936,4 @@ internal fun LiveShelfLoad.filterAdult(allowAdult: Boolean): LiveShelfLoad {
         channels = filteredChannels,
         programmes = programmes.filterKeys(visibleKeys::contains),
     )
-}
-
-private fun isPlayableIptvChannel(channel: Channel): Boolean {
-    val url = channel.url.trim()
-    if (url.isBlank()) return false
-    if (url == "#" || url.equals("about:blank", ignoreCase = true)) return false
-    if (channel.contentType == ChannelContentType.VOD_MOVIE || channel.contentType == ChannelContentType.VOD_SERIES) {
-        return false
-    }
-    return !isDecorativeChannelName(channel.name)
-}
-
-private fun isDecorativeChannelName(name: String): Boolean {
-    val trimmed = name.trim()
-    if (trimmed.isBlank()) return true
-    if (trimmed.all { it == '#' || it == '-' || it == '_' || it == '*' || it == '=' || it.isWhitespace() }) {
-        return true
-    }
-    val hashCount = trimmed.count { it == '#' }
-    if (hashCount >= 6 && trimmed.startsWith("#") && trimmed.endsWith("#")) return true
-    val stripped = trimmed.trim('#', '-', '_', '*', '=', ' ')
-    return stripped.isBlank()
 }

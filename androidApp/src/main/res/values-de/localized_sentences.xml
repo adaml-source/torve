@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="l10n_series_season">"%1$s · Staffel %2$d"</string>
+</resources>

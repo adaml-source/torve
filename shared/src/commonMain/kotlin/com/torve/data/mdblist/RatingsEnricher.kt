@@ -11,6 +11,7 @@ import com.torve.domain.model.extractImdbIdOrNull
 import com.torve.domain.model.extractTmdbIdOrNull
 import com.torve.domain.model.hasExternalRatingLookupIdentity
 import com.torve.domain.model.needsExternalRatingEnrichment
+import com.torve.domain.model.withSelectedImdbRating
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -30,10 +31,81 @@ class RatingsEnricher(
     private val cacheRepo: RatingsCacheRepository,
     private val omdbClient: OmdbClient,
     private val backendRatingsApi: BackendRatingsApi? = null,
+    private val detailImdbApi: com.torve.data.ratings.CinemetaImdbRatingsApi? = null,
+    private val installedImdbRating: (suspend (MediaItem) -> MediaRatings?)? = null,
+    private val externalImdbRating: (suspend (String, Boolean) -> com.torve.data.trakt.TraktPublicRating?)? = null,
 ) {
 
     private val imdbCache = mutableMapOf<String, String?>()
+    private val externalImdbMutex = Mutex()
+    private val externalImdbCache = linkedMapOf<Pair<MediaType, String>, Pair<Long, MediaRatings?>>()
+
+    private suspend fun ratingImdbId(item: MediaItem, tmdbId: Int?): String? =
+        item.imdbId?.extractImdbIdOrNull() ?: item.id.extractImdbIdOrNull()
+        ?: tmdbId?.let { resolveImdbIdForTmdb(item.type, it) }
+
+    private suspend fun currentImdbRating(item: MediaItem, imdbId: String, allowUnverifiedFallback: Boolean = true): MediaRatings? {
+        val identified = item.copy(imdbId = imdbId)
+        val installed = try { installedImdbRating?.invoke(identified) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+        if (installed != null) return installed
+        val provider = externalImdbRating
+        if (provider != null) {
+            val key = item.type to imdbId
+            val external = externalImdbMutex.withLock {
+                val now = Clock.System.now().toEpochMilliseconds()
+                externalImdbCache[key]?.takeIf { it.first > now }?.let { return@withLock it.second }
+                val rating = kotlinx.coroutines.withTimeoutOrNull(3_000) {
+                    try { provider(imdbId, item.type == MediaType.SERIES) }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                }?.let { MediaRatings(imdbScore = it.rating, imdbVotes = it.votes) }
+                externalImdbCache[key] = (now + if (rating == null) 60_000 else 3_600_000) to rating
+                if (externalImdbCache.size > 256) externalImdbCache.remove(externalImdbCache.keys.first())
+                rating
+            }
+            val previousVotes = item.ratings?.imdbVotes ?: 0
+            if (external != null && (external.imdbVotes ?: 0) >= previousVotes) return external
+        }
+        val fallback = detailImdbApi?.fetch(imdbId, item.type) ?: return null
+        // A score-only mirror can fill a missing badge, but it has no vote
+        // evidence that would justify replacing a score already on screen.
+        if (!allowUnverifiedFallback && item.ratings?.imdbScore != null) return null
+        if (provider != null && item.ratings?.imdbScore != null &&
+            (fallback.votes ?: 0) <= (item.ratings.imdbVotes ?: 0)) return null
+        return MediaRatings(imdbScore = fallback.score, imdbVotes = fallback.votes)
+    }
+
+    private suspend fun nativeBackendRatings(items: List<MediaItem>, refresh: Boolean = false): List<MediaItem> {
+        val missing = items.filter { refresh || it.ratings?.imdbScore == null || it.ratings?.imdbVotes == null }
+        val rows = try {
+            tmdbApi.getBackendRatings(missing)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val byIdentity = rows.associateBy { "${it.mediaType}:${it.id}" }
+        val byImdb = rows.filter { it.imdbId != null }.associateBy { "${it.mediaType}:${it.imdbId}" }
+        return items.map { item ->
+            val id = item.tmdbId ?: item.id.extractTmdbIdOrNull()
+            val type = if (item.type == MediaType.SERIES) "tv" else "movie"
+            val imdb = item.imdbId?.extractImdbIdOrNull() ?: item.id.extractImdbIdOrNull()
+            val remote = id?.let { byIdentity["$type:$it"] } ?: imdb?.let { byImdb["$type:$it"] }
+            val enriched = if (remote == null) item else item.copy(
+                tmdbId = item.tmdbId ?: remote.id,
+                imdbId = remote.imdbId ?: item.imdbId,
+                ratings = mergeFreshRatings(item.ratings, remote.ratings),
+            )
+            val resolvedId = enriched.tmdbId ?: id
+            if (resolvedId != null && enriched.ratings != null) cacheRepo.put("${item.type.name}:$resolvedId", enriched.ratings)
+            enriched
+        }
+    }
     private val imdbCacheMutex = Mutex()
+    private val primaryAttempts = mutableMapOf<String, Long>()
+    private val primaryAttemptsMutex = Mutex()
 
     // Class-level (not per-call) so all concurrent enrichList invocations
     // across the app share the same budget. A per-call semaphore let every
@@ -91,8 +163,11 @@ class RatingsEnricher(
     suspend fun enrichSingle(
         item: MediaItem,
         apiKey: String,
-        requirePrimaryProviders: Boolean = false,
+        requirePrimaryProviders: Boolean = true,
+        forceRefresh: Boolean = false,
     ): MediaItem {
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return item
+        if (tmdbApi.usesTorveBackend) return nativeBackendRatings(listOf(item), refresh = forceRefresh).first()
         // Addon catalog items (Trending, Latest Releases, Popular, Language,
         // Year, …) arrive with namespaced ids like "tmdb:1523145" or "tt0111161"
         // while `tmdbId` / `imdbId` are left unset. Without recovering those,
@@ -110,6 +185,10 @@ class RatingsEnricher(
         // arrive without a tmdbId still hit/populate the cache.
         val cacheKey = tmdbId?.let { "${item.type.name}:$it" }
             ?: quickImdbId?.let { "${item.type.name}:$it" }
+        val attemptKey = "$cacheKey:${apiKey.hashCode()}:${omdbClient.isConfigured()}"
+        val primaryCheckedRecently = primaryAttemptsMutex.withLock {
+            primaryAttempts[attemptKey]?.let { Clock.System.now().toEpochMilliseconds() - it < 600_000L } == true
+        }
 
         // 2. Check persistent SQLite cache — fresh (< 30 days)? return cached ratings
         cacheKey?.let {
@@ -118,9 +197,9 @@ class RatingsEnricher(
                 val trustedCached = cached.withoutLegacyTraktImdbFallback()
                 trustedExisting = mergeRatings(trustedExisting, trustedCached)
                 if (
-                    trustedCached.imdbScore != null &&
+                    !forceRefresh && trustedCached.imdbScore != null &&
                     trustedCached.imdbVotes != null &&
-                    (!requirePrimaryProviders || trustedCached.rottenTomatoesScore != null)
+                    (!requirePrimaryProviders || trustedCached.rottenTomatoesScore != null || primaryCheckedRecently)
                 ) {
                     return item.copy(
                         tmdbId = tmdbId,
@@ -148,7 +227,7 @@ class RatingsEnricher(
                 null
             }
             if (omdbRatings != null) {
-                accumulated = mergeRatings(accumulated, omdbRatings)
+                accumulated = mergeFreshRatings(accumulated, omdbRatings)
             }
         }
 
@@ -195,7 +274,7 @@ class RatingsEnricher(
                     mdblistScore = mdbRatings.ratings.find { it.source == "mdblist" }?.score,
                     malScore = mdbRatings.ratings.find { it.source == "mal" }?.value,
                 )
-                accumulated = mergeRatings(accumulated, mdbMediaRatings)
+                accumulated = mergeFreshRatings(accumulated, mdbMediaRatings)
                 resolvedImdbId = mdbRatings.imdbId ?: imdbId
                 mdbSucceeded = true
             }
@@ -252,30 +331,101 @@ class RatingsEnricher(
         if (hasFreshSignal && (mdbSucceeded || hasOmdbData) && !mdbRateLimitSkipped) {
             cacheKey?.let { cacheRepo.put(it, accumulated) }
         }
+        if (!mdbRateLimitSkipped && (mdbSucceeded || hasOmdbData)) primaryAttemptsMutex.withLock {
+            if (primaryAttempts.size >= 2048) primaryAttempts.clear()
+            primaryAttempts[attemptKey] = Clock.System.now().toEpochMilliseconds()
+        }
         return item.copy(
             tmdbId = tmdbId,
             imdbId = resolvedImdbId ?: item.imdbId,
-            ratings = mergeRatings(trustedExisting, accumulated),
+            ratings = accumulated,
         )
+    }
+
+    /** Refresh only the settled focused title, even when its saved ratings are complete.
+     * Uses the same bounded, hour-cached IMDb lookup as Detail, without a rail-wide fan-out. */
+    suspend fun refreshImdb(item: MediaItem): MediaItem? = withContext(Dispatchers.Default) {
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return@withContext item
+        val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull()
+        if (tmdbApi.usesTorveBackend) {
+            val native = nativeBackendRatings(listOf(item), refresh = true).first()
+            val installed = installedImdbRating?.invoke(native)
+            val best = if (installed == null) native else native.withSelectedImdbRating(native.copy(ratings = installed))
+            return@withContext if (installed == null && (item.ratings?.imdbVotes ?: 0) > (native.ratings?.imdbVotes ?: 0)) {
+                best.withSelectedImdbRating(item)
+            } else best
+        }
+        val imdbId = ratingImdbId(item, tmdbId) ?: return@withContext null
+        val current = currentImdbRating(item, imdbId) ?: return@withContext null
+        val identified = item.copy(tmdbId = tmdbId, imdbId = imdbId)
+        val result = identified.withSelectedImdbRating(identified.copy(ratings = current))
+        val cacheKey = "${item.type.name}:${tmdbId ?: imdbId}"
+        cacheRepo.put(cacheKey, result.ratings!!)
+        result
+    }
+
+    /** Refresh the opened title independently of the background catalogue providers. */
+    suspend fun enrichDetail(
+        item: MediaItem,
+        apiKey: String,
+        onUpdate: ((MediaItem) -> Unit)? = null,
+        selection: MediaItem? = null,
+    ): MediaItem = withContext(Dispatchers.Default) {
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return@withContext item
+        if (tmdbApi.usesTorveBackend) {
+            val result = refreshImdb(item.withSelectedImdbRating(selection)) ?: item
+            onUpdate?.invoke(result)
+            return@withContext result
+        }
+        coroutineScope {
+            val hydrated = hydrateFromCache(item).withSelectedImdbRating(selection)
+            val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull()
+            val key = tmdbId?.let { "${item.type.name}:$it" }
+            val providers = async {
+                val backend = backendRatingsApi?.fetch(listOf(item))
+                val remote = key?.let { backend?.ratings?.get(it) }
+                val enriched = if (remote == null) hydrated else
+                    hydrated.copy(ratings = mergeFreshRatings(hydrated.ratings, remote))
+                if (remote != null) key?.let { cacheRepo.put(it, enriched.ratings!!) }
+                if (apiKey.isUsableMdbListApiKey() || omdbClient.isConfigured()) {
+                    enrichSingle(enriched, apiKey, forceRefresh = true)
+                } else enriched
+            }
+            // Provider responses can themselves be stale. Refresh IMDb independently,
+            // even with configured OMDb/MDBList or a newly fetched backend response.
+            val imdbId = ratingImdbId(hydrated, tmdbId)
+            val current = imdbId?.let { currentImdbRating(hydrated, it, allowUnverifiedFallback = selection == null) }
+            fun withCurrentImdb(value: MediaItem): MediaItem = if (current == null) value else
+                value.copy(imdbId = imdbId).withSelectedImdbRating(value.copy(imdbId = imdbId, ratings = current))
+            if (current != null) onUpdate?.invoke(withCurrentImdb(hydrated))
+            // Reapply after slower providers finish so their older IMDb value cannot
+            // undo the early update. Other rating sources retain their own values.
+            val result = withCurrentImdb(providers.await().withSelectedImdbRating(selection))
+            val cacheKey = key ?: imdbId?.let { "${item.type.name}:$it" }
+            if (current != null) result.ratings?.let { ratings -> cacheKey?.let { cacheRepo.put(it, ratings) } }
+            result
+        }
     }
 
     suspend fun enrichList(
         items: List<MediaItem>,
         apiKey: String,
-        requirePrimaryProviders: Boolean = false,
+        requirePrimaryProviders: Boolean = true,
     ): List<MediaItem> = withContext(Dispatchers.Default) {
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return@withContext items
         if (items.isEmpty()) return@withContext items
+        if (tmdbApi.usesTorveBackend) return@withContext nativeBackendRatings(items)
         val backend = backendRatingsApi?.fetch(items)
-        var hydrated = items
-        if (backend?.reachable == true && backend.ratings.isNotEmpty()) {
+        var hydrated = hydrateListFromCache(items)
+        if (backend != null && backend.ratings.isNotEmpty()) {
             backend.ratings.forEach { (key, remote) ->
-                cacheRepo.put(key, remote)
+                cacheRepo.put(key, mergeFreshRatings(cacheRepo.getCached(key), remote))
             }
-            hydrated = items.map { item ->
+            hydrated = hydrated.map { item ->
                 val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull()
                 val cacheKey = tmdbId?.let { "${item.type.name}:$it" }
                 val remote = cacheKey?.let(backend.ratings::get)
-                if (remote == null) item else item.copy(ratings = mergeRatings(item.ratings, remote))
+                if (remote == null) item else item.copy(ratings = mergeFreshRatings(item.ratings, remote))
             }
         }
 
@@ -286,7 +436,7 @@ class RatingsEnricher(
         // requested IMDb + Rotten Tomatoes pair.
         val hasConfiguredLocalProvider =
             apiKey.isUsableMdbListApiKey() || omdbClient.isConfigured()
-        if (backend?.reachable == true && !hasConfiguredLocalProvider) {
+        if (!hasConfiguredLocalProvider && (requirePrimaryProviders || backend?.reachable == true)) {
             return@withContext hydrated
         }
 
@@ -321,8 +471,43 @@ class RatingsEnricher(
         }
     }
 
+    /** Fill missing IMDb scores for a settled, visible batch; reuse saved scores first. */
+    suspend fun enrichVisibleImdbList(items: List<MediaItem>): List<MediaItem> = withContext(Dispatchers.Default) {
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return@withContext items
+        val hydrated = hydrateListFromCache(items)
+        if (detailImdbApi == null && installedImdbRating == null && externalImdbRating == null) return@withContext hydrated
+        coroutineScope {
+            hydrated.map { item -> async {
+                if (item.ratings?.imdbScore?.let { it.isFinite() && it > 0f && it <= 10f } == true) return@async item
+                globalSemaphore.withPermit {
+                    val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull()
+                    val imdbId = ratingImdbId(item, tmdbId) ?: return@withPermit item
+                    val current = currentImdbRating(item, imdbId) ?: return@withPermit item
+                    val identified = item.copy(tmdbId = tmdbId, imdbId = imdbId)
+                    val result = identified.withSelectedImdbRating(identified.copy(ratings = current))
+                    cacheRepo.put("${item.type.name}:${tmdbId ?: imdbId}", result.ratings!!)
+                    result
+                }
+            } }.awaitAll()
+        }
+    }
+
+    /** Library filters share the poster's IMDb cache/providers, without loading title details. */
+    suspend fun enrichLibraryImdbList(items: List<MediaItem>, apiKey: String): List<MediaItem> {
+        if (items.isEmpty()) return items
+        val cached = hydrateListFromCache(items)
+        val primary = enrichImdbList(cached, apiKey)
+        val unresolved = primary.filter { it.ratings?.imdbScore == null }
+        val backend = if (unresolved.isEmpty() || tmdbApi.usesTorveBackend) emptyList()
+            else enrichList(unresolved, apiKey, requirePrimaryProviders = false)
+        val byId = backend.associateBy { it.type to it.id }
+        return enrichVisibleImdbList(primary.map { byId[it.type to it.id] ?: it })
+    }
+
     /** Fetch only the IMDb fields needed by search filters. */
     suspend fun enrichImdbList(items: List<MediaItem>, apiKey: String): List<MediaItem> = withContext(Dispatchers.Default) {
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return@withContext items
+        if (tmdbApi.usesTorveBackend) return@withContext nativeBackendRatings(items)
         if (items.isEmpty()) return@withContext items
         coroutineScope {
             items.map { item ->
@@ -353,7 +538,7 @@ class RatingsEnricher(
 
                         val imdb = response.ratings.find { it.source == "imdb" }
                             ?: return@withPermit hydrated
-                        val merged = mergeRatings(
+                        val merged = mergeFreshRatings(
                             cached,
                             MediaRatings(
                                 imdbScore = imdb.value,
@@ -383,6 +568,7 @@ class RatingsEnricher(
      * rail until refreshRatings catches up seconds later.
      */
     fun hydrateFromCache(item: MediaItem): MediaItem {
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return item
         val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull()
         val imdbId = item.imdbId?.takeIf { it.startsWith("tt") } ?: item.id.extractImdbIdOrNull()
         val cacheKey = tmdbId?.let { "${item.type.name}:$it" }
@@ -409,6 +595,7 @@ class RatingsEnricher(
 
     /** Check if an item has any cached ratings (for background enrichment scheduling). */
     fun hasCachedRatings(item: MediaItem): Boolean {
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return true
         val tmdbId = item.tmdbId ?: return false
         val cacheKey = "${item.type.name}:$tmdbId"
         return cacheRepo.getCached(cacheKey) != null
@@ -431,12 +618,18 @@ class RatingsEnricher(
                         ?: tmdbApi.getTvDetail(tmdbId).externalIds?.imdbId
                 }
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             null
         }
-        imdbCacheMutex.withLock { imdbCache[cacheKey] = imdbId }
+        if (imdbId != null) imdbCacheMutex.withLock { imdbCache[cacheKey] = imdbId }
         return imdbId
     }
+
+    /** A successful provider response replaces older values; omitted fields retain their fallback. */
+    private fun mergeFreshRatings(existing: MediaRatings?, fresh: MediaRatings): MediaRatings =
+        mergeRatings(fresh, existing ?: MediaRatings())
 
     private fun mergeRatings(existing: MediaRatings?, fresh: MediaRatings): MediaRatings {
         if (existing == null) return fresh

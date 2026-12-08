@@ -1,5 +1,7 @@
 ﻿package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -399,7 +401,7 @@ private fun ZappingOverlayHeader(
     val channel = previewEnriched?.channel
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = if (channel?.url == currentChannelUrl) "Now playing" else "Switch channel",
+            text = localizedUiText(if (channel?.url == currentChannelUrl) "Now playing" else "Switch channel"),
             color = Silver,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
@@ -492,14 +494,14 @@ private fun SelectedChannelDetailsPanel(
                     trackColor = Graphite.copy(alpha = 0.8f),
                 )
             } ?: Text(
-                text = "No programme data",
+                text = localizedUiText("No programme data"),
                 color = Silver,
                 fontSize = 12.sp,
                 maxLines = 1,
             )
             enrichedChannel?.nextProgramme?.let { next ->
                 Text(
-                    text = "Next: ${next.title}",
+                    text = localizedUiText("Next: ${next.title}"),
                     color = Silver,
                     fontSize = 12.sp,
                     maxLines = 2,
@@ -640,7 +642,7 @@ private fun ChannelListItem(
                     // The solid History glyph remains legible at TV distance: a
                     // counter-clockwise circular arrow around visible clock hands.
                     imageVector = Icons.Filled.History,
-                    contentDescription = "Timeshift available",
+                    contentDescription = localizedUiText("Timeshift available"),
                     tint = Amber,
                     modifier = Modifier.size(20.dp),
                 )

@@ -104,7 +104,7 @@ class TvHomeOutcomeViewModel(
     )
 
     private suspend fun recompute(inputs: ComposedInputs) {
-        val candidates = collectCandidates(inputs.home)
+        val candidates = tvHomeOutcomeCandidates(inputs.home)
         // Probe availability only for candidates that have a tmdbId.
         val keys = candidates.mapNotNull { item ->
             val tmdbId = item.tmdbId ?: return@mapNotNull null
@@ -152,39 +152,6 @@ class TvHomeOutcomeViewModel(
      * skipped — surfacing every TMDB row would make the probe expensive
      * and the rail would just mirror the catalog.
      */
-    private fun collectCandidates(home: HomeUiState): List<MediaItem> {
-        val out = LinkedHashMap<String, MediaItem>(64)
-        // continueWatching is List<WatchProgress>; convert to MediaItem.
-        for (cw in home.continueWatching) {
-            val item = cw.toMediaItemOrNullForOutcome() ?: continue
-            if (item.id !in out) out[item.id] = item
-        }
-        for (item in home.watchlistItems) {
-            if (item.id !in out) out[item.id] = item
-        }
-        for (scored in home.recommendedItems) {
-            if (scored.item.id !in out) out[scored.item.id] = scored.item
-        }
-        for (item in home.recentlyWatched) {
-            if (item.id !in out) out[item.id] = item
-        }
-        return out.values.toList()
-    }
-
-    private fun com.torve.domain.model.WatchProgress.toMediaItemOrNullForOutcome(): MediaItem? {
-        // Minimal conversion — only the fields downstream consumes.
-        if (mediaId.isBlank()) return null
-        val tmdb = mediaId.toIntOrNull() ?: return null
-        val prefix = if (mediaType == MediaType.SERIES) "series" else "movie"
-        return MediaItem(
-            id = "$prefix:$tmdb",
-            tmdbId = tmdb,
-            type = mediaType,
-            title = title,
-            posterUrl = posterUrl,
-        )
-    }
-
     private data class ComposedInputs(
         val home: HomeUiState,
         val lanEntries: Map<String, LanLibraryConsumer.LanMatch>,

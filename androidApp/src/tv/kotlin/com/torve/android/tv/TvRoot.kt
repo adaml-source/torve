@@ -1,10 +1,12 @@
 package com.torve.android.tv
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.util.Log
 import com.torve.domain.diagnostics.DiagnosticsRedactor
+import com.torve.domain.model.isHiddenFromContinueWatching
+import com.torve.domain.model.isCatalogPlaybackIdentity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,9 +66,10 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
+import com.torve.android.remote.TorveRemotePopup as Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.zIndex
 import androidx.navigation.NavHostController
@@ -74,6 +77,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.torve.android.R
 import com.torve.android.BuildConfig
@@ -91,6 +95,7 @@ import com.torve.android.update.AppUpdateNotifier
 import com.torve.android.update.AvailableAppUpdate
 import com.torve.android.update.usesVpsReleaseUpdates
 import com.torve.android.tv.components.TvBrowseLayout
+import com.torve.android.tv.components.tvPreviewTmdbId
 import com.torve.android.tv.components.cacheTvBrowsePreviewEnrichedItem
 import com.torve.android.tv.components.TvHeroBackground
 import com.torve.android.tv.components.TvHeroOverlay
@@ -119,8 +124,8 @@ import com.torve.android.tv.premium.TvEntitledFeature
 import com.torve.android.tv.premium.TvPremiumAccess
 import com.torve.android.tv.screens.TvHomeScreen
 import com.torve.android.tv.screens.TvIptvScreen
+import com.torve.android.tv.screens.tvIptvBackgroundBrush
 import com.torve.android.tv.screens.TvIptvRailState
-import com.torve.android.tv.screens.TvSportsScreen
 import com.torve.android.tv.screens.TvJellyfinScreen
 import com.torve.android.tv.screens.TvLibraryScreen
 import com.torve.android.tv.screens.TvMoviesScreen
@@ -137,11 +142,18 @@ import com.torve.android.ui.theme.Emerald
 import com.torve.android.ui.theme.Ruby
 import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.player.ActivePlaybackState
+import com.torve.domain.model.Channel
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaType
+import com.torve.domain.model.CatalogShelf
+import com.torve.presentation.home.FeaturedDiscovery
 import com.torve.domain.model.ratingEnrichmentLookupKeys
 import com.torve.domain.model.withEnrichedRatingsFrom
 import com.torve.domain.model.hasRichExternalRating
+import com.torve.android.ui.community.openExtensionDetailIfNeeded
+import com.torve.android.ui.community.saveDetailSelection
+import com.torve.domain.model.withSelectedImdbRating
+import com.torve.domain.model.extractImdbIdOrNull
 import com.torve.domain.model.extractTmdbIdOrNull
 import com.torve.domain.model.favoriteMediaKey
 import com.torve.domain.model.toMediaItem
@@ -164,6 +176,7 @@ import com.torve.presentation.watchlist.WatchlistViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -223,13 +236,31 @@ private fun NavHostController.navigateToTvDetails(
     autoPlay: Boolean = false,
     focusEpisodes: Boolean = false,
 ) {
+    if (com.torve.android.ui.community.CommunityNotices.handle(item)) return
     com.torve.android.ui.components.ContentLaunchArtworkStore.show(item)
+    if (item.id.startsWith("jf_") && item.type == MediaType.MOVIE) {
+        currentBackStackEntry?.lifecycleScope?.launch {
+            val koin = org.koin.java.KoinJavaComponent.getKoin()
+            val route = koin.get<com.torve.data.integrations.JellyfinLibraryOverlayService>()
+                .buildAuthenticatedStream(item.id.removePrefix("jf_")) ?: return@launch
+            val progress = koin.get<com.torve.domain.repository.WatchProgressRepository>().getProgress(item.id)
+            com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff.stage(route)
+            navigate(TvRoutes.player(route.url, "", item.title, item.id, "movie",
+                posterUrl = item.posterUrl.orEmpty(), backdropUrl = item.backdropUrl.orEmpty(),
+                startPositionMs = progress?.positionMs ?: 0L))
+        }
+        return
+    }
+    if (openExtensionDetailIfNeeded(item, tv = true, autoPlay = autoPlay)) return
     val id = item.tmdbId ?: item.id.toIntOrNull() ?: item.id.extractTmdbIdOrNull() ?: return
     val type = if (item.type == MediaType.SERIES) "tv" else "movie"
     navigate(TvRoutes.details(type = type, id = id, autoPlay = autoPlay, focusEpisodes = focusEpisodes))
+    saveDetailSelection(item)
 }
 
 private suspend fun MediaItem.resolveForTvDetails(metadataRepo: MetadataRepository): MediaItem? {
+    val settings = org.koin.mp.KoinPlatform.getKoin().get<com.torve.presentation.settings.SettingsViewModel>().state.value
+    if (!settings.tmdbCatalogueEnabled || (tmdbId == null && id.extractTmdbIdOrNull() == null && imdbId == null && id.extractImdbIdOrNull() == null)) return this
     val directId = tmdbId ?: id.toIntOrNull() ?: id.extractTmdbIdOrNull()
     if (directId != null) {
         return if (tmdbId == directId) this else copy(tmdbId = directId)
@@ -239,7 +270,7 @@ private suspend fun MediaItem.resolveForTvDetails(metadataRepo: MetadataReposito
     imdbId
         ?.takeIf { it.isNotBlank() }
         ?.let { imdb -> runCatching { metadataRepo.findByImdbId(imdb, metadataType) }.getOrNull() }
-        ?.let { return it }
+        ?.let { return it.withSelectedImdbRating(this) }
 
     if (title.isBlank()) return null
     val normalizedTitle = title.normalizeTvDetailLookupTitle()
@@ -270,59 +301,23 @@ private fun String.normalizeTvDetailLookupTitle(): String =
 fun TvRoot(
     appLink: TorveAppLink? = null,
     onAppLinkConsumed: () -> Unit = {},
+    inputFocusRecoveryNonce: Int = 0,
+    onRequestExit: (() -> Unit)? = null,
 ) {
     LaunchedEffect(Unit) {
         com.torve.android.debug.AnrDebugLogger.log("STARTUP TvRoot composable entered")
     }
     val navController = rememberNavController()
     val context = LocalContext.current
+    val rootFocusManager = LocalFocusManager.current
     val rootScope = rememberCoroutineScope()
     val backgroundWorkStatus by rememberTvBackgroundWorkStatus(context)
 
-    // Resolve heavy singletons off the main thread so the first frame renders
-    // instantly.  The background pre-warm in TorveApp usually wins the race,
-    // but this guarantees the main thread never blocks on DB/VM creation.
-    data class RootDeps(
-        val metadataRepo: MetadataRepository,
-        val ratingsEnricher: com.torve.data.mdblist.RatingsEnricher,
-        val preferencesRepository: com.torve.domain.repository.PreferencesRepository,
-        val integrationSecretStore: com.torve.domain.integrations.IntegrationSecretStore,
-        val watchlistViewModel: WatchlistViewModel,
-        val watchProgressRepo: WatchProgressRepository,
-        val watchHistoryRepo: WatchHistoryRepository,
-        val syncCoordinator: SyncCoordinator,
-        val syncRepository: SyncRepository,
-        val settingsViewModel: SettingsViewModel,
-        val subscriptionViewModel: SubscriptionViewModel,
-        val subscriptionRepository: SubscriptionRepository,
-        val authClient: AuthClient,
-        val mediaFavoritesRepository: MediaFavoritesRepository,
-        val transferRecoveryProvider: ProviderHealthRecoveryStateProvider,
-        val transferImportCompletionNotifier: TransferImportCompletionNotifier,
-    )
-
-    val deps by produceState<RootDeps?>(initialValue = null) {
-        value = withContext(Dispatchers.IO) {
-            val koin = org.koin.java.KoinJavaComponent.getKoin()
-            RootDeps(
-                metadataRepo = koin.get(),
-                ratingsEnricher = koin.get(),
-                preferencesRepository = koin.get(),
-                integrationSecretStore = koin.get(),
-                watchlistViewModel = koin.get(),
-                watchProgressRepo = koin.get(),
-                watchHistoryRepo = koin.get(),
-                syncCoordinator = koin.get(),
-                syncRepository = koin.get(),
-                settingsViewModel = koin.get(),
-                subscriptionViewModel = koin.get(),
-                subscriptionRepository = koin.get(),
-                authClient = koin.get(),
-                mediaFavoritesRepository = koin.get(),
-                transferRecoveryProvider = koin.get(),
-                transferImportCompletionNotifier = koin.get(),
-            )
-        }
+    // Cached Home starts preparing after local account restoration, alongside
+    // appearance/Family screen setup, instead of waiting for this root to load.
+    val deps by produceState<TvRootDependencies?>(initialValue = null) {
+        val preparation = (context as? com.torve.android.TvMainActivity)?.startupPreparation
+        value = preparation?.home?.await() ?: withContext(Dispatchers.IO) { loadTvRootDependencies() }
     }
 
     // Show a lightweight shell while singletons initialize on the background thread.
@@ -340,11 +335,31 @@ fun TvRoot(
     val preferencesRepository = deps!!.preferencesRepository
     val integrationSecretStore = deps!!.integrationSecretStore
     val watchlistViewModel = deps!!.watchlistViewModel
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        com.torve.android.debug.AnrDebugLogger.log("STARTUP TV browse dependencies ready")
+    }
+    val recommendationViewModel = deps!!.homeViewModel
+    val recommendationState by recommendationViewModel.state.collectAsState()
+    LaunchedEffect(recommendationViewModel) {
+        if (com.torve.android.BuildConfig.STARTUP_METRICS) {
+            launch {
+                recommendationViewModel.state.collect { home ->
+                    com.torve.android.debug.StartupMetrics.record("STARTUP home_state loading=${home.isLoading} shelves=${home.shelves.size} continue=${home.continueWatching.size} recs=${home.recommendedItems.size} watched=${home.recentlyWatched.size} addons=${home.addonShelves.size} custom=${home.customShelves.size} people=${home.popularActors.size + home.popularDirectors.size}")
+                }
+            }
+            val family = org.koin.java.KoinJavaComponent.getKoin().get<com.torve.data.profile.FamilyControls>()
+            family.state.collect { policy ->
+                com.torve.android.debug.StartupMetrics.record("STARTUP family_state loaded=${policy.loaded} enabled=${policy.configuration.enabled}")
+            }
+        }
+    }
     val watchProgressRepo = deps!!.watchProgressRepo
     val watchHistoryRepo = deps!!.watchHistoryRepo
     val syncCoordinator = deps!!.syncCoordinator
     val syncRepository = deps!!.syncRepository
     val settingsViewModel = deps!!.settingsViewModel
+    com.torve.android.remote.TorveRemoteInputSurface()
     val settingsState by settingsViewModel.state.collectAsState()
     val jellyfinConfigured =
         settingsState.jellyfinServerUrl.isNotBlank() &&
@@ -355,12 +370,21 @@ fun TvRoot(
     val mediaFavoritesRepository = deps!!.mediaFavoritesRepository
     val transferRecoveryProvider = deps!!.transferRecoveryProvider
     val transferImportCompletionNotifier = deps!!.transferImportCompletionNotifier
-    val tvAccountCoordinator: com.torve.presentation.session.AccountSessionCoordinator = koinInject()
+    val tvAccountCoordinator = deps!!.accountCoordinator
+    val providerHealthCoordinator = deps!!.healthCoordinator
+    val providerHealthEntries by providerHealthCoordinator.entries.collectAsState()
+    val providersNeedAttention = com.torve.android.tv.screens.providerAttentionEntries(providerHealthEntries).isNotEmpty()
 
     val authUser by authClient.authUserFlow.collectAsState()
     val mediaFavoritesState by mediaFavoritesRepository.state.collectAsState()
     val watchlistState by watchlistViewModel.state.collectAsState()
     val signedInUserId = authUser?.id?.takeIf { it.isNotBlank() }
+    val activeProfileId by produceState("default", signedInUserId) {
+        val profiles = org.koin.java.KoinJavaComponent.getKoin().get<com.torve.domain.repository.ProfileRepository>()
+        val notifier = org.koin.java.KoinJavaComponent.getKoin().get<com.torve.presentation.settings.SettingsRefreshNotifier>()
+        value = profiles.getActiveProfile()?.id ?: "default"
+        notifier.events.collect { value = profiles.getActiveProfile()?.id ?: "default" }
+    }
     val isSignedIn = signedInUserId != null
     val syncState by syncCoordinator.state.collectAsState()
     val subscriptionState by subscriptionViewModel.state.collectAsState()
@@ -375,6 +399,9 @@ fun TvRoot(
     var credentialNudgeDismissed by rememberSaveable(signedInUserId) { mutableStateOf(false) }
     var showCredentialTransferNudge by rememberSaveable(signedInUserId) { mutableStateOf(false) }
     var lastTvChannelReloadAtMs by remember { mutableStateOf(0L) }
+    val channelScreen = remember {
+        TvDeferredFeature { org.koin.java.KoinJavaComponent.getKoin().get<ChannelsViewModel>() }
+    }
 
     fun reloadTvChannelShell(
         reason: String,
@@ -395,10 +422,14 @@ fun TvRoot(
         if (refreshSettings) {
             settingsViewModel.refreshSettings()
         }
-        runCatching {
-            val channelsViewModel: ChannelsViewModel = org.koin.java.KoinJavaComponent.getKoin().get()
-            channelsViewModel.loadPlaylists(recoverEmptyCatalog = !stagedImport)
-            channelsViewModel.loadFavorites()
+        if (!settingsState.optionalAppFeatures.channels) return
+        rootScope.launch(Dispatchers.IO) {
+            runCatching {
+                channelScreen.ifOpened { channelsViewModel ->
+                    channelsViewModel.loadPlaylists(recoverEmptyCatalog = !stagedImport)
+                    channelsViewModel.loadFavorites()
+                }
+            }
         }
     }
 
@@ -452,6 +483,14 @@ fun TvRoot(
     /** The tab confirmed for content display. Updated when user navigates into content. */
     var confirmedTopRoute by remember { mutableStateOf(TvRoutes.HOME) }
 
+    LaunchedEffect(selectedTopRoute, isSubRouteActive) {
+        // Search/app links may open another destination without drawing Home.
+        if (selectedTopRoute != TvRoutes.HOME || isSubRouteActive) {
+            withFrameNanos { }
+            (context.applicationContext as? com.torve.android.TorveApp)?.onTvUiReady()
+        }
+    }
+
     LaunchedEffect(selectedTopRoute, currentSubRoute) {
         AndroidDiagnosticsRecorder.recordScreen(currentSubRoute ?: selectedTopRoute)
     }
@@ -465,9 +504,10 @@ fun TvRoot(
     // expensive full-tab recompositions on every focus move.
     val navDebounceScope = rememberCoroutineScope()
     var pendingNavJob by remember { mutableStateOf<Job?>(null) }
-    LaunchedEffect(jellyfinConfigured) {
+    val serverLibrariesConfigured = settingsState.serverLibraryConfigured
+    LaunchedEffect(serverLibrariesConfigured) {
         if (
-            !jellyfinConfigured &&
+            !serverLibrariesConfigured &&
             (
                 selectedTopRoute == TvRoutes.JELLYFIN ||
                     highlightedTopRoute == TvRoutes.JELLYFIN ||
@@ -484,8 +524,14 @@ fun TvRoot(
     var visitedTabs by remember { mutableStateOf(setOf(TvRoutes.HOME)) }
     var settingsDestination by remember { mutableStateOf(TvSettingsDestination.MAIN) }
     var openSettingsToChannels by remember { mutableStateOf(false) }
+    var channelSettingsEntryItemId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(selectedTopRoute) {
+        if (selectedTopRoute != TvRoutes.SETTINGS) channelSettingsEntryItemId = null
+    }
     var openSettingsToSubscription by remember { mutableStateOf(false) }
     var pendingSettingsAppLinkItemId by remember { mutableStateOf<String?>(null) }
+    var canonicalSettingsEntryAction by remember { mutableStateOf<String?>(null) }
+    var canonicalSettingsEntryNonce by remember { mutableIntStateOf(0) }
     var pendingUnlockFeature by remember { mutableStateOf<TvEntitledFeature?>(null) }
     var suppressBackToHome by remember { mutableStateOf(false) }
     val requestLifetimeUnlock: (TvEntitledFeature) -> Unit = remember {
@@ -510,7 +556,8 @@ fun TvRoot(
     val ratingsEntryFocusRequester = remember { FocusRequester() }
     val pairedDevicesFocusRequester = remember { FocusRequester() }
     val activatedDevicesFocusRequester = remember { FocusRequester() }
-    val settingsFocusStateMachine = rememberTvSettingsFocusStateMachine(key = "root_settings_focus_state")
+    val settingsFocusStateMachine = rememberTvSettingsFocusStateMachine(key = "root_settings_focus_state", initialCategory = com.torve.android.tv.screens.TvSettingsCategory.CONNECTIONS)
+    val settingsMainState = rememberSaveableStateHolder()
     val firstContentFocusByRoute = remember { mutableStateMapOf<String, FocusRequester>() }
     val lastFocusedContentByRoute = remember { mutableStateMapOf<String, FocusRequester>() }
     val focusHandlesByRoute = remember { mutableStateMapOf<String, TvScreenFocusHandle>() }
@@ -525,7 +572,7 @@ fun TvRoot(
     // Clear stale focus requesters and account-scoped in-memory data when auth changes.
     // Home is always composed, so its requesters survive across auth transitions
     // but point to nodes that were recomposed during the state change.
-    LaunchedEffect(signedInUserId) {
+    LaunchedEffect(signedInUserId, activeProfileId) {
         firstContentFocusByRoute.clear()
         lastFocusedContentByRoute.clear()
         focusHandlesByRoute.clear()
@@ -566,26 +613,44 @@ fun TvRoot(
     }
 
     var isRailExpanded by rememberSaveable { mutableStateOf(false) }
-    var isRailFocused by rememberSaveable { mutableStateOf(false) }
-    // Keep every rail slot composed from startup. Jellyfin becomes focusable in
-    // its reserved slot after settings hydrate, so Settings and the current
-    // content focus never move when the integration appears late.
-    val visibleTopDestinations = tvTopDestinations
-    val topLevelRoutes = remember(jellyfinConfigured) {
-        availableNavigationRoutes(
-            allRoutes = tvTopDestinations.map { it.route },
-            optionalRoute = TvRoutes.JELLYFIN,
-            optionalRouteAvailable = jellyfinConfigured,
-        )
+    var isRailFocused by rememberSaveable { mutableStateOf(true) }
+    // Use the same persisted feature policy for the menu and mounted content.
+    val topLevelRoutes = remember(settingsState.optionalAppFeatures, settingsState.optionalAppFeaturesLoaded, serverLibrariesConfigured) {
+        com.torve.android.tv.nav.enabledTvNavigationRoutes(tvTopDestinations.map { it.route },
+            settingsState.optionalAppFeatures, settingsState.optionalAppFeaturesLoaded, serverLibrariesConfigured).toSet()
     }
-    // TV navigation is now a permanent slim rail. Keep the legacy state false
-    // for callers that still accept it, but never expand the rail on focus.
+    val visibleTopDestinations = tvTopDestinations.filter { it.route in topLevelRoutes }
+    LaunchedEffect(settingsState.optionalAppFeaturesLoaded, settingsState.optionalAppFeatures.channels) {
+        if (!settingsState.optionalAppFeaturesLoaded) return@LaunchedEffect
+        if (settingsState.optionalAppFeatures.channels) {
+            withContext(Dispatchers.IO) { com.torve.android.epg.EpgWarmupWorker.schedule(context) }
+            reloadTvChannelShell("channels_enabled", refreshSettings = false)
+        } else {
+            withContext(Dispatchers.IO) {
+                com.torve.android.epg.EpgWarmupWorker.cancel(context)
+                channelScreen.ifOpened { it.stopBackgroundUpdates() }
+            }
+        }
+    }
+    LaunchedEffect(topLevelRoutes, selectedTopRoute, highlightedTopRoute) {
+        if (selectedTopRoute !in topLevelRoutes || highlightedTopRoute !in topLevelRoutes) {
+            pendingNavJob?.cancel()
+            pendingNavJob = null
+            selectedTopRoute = TvRoutes.HOME
+            highlightedTopRoute = TvRoutes.HOME
+            confirmedTopRoute = TvRoutes.HOME
+            pendingContentEntryRoute = TvRoutes.HOME
+        }
+    }
+    // The menu is slim when focused and collapses when page content owns focus.
+    // Keep the legacy expansion state false for callers that still accept it.
     LaunchedEffect(isRailFocused) {
         isRailExpanded = false
     }
     var focusedMediaItem by remember { mutableStateOf<MediaItem?>(null) }
 
     fun markContentFocused(route: String, requester: FocusRequester) {
+        if (BuildConfig.DEBUG || BuildConfig.STARTUP_METRICS) com.torve.android.debug.AnrDebugLogger.log("INPUT contentFocus=$route")
         lastFocusedContentByRoute[route] = requester
         focusedContentRoute = route
         contentFocusEpoch += 1
@@ -645,16 +710,20 @@ fun TvRoot(
         tvPrefs.edit().remove(prefKey).apply()
     }
     val progressByMediaId = remember { mutableStateMapOf<String, Float>() }
+    var hiddenContinueWatchingKeys by remember(signedInUserId, activeProfileId) { mutableStateOf(emptySet<String>()) }
 
     /* ── Clearlogo cache: lazy-fetch logos for focused browse items ─────────────────── */
     val logoCache = remember { mutableStateMapOf<String, String?>() }
     val logoLoadingByKey = remember { mutableStateMapOf<String, Boolean>() }
+    // Keep misses briefly, so missing artwork can use a text fallback without
+    // treating an unfinished lookup (including IMDb-only titles) as a miss.
+    val heroLogoCheckedAt = remember { mutableStateMapOf<String, Long>() }
     val heroDetailCache = remember { mutableStateMapOf<String, MediaItem?>() }
     var lastBrowseFocusKey by remember { mutableStateOf<String?>(null) }
 
     val onBrowseMediaFocused: (MediaItem) -> Unit = remember(logoCache, logoLoadingByKey) {
         onFocus@{ item ->
-            val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull()
+            val tmdbId = item.tvPreviewTmdbId()
             val focusItem = withCachedTvBrowsePreviewEnrichment(
                 if (tmdbId != null && item.tmdbId == null) item.copy(tmdbId = tmdbId) else item,
             )
@@ -672,6 +741,10 @@ fun TvRoot(
                     tmdbId = current.tmdbId ?: focusItem.tmdbId,
                     imdbId = current.imdbId ?: focusItem.imdbId,
                     rating = current.rating ?: focusItem.rating,
+                    posterUrl = current.posterUrl?.takeIf { it.isNotBlank() } ?: focusItem.posterUrl,
+                    backdropUrl = current.backdropUrl?.takeIf { it.isNotBlank() } ?: focusItem.backdropUrl,
+                    logoUrl = current.logoUrl?.takeIf { it.isNotBlank() } ?: focusItem.logoUrl,
+                    overview = current.overview?.takeIf { it.isNotBlank() } ?: focusItem.overview,
                 )
                 if (refreshed != current) focusedMediaItem = refreshed
                 cacheTvBrowsePreviewEnrichedItem(refreshed)
@@ -704,100 +777,102 @@ fun TvRoot(
         }
     }
 
-    LaunchedEffect(focusedMediaItem?.let { "${it.type}:${it.tmdbId ?: it.id.extractTmdbIdOrNull()}:${it.id}" }) {
+    LaunchedEffect(focusedMediaItem?.type, focusedMediaItem?.id, recommendationState.addonShelves) {
         val item = focusedMediaItem ?: return@LaunchedEffect
-        val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull() ?: return@LaunchedEffect
-        // Already has a logo from the detail endpoint
-        if (!item.logoUrl.isNullOrBlank()) {
-            logoCache["${item.type}:$tmdbId"] = item.logoUrl
-            return@LaunchedEffect
+        val known = withContext(Dispatchers.Default) {
+            val imdb = item.imdbId ?: item.id.extractImdbIdOrNull()
+            val title = item.title.substringBefore(" - S").trim()
+            recommendationViewModel.state.value.addonShelves.asSequence().flatMap { it.items.asSequence() }
+                .filter { candidate -> candidate.type == item.type && (
+                    (item.tmdbId != null && candidate.tmdbId == item.tmdbId) ||
+                    (imdb != null && (candidate.imdbId == imdb || candidate.id == imdb)) ||
+                    (candidate.title.equals(title, ignoreCase = true) &&
+                        (item.tmdbId == null || candidate.tmdbId == null || candidate.tmdbId == item.tmdbId) &&
+                        (item.year == null || candidate.year == null || candidate.year == item.year))) }
+                .fold(item) { merged, candidate -> merged.withTvHeroDetail(candidate) }
         }
-        val cacheKey = "${item.type}:$tmdbId"
-        if (logoCache.containsKey(cacheKey)) {
-            logoCache[cacheKey]?.let { cached ->
-                if (focusedMediaItem?.tmdbId == tmdbId) {
-                    focusedMediaItem = item.copy(logoUrl = cached)
-                }
-            }
-            logoLoadingByKey.remove(cacheKey)
-            return@LaunchedEffect
+        val current = focusedMediaItem
+        if (current?.id == item.id && current.type == item.type && known != item) {
+            focusedMediaItem = current.withTvHeroDetail(known)
+            focusedMediaItem?.let(::cacheTvBrowsePreviewEnrichedItem)
         }
-        logoLoadingByKey[cacheKey] = true
+    }
+
+    LaunchedEffect(focusedMediaItem?.type, focusedMediaItem?.id) {
+        val item = focusedMediaItem ?: return@LaunchedEffect
+        val initialTmdbId = item.tvPreviewTmdbId()
+        val initialKey = "${item.type}:${initialTmdbId ?: item.id}"
+        logoLoadingByKey[initialKey] = true
         try {
-            // Let rapid carousel movement settle before a logo/detail request.
-            // The currently focused title remains visible immediately.
             delay(180)
-            // Check if focus already moved on
-            if (focusedMediaItem?.let { it.tmdbId ?: it.id.extractTmdbIdOrNull() } != tmdbId) return@LaunchedEffect
-            val type = if (item.type == MediaType.MOVIE) "movie" else "tv"
-            val (detail, url) = withContext(Dispatchers.IO) {
-                val directLogo = runCatching { metadataRepo.getLogoUrl(type, tmdbId) }
-                    .getOrNull()
-                    ?.takeIf { it.isNotBlank() }
-                if (directLogo != null) {
-                    null to directLogo
-                } else {
-                    val detail = runCatching { metadataRepo.getDetail(type, tmdbId) }.getOrNull()
-                    detail to detail?.logoUrl?.takeIf { it.isNotBlank() }
-                }
-            }
-            detail?.let { heroDetailCache[cacheKey] = it }
-            // A null value is a resolved "no artwork" result. Retaining that
-            // state prevents both repeated lookups and a one-frame text flash
-            // before every new request starts.
-            logoCache[cacheKey] = url
-            // Only update if still the focused item
-            if (focusedMediaItem?.let { it.tmdbId ?: it.id.extractTmdbIdOrNull() } == tmdbId) {
-                val current = focusedMediaItem
-                focusedMediaItem = if (detail != null && current != null) {
-                    val ratingsByKey = detail.ratings?.let { ratings ->
-                        current.ratingEnrichmentLookupKeys().associateWith { ratings }
-                    }.orEmpty()
-                    current.withEnrichedRatingsFrom(ratingsByKey).copy(
-                        posterUrl = current.posterUrl?.takeIf { it.isNotBlank() } ?: detail.posterUrl,
-                        backdropUrl = current.backdropUrl?.takeIf { it.isNotBlank() } ?: detail.backdropUrl,
-                        logoUrl = current.logoUrl?.takeIf { it.isNotBlank() } ?: url ?: detail.logoUrl,
-                        overview = current.overview?.takeIf { it.isNotBlank() } ?: detail.overview,
-                        rating = current.rating ?: detail.rating,
-                        genres = current.genres.ifEmpty { detail.genres },
-                        runtime = current.runtime ?: detail.runtime,
-                    )
-                } else if (url != null) {
-                    current?.copy(logoUrl = url)
-                } else {
-                    current
-                }
+            val detail = withContext(Dispatchers.IO) {
+                val type = if (item.type == MediaType.MOVIE) "movie" else "tv"
+                val id = initialTmdbId ?: (item.imdbId ?: item.id.extractImdbIdOrNull())?.let {
+                    metadataRepo.findByImdbId(it, preferredType = type)?.tmdbId
+                } ?: return@withContext null
+                heroDetailCache["${item.type}:$id"] ?: metadataRepo.getDetail(type, id)
+            } ?: return@LaunchedEffect
+            val id = detail.tmdbId ?: initialTmdbId ?: return@LaunchedEffect
+            val cacheKey = "${item.type}:$id"
+            heroDetailCache[cacheKey] = detail
+            detail.logoUrl?.takeIf { it.isNotBlank() }?.let { logoCache[cacheKey] = it }
+            val current = focusedMediaItem
+            if (current?.id == item.id && current.type == item.type) {
+                // Keep the saved playback identity, including IMDb and calendar episode IDs.
+                focusedMediaItem = current.withTvHeroDetail(detail)
                 focusedMediaItem?.let(::cacheTvBrowsePreviewEnrichedItem)
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A transient provider failure must not become a permanent missing-logo result.
         } finally {
-            logoLoadingByKey.remove(cacheKey)
+            logoLoadingByKey.remove(initialKey)
         }
     }
 
     /* ── Notification + sync state ─────────────────────────────────────────────────────── */
-    LaunchedEffect(signedInUserId) {
+    LaunchedEffect(signedInUserId, activeProfileId) {
         progressByMediaId.clear()
         if (!isSignedIn) return@LaunchedEffect
-        val persistedProgress = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { watchProgressRepo.getAllProgress() }.getOrDefault(emptyList())
-        }
-        for (entry in persistedProgress) {
-            progressByMediaId[entry.mediaId] = entry.progressPercent.coerceIn(0f, 1f)
-        }
-        val watchedHistory = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { watchHistoryRepo.getAll() }.getOrDefault(emptyList())
-        }
-        for (entry in watchedHistory) {
-            if (entry.seasonNumber == null && entry.episodeNumber == null) {
-                progressByMediaId[entry.mediaId] = TV_CONTEXT_WATCHED_THRESHOLD
-                entry.mediaId.toIntOrNull()?.let { tmdbId ->
-                    progressByMediaId["tmdb:$tmdbId"] = TV_CONTEXT_WATCHED_THRESHOLD
+        val loaded = withContext(Dispatchers.IO) {
+            buildMap {
+                runCatching { watchProgressRepo.getAllProgress() }.getOrDefault(emptyList()).forEach { entry ->
+                    val ratio = if (entry.isWatched(TV_CONTEXT_WATCHED_THRESHOLD)) {
+                        entry.progressPercent.coerceIn(TV_CONTEXT_WATCHED_THRESHOLD, 1f)
+                    } else {
+                        entry.progressPercent.coerceIn(0f, TV_CONTEXT_WATCHED_THRESHOLD - 0.001f)
+                    }
+                    put(entry.mediaId, ratio)
+                }
+                runCatching { watchHistoryRepo.getAll() }.getOrDefault(emptyList()).forEach { entry ->
+                    if (entry.seasonNumber == null && entry.episodeNumber == null) {
+                        put(entry.mediaId, TV_CONTEXT_WATCHED_THRESHOLD)
+                        entry.mediaId.toIntOrNull()?.let { put("tmdb:$it", TV_CONTEXT_WATCHED_THRESHOLD) }
+                    }
                 }
             }
+        }
+        val recentEdits = progressByMediaId.toMap()
+        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            progressByMediaId.putAll(loaded)
+            progressByMediaId.putAll(recentEdits)
         }
     }
 
     var searchSeedQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(signedInUserId, activeProfileId) {
+        if (!isSignedIn) return@LaunchedEffect
+        suspend fun reloadVisibility() {
+            try { hiddenContinueWatchingKeys = watchProgressRepo.getContinueWatchingHiddenKeys() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Preserve the last known visibility while storage recovers. */ }
+        }
+        reloadVisibility()
+        watchProgressRepo.progressChanges.collect {
+            reloadVisibility()
+        }
+    }
     var activeNotification by remember { mutableStateOf<TvNotification?>(null) }
 
     // ── Restore progress banner (non-blocking) ──
@@ -806,6 +881,20 @@ fun TvRoot(
         val msg = restoreProgress.message
         if (msg.isNotBlank() && restoreProgress.phase != com.torve.presentation.session.RestorePhase.IDLE) {
             TvNotificationQueue.post(msg)
+        }
+    }
+
+    var previousProfileId by remember(signedInUserId) { mutableStateOf(activeProfileId) }
+    LaunchedEffect(activeProfileId) {
+        if (previousProfileId != activeProfileId) {
+            previousProfileId = activeProfileId
+            focusedMediaItem = null
+            org.koin.java.KoinJavaComponent.getKoin().get<com.torve.presentation.home.HomeViewModel>().refreshForProfile()
+            watchlistViewModel.loadWatchlist()
+            settingsViewModel.refreshForProfile()
+            reloadTvChannelShell("profile_switch", clearScreenCache = true, dedupe = false, refreshSettings = false)
+            runCatching { tvAccountCoordinator.onProfileChanged() }
+            settingsViewModel.refreshSettings()
         }
     }
 
@@ -830,16 +919,18 @@ fun TvRoot(
     var contentEntryRequestNonce by remember { mutableIntStateOf(0) }
     var pendingPlaybackFocusRestoreRoute by remember { mutableStateOf<String?>(null) }
     var playbackFocusRestoreRequestNonce by remember { mutableIntStateOf(0) }
+    var iptvPlaybackReturnChannel by remember(signedInUserId, activeProfileId) { mutableStateOf<Channel?>(null) }
     var pendingRailEntryRoute by remember { mutableStateOf<String?>(null) }
     var pendingRailEntryRequestNonce by remember { mutableIntStateOf(0) }
     var pendingSettingsSubpageEntryRoute by remember { mutableStateOf<String?>(null) }
     var pendingSettingsDestinationReturnItemId by remember { mutableStateOf<String?>(null) }
     var pendingPandaSetupReturnSettingsItemId by remember { mutableStateOf<String?>(null) }
+    var pendingAutomationConnectionReturnItemId by remember { mutableStateOf<String?>(null) }
     var homeLayoutEntryReady by remember { mutableStateOf(false) }
     var ratingsEntryReady by remember { mutableStateOf(false) }
     var focusedSettingsSubpageEntryRoute by remember { mutableStateOf<String?>(null) }
     val settingsEntryRequester = when (settingsDestination) {
-        TvSettingsDestination.MAIN -> settingsFocusStateMachine.entryRequesterForCurrentState() ?: settingsMainEntryFocusRequester
+        TvSettingsDestination.MAIN -> firstContentFocusByRoute[TvRoutes.SETTINGS] ?: settingsMainEntryFocusRequester
         TvSettingsDestination.PAIRED_DEVICES -> pairedDevicesFocusRequester
         TvSettingsDestination.ACTIVATED_DEVICES -> activatedDevicesFocusRequester
     }
@@ -847,7 +938,6 @@ fun TvRoot(
     var previousSelectedTopRoute by remember { mutableStateOf(selectedTopRoute) }
     var previousSettingsDestination by remember { mutableStateOf(settingsDestination) }
     var previousIsRailFocused by remember { mutableStateOf(isRailFocused) }
-    var backgroundWorkWasBlocking by remember { mutableStateOf(false) }
     var backgroundWorkWasVisible by remember { mutableStateOf(false) }
     var suppressNextSeeAllReturnFocusRestore by remember { mutableStateOf(false) }
 
@@ -979,6 +1069,29 @@ fun TvRoot(
     // active surface instead of relying on the lost-focus watchdog, which is
     // intentionally disabled while a sub-route such as Details owns the screen.
     val lifecycleOwner = LocalLifecycleOwner.current
+    val requestLifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
+    LaunchedEffect(signedInUserId, activeProfileId, requestLifecycleState, settingsState.optionalAppFeatures.arrStack) {
+        if (signedInUserId == null || !settingsState.optionalAppFeatures.arrStack ||
+            !requestLifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
+            if (!settingsState.optionalAppFeatures.arrStack) TvNotificationQueue.clear("library_request")
+            return@LaunchedEffect
+        }
+        val requestMonitor = withContext(Dispatchers.IO) {
+            org.koin.java.KoinJavaComponent.getKoin().get<com.torve.presentation.library.LibraryRequestMonitor>()
+        }
+        while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+            val notices = requestMonitor.poll()
+            for (notice in notices) {
+                TvNotificationQueue.post(notice.message,
+                    if (notice.available) NotificationType.SUCCESS else NotificationType.ERROR,
+                    tag = "library_request",
+                    durationMs = 6_000L)
+                requestMonitor.acknowledge(notice.key)
+                delay(6_000L)
+            }
+            delay(30_000L)
+        }
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -1012,26 +1125,29 @@ fun TvRoot(
         }
     }
 
-    LaunchedEffect(backgroundWorkStatus.blockNavigation) {
-        if (backgroundWorkWasBlocking && !backgroundWorkStatus.blockNavigation) {
-            if (!isSubRouteActive) {
-                focusRestoreTrigger++
-            }
-            reloadTvChannelShell(
-                reason = "background_core_ready",
-                // EPG/channel completion must not evict Jellyfin, ARR, or
-                // other account-scoped screen state.
-                clearScreenCache = false,
-                dedupe = false,
-                refreshSettings = false,
-            )
+    LaunchedEffect(inputFocusRecoveryNonce) {
+        if (inputFocusRecoveryNonce == 0 || isPlayerRoute || isSubRouteActive || showCredentialTransferNudge) return@LaunchedEffect
+        // Swallowing a transient Compose focus exception protects the
+        // process, but must also rebuild its usable remote-input target.
+        val handle = focusHandlesByRoute[selectedTopRoute]
+        val origin = pendingFocusBackRestore?.origin
+            ?: handle?.captureFocusedOrigin()
+            ?: rememberedFocusOriginByRoute[selectedTopRoute]
+        runCatching { rootFocusManager.clearFocus(force = true) }
+        if (handle != null && origin != null) {
+            handle.requestRestore(origin, "input_dispatch_recovery")
+        } else {
+            pendingContentEntryRoute = selectedTopRoute
+            contentEntryRequestNonce += 1
+            focusRestoreTrigger += 1
         }
-        backgroundWorkWasBlocking = backgroundWorkStatus.blockNavigation
     }
 
     LaunchedEffect(backgroundWorkStatus.visible) {
         if (backgroundWorkWasVisible && !backgroundWorkStatus.visible) {
             runCatching { settingsViewModel.refreshSettings() }
+            reloadTvChannelShell(reason = "background_cache_ready", clearScreenCache = false,
+                dedupe = false, refreshSettings = false)
         }
         backgroundWorkWasVisible = backgroundWorkStatus.visible
     }
@@ -1049,7 +1165,7 @@ fun TvRoot(
             selectedTopRoute = TvRoutes.HOME
             highlightedTopRoute = TvRoutes.HOME
             confirmedTopRoute = TvRoutes.HOME
-            pendingContentEntryRoute = TvRoutes.HOME
+            pendingContentEntryRoute = if (isRailFocused) null else TvRoutes.HOME
             settingsDestination = TvSettingsDestination.MAIN
             navController.popBackStack(TvRoutes.SUB_NAV_START, inclusive = false)
         }
@@ -1061,11 +1177,11 @@ fun TvRoot(
     // decodes and metadata requests for every transient focus target.
     val heroPreviewRoute = selectedTopRoute
     val heroRoutes = remember {
-        setOf(TvRoutes.HOME, TvRoutes.MOVIES, TvRoutes.SHOWS, TvRoutes.JELLYFIN, TvRoutes.LIBRARY)
+        setOf(TvRoutes.HOME, TvRoutes.MOVIES, TvRoutes.SHOWS, TvRoutes.LIBRARY)
     }
-    val showRail = !isPlayerRoute && !isSubRouteActive &&
-        !(selectedTopRoute == TvRoutes.IPTV && hideRailForIptv)
-    val showHero = !isPlayerRoute && !isSubRouteActive && heroPreviewRoute in heroRoutes
+    val showRail = !isPlayerRoute && !isSubRouteActive
+    val showHero = !isPlayerRoute && !isSubRouteActive && heroPreviewRoute in heroRoutes &&
+        when (heroPreviewRoute) { TvRoutes.MOVIES -> settingsState.moviesHeroEnabled; TvRoutes.SHOWS -> settingsState.showsHeroEnabled; else -> true }
     val showInfoPanel = false
     val focusedLogoKey = focusedMediaItem?.tmdbId?.let { tmdbId ->
         focusedMediaItem?.let { item -> "${item.type}:$tmdbId" }
@@ -1148,6 +1264,10 @@ fun TvRoot(
             Log.d("TvSettingsFocus", "root_focus_restore_suppressed pendingToken=$pendingSettingsModalRestoreToken")
             return@LaunchedEffect
         }
+        if (selectedTopRoute == TvRoutes.SETTINGS && channelSettingsEntryItemId != null) {
+            Log.d("TvSettingsFocus", "root_focus_restore_suppressed channelSettingsOwnsFocus=true")
+            return@LaunchedEffect
+        }
         val requestedTopRoute = pendingContentEntryRoute
         if (requestedTopRoute in topLevelRoutes && requestedTopRoute != selectedTopRoute) {
             Log.d(
@@ -1178,6 +1298,8 @@ fun TvRoot(
                 confirmedTopRoute = confirmedTopRoute,
                 selectedTopRoute = selectedTopRoute,
             )
+            // IPTV scrolls its saved group into view before taking focus from the rail.
+            if (activeRoute == TvRoutes.IPTV && isRailFocused) return@LaunchedEffect
             // Stop retrying as soon as the active surface has reported focus,
             // even when this restore run did not start with an explicit
             // pending route. Otherwise a successful details-screen entry can
@@ -1326,11 +1448,8 @@ fun TvRoot(
         if (selectedTopRoute != TvRoutes.SETTINGS || settingsDestination != TvSettingsDestination.MAIN) {
             return@LaunchedEffect
         }
-        if (!settingsFocusStateMachine.isItemRegistered(itemId)) return@LaunchedEffect
-        settingsFocusStateMachine.requestRestore(
-            itemId = itemId,
-            reason = "app_link",
-        )
+        canonicalSettingsEntryAction = canonicalTvSettingsEntryAction(itemId)
+        canonicalSettingsEntryNonce++
         pendingContentEntryRoute = TvRoutes.SETTINGS
         focusRestoreTrigger++
         pendingSettingsAppLinkItemId = null
@@ -1348,7 +1467,23 @@ fun TvRoot(
         focusedSettingsSubpageEntryRoute = null
 
         when (link.target) {
+            TorveAppLinkTarget.DETAIL -> {
+                val ids = org.koin.java.KoinJavaComponent.getKoin().get<com.torve.data.auth.UserIdProvider>()
+                val target = com.torve.android.launcher.readPlayNextTarget(link.uri.toString(), ids.currentDataUserId())
+                if (target != null) navController.navigate(TvRoutes.details(target.type, target.id,
+                    focusEpisodes = target.season != null && target.episode != null, season = target.season ?: 1, episode = target.episode ?: 1)) { launchSingleTop = true }
+            }
             TorveAppLinkTarget.HOME -> {
+                link.uri.getQueryParameter("search")?.takeIf { it.isNotBlank() }?.let { query ->
+                    searchSeedQuery = query
+                    selectedTopRoute = TvRoutes.SEARCH
+                    highlightedTopRoute = TvRoutes.SEARCH
+                    confirmedTopRoute = TvRoutes.SEARCH
+                    if (isSubRouteActive) navController.popBackStack(TvRoutes.SUB_NAV_START, inclusive = false)
+                    focusRestoreTrigger++
+                    onAppLinkConsumed()
+                    return@LaunchedEffect
+                }
                 pendingSettingsAppLinkItemId = null
                 if (isSubRouteActive) {
                     navController.popBackStack(TvRoutes.SUB_NAV_START, inclusive = false)
@@ -1361,7 +1496,7 @@ fun TvRoot(
             }
 
             TorveAppLinkTarget.ACCOUNT -> {
-                pendingSettingsAppLinkItemId = null
+                pendingSettingsAppLinkItemId = TvSettingsItemIds.ACCOUNT_AUTH_ACCOUNT
                 settingsDestination = TvSettingsDestination.MAIN
                 settingsFocusStateMachine.selectedCategory = TvSettingsCategory.ACCOUNT
                 if (isSubRouteActive) {
@@ -1422,7 +1557,7 @@ fun TvRoot(
                 previousIsRailFocused = previousIsRailFocused,
                 isRailFocused = isRailFocused,
                 hasSettingsEntryRequester = true,
-                hasExplicitReturnFocus = false,
+                hasExplicitReturnFocus = channelSettingsEntryItemId != null,
                 hasPendingExactRestore = pendingSettingsModalRestoreToken != null,
             ),
         )
@@ -1530,35 +1665,25 @@ fun TvRoot(
         }
     }
 
-    /* ── Back handler: non-HOME tab → go to HOME; on HOME → exit ───────────────────────── */
+    /* Back first returns content focus to the main menu, including on Home. */
     BackHandler(
         enabled = pendingUnlockFeature == null &&
             !suppressBackToHome &&
-            selectedTopRoute != TvRoutes.HOME &&
             !isSubRouteActive &&
             selectedTopRoute != TvRoutes.IPTV &&
             selectedTopRoute != TvRoutes.SETTINGS &&
             !isRailFocused,
     ) {
-        Log.w("TvNavDebug", "BACK HANDLER: selectedTopRoute $selectedTopRoute → HOME (isSubRouteActive=$isSubRouteActive)")
+        Log.w("TvNavDebug", "BACK HANDLER: content on $selectedTopRoute -> main menu")
         moveFocusToRailForRoute(selectedTopRoute)
     }
 
-    /* ── Sync listeners ────────────────────────────────────────────────────────────────── */
     BackHandler(
-        enabled = pendingUnlockFeature == null &&
-            !suppressBackToHome &&
-            selectedTopRoute != TvRoutes.HOME &&
-            !isSubRouteActive &&
-            selectedTopRoute != TvRoutes.IPTV &&
-            selectedTopRoute != TvRoutes.SETTINGS &&
-            isRailFocused,
+        enabled = pendingUnlockFeature == null && !isSubRouteActive && isRailFocused &&
+            (onRequestExit != null || (!suppressBackToHome && selectedTopRoute != TvRoutes.HOME &&
+                selectedTopRoute != TvRoutes.IPTV && selectedTopRoute != TvRoutes.SETTINGS)),
     ) {
-        Log.w("TvNavDebug", "BACK HANDLER: selectedTopRoute $selectedTopRoute â†’ HOME (isSubRouteActive=$isSubRouteActive)")
-        selectedTopRoute = TvRoutes.HOME
-        highlightedTopRoute = TvRoutes.HOME
-        confirmedTopRoute = TvRoutes.HOME
-        pendingContentEntryRoute = null
+        if (onRequestExit != null) onRequestExit() else moveFocusToRailForRoute(TvRoutes.HOME)
     }
 
     LaunchedEffect(syncState.isAuthenticated) {
@@ -1579,10 +1704,29 @@ fun TvRoot(
 
     val syncSearchReceivedMessage = stringResource(R.string.tv_sync_search_received)
     val syncPlaybackReceivedMessage = stringResource(R.string.tv_sync_playback_received)
+    val syncPlaybackTitleUnavailable = stringResource(R.string.tv_sync_title_unavailable)
 
     LaunchedEffect(Unit) {
         syncCoordinator.inboundEvents.collect { event ->
             when (event) {
+                is SyncInboundEvent.RemoteCommand -> {
+                    val command = event.command
+                    val retained = ActivePlaybackState.session != null && !ActivePlaybackState.isFullScreenPlayerVisible
+                    when {
+                        command == com.torve.android.sync.model.TorveRemoteCommand.HOME -> {
+                            navController.popBackStack(TvRoutes.SUB_NAV_START, false)
+                            selectedTopRoute = TvRoutes.HOME; highlightedTopRoute = TvRoutes.HOME; confirmedTopRoute = TvRoutes.HOME
+                            pendingContentEntryRoute = TvRoutes.HOME
+                        }
+                        retained && command == com.torve.android.sync.model.TorveRemoteCommand.STOP -> ActivePlaybackState.stopAndClear()
+                        retained && command == com.torve.android.sync.model.TorveRemoteCommand.PLAY_PAUSE -> ActivePlaybackState.togglePlayback()
+                        retained && command == com.torve.android.sync.model.TorveRemoteCommand.SEEK_BACK -> ActivePlaybackState.seekBy(-event.seekMs)
+                        retained && command == com.torve.android.sync.model.TorveRemoteCommand.SEEK_FORWARD -> ActivePlaybackState.seekBy(event.seekMs)
+                        command == com.torve.android.sync.model.TorveRemoteCommand.MENU && ActivePlaybackState.hasFullScreenPlaybackMenuOwner() ->
+                            ActivePlaybackState.requestFullScreenPlaybackMenu()
+                        else -> com.torve.android.remote.TorveRemoteInput.dispatch(command, event.seekMs)
+                    }
+                }
                 is SyncInboundEvent.SearchPush -> {
                     searchSeedQuery = event.query
                     TvNotificationQueue.post(syncSearchReceivedMessage)
@@ -1596,10 +1740,28 @@ fun TvRoot(
                 }
 
                 is SyncInboundEvent.PlaybackIntent -> {
-                    val detailId = event.contentId.toIntOrNull() ?: return@collect
                     val detailType = if (event.mediaType == "tv") "tv" else "movie"
+                    val source = com.torve.presentation.detail.PairedPlaybackSource.decode(event.providerTarget, event.mediaType)
                     if (TvPremiumAccess.isPremiumLocked(TvEntitledFeature.STREAM_PLAYBACK, accessTier)) {
                         requestLifetimeUnlock(TvEntitledFeature.STREAM_PLAYBACK)
+                        return@collect
+                    }
+                    val detailId = event.contentId.toIntOrNull()?.takeIf { it > 0 }
+                        ?: event.contentId.takeIf { it.startsWith("tt") && com.torve.presentation.detail.PairedPlaybackSource.acceptsContentId(it) }
+                            ?.let { imdb ->
+                                kotlinx.coroutines.withTimeoutOrNull(8_000) {
+                                    try {
+                                        org.koin.java.KoinJavaComponent.getKoin().get<MetadataRepository>()
+                                            .findByImdbId(imdb, detailType)?.tmdbId
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                }
+                            }
+                    if (detailId == null) {
+                        TvNotificationQueue.post(syncPlaybackTitleUnavailable, NotificationType.INFO)
                         return@collect
                     }
                     TvNotificationQueue.post(syncPlaybackReceivedMessage)
@@ -1609,8 +1771,11 @@ fun TvRoot(
                             id = detailId,
                             autoPlay = true,
                             handoffPositionMs = event.positionMs.coerceAtLeast(0L),
+                            handoffSourceKey = source?.key,
+                            season = source?.season ?: -1,
+                            episode = source?.episode ?: -1,
                         ),
-                    ) { launchSingleTop = true }
+                    ) { launchSingleTop = source == null }
                 }
 
                 is SyncInboundEvent.SettingsPush -> {
@@ -1644,7 +1809,7 @@ fun TvRoot(
                         Log.d("TvRoot", "Settings payload: ${payload.addons.size} addons, ${payload.preferences.size} prefs, ${payload.channelPlaylists.size} playlists, ${payload.channelFavorites.size} favorites, ${payload.watchProgress.size} progress, ${payload.integrationSecrets.size} integration rows")
                         val result = try {
                             withContext(Dispatchers.IO) {
-                                syncRepository.importSyncPayload(payload)
+                                syncRepository.importForLocalTransfer(payload)
                             }
                         } catch (e: Exception) {
                             Log.e("TvRoot", "Failed to import settings: ${e::class.simpleName} ${DiagnosticsRedactor.redact(e.message)}")
@@ -1811,24 +1976,34 @@ fun TvRoot(
         heroArtworkReadyRoute = heroRoute
     }
     val heroArtworkReady = showHero && heroArtworkReadyRoute == heroRoute
-    val featuredCacheKey = "featured:$heroRoute"
+    val recommendationHome by recommendationViewModel.state.collectAsState()
+    val featuredType = when (heroRoute) {
+        TvRoutes.MOVIES -> MediaType.MOVIE
+        TvRoutes.SHOWS -> MediaType.SERIES
+        else -> null
+    }
+    val featuredCacheKey = "featured:${settingsState.personalDataUserId ?: signedInUserId}:$heroRoute"
     val featuredInitialValue = remember(featuredCacheKey) {
         TvScreenCache.get<MediaItem>(featuredCacheKey)
-            ?: if (heroRoute == TvRoutes.HOME) TvScreenCache.get("featured:${TvRoutes.MOVIES}") else null
     }
     val featuredItems by produceState<List<MediaItem>>(
         initialValue = listOfNotNull(featuredInitialValue),
         heroRoute,
         heroArtworkReady,
-        signedInUserId,
+        featuredCacheKey,
+        recommendationHome,
+        settingsState.tmdbCatalogueEnabled,
         metadataRepo,
     ) {
         if (!heroArtworkReady) {
             value = listOfNotNull(featuredInitialValue)
             return@produceState
         }
-        val loaded = try {
-            when (heroRoute) {
+        val ranked = if (heroRoute in listOf(TvRoutes.HOME, TvRoutes.MOVIES, TvRoutes.SHOWS)) {
+            FeaturedDiscovery.home(recommendationHome, settingsState.tmdbCatalogueEnabled, featuredType)
+        } else emptyList()
+        val loaded = if (ranked.isNotEmpty() || !settingsState.tmdbCatalogueEnabled) ranked else try {
+            val fallback = when (heroRoute) {
                 TvRoutes.MOVIES -> metadataRepo.getTrending("movie")
                     .ifEmpty { metadataRepo.discover(type = "movie", sortBy = "popularity.desc").items }
                 TvRoutes.SHOWS -> metadataRepo.getTrending("tv")
@@ -1838,6 +2013,10 @@ fun TvRoot(
                     .ifEmpty { metadataRepo.discover(type = "movie", sortBy = "popularity.desc").items }
                 else -> emptyList()
             }
+            FeaturedDiscovery.fromShelves(listOf(CatalogShelf("tv-discovery", "Discovery", fallback)),
+                recommendationHome, featuredType)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (_: Throwable) {
             emptyList()
         }
@@ -1896,10 +2075,13 @@ fun TvRoot(
         val item = displayedFeaturedItem ?: return@LaunchedEffect
         val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull() ?: return@LaunchedEffect
         val cacheKey = "${item.type}:$tmdbId"
-        if (heroDetailCache[cacheKey]?.ratings.hasRichExternalRating()) return@LaunchedEffect
+        val cachedDetail = heroDetailCache[cacheKey]
+        if (cachedDetail != null && cachedDetail.ratings.hasRichExternalRating() &&
+            !cachedDetail.overview.isNullOrBlank() && !cachedDetail.logoUrl.isNullOrBlank() && cachedDetail.cast.isNotEmpty()) return@LaunchedEffect
 
         val needsDetail = item.overview.isNullOrBlank() ||
             item.logoUrl.isNullOrBlank() ||
+            item.cast.isEmpty() ||
             !item.ratings.hasRichExternalRating() ||
             item.runtime == null ||
             item.genres.isEmpty()
@@ -1910,10 +2092,14 @@ fun TvRoot(
 
         delay(120)
         val type = if (item.type == MediaType.MOVIE) "movie" else "tv"
+        val metadataDetail = withContext(Dispatchers.IO) {
+            try { metadataRepo.getDetail(type, tmdbId) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { item }
+        }
+        heroDetailCache[cacheKey] = metadataDetail
+        cacheTvBrowsePreviewEnrichedItem(metadataDetail)
         val detail = withContext(Dispatchers.IO) {
-            val metadataDetail = runCatching { metadataRepo.getDetail(type, tmdbId) }
-                .getOrNull()
-                ?: item
             val apiKey = runCatching {
                 integrationSecretStore.get(
                     com.torve.domain.integrations.IntegrationSecretKey.MDBLIST_API_KEY,
@@ -1936,41 +2122,72 @@ fun TvRoot(
         heroArtworkReady,
         displayedFeaturedItem?.type,
         displayedFeaturedItem?.id,
-        displayedFeaturedItem?.tmdbId,
-        displayedFeaturedItem?.logoUrl,
     ) {
         if (!heroArtworkReady) return@LaunchedEffect
         val item = displayedFeaturedItem ?: return@LaunchedEffect
-        val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull() ?: return@LaunchedEffect
-        val cacheKey = "${item.type}:$tmdbId"
+        val identityKey = "${item.type}:${item.id}"
+        val initialTmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull()
+        val initialCacheKey = initialTmdbId?.let { "${item.type}:$it" }
         if (!item.logoUrl.isNullOrBlank()) {
-            logoCache[cacheKey] = item.logoUrl
-            logoLoadingByKey.remove(cacheKey)
+            if (initialCacheKey != null) logoCache[initialCacheKey] = item.logoUrl
+            heroLogoCheckedAt[identityKey] = android.os.SystemClock.elapsedRealtime()
             return@LaunchedEffect
         }
-        if (logoCache.containsKey(cacheKey)) return@LaunchedEffect
+        if (initialCacheKey != null && !logoCache[initialCacheKey].isNullOrBlank()) {
+            heroLogoCheckedAt[identityKey] = android.os.SystemClock.elapsedRealtime()
+            return@LaunchedEffect
+        }
+        val checkedAt = heroLogoCheckedAt[identityKey]
+        if (checkedAt != null && android.os.SystemClock.elapsedRealtime() - checkedAt < 60_000L) {
+            return@LaunchedEffect
+        }
 
-        logoLoadingByKey[cacheKey] = true
+        // Remove an expired miss before retrying, reserving the title slot until
+        // this attempt settles. A cancelled scroll lookup never becomes a miss.
+        heroLogoCheckedAt.remove(identityKey)
+        var lookupFinished = false
         try {
             delay(80)
             val type = if (item.type == MediaType.MOVIE) "movie" else "tv"
-            val (detail, url) = withContext(Dispatchers.IO) {
-                val directLogo = runCatching { metadataRepo.getLogoUrl(type, tmdbId) }
-                    .getOrNull()
-                    ?.takeIf { it.isNotBlank() }
-                if (directLogo != null) {
-                    null to directLogo
-                } else {
-                    val detail = runCatching { metadataRepo.getDetail(type, tmdbId) }.getOrNull()
-                    detail to detail?.logoUrl?.takeIf { it.isNotBlank() }
+            // A slow/unavailable provider must still leave a readable title.
+            kotlinx.coroutines.withTimeoutOrNull(6_500L) {
+                withContext(Dispatchers.IO) {
+                    val tmdbId = initialTmdbId ?: (item.imdbId ?: item.id.extractImdbIdOrNull())?.let {
+                        metadataRepo.findByImdbId(it, preferredType = type)?.tmdbId
+                    } ?: return@withContext
+                    val cacheKey = "${item.type}:$tmdbId"
+                    val cachedDetail = heroDetailCache[cacheKey]
+                    val url = logoCache[cacheKey]?.takeIf { it.isNotBlank() }
+                        ?: cachedDetail?.logoUrl?.takeIf { it.isNotBlank() }
+                        ?: metadataRepo.getLogoUrl(type, tmdbId)?.takeIf { it.isNotBlank() }
+                    val detail = if (url == null) cachedDetail ?: metadataRepo.getDetail(type, tmdbId) else cachedDetail
+                    withContext(Dispatchers.Main) {
+                        detail?.let {
+                            heroDetailCache[cacheKey] = it
+                            heroDetailCache[identityKey] = it
+                        }
+                        (url ?: detail?.logoUrl?.takeIf { it.isNotBlank() })?.let {
+                            logoCache[cacheKey] = it
+                            logoCache[identityKey] = it
+                        }
+                        // IMDb-only rows retain their playback ID. Publish the
+                        // resolved artwork without requiring their ID to change.
+                        if (focusedMediaItem?.id == item.id && focusedMediaItem?.type == item.type) {
+                            focusedMediaItem = focusedMediaItem?.copy(
+                                tmdbId = tmdbId,
+                                logoUrl = focusedMediaItem?.logoUrl?.takeIf { it.isNotBlank() } ?: logoCache[cacheKey],
+                            )
+                        }
+                    }
                 }
             }
-            detail?.let {
-                heroDetailCache[cacheKey] = it
-            }
-            logoCache[cacheKey] = url
+            lookupFinished = true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            lookupFinished = true
         } finally {
-            logoLoadingByKey.remove(cacheKey)
+            if (lookupFinished) heroLogoCheckedAt[identityKey] = android.os.SystemClock.elapsedRealtime()
         }
     }
 
@@ -1979,7 +2196,8 @@ fun TvRoot(
         val heroBaseItem = withCachedTvBrowsePreviewEnrichment(
             if (tmdbId != null && item.tmdbId == null) item.copy(tmdbId = tmdbId) else item,
         )
-        val detail = tmdbId?.let { heroDetailCache["${heroBaseItem.type}:$it"] }
+        val detail = (heroBaseItem.tmdbId ?: tmdbId)?.let { heroDetailCache["${heroBaseItem.type}:$it"] }
+            ?: heroDetailCache["${heroBaseItem.type}:${heroBaseItem.id}"]
         val enriched = if (detail == null) {
             heroBaseItem
         } else {
@@ -2005,12 +2223,14 @@ fun TvRoot(
                 tagline = heroBaseItem.tagline?.takeIf { it.isNotBlank() } ?: detail.tagline,
             )
         }
-        if (!enriched.logoUrl.isNullOrBlank() || tmdbId == null) {
+        if (!enriched.logoUrl.isNullOrBlank()) {
             enriched
         } else {
-            logoCache["${heroBaseItem.type}:$tmdbId"]?.let { logoUrl -> enriched.copy(logoUrl = logoUrl) } ?: enriched
+            val logo = (enriched.tmdbId ?: tmdbId)?.let { logoCache["${heroBaseItem.type}:$it"] }
+                ?: logoCache["${heroBaseItem.type}:${heroBaseItem.id}"]
+            logo?.let { enriched.copy(logoUrl = it) } ?: enriched
         }
-    }
+    }?.let(::withCachedTvBrowsePreviewEnrichment)
 
     var settledHeroArtworkItem by remember { mutableStateOf<MediaItem?>(null) }
     LaunchedEffect(
@@ -2037,7 +2257,7 @@ fun TvRoot(
         TvRoutes.IPTV -> stringResource(R.string.tv_nav_iptv)
         TvRoutes.SPORTS -> stringResource(R.string.tv_nav_sports)
         TvRoutes.SEARCH -> stringResource(R.string.tv_nav_search)
-        TvRoutes.JELLYFIN -> stringResource(R.string.watchlist_jellyfin)
+        TvRoutes.JELLYFIN -> stringResource(R.string.nav_media_servers)
         TvRoutes.LIBRARY -> stringResource(R.string.tv_nav_library)
         TvRoutes.SETTINGS -> stringResource(R.string.tv_nav_settings)
         else -> stringResource(R.string.nav_home)
@@ -2048,7 +2268,7 @@ fun TvRoot(
         TvRoutes.IPTV -> stringResource(R.string.tv_hero_subtitle_iptv)
         TvRoutes.SPORTS -> "Newznab sport releases"
         TvRoutes.SEARCH -> stringResource(R.string.tv_hero_subtitle_search)
-        TvRoutes.JELLYFIN -> "Your Jellyfin movies and series"
+        TvRoutes.JELLYFIN -> "Movies and series from your media servers"
         TvRoutes.LIBRARY -> stringResource(R.string.tv_hero_subtitle_library)
         TvRoutes.SETTINGS -> stringResource(R.string.tv_hero_subtitle_settings)
         else -> ""
@@ -2075,6 +2295,8 @@ fun TvRoot(
     }
 
     fun resolvedProgress(item: MediaItem, railProgress: Float?): Float? {
+        // A show's last watched episode does not mark a future airing watched.
+        if (item.id.startsWith("trakt-calendar:")) return railProgress ?: progressByMediaId[item.id]
         val candidate = railProgress
             ?: progressByMediaId[item.id]
             ?: item.tmdbId?.let { tmdbId ->
@@ -2097,20 +2319,20 @@ fun TvRoot(
         val existing = runCatching { watchProgressRepo.getProgress(item.id) }.getOrNull()
         val durationMs = existing?.durationMs?.takeIf { it > 0 } ?: TV_CONTEXT_DEFAULT_DURATION_MS
         val positionMs = (durationMs * clampedRatio).toLong()
-        watchProgressRepo.saveProgress(
-            WatchProgress(
-                mediaId = item.id,
-                mediaType = item.type,
-                title = item.title,
-                posterUrl = item.posterUrl,
-                backdropUrl = item.backdropUrl,
-                positionMs = positionMs,
-                durationMs = durationMs,
-                seasonNumber = existing?.seasonNumber,
-                episodeNumber = existing?.episodeNumber,
-                showTitle = existing?.showTitle ?: if (item.type == MediaType.SERIES) item.title else null,
-            ),
+        val progress = WatchProgress(
+            mediaId = item.id,
+            mediaType = item.type,
+            title = item.title,
+            posterUrl = item.posterUrl,
+            backdropUrl = item.backdropUrl,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            seasonNumber = existing?.seasonNumber,
+            episodeNumber = existing?.episodeNumber,
+            showTitle = existing?.showTitle ?: if (item.type == MediaType.SERIES) item.title else null,
         )
+        if (clampedRatio >= TV_CONTEXT_WATCHED_THRESHOLD) watchProgressRepo.markWatchedManually(progress)
+        else watchProgressRepo.saveBookmark(progress)
         progressByMediaId[item.id] = clampedRatio
         item.tmdbId?.let { tmdbId ->
             progressByMediaId[tmdbId.toString()] = clampedRatio
@@ -2152,6 +2374,9 @@ fun TvRoot(
     val trailerLabel = stringResource(R.string.tv_action_trailer)
     val chooseSourceLabel = stringResource(R.string.tv_action_choose_source)
     val unlockPremiumLabel = stringResource(TvPremiumAccess.UNLOCK_WITH_LIFETIME_LABEL_RES)
+    val dismissRecommendationLabel = stringResource(R.string.gap_recommendation_hide)
+    val removeContinueLabel = stringResource(R.string.tv_action_remove_continue)
+    val restoreContinueLabel = stringResource(R.string.tv_action_restore_continue)
 
     val contextMenuActionsForItem: (MediaItem, Float?) -> List<TvMediaContextMenuAction> = { item, railProgress ->
         val progress = resolvedProgress(item, railProgress)
@@ -2177,6 +2402,9 @@ fun TvRoot(
         }
 
         buildList {
+            if (recommendationState.recommendedItems.any { it.item.id == item.id && it.item.type == item.type }) {
+                add(TvMediaContextMenuAction(id = "recommendation_dismiss", label = dismissRecommendationLabel, isSecondary = true))
+            }
             add(
                 TvMediaContextMenuAction(
                     id = TV_CONTEXT_ACTION_PLAY,
@@ -2194,6 +2422,8 @@ fun TvRoot(
             if (isShow) {
                 add(TvMediaContextMenuAction(id = TV_CONTEXT_ACTION_GO_TO_SEASONS, label = goToSeasonsLabel))
             }
+            if (item.id.isCatalogPlaybackIdentity()) add(TvMediaContextMenuAction(id = "continue_watching_visibility",
+                label = if (item.isHiddenFromContinueWatching(hiddenContinueWatchingKeys)) restoreContinueLabel else removeContinueLabel))
             add(
                 TvMediaContextMenuAction(
                     id = TV_CONTEXT_ACTION_TOGGLE_WATCHLIST,
@@ -2278,6 +2508,16 @@ fun TvRoot(
                     progress < TV_CONTEXT_WATCHED_THRESHOLD
                 val isWatched = (progress ?: 0f) >= TV_CONTEXT_WATCHED_THRESHOLD
                 when (action.id) {
+                    "continue_watching_visibility" -> rootScope.launch {
+                        try {
+                            val hide = !item.isHiddenFromContinueWatching(hiddenContinueWatchingKeys)
+                            watchProgressRepo.setContinueWatchingHidden(item, hide)
+                            hiddenContinueWatchingKeys = watchProgressRepo.getContinueWatchingHiddenKeys()
+                            TvNotificationQueue.post(context.getString(if (hide) R.string.tv_continue_removed else R.string.tv_continue_restored))
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { TvNotificationQueue.post(context.getString(R.string.tv_continue_update_failed), NotificationType.ERROR) }
+                    }
+                    "recommendation_dismiss" -> recommendationViewModel.dismissRecommendation(item)
                     TV_CONTEXT_ACTION_PLAY -> {
                         pushFocusReturnEntry(selectedTopRoute)
                         navController.navigateToTvDetails(item, autoPlay = true)
@@ -2359,23 +2599,11 @@ fun TvRoot(
 
                     TV_CONTEXT_ACTION_TRAILER -> {
                         val trailerKey = item.trailerKey
-                        if (trailerKey.isNullOrBlank()) {
+                        if (trailerKey.isNullOrBlank() || !launchTvTrailer(context, trailerKey)) {
                             TvNotificationQueue.post(
                                 context.getString(R.string.tv_notification_trailer_unavailable),
                                 NotificationType.ERROR,
                             )
-                        } else {
-                            val intent = Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse("https://www.youtube.com/watch?v=$trailerKey"),
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            runCatching { context.startActivity(intent) }
-                                .onFailure {
-                                    TvNotificationQueue.post(
-                                        context.getString(R.string.tv_notification_trailer_unavailable),
-                                        NotificationType.ERROR,
-                                    )
-                                }
                         }
                     }
                 }
@@ -2398,10 +2626,17 @@ fun TvRoot(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onFocusChanged { rootHasFocus = it.hasFocus },
+            .onFocusChanged { rootHasFocus = it.hasFocus }
+            .focusGroup(),
     ) {
+    com.torve.android.ui.community.CatalogueNoticeHost {
+        navController.popBackStack(TvRoutes.SUB_NAV_START, inclusive = false)
+        selectedTopRoute = TvRoutes.SETTINGS
+    }
     TvScaffold(
-        isFullscreen = isPlayerRoute || !showRail,
+        isFullscreen = isPlayerRoute || isSubRouteActive,
+        contentFocusEnabled = !isRailFocused || pendingContentEntryRoute != null || isSubRouteActive,
+        showRail = showRail,
         showInfoPanel = showInfoPanel,
         infoPanel = null,
         leftRail = {
@@ -2414,17 +2649,15 @@ fun TvRoot(
                     selectedRoute = highlightedTopRoute,
                     activeRoute = selectedTopRoute,
                     isExpanded = false,
+                    isVisible = showRail,
+                    isFocusEnabled = !isSubRouteActive && !suppressRailForSettingsSubpageEntry &&
+                        !(selectedTopRoute == TvRoutes.IPTV && hideRailForIptv && pendingRailEntryRoute == null),
+                    settingsNeedAttention = providersNeedAttention,
                     railFocusRequester = railFocusRequester,
                     preferredEntryRoute = pendingRailEntryRoute,
                     preferredEntryRequestNonce = pendingRailEntryRequestNonce,
-                    modifier = Modifier
-                        .alpha(if (showRail) 1f else 0f)
-                        .focusProperties {
-                            if (!showRail || suppressRailForSettingsSubpageEntry || isSubRouteActive) {
-                                canFocus = false
-                                enter = { FocusRequester.Cancel }
-                            }
-                        },
+                    // Preview after a short key-repeat debounce. The scaffold
+                    // keeps page entry requests from stealing sidebar focus.
                     navigateOnFocus = true,
                     onRailFocusChanged = { hasFocus ->
                         isRailFocused = hasFocus
@@ -2508,7 +2741,7 @@ fun TvRoot(
                             // Coalesce remote key repeats into one destination.
                             // Center/Right still commits immediately through
                             // onMoveToContent; focus-only previews wait briefly.
-                            delay(220)
+                            delay(100)
                             if (
                                 highlightedTopRoute != route ||
                                 !isRailFocused ||
@@ -2525,19 +2758,27 @@ fun TvRoot(
                     },
                 )
         },
+        pageBackground = {
+            when {
+                contentTopRoute == TvRoutes.IPTV -> Box(Modifier.fillMaxSize().background(tvIptvBackgroundBrush))
+                contentTopRoute == TvRoutes.SEARCH &&
+                    (!settingsState.tmdbExtensionsLoaded || settingsState.tmdbCatalogueEnabled) -> {
+                    Box(Modifier.fillMaxSize().background(com.torve.android.ui.theme.Obsidian))
+                }
+                else -> Unit
+            }
+        },
         background = {
-            if (showHero && heroArtworkReady && settledHeroArtworkItem != null) {
+            if (!com.torve.android.ui.community.LocalPersonalAppearance.current.active && showHero && heroArtworkReady && settledHeroArtworkItem != null) {
                 TvHeroBackground(featuredItem = settledHeroArtworkItem)
             }
         },
         content = {
             Box(modifier = Modifier.fillMaxSize()) {
                 /* ── Layer 1: Keep-alive tab screens ───────────────────────── */
-                // Home is always composed (hidden when inactive) for instant return.
-                // Other tabs are composed only when active — their saveable state
-                // (scroll positions, etc.) is preserved by SaveableStateHolder but
-                // their composition trees are disposed. This keeps max 2 tabs
-                // composed (Home + current) — well below the 7-tab ANR threshold.
+                // Cache data and save navigation state, rather than retaining
+                // invisible UI trees and their loading effects. Only the active
+                // top-level tab is composed.
                 val stateHolder = rememberSaveableStateHolder()
                 // Keep tab content composed even when a sub-route (Details, See All) is active,
                 // but hide it visually. This prevents focus from falling to the rail during
@@ -2559,9 +2800,8 @@ fun TvRoot(
                 // Shared hero overlay content — only attached to the visible tab.
                 val heroOverlayContent: (@Composable () -> Unit) = {
                     val heroItem = displayedHeroItem
-                    val heroLogoLookupInFlight = heroItem?.tmdbId?.let { tmdbId ->
-                        val key = "${heroItem.type}:$tmdbId"
-                        heroItem.logoUrl.isNullOrBlank() && !logoCache.containsKey(key)
+                    val heroLogoLookupInFlight = heroItem?.let {
+                        it.logoUrl.isNullOrBlank() && !heroLogoCheckedAt.containsKey("${it.type}:${it.id}")
                     } == true
                     val heroInWatchlist = heroItem?.let {
                         watchlistViewModel.isInWatchlist(it.id)
@@ -2580,23 +2820,11 @@ fun TvRoot(
                         onTrailerFeatured = {
                             heroItem?.let { item ->
                                 val trailerKey = item.trailerKey
-                                if (trailerKey.isNullOrBlank()) {
+                                if (trailerKey.isNullOrBlank() || !launchTvTrailer(context, trailerKey)) {
                                     TvNotificationQueue.post(
                                         context.getString(R.string.tv_notification_trailer_unavailable),
                                         NotificationType.ERROR,
                                     )
-                                } else {
-                                    val intent = Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse("https://www.youtube.com/watch?v=$trailerKey"),
-                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    runCatching { context.startActivity(intent) }
-                                        .onFailure {
-                                            TvNotificationQueue.post(
-                                                context.getString(R.string.tv_notification_trailer_unavailable),
-                                                NotificationType.ERROR,
-                                            )
-                                        }
                                 }
                             }
                         },
@@ -2608,13 +2836,22 @@ fun TvRoot(
                         },
                         logoLookupInFlight = heroLogoLookupInFlight,
                         allowLogoArtwork = heroArtworkReady,
-                        topPadding = if (contentTopRoute == TvRoutes.JELLYFIN) 12.dp else 56.dp,
+                        topPadding = when (contentTopRoute) {
+                            TvRoutes.JELLYFIN -> 12.dp
+                            TvRoutes.LIBRARY -> 12.dp
+                            else -> 56.dp
+                        },
+                        overviewMaxLines = 2,
+                        compact = contentTopRoute == TvRoutes.LIBRARY,
                     )
                 }
 
-                /* ── Layer 1a: Home — always composed, hidden when inactive ── */
+                /* ── Layer 1a: Home ──────────────────────────────────────── */
                 val isHomeVisible = activeTabRoute == TvRoutes.HOME && tabContentVisible
-                stateHolder.SaveableStateProvider(TvRoutes.HOME) {
+                if (activeTabRoute == TvRoutes.HOME) stateHolder.SaveableStateProvider(TvRoutes.HOME) {
+                    DisposableEffect(Unit) {
+                        onDispose { unregisterDestinationFocus(TvRoutes.HOME) }
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -2641,10 +2878,26 @@ fun TvRoot(
                             if (isHomeVisible && showHero && TvRoutes.HOME in heroRoutes) heroOverlayContent else null
 
                         TvHomeScreen(
+                            onWebReplayClick = { navController.navigate("web_replay/${android.net.Uri.encode(it)}") },
+                            onWebReplaySettingsClick = { navController.navigate("web_replay_settings") },
+                            onWebReplaysClick = { navController.navigate("web_replays") },
+                            onEpisodeClick = { next ->
+                                pushFocusReturnEntry(TvRoutes.HOME)
+                                if (!navController.openExtensionDetailIfNeeded(next.show, tv = true,
+                                        season = next.season, episode = next.episode.episodeNumber)) {
+                                    next.show.tmdbId?.let { id -> navController.navigate(TvRoutes.details("tv", id, focusEpisodes = true,
+                                        season = next.season, episode = next.episode.episodeNumber)) }
+                                }
+                            },
                             railFocusRequester = railFocusRequester,
                             headerFocusRequester = heroPrimaryActionRequester,
                             onMediaClick = { item ->
                                 rootScope.launch {
+                                    if (item.id.startsWith("jf_") && item.type == MediaType.MOVIE) {
+                                        pushFocusReturnEntry(TvRoutes.HOME)
+                                        navController.navigateToTvDetails(item)
+                                        return@launch
+                                    }
                                     val resolved = withContext(Dispatchers.IO) {
                                         item.resolveForTvDetails(metadataRepo)
                                     }
@@ -2729,10 +2982,7 @@ fun TvRoot(
                                     ) { launchSingleTop = true }
                                 }
                             },
-                            onProviderBannerAction = {
-                                settingsFocusStateMachine.selectedCategory = TvSettingsCategory.ABOUT
-                                navController.navigate(TvRoutes.SETTINGS)
-                            },
+                            isActive = isHomeVisible,
                             onFirstContentRequester = { registerFirstContentFocus(TvRoutes.HOME, it) },
                             onContentFocused = { markContentFocused(TvRoutes.HOME, it) },
                             registerFocusHandle = { handle -> registerTopLevelFocusHandle(TvRoutes.HOME, handle) },
@@ -2741,6 +2991,10 @@ fun TvRoot(
                             contextMenuActionsForItem = contextMenuActionsForItem,
                             onContextMenuAction = onContextMenuAction,
                             onSeeAll = { railKey, title ->
+                                if (railKey == "up_next") {
+                                    pushFocusReturnEntry(TvRoutes.HOME)
+                                    navController.navigate(TvRoutes.WATCHING_HUB)
+                                } else {
                                 val mt = when {
                                     railKey.startsWith("upcoming_schedule") -> "tv"
                                     railKey.contains("movie") -> "movie"
@@ -2748,6 +3002,7 @@ fun TvRoot(
                                     else -> "movie"
                                 }
                                 navigateToSeeAll(railKey, title, mt)
+                                }
                             },
                             heroOverlay = homeHeroOverlay,
                             browseLayout = TvBrowseLayout.POSTER_ONLY,
@@ -2756,20 +3011,8 @@ fun TvRoot(
                     }
                 }
 
-                /* ── Layer 1b: Catalog tabs stay composed after first visit ─── */
-                val retainedContentRoutes = remember(visitedTabs, activeTabRoute) {
-                    buildList {
-                        addAll(
-                            visitedTabs.filter { route ->
-                                route == TvRoutes.MOVIES || route == TvRoutes.SHOWS
-                            },
-                        )
-                        if (activeTabRoute != TvRoutes.HOME && activeTabRoute !in this) {
-                            add(activeTabRoute)
-                        }
-                    }
-                }
-                retainedContentRoutes.forEach { tabRoute ->
+                /* ── Layer 1b: Active destination ─────────────────────────── */
+                listOf(activeTabRoute).filter { it != TvRoutes.HOME && it in topLevelRoutes }.forEach { tabRoute ->
                     val isTabVisible = tabRoute == activeTabRoute && tabContentVisible
                     stateHolder.SaveableStateProvider(tabRoute) {
                         DisposableEffect(tabRoute) {
@@ -2854,6 +3097,10 @@ fun TvRoot(
                                     )
 
                                     TvRoutes.SEARCH -> TvSearchScreen(
+                                        drawBackground = false,
+                                        isScreenActive = isTabVisible,
+                                        contextMenuActionsForItem = contextMenuActionsForItem,
+                                        onContextMenuAction = onContextMenuAction,
                                         railFocusRequester = railFocusRequester,
                                         onMediaClick = { item ->
                                             pushFocusReturnEntry(TvRoutes.SEARCH)
@@ -2868,8 +3115,27 @@ fun TvRoot(
                                     )
 
                                     TvRoutes.IPTV -> {
-                                        val channelsViewModel: ChannelsViewModel = org.koin.compose.koinInject()
+                                        val channelsViewModel = remember { channelScreen.get() }
+                                        val openChannelSettings: (String) -> Unit = { itemId ->
+                                            channelSettingsEntryItemId = itemId
+                                            openSettingsToChannels = true
+                                            pendingSettingsAppLinkItemId = null
+                                            Log.i("TvSettingsFocus", "channel_link_open item=$itemId")
+                                            settingsDestination = TvSettingsDestination.MAIN
+                                            // An explicit shortcut owns the new focus position. Clear the
+                                            // old row before scrolling can virtualize it and queue a repair.
+                                            settingsFocusStateMachine.beginCategorySwitch(TvSettingsCategory.LIBRARY)
+                                            pendingNavJob?.cancel()
+                                            pendingNavJob = null
+                                            selectedTopRoute = TvRoutes.SETTINGS
+                                            highlightedTopRoute = TvRoutes.SETTINGS
+                                            confirmedTopRoute = TvRoutes.SETTINGS
+                                            pendingRailEntryRoute = null
+                                            pendingContentEntryRoute = null
+                                            focusRestoreTrigger++
+                                        }
                                         TvIptvScreen(
+                                            drawBackground = false,
                                             viewModel = channelsViewModel,
                                             railFocusRequester = railFocusRequester,
                                             isSignedIn = isSignedIn,
@@ -2909,18 +3175,13 @@ fun TvRoot(
                                                 }
                                             },
                                             onOpenEpgSettings = {
-                                                openSettingsToChannels = true
-                                                pendingSettingsAppLinkItemId = TvSettingsItemIds.LIBRARY_MANAGE_CHANNELS
-                                                settingsDestination = TvSettingsDestination.MAIN
-                                                settingsFocusStateMachine.selectedCategory = TvSettingsCategory.LIBRARY
-                                                pendingNavJob?.cancel()
-                                                pendingNavJob = null
-                                                selectedTopRoute = TvRoutes.SETTINGS
-                                                highlightedTopRoute = TvRoutes.SETTINGS
-                                                confirmedTopRoute = TvRoutes.SETTINGS
-                                                pendingRailEntryRoute = null
-                                                pendingContentEntryRoute = TvRoutes.SETTINGS
-                                                focusRestoreTrigger++
+                                                openChannelSettings(TvSettingsItemIds.LIBRARY_MANAGE_CHANNELS)
+                                            },
+                                            onOpenChannelSources = {
+                                                val playlistId = channelsViewModel.state.value.selectedPlaylistId
+                                                    ?: channelsViewModel.state.value.playlists.firstOrNull()?.id
+                                                openChannelSettings(playlistId?.let { "settings/library/playlist/$it" }
+                                                    ?: TvSettingsItemIds.LIBRARY_CHANNELS)
                                             },
                                             onOpenAccountSettings = {
                                                 openSettingsToChannels = false
@@ -2942,9 +3203,12 @@ fun TvRoot(
                                             },
                                             onFirstContentRequester = { registerFirstContentFocus(TvRoutes.IPTV, it) },
                                             onContentFocused = { markContentFocused(TvRoutes.IPTV, it) },
-                                            shouldAutoFocus = pendingContentEntryRoute == TvRoutes.IPTV,
-                                            isActive = true,
+                                            shouldAutoFocus = pendingContentEntryRoute == TvRoutes.IPTV && !showCredentialTransferNudge,
+                                            autoFocusRequestNonce = contentEntryRequestNonce,
+                                            isActive = isTabVisible,
                                             isSubRouteActive = isSubRouteActive,
+                                            playbackReturnChannel = iptvPlaybackReturnChannel,
+                                            onPlaybackReturnHandled = { iptvPlaybackReturnChannel = null },
                                             isRailFocused = isRailFocused,
                                             isRailExpanded = isRailExpanded,
                                             onCollapseRail = { isRailExpanded = false },
@@ -2954,61 +3218,50 @@ fun TvRoot(
                                         )
                                     }
 
-                                    TvRoutes.SPORTS -> TvSportsScreen(
-                                        railFocusRequester = railFocusRequester,
-                                        onPlayStream = { url, title, sizeBytes ->
-                                            if (TvPremiumAccess.isPremiumLocked(TvEntitledFeature.STREAM_PLAYBACK, accessTier)) {
-                                                requestLifetimeUnlock(TvEntitledFeature.STREAM_PLAYBACK)
-                                            } else {
-                                                pushFocusReturnEntry(TvRoutes.SPORTS)
-                                                navController.navigate(
-                                                    TvRoutes.player(
-                                                        url = url,
-                                                        fallbackUrl = "",
-                                                        title = title,
-                                                        mediaId = "sports:${title.hashCode()}",
-                                                        mediaType = "sports",
-                                                    ),
-                                                ) { launchSingleTop = true }
-                                            }
-                                        },
-                                        onOpenPandaSetup = {
-                                            pendingPandaSetupReturnSettingsItemId = null
-                                            navController.navigate(TvRoutes.PANDA_SETUP)
-                                        },
-                                        onFirstContentRequester = { registerFirstContentFocus(TvRoutes.SPORTS, it) },
-                                        onContentFocused = { markContentFocused(TvRoutes.SPORTS, it) },
-                                        registerFocusHandle = { handle -> registerTopLevelFocusHandle(TvRoutes.SPORTS, handle) },
-                                    )
-
-                                    TvRoutes.JELLYFIN -> TvJellyfinScreen(
-                                        railFocusRequester = railFocusRequester,
-                                        headerFocusRequester = heroPrimaryActionRequester,
-                                        heroOverlay = tabHeroOverlay,
-                                        onMediaClick = { item ->
+                                    TvRoutes.JELLYFIN -> com.torve.android.tv.screens.TvServerLibraryScreen(
+                                        rail = railFocusRequester,
+                                        onSetup = { navController.navigate(TvRoutes.SETTINGS) },
+                                        onFirst = { registerFirstContentFocus(TvRoutes.JELLYFIN, it) },
+                                        onFocused = { markContentFocused(TvRoutes.JELLYFIN, it) },
+                                        register = { registerTopLevelFocusHandle(TvRoutes.JELLYFIN, it) },
+                                        autoFocus = pendingContentEntryRoute == TvRoutes.JELLYFIN,
+                                        onPerson = { id -> pushFocusReturnEntry(TvRoutes.JELLYFIN); navController.navigate("tv_person/$id") },
+                                        onPlay = { url, title, item ->
                                             pushFocusReturnEntry(TvRoutes.JELLYFIN)
-                                            navController.navigateToTvDetails(item)
-                                        },
-                                        onFirstContentRequester = { registerFirstContentFocus(TvRoutes.JELLYFIN, it) },
-                                        onContentFocused = { markContentFocused(TvRoutes.JELLYFIN, it) },
-                                        registerFocusHandle = { handle -> registerTopLevelFocusHandle(TvRoutes.JELLYFIN, handle) },
-                                        onMediaFocused = onBrowseMediaFocused,
-                                        shouldAutoFocus = pendingContentEntryRoute == TvRoutes.JELLYFIN,
-                                        onJellyfinItemPlay = { streamUrl, title ->
-                                            pushFocusReturnEntry(TvRoutes.JELLYFIN)
-                                            navController.navigate(
-                                                com.torve.android.tv.nav.TvRoutes.player(
-                                                    url = streamUrl,
-                                                    fallbackUrl = "",
-                                                    title = title,
-                                                    mediaId = "",
-                                                    mediaType = "movie",
-                                                ),
-                                            )
+                                            navController.navigate(TvRoutes.player(url = url, fallbackUrl = "", title = title,
+                                                mediaId = item?.id.orEmpty(), mediaType = if (item?.type == MediaType.SERIES) "series" else "movie",
+                                                posterUrl = item?.posterUrl.orEmpty(), backdropUrl = item?.backdropUrl.orEmpty()))
                                         },
                                     )
 
                                     TvRoutes.LIBRARY -> TvLibraryScreen(
+                                        onOpenEpisode = { item, season, episode ->
+                                            pushFocusReturnEntry(TvRoutes.LIBRARY)
+                                            if (!navController.openExtensionDetailIfNeeded(item, tv = true, season = season, episode = episode)) {
+                                                val id = item.tmdbId ?: item.id.removePrefix("tmdb:").toIntOrNull()
+                                                if (id != null) navController.navigate(TvRoutes.details(if (item.type == MediaType.SERIES) "tv" else "movie", id, season = season ?: -1, episode = episode ?: -1))
+                                                else navController.navigateToTvDetails(item)
+                                            }
+                                        },
+                                        onOpenLibraryTool = { tool ->
+                                            pushFocusReturnEntry(TvRoutes.LIBRARY)
+                                            when (tool) {
+                                                "favorites", "history", "cloud", "requests" -> navController.navigate("tv_library_collection/$tool")
+                                                "mdblist" -> navController.navigate("tv_mdblist")
+                                                "collections" -> navController.navigate("tv_collections")
+                                                "jellyfin" -> {
+                                                    val destination = TvRoutes.JELLYFIN
+                                                    selectedTopRoute = destination; highlightedTopRoute = destination; confirmedTopRoute = destination
+                                                    pendingContentEntryRoute = destination; focusRestoreTrigger++
+                                                }
+                                                "receive" -> navController.navigate("transfer_receive_tv")
+                                            }
+                                        },
+                                        onOpenFiles = { pushFocusReturnEntry(TvRoutes.LIBRARY); navController.navigate(TvRoutes.FILES) },
+                                        onOpenWatchingHub = { pushFocusReturnEntry(TvRoutes.LIBRARY); navController.navigate(TvRoutes.WATCHING_HUB) },
+                                        onOpenCatalogGroups = { pushFocusReturnEntry(TvRoutes.LIBRARY); navController.navigate(TvRoutes.CATALOG_GROUPS) },
+                                        onOpenTraktLists = { pushFocusReturnEntry(TvRoutes.LIBRARY); navController.navigate(TvRoutes.traktLists()) },
+                                        onOpenProfiles = { pushFocusReturnEntry(TvRoutes.LIBRARY); navController.navigate(TvRoutes.PROFILES) },
                                         railFocusRequester = railFocusRequester,
                                         headerFocusRequester = heroPrimaryActionRequester,
                                         favoriteMediaItems = favoriteMediaItems,
@@ -3029,6 +3282,7 @@ fun TvRoot(
                                             navigateToSeeAll(railKey, title, mt)
                                         },
                                         shouldAutoFocus = pendingContentEntryRoute == TvRoutes.LIBRARY,
+                                        isActive = isTabVisible,
                                         onVodItemPlay = { channel, item ->
                                             if (TvPremiumAccess.isPremiumLocked(TvEntitledFeature.STREAM_PLAYBACK, accessTier)) {
                                                 requestLifetimeUnlock(TvEntitledFeature.STREAM_PLAYBACK)
@@ -3043,6 +3297,7 @@ fun TvRoot(
                                                         mediaType = if (item.type == MediaType.SERIES) "tv" else "movie",
                                                         posterUrl = item.posterUrl.orEmpty(),
                                                         backdropUrl = item.backdropUrl.orEmpty(),
+                                                        restoreVodPoster = true,
                                                     ),
                                                 ) { launchSingleTop = true }
                                             }
@@ -3099,7 +3354,25 @@ fun TvRoot(
                                             )
                                         }
                                         TvSettingsDestination.MAIN -> {
+                                            settingsMainState.SaveableStateProvider("settings-main:$signedInUserId:$activeProfileId") {
                                             TvSettingsScreen(
+                                                entryAction = canonicalSettingsEntryAction,
+                                                entryNonce = canonicalSettingsEntryNonce,
+                                                onEntryConsumed = { canonicalSettingsEntryAction = null },
+                            onWebReplaySettingsClick = { navController.navigate("web_replay_settings") },
+                            onMdbListManageClick = { navController.navigate("tv_mdblist") },
+                            onCommunityAppearanceClick = { navController.navigate("tv_appearance_refinements") },
+                            onSavedCollectionsClick = { navController.navigate("tv_collections") },
+                            onCollectionMediaClick = { item ->
+                                pushFocusReturnEntry(TvRoutes.SETTINGS)
+                                navController.navigateToTvDetails(item)
+                            },
+                            onCloudBackupClick = { navController.navigate("tv_cloud_backup") },
+                            onProfilesClick = { navController.navigate(TvRoutes.PROFILES) },
+                            onJellyfinClick = {
+                                selectedTopRoute = TvRoutes.JELLYFIN; highlightedTopRoute = TvRoutes.JELLYFIN; confirmedTopRoute = TvRoutes.JELLYFIN
+                                pendingContentEntryRoute = TvRoutes.JELLYFIN; focusRestoreTrigger++
+                            },
                                                 railFocusRequester = railFocusRequester,
                                                 onFirstContentRequester = { requester ->
                                                     registerFirstContentFocus(TvRoutes.SETTINGS, requester)
@@ -3129,11 +3402,16 @@ fun TvRoot(
                                                     navController.navigate(TvRoutes.RATINGS_SETTINGS)
                                                 },
                                                 onNavigateToPandaSetup = {
-                                                    pendingPandaSetupReturnSettingsItemId = TvSettingsItemIds.ADVANCED_PANDA
+                                                    pendingPandaSetupReturnSettingsItemId = settingsFocusStateMachine.focusedItemId
+                                                        ?: TvSettingsItemIds.ADVANCED_PANDA
                                                     navController.navigate(TvRoutes.PANDA_SETUP)
                                                 },
                                                 onNavigateToAutomationAdmin = {
                                                     navController.navigate(TvRoutes.AUTOMATION_ADMIN)
+                                                },
+                                                onNavigateToAutomationConnections = { attentionTarget ->
+                                                    pendingAutomationConnectionReturnItemId = settingsFocusStateMachine.focusedItemId
+                                                    navController.navigate(TvRoutes.automationConnections(attentionTarget))
                                                 },
                                                 onNavigateToSendCredentials = {
                                                     navController.navigate("transfer_send_tv")
@@ -3184,15 +3462,35 @@ fun TvRoot(
                                                 },
                                                 onRequestLifetimeUnlock = requestLifetimeUnlock,
                                                 openToChannelsTab = openSettingsToChannels,
+                                                channelSettingsEntryItemId = channelSettingsEntryItemId,
+                                                onChannelSettingsBack = if (channelSettingsEntryItemId == null) null else {
+                                                    {
+                                                        Log.i("TvSettingsFocus", "channel_link_return")
+                                                        pendingNavJob?.cancel()
+                                                        pendingNavJob = null
+                                                        settingsFocusStateMachine.clearPendingRestore()
+                                                        settingsFocusStateMachine.clearPendingFocusRepair()
+                                                        channelSettingsEntryItemId = null
+                                                        pendingSettingsAppLinkItemId = null
+                                                        openSettingsToChannels = false
+                                                        selectedTopRoute = TvRoutes.IPTV
+                                                        highlightedTopRoute = TvRoutes.IPTV
+                                                        confirmedTopRoute = TvRoutes.IPTV
+                                                        pendingRailEntryRoute = null
+                                                        pendingContentEntryRoute = TvRoutes.IPTV
+                                                        focusRestoreTrigger++
+                                                    }
+                                                },
                                                 onChannelsTabConsumed = { openSettingsToChannels = false },
                                                 openToSubscriptionSection = openSettingsToSubscription,
                                                 onSubscriptionSectionConsumed = { openSettingsToSubscription = false },
                                                 pairedDevicesFocusRequester = settingsPairedDevicesCardRequester,
                                                 activatedDevicesFocusRequester = settingsActivatedDevicesCardRequester,
                                                 settingsFocusController = settingsFocusStateMachine,
-                                                isActive = true,
+                                                isActive = isTabVisible,
                                                 isRailFocused = isRailFocused,
                                             )
+                                            }
                                         }
                                     }
                                 }
@@ -3221,16 +3519,20 @@ fun TvRoot(
                             }
                         },
                 ) {
+                    com.torve.android.tv.components.TvSettingsStyle(enabled = selectedTopRoute == TvRoutes.SETTINGS) {
                     TvNavHost(
+                        personalScopeKey = "$signedInUserId:$activeProfileId",
                         navController = navController,
                         railFocusRequester = railFocusRequester,
+                        contextMenuActionsForItem = contextMenuActionsForItem,
+                        onContextMenuAction = onContextMenuAction,
                         onSeeAllBack = {
                             pendingFocusBackRestore = popFocusReturnEntry()
                             pendingContentEntryRoute = null
                             pendingRailEntryRoute = null
                             navController.popBackStack()
                         },
-                        onDetailsBack = {
+                        onBackToFocusOrigin = {
                             pendingFocusBackRestore = popFocusReturnEntry()
                             navController.popBackStack()
                         },
@@ -3323,9 +3625,27 @@ fun TvRoot(
                             }
                             navController.popBackStack()
                         },
+                        onAutomationConnectionsBack = {
+                            pendingAutomationConnectionReturnItemId?.let { itemId ->
+                                providerHealthEntries.firstOrNull {
+                                    com.torve.android.tv.screens.providerAttentionItemId(it) == itemId
+                                }?.let { providerHealthCoordinator.runCheck(it.providerKey) }
+                                settingsFocusStateMachine.requestRestore(itemId, "provider_attention_return")
+                                pendingContentEntryRoute = TvRoutes.SETTINGS
+                                focusRestoreTrigger++
+                            }
+                            pendingAutomationConnectionReturnItemId = null
+                            navController.popBackStack()
+                        },
                         onRequestLifetimeUnlock = requestLifetimeUnlock,
                         onWatchedStatusChanged = { item, watched ->
                             updateWatchedProgressHint(item, watched)
+                        },
+                        onProfileSwitched = {
+                            selectedTopRoute = TvRoutes.HOME
+                            highlightedTopRoute = TvRoutes.HOME
+                            confirmedTopRoute = TvRoutes.HOME
+                            pendingContentEntryRoute = TvRoutes.HOME
                         },
                         isStreamPlaybackLocked = TvPremiumAccess.isPremiumLocked(
                             TvEntitledFeature.STREAM_PLAYBACK,
@@ -3337,6 +3657,9 @@ fun TvRoot(
                                 selectedTopRoute = selectedTopRoute,
                             )
                             playbackFocusRestoreRequestNonce += 1
+                        },
+                        onLivePlaybackReturn = { channel ->
+                            if (selectedTopRoute == TvRoutes.IPTV) iptvPlaybackReturnChannel = channel
                         },
                         playbackFocusRestoreRequestId = if (
                             pendingPlaybackFocusRestoreRoute == TvRoutes.DETAILS
@@ -3401,6 +3724,7 @@ fun TvRoot(
                             lastFocusedContentByRoute[TvRoutes.RATINGS_SETTINGS] = ratingsEntryFocusRequester
                         },
                     )
+                    }
                 }
 
             }
@@ -3433,24 +3757,17 @@ fun TvRoot(
         )
     }
 
-    // ── Import overlay: blocks navigation during heavy playlist restore ──
+    // Restore status matches iOS: browsing and remote focus remain available.
     if (restoreProgress.isImporting) {
-        val restoreBlockerRequester = remember { FocusRequester() }
-        LaunchedEffect(Unit) {
-            delay(30L)
-            runCatching { restoreBlockerRequester.requestFocus() }
-        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(200f)
-                .background(com.torve.android.ui.theme.Obsidian.copy(alpha = 0.85f))
-                .focusRequester(restoreBlockerRequester)
-                .focusable()
-                .onPreviewKeyEvent { true },
-            contentAlignment = Alignment.Center,
+                .padding(24.dp),
+            contentAlignment = Alignment.TopEnd,
         ) {
             androidx.compose.foundation.layout.Column(
+                modifier = Modifier.width(340.dp).background(Charcoal.copy(alpha = .94f), RoundedCornerShape(18.dp)).padding(18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 androidx.compose.material3.CircularProgressIndicator(
@@ -3517,7 +3834,10 @@ fun TvRoot(
             title = {
                 Text(context.getString(R.string.app_update_notification_title, update.version))
             },
-            text = { Text(stringResource(R.string.app_update_notification_body)) },
+            text = {
+                com.torve.android.remote.TorveRemoteInputSurface { availableAppUpdate = null }
+                Text(stringResource(R.string.app_update_notification_body))
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -3558,7 +3878,7 @@ fun TvRoot(
                 .border(1.dp, borderColor, RoundedCornerShape(12.dp))
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
-            Text(text = notification.message, color = Snow)
+            Text(text = localizedUiText(notification.message), color = Snow)
         }
     }
     } // end rootHasFocus Box
@@ -3567,7 +3887,6 @@ fun TvRoot(
 private data class TvBackgroundWorkStatus(
     val visible: Boolean = false,
     val label: String = "",
-    val blockNavigation: Boolean = false,
 )
 
 @Composable
@@ -3672,7 +3991,9 @@ private fun rememberTvBackgroundWorkStatus(
     context: Context,
 ): androidx.compose.runtime.State<TvBackgroundWorkStatus> {
     return produceState(initialValue = TvBackgroundWorkStatus(), context) {
-        val manager = androidx.work.WorkManager.getInstance(context.applicationContext)
+        (context.applicationContext as? com.torve.android.TorveApp)?.tvUiReady?.await()
+        delay(1_000L)
+        val manager = withContext(Dispatchers.IO) { androidx.work.WorkManager.getInstance(context.applicationContext) }
         while (true) {
             val infos = withContext(Dispatchers.IO) {
                 runCatching {
@@ -3694,8 +4015,6 @@ private fun rememberTvBackgroundWorkStatus(
                     visible = isRunning,
                     label = runningInfo.progress.getString(BackgroundWork.KEY_LABEL)
                         ?: "Preparing cached content",
-                    blockNavigation = isRunning &&
-                        runningInfo.progress.getBoolean(BackgroundWork.KEY_BLOCK_NAVIGATION, false),
                 )
             }
             delay(1_000L)
@@ -3707,28 +4026,10 @@ private fun rememberTvBackgroundWorkStatus(
 private fun TvBackgroundWorkOverlay(status: TvBackgroundWorkStatus) {
     if (!status.visible) return
 
-    val blockerRequester = remember { FocusRequester() }
-    LaunchedEffect(status.blockNavigation) {
-        if (status.blockNavigation) {
-            delay(30L)
-            runCatching { blockerRequester.requestFocus() }
-        }
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(250f)
-            .then(
-                if (status.blockNavigation) {
-                    Modifier
-                        .focusRequester(blockerRequester)
-                        .focusable()
-                        .onPreviewKeyEvent { true }
-                } else {
-                    Modifier
-                },
-            ),
+            .zIndex(250f),
         contentAlignment = Alignment.TopEnd,
     ) {
         androidx.compose.foundation.layout.Column(
@@ -3741,7 +4042,7 @@ private fun TvBackgroundWorkOverlay(status: TvBackgroundWorkStatus) {
             verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = status.label,
+                text = localizedUiText(status.label),
                 color = Snow,
                 style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
             )

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_plex_audio_unknown">"Audiosprachen nicht verfügbar"</string>
+    <string name="tv_plex_episode_available">"S%1$02dE%2$02d on Plex"</string>
+    <string name="tv_plex_series_available">"Serie auf Plex"</string>
+    <string name="tv_seerr_request_defaults">"Die Audiosprachen hängen von den Servereinstellungen ab. Seerr kann eine Genehmigung verlangen."</string>
+</resources>

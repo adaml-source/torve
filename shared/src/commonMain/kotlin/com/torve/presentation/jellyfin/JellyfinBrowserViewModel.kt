@@ -4,10 +4,12 @@ import com.torve.data.integrations.JellyfinBrowseItem
 import com.torve.data.integrations.JellyfinLibraryOverlayService
 import com.torve.data.integrations.JellyfinLibrarySection
 import com.torve.domain.model.MediaType
+import com.torve.domain.model.MediaItem
 import com.torve.domain.repository.MetadataRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -28,19 +30,32 @@ data class JellyfinBrowserUiState(
 class JellyfinBrowserViewModel(
     private val jellyfinService: JellyfinLibraryOverlayService,
     private val metadataRepository: MetadataRepository,
+    private val family: com.torve.data.profile.FamilyControls? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val _state = MutableStateFlow(JellyfinBrowserUiState())
+    private val _state = family?.let { com.torve.data.profile.ProfilePolicyStateFlow(it, JellyfinBrowserUiState()) } ?: MutableStateFlow(JellyfinBrowserUiState())
     val state: StateFlow<JellyfinBrowserUiState> = _state.asStateFlow()
 
     private var loaded = false
+    private var loadedOwner: String? = null
+    private var loadJob: Job? = null
+
+    fun loadLibraryForOwner(owner: String) {
+        if (loadedOwner != owner) {
+            loadJob?.cancel()
+            loaded = false
+            loadedOwner = owner
+            _state.value = JellyfinBrowserUiState()
+        }
+        loadLibrary()
+    }
 
     suspend fun isConnected(): Boolean = jellyfinService.isConnected()
 
     fun loadLibrary() {
         if (loaded) return
         loaded = true
-        scope.launch {
+        loadJob = scope.launch {
             _state.update { it.copy(isLoading = true, error = null) }
             try {
                 println("JELLYFIN: loadLibrary start")
@@ -67,6 +82,8 @@ class JellyfinBrowserViewModel(
                     }
                 }
                 _state.update { it.copy(isLoading = false) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { it.copy(isLoading = false, error = "Jellyfin error: ${e.message}") }
             }
@@ -83,9 +100,26 @@ class JellyfinBrowserViewModel(
 
     suspend fun buildImageUrl(itemId: String): String? = jellyfinService.buildImageUrl(itemId)
 
+    /** Resolve only known catalogue identifiers; a server rating is not an IMDb score. */
+    @Throws(Exception::class)
+    suspend fun mediaDetails(item: JellyfinBrowseItem): MediaItem? {
+        val type = when (item.type.lowercase()) {
+            "movie" -> "movie"
+            "series" -> "tv"
+            else -> return null
+        }
+        val tmdbId = item.providerIds?.tmdb?.toIntOrNull()?.takeIf { it > 0 }
+        return if (tmdbId != null) metadataRepository.getDetail(type, tmdbId)
+        else item.providerIds?.imdb?.takeIf { it.matches(Regex("tt[0-9]+")) }
+            ?.let { metadataRepository.findByImdbId(it, type) }
+    }
+
     suspend fun buildBackdropImageUrl(itemId: String): String? = jellyfinService.buildBackdropImageUrl(itemId)
 
     suspend fun buildStreamUrl(itemId: String): String? = jellyfinService.buildStreamUrl(itemId)
+    suspend fun buildAuthenticatedStream(itemId: String) = jellyfinService.buildAuthenticatedStream(itemId)
+    @Throws(Exception::class)
+    suspend fun seriesEpisodes(seriesId: String) = jellyfinService.getSeriesEpisodes(seriesId)
 
     private suspend fun loadAllSectionItems(sectionId: String): Pair<List<JellyfinBrowseItem>, Int> {
         val pageSize = 200

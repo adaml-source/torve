@@ -12,17 +12,22 @@ import com.torve.domain.model.Channel
 import com.torve.domain.model.ChannelContentType
 import com.torve.domain.model.ChannelPlaylist
 import com.torve.domain.model.PlaylistType
+import com.torve.domain.model.asM3uVodEpisode
 import com.torve.domain.model.channelIdentityCandidates
 import com.torve.domain.model.channelMatchesIdentity
 import com.torve.domain.model.canonicalEpgChannelKey
 import com.torve.domain.model.epgChannelLookupKeys
+import com.torve.domain.model.m3uVodEpisode
 import com.torve.domain.model.stableChannelId
 import com.torve.domain.diagnostics.DiagnosticsRedactor
 import com.torve.domain.repository.ChannelRepository
 import com.torve.domain.repository.ChannelPlaylistSummary
 import com.torve.domain.repository.PlaylistAddProgress
+import com.torve.domain.repository.PlaylistEditException
+import com.torve.domain.repository.PlaylistEditResult
 import com.torve.domain.repository.EpgRefreshProgress
 import com.torve.domain.repository.VodCategoryTypeCount
+import com.torve.domain.repository.VodCountryFilter
 import com.torve.data.network.HttpClientFactory
 import com.torve.platform.torveVerboseLog
 import com.torve.util.ioDispatcher
@@ -43,12 +48,16 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import io.ktor.http.Url
 import kotlin.time.TimeSource
+import com.torve.presentation.settings.OptionalAppFeature
+import com.torve.presentation.settings.isAppFeatureEnabled
 
 class ChannelRepositoryImpl(
     private val database: TorveDatabase,
@@ -59,9 +68,10 @@ class ChannelRepositoryImpl(
     private val secureStorage: com.torve.domain.security.SecureStorage,
     private val userIdProvider: UserIdProvider,
     private val sqlDriver: SqlDriver,
+    private val featurePreferences: com.torve.domain.repository.PreferencesRepository? = null,
 ) : ChannelRepository {
 
-    private fun uid(): String = userIdProvider.currentUserId()
+    private fun uid(): String = userIdProvider.currentDataUserId()
 
     companion object {
         private const val EPG_CONNECT_TIMEOUT_MS = 20_000L
@@ -158,6 +168,17 @@ class ChannelRepositoryImpl(
 
     // In-memory cache of parsed playlists and EPG data
     private val playlistCache = mutableMapOf<String, List<Channel>>()
+    // Readers may recover a crashed import, but must never delete a live writer's stage.
+    private val activeCatalogWrites = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Int>>(emptyMap())
+    private fun beginCatalogWrite(key: String) {
+        activeCatalogWrites.update { it + (key to ((it[key] ?: 0) + 1)) }
+    }
+    private fun endCatalogWrite(key: String) {
+        activeCatalogWrites.update { counts ->
+            val remaining = (counts[key] ?: 1) - 1
+            if (remaining > 0) counts + (key to remaining) else counts - key
+        }
+    }
     private val epgCache = mutableMapOf<String, EpgData>()
     private val epgErrorCache = mutableMapOf<String, String?>()
     private val epgProgressCache = mutableMapOf<String, EpgBatchProgress>()
@@ -493,7 +514,7 @@ class ChannelRepositoryImpl(
         val now = Clock.System.now().toEpochMilliseconds()
 
         // Authenticate first
-        xtreamClient.authenticate(normalizedServer, username, password)
+        requireActiveXtreamAccount(xtreamClient.authenticate(normalizedServer, username, password))
 
         val (liveCategories, vodCategories, seriesCategories) = coroutineScope {
             val live = async { xtreamClient.getLiveCategories(normalizedServer, username, password) }
@@ -597,17 +618,18 @@ class ChannelRepositoryImpl(
         password: String,
         playlistId: String,
         liveCategories: List<XtreamCategory>,
-    ): List<Channel> {
+        writer: BoundedChannelBatchWriter,
+    ) {
         val categoryMap = liveCategories.associateBy { it.categoryId }
-        val channels = mutableListOf<Channel>()
-        val seenIds = HashSet<String>(8192)
         try {
             xtreamClient.streamLiveStreams(server, username, password) { stream ->
                 val key = stream.streamId.ifBlank { "${stream.name.orEmpty()}:${stream.categoryId.orEmpty()}" }
-                if (seenIds.add(key)) {
-                    channels += xtreamClient.mapLiveStreamToChannel(stream, categoryMap, server, username, password, playlistId)
-                }
+                writer.add(key, xtreamClient.mapLiveStreamToChannel(stream, categoryMap, server, username, password, playlistId))
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failed: ChannelBatchWriteException) {
+            throw failed
         } catch (t: XtreamResponseTooLargeException) {
             println(
                 "XtreamLiveCatalog: playlistId=$playlistId mode=all-too-large " +
@@ -616,8 +638,8 @@ class ChannelRepositoryImpl(
         } catch (t: Exception) {
             channelDebugLog("Xtream live fetch failed for playlist $playlistId: ${t.message}")
         }
-        println("XtreamLiveCatalog: playlistId=$playlistId mode=all rows=${channels.size} categories=${liveCategories.size}")
-        return channels
+        writer.flush()
+        println("XtreamLiveCatalog: playlistId=$playlistId mode=all rows=${writer.count} categories=${liveCategories.size}")
     }
 
     private suspend fun fetchXtreamVodChannels(
@@ -626,34 +648,37 @@ class ChannelRepositoryImpl(
         password: String,
         playlistId: String,
         vodCategories: List<XtreamCategory>,
-    ): List<Channel> {
+        writer: BoundedChannelBatchWriter,
+        discardStagedVod: () -> Unit,
+    ) {
         val categoryMap = vodCategories.associateBy { it.categoryId }
-        val channels = mutableListOf<Channel>()
-        val seenIds = HashSet<String>(4096)
         val fetchedAll = try {
             xtreamClient.streamVodStreams(server, username, password) { stream ->
                 val key = stream.streamId.ifBlank { "${stream.name.orEmpty()}:${stream.categoryId.orEmpty()}" }
-                if (seenIds.add(key)) {
-                    channels += xtreamClient.mapVodStreamToChannel(stream, categoryMap, server, username, password, playlistId)
-                }
+                writer.add(key, xtreamClient.mapVodStreamToChannel(stream, categoryMap, server, username, password, playlistId))
             }
-            println("XtreamVodCatalog: playlistId=$playlistId mode=all rows=${channels.size} categories=${vodCategories.size}")
+            println("XtreamVodCatalog: playlistId=$playlistId mode=all rows=${writer.count} categories=${vodCategories.size}")
             true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failed: ChannelBatchWriteException) {
+            throw failed
         } catch (t: XtreamResponseTooLargeException) {
             println(
                 "XtreamVodCatalog: playlistId=$playlistId mode=all-too-large " +
                     "limitBytes=${t.limitBytes} contentLength=${t.contentLength ?: -1}; falling back to category fetch",
             )
-            channels.clear(); seenIds.clear()
             false
         } catch (t: Exception) {
             channelDebugLog("Xtream VOD movie fetch failed for playlist $playlistId: ${t.message}; falling back to category fetch")
-            channels.clear(); seenIds.clear()
             false
         }
-        if (fetchedAll) return channels
-
-        return fetchXtreamVodChannelsByCategory(server, username, password, playlistId, vodCategories, categoryMap)
+        if (!fetchedAll) {
+            writer.reset()
+            discardStagedVod()
+            fetchXtreamVodChannelsByCategory(server, username, password, playlistId, vodCategories, categoryMap, writer)
+        }
+        writer.flush()
     }
 
     private suspend fun fetchXtreamVodChannelsByCategory(
@@ -663,20 +688,21 @@ class ChannelRepositoryImpl(
         playlistId: String,
         vodCategories: List<XtreamCategory>,
         categoryMap: Map<String, XtreamCategory>,
-    ): List<Channel> {
-        if (vodCategories.isEmpty()) return emptyList()
-        val channels = mutableListOf<Channel>()
-        val seenIds = HashSet<String>(4096)
+        writer: BoundedChannelBatchWriter,
+    ) {
+        if (vodCategories.isEmpty()) return
         var failedCategories = 0
         for (category in vodCategories) {
             val categoryId = category.categoryId.takeIf { it.isNotBlank() } ?: continue
             try {
                 xtreamClient.streamVodStreams(server, username, password, categoryId = categoryId) { stream ->
                     val key = stream.streamId.ifBlank { "${stream.name.orEmpty()}:${stream.categoryId.orEmpty()}" }
-                    if (seenIds.add(key)) {
-                        channels += xtreamClient.mapVodStreamToChannel(stream, categoryMap, server, username, password, playlistId)
-                    }
+                    writer.add(key, xtreamClient.mapVodStreamToChannel(stream, categoryMap, server, username, password, playlistId))
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failed: ChannelBatchWriteException) {
+                throw failed
             } catch (t: XtreamResponseTooLargeException) {
                 failedCategories++
                 channelDebugLog(
@@ -689,10 +715,9 @@ class ChannelRepositoryImpl(
             }
         }
         println(
-            "XtreamVodCatalog: playlistId=$playlistId mode=category rows=${channels.size} " +
+            "XtreamVodCatalog: playlistId=$playlistId mode=category rows=${writer.count} " +
                 "categories=${vodCategories.size} failedCategories=$failedCategories",
         )
-        return channels
     }
 
     private suspend fun fetchXtreamSeriesChannels(
@@ -801,6 +826,84 @@ class ChannelRepositoryImpl(
             .trim()
     }
 
+    override suspend fun editPlaylist(
+        id: String,
+        name: String,
+        address: String,
+        username: String?,
+        newPassword: String?,
+    ): PlaylistEditResult = withContext(ioDispatcher) {
+        refreshPlaylistMutexFor(id).withLock {
+            val existing = database.torveQueries.getPlaylist(uid(), id).executeAsOneOrNull()
+                ?: throw PlaylistEditException("This playlist is no longer available.")
+            val playlist = existing.toDomainPlaylist()
+            val isXtream = playlist.type == PlaylistType.XTREAM
+            val normalizedAddress = if (isXtream) normalizeXtreamServer(address).orEmpty()
+                else address.normalizeHttpSchemeWhitespace()
+            val parsedAddress = runCatching { Url(normalizedAddress) }.getOrNull()
+            if (parsedAddress == null || parsedAddress.host.isBlank() ||
+                parsedAddress.protocol.name !in setOf("http", "https") || "://" !in normalizedAddress
+            ) throw PlaylistEditException("Enter a valid HTTP or HTTPS address.")
+            if (name.isBlank()) throw PlaylistEditException("Enter a playlist name.")
+
+            val server = normalizedAddress.takeIf { isXtream }
+            val account = username?.trim()?.takeIf { isXtream && it.isNotEmpty() }
+            val oldPassword = playlist.password ?: existing.password
+            val password = if (isXtream) newPassword?.takeIf { it.isNotEmpty() } ?: oldPassword else null
+            val url = if (isXtream) "$normalizedAddress/player_api.php" else normalizedAddress
+            val sourceChanged = url != playlist.url || account != playlist.username || password != oldPassword
+            val epgUrl = playlist.epgUrl?.takeUnless { value ->
+                isXtream && playlist.server != null && playlist.username != null && oldPassword != null &&
+                    value == buildXtreamEpgUrl(playlist.server, playlist.username, oldPassword)
+            }
+            val duplicate = if (server != null) {
+                if (account == null || password.isNullOrEmpty()) {
+                    throw PlaylistEditException("Enter the playlist username and password.")
+                }
+                findExistingXtreamPlaylist(server, account, excludedId = id)
+            } else {
+                findExistingM3uPlaylist(url, excludedId = id)
+            }
+            if (duplicate != null) throw PlaylistEditException("This source is already saved as another playlist.")
+            if (sourceChanged && server != null && account != null && password != null) {
+                requireActiveXtreamAccount(xtreamClient.authenticate(server, account, password))
+            }
+
+            val writePassword = password != null && playlist.password != password
+            withContext(NonCancellable) {
+                try {
+                    if (writePassword) saveXtreamPassword(id, checkNotNull(password))
+                    database.transaction {
+                        if (database.torveQueries.getPlaylist(uid(), id).executeAsOneOrNull() == null) {
+                            throw PlaylistEditException("This playlist is no longer available.")
+                        }
+                        database.torveQueries.updatePlaylistConfig(
+                            name = name.trim(), url = url, epgUrl = epgUrl, server = server,
+                            username = account, userId = uid(), playlistId = id,
+                        )
+                    }
+                } catch (failure: Exception) {
+                    if (writePassword) {
+                        runCatching {
+                            if (playlist.password == null) removeXtreamPassword(id)
+                            else saveXtreamPassword(id, playlist.password)
+                        }
+                    }
+                    throw failure
+                }
+            }
+            if (sourceChanged) {
+                epgCache.remove(id)
+                epgErrorCache.remove(id)
+            }
+            PlaylistEditResult(
+                playlist.copy(name = name.trim(), url = url, epgUrl = epgUrl, server = server,
+                    username = account, password = password),
+                sourceChanged,
+            )
+        }
+    }
+
     override suspend fun removePlaylist(id: String) {
         removeXtreamPassword(id) // clear from secure storage
         database.torveQueries.deletePlaylist(userId = uid(), playlistId = id)
@@ -904,6 +1007,7 @@ class ChannelRepositoryImpl(
     }
 
     private suspend fun refreshPlaylistInternal(playlistId: String, includeEpg: Boolean) {
+        if (featurePreferences?.isAppFeatureEnabled(OptionalAppFeature.CHANNELS) == false) return
         val refreshStartedAt = TimeSource.Monotonic.markNow()
         repairChannelCatalogIfNeeded(playlistId)
         val playlist = database.torveQueries.getPlaylist(userId = uid(), playlistId = playlistId).executeAsOneOrNull()
@@ -1031,6 +1135,7 @@ class ChannelRepositoryImpl(
         onProgress: ((EpgRefreshProgress) -> Unit)?,
     ) {
         refreshEpgMutexFor(playlistId).withLock {
+            if (featurePreferences?.isAppFeatureEnabled(OptionalAppFeature.CHANNELS) == false) return@withLock
             // This method is used by the explicit "Refresh EPG" action and by
             // the scheduled worker. Do not skip just because a small/stale cache
             // exists; that made manual refresh a no-op when only a handful of
@@ -1194,23 +1299,16 @@ class ChannelRepositoryImpl(
     override suspend fun getVodCategoryTypeCounts(playlistId: String): List<VodCategoryTypeCount> {
         repairChannelCatalogIfNeeded(playlistId)
         val generationId = getActiveChannelGeneration(playlistId) ?: return emptyList()
-        val rows = if (database.torveQueries.countHiddenChannelIds().executeAsOne() == 0L) {
+        return if (database.torveQueries.countHiddenChannelIds().executeAsOne() == 0L) {
             database.torveQueries
                 .getVodCategoryTypeCountsForPlaylistUnfiltered(userId = uid(), playlistId = playlistId, generationId = generationId)
                 .executeAsList()
-                .map { Triple(it.group_title, it.content_type, it.channel_count) }
+                .map { VodCategoryTypeCount(it.group_title ?: "VOD", parseContentType(it.content_type), it.channel_count, it.tvg_country) }
         } else {
             database.torveQueries
                 .getVodCategoryTypeCountsForPlaylist(userId = uid(), playlistId = playlistId, generationId = generationId)
                 .executeAsList()
-                .map { Triple(it.group_title, it.content_type, it.channel_count) }
-        }
-        return rows.map { (groupTitle, contentType, count) ->
-            VodCategoryTypeCount(
-                groupTitle = groupTitle ?: "VOD",
-                contentType = parseContentType(contentType),
-                count = count,
-            )
+                .map { VodCategoryTypeCount(it.group_title ?: "VOD", parseContentType(it.content_type), it.channel_count, it.tvg_country) }
         }
     }
 
@@ -1352,30 +1450,18 @@ class ChannelRepositoryImpl(
                     groupLike = pattern,
                 )
                 .executeAsList()
-                .map { row ->
-                    Channel(
-                        name = row.name,
-                        url = row.stream_url,
-                        tvgId = row.tvg_id,
-                        tvgName = row.tvg_name,
-                        tvgLogo = row.logo_url,
-                        groupTitle = row.group_title,
-                        tvgLanguage = row.tvg_language,
-                        tvgCountry = row.tvg_country,
-                        tvgShift = row.tvg_shift?.toInt(),
-                        channelNumber = row.channel_number?.toInt(),
-                        duration = row.duration.toInt(),
-                        catchupType = row.catchup_type,
-                        catchupDays = row.catchup_days?.toInt(),
-                        catchupSource = row.catchup_source,
-                        userAgent = row.user_agent,
-                        vlcOptions = decodeVlcOptions(row.vlc_options),
-                        kodiProps = decodeKodiProps(row.kodi_props),
-                        playlistId = playlist.id,
-                        contentType = parseContentType(row.content_type),
-                    )
-                }
+                .map { it.toDomainChannel() }
         }
+    }
+
+    override suspend fun searchLiveChannels(playlistId: String, query: String): List<Channel> {
+        val generationId = getActiveChannelGeneration(playlistId) ?: return emptyList()
+        return database.torveQueries.searchLiveChannelsForPlaylist(
+            userId = uid(),
+            playlistId = playlistId,
+            generationId = generationId,
+            searchPattern = "%$query%",
+        ).executeAsList().map { it.toDomainChannel() }
     }
 
     /**
@@ -1507,8 +1593,8 @@ class ChannelRepositoryImpl(
                     startTime = row.start_time,
                     endTime = row.end_time,
                     title = row.title,
-                    subTitle = null,
-                    description = null,
+                    subTitle = row.sub_title,
+                    description = row.description,
                     category = null,
                     iconUrl = null,
                 )
@@ -1652,18 +1738,61 @@ class ChannelRepositoryImpl(
             }
     }
 
+    override suspend fun getVodChannelsForCountry(
+        playlistId: String,
+        type: ChannelContentType,
+        filter: VodCountryFilter,
+        groups: List<String>,
+        query: String?,
+        limit: Int,
+    ): List<Channel> {
+        val generation = getActiveChannelGeneration(playlistId) ?: return emptyList()
+        return database.torveQueries.getVodChannelsForCountry(
+            userId = uid(),
+            playlistId = playlistId,
+            generationId = generation,
+            contentType = type.name,
+            countryTags = filter.countryTags,
+            untaggedGroups = filter.untaggedGroups,
+            allGroups = groups.isEmpty(),
+            groupNames = groups,
+            searchPattern = query?.let { "%$it%" },
+            rowLimit = limit.toLong(),
+        ).executeAsList().map { it.toDomainChannel() }
+    }
+
     override suspend fun getVodSeriesEpisodes(channel: Channel): List<Channel> {
-        if (channel.contentType != ChannelContentType.VOD_SERIES) return channel
-            .takeIf { it.url.isNotBlank() }
-            ?.let(::listOf)
-            .orEmpty()
-        val seriesId = channel.kodiProps["vod_series_id"]?.takeIf { it.isNotBlank() }
-            ?: return emptyList()
+        val numberedEpisode = m3uVodEpisode(channel.name, channel.tvgName)
+        if (channel.contentType != ChannelContentType.VOD_SERIES &&
+            (channel.contentType != ChannelContentType.VOD_MOVIE || numberedEpisode == null)
+        ) return listOf(channel).filter { it.url.isNotBlank() }
         val playlist = database.torveQueries
             .getPlaylist(userId = uid(), playlistId = channel.playlistId)
             .executeAsOneOrNull()
             ?: return emptyList()
-        if (playlist.type != "xtream" || playlist.server == null || playlist.username == null) return emptyList()
+        if (playlist.type != "xtream") {
+            if (channel.url.isBlank()) return emptyList()
+            val selected = channel.asM3uVodEpisode(numberedEpisode)
+            val generation = getActiveChannelGeneration(channel.playlistId)
+            if (numberedEpisode == null || generation == null) return listOf(selected)
+            val siblings = database.torveQueries.getVodEpisodesForPlaylistGroup(
+                userId = uid(),
+                playlistId = channel.playlistId,
+                generationId = generation,
+                groupTitle = channel.groupTitle,
+            ).executeAsList().mapNotNull { row ->
+                val episode = m3uVodEpisode(row.name, row.tvg_name)
+                if (episode == null || episode.showKey != numberedEpisode.showKey || row.stream_url.isBlank()) null
+                else episode to row.toDomainChannel()
+            }
+            return siblings
+                .sortedWith(compareBy({ it.first.season }, { it.first.number }))
+                .distinctBy { it.first.season to it.first.number }
+                .map { (episode, link) -> link.asM3uVodEpisode(episode) }
+        }
+        if (channel.contentType != ChannelContentType.VOD_SERIES) return listOf(channel).filter { it.url.isNotBlank() }
+        val seriesId = channel.kodiProps["vod_series_id"]?.takeIf { it.isNotBlank() } ?: return emptyList()
+        if (playlist.server == null || playlist.username == null) return emptyList()
         val password = loadXtreamPassword(channel.playlistId) ?: return emptyList()
         val seriesInfo = runCatching {
             xtreamClient.getSeriesInfo(
@@ -1673,6 +1802,7 @@ class ChannelRepositoryImpl(
                 seriesId = seriesId,
             )
         }.getOrElse { error ->
+            if (error is CancellationException) throw error
             println("XtreamSeriesPlayback: failed seriesId=$seriesId playlistId=${channel.playlistId}: ${DiagnosticsRedactor.redact(error.message)}")
             return emptyList()
         }
@@ -1749,24 +1879,80 @@ class ChannelRepositoryImpl(
         channels: List<Channel>,
         updatedAt: Long,
     ) {
-        val existingGeneration = getActiveChannelGeneration(playlistId)
-        val existingChannelCount = if (existingGeneration != null) {
-            database.torveQueries
-                .getTotalChannelCountForPlaylist(
-                    userId = uid(),
-                    playlistId = playlistId,
-                    generationId = existingGeneration,
+        val writeKey = "${uid()}::$playlistId"
+        beginCatalogWrite(writeKey)
+        try {
+            val existingGeneration = getActiveChannelGeneration(playlistId)
+            val existingChannelCount = if (existingGeneration != null) {
+                database.torveQueries
+                    .getTotalChannelCountForPlaylist(
+                        userId = uid(),
+                        playlistId = playlistId,
+                        generationId = existingGeneration,
+                    )
+                    .executeAsOne()
+            } else {
+                0L
+            }
+            val incomingSignature = channelSnapshotSignature(channels)
+            val persistedSignature = database.torveQueries
+                .getPreference(userId = uid(), key = channelSnapshotSignaturePrefKey(playlistId))
+                .executeAsOneOrNull()
+            if (existingGeneration != null && persistedSignature == incomingSignature) {
+                database.transaction {
+                    database.torveQueries.insertPlaylist(
+                        user_id = uid(),
+                        id = playlistId,
+                        name = playlistName,
+                        url = playlistUrl,
+                        epg_url = epgUrl,
+                        channel_count = channels.size.toLong(),
+                        last_updated = updatedAt,
+                        type = playlistType,
+                        server = server,
+                        username = username,
+                        password = password,
+                    )
+                    database.torveQueries.setPreference(
+                        user_id = uid(),
+                        key = channelLastSyncPrefKey(playlistId),
+                        value_ = updatedAt.toString(),
+                    )
+                }
+                println(
+                    "TorvePerf: iptv persistence playlistId=$playlistId itemCount=${channels.size} " +
+                        "snapshotUnchanged=true snapshotWriteMs=0 pruneMs=0",
                 )
-                .executeAsOne()
-        } else {
-            0L
-        }
-        val incomingSignature = channelSnapshotSignature(channels)
-        val persistedSignature = database.torveQueries
-            .getPreference(userId = uid(), key = channelSnapshotSignaturePrefKey(playlistId))
-            .executeAsOneOrNull()
-        if (existingGeneration != null && persistedSignature == incomingSignature) {
+                return
+            }
+            if (!shouldAcceptIncomingChannelSnapshot(existingChannelCount.toInt(), channels.size)) {
+                channelDebugLog(
+                    "ChannelCatalog: rejected empty replacement playlistId=$playlistId existing=$existingChannelCount incoming=${channels.size}",
+                )
+                return
+            }
+
+            val reusingActiveGeneration = existingGeneration != null
+            val nextGeneration = existingGeneration ?: nextChannelSnapshotGeneration(updatedAt, null)
+            if (!reusingActiveGeneration) {
+                setStagedChannelGeneration(playlistId, nextGeneration)
+            }
+            val snapshotWriteStartedAt = TimeSource.Monotonic.markNow()
             database.transaction {
+                insertChannelSnapshotBatched(
+                    playlistId = playlistId,
+                    generationId = nextGeneration,
+                    channels = channels,
+                    updatedAt = updatedAt,
+                )
+                if (reusingActiveGeneration) {
+                    database.torveQueries.deleteStaleChannelsForPlaylistGeneration(
+                        userId = uid(),
+                        playlistId = playlistId,
+                        generationId = nextGeneration,
+                        updatedAt = updatedAt,
+                    )
+                }
                 database.torveQueries.insertPlaylist(
                     user_id = uid(),
                     id = playlistId,
@@ -1780,94 +1966,44 @@ class ChannelRepositoryImpl(
                     username = username,
                     password = password,
                 )
+                setActiveChannelGeneration(playlistId, nextGeneration)
+                database.torveQueries.setPreference(user_id = uid(), key = channelLastSyncPrefKey(playlistId), value_ = updatedAt.toString())
                 database.torveQueries.setPreference(
                     user_id = uid(),
-                    key = channelLastSyncPrefKey(playlistId),
-                    value_ = updatedAt.toString(),
+                    key = channelSnapshotSignaturePrefKey(playlistId),
+                    value_ = incomingSignature,
                 )
+            }
+            val snapshotWriteMs = snapshotWriteStartedAt.elapsedNow().inWholeMilliseconds
+            if (!reusingActiveGeneration) {
+                clearStagedChannelGeneration(playlistId)
+            }
+            val pruneStartedAt = TimeSource.Monotonic.markNow()
+            if (!reusingActiveGeneration) {
+                runCatching {
+                    pruneOlderChannelGenerations(playlistId, nextGeneration)
+                }.onFailure { error ->
+                    channelDebugLog(
+                        "ChannelCatalog: stale generation cleanup failed playlistId=$playlistId generation=$nextGeneration error=${error.message}",
+                    )
+                }
             }
             println(
                 "TorvePerf: iptv persistence playlistId=$playlistId itemCount=${channels.size} " +
-                    "snapshotUnchanged=true snapshotWriteMs=0 pruneMs=0",
+                    "snapshotWriteMs=$snapshotWriteMs pruneMs=${pruneStartedAt.elapsedNow().inWholeMilliseconds}",
             )
-            return
-        }
-        if (!shouldAcceptIncomingChannelSnapshot(existingChannelCount.toInt(), channels.size)) {
+
+            if (channels.size <= PLAYLIST_CACHE_MAX_CHANNELS) {
+                playlistCache[playlistId] = channels
+            } else {
+                playlistCache.remove(playlistId)
+            }
             channelDebugLog(
-                "ChannelCatalog: rejected empty replacement playlistId=$playlistId existing=$existingChannelCount incoming=${channels.size}",
+                "ChannelCatalog: committed playlistId=$playlistId generation=$nextGeneration channels=${channels.size}",
             )
-            return
+        } finally {
+            endCatalogWrite(writeKey)
         }
-
-        val reusingActiveGeneration = existingGeneration != null
-        val nextGeneration = existingGeneration ?: nextChannelSnapshotGeneration(updatedAt, null)
-        if (!reusingActiveGeneration) {
-            setStagedChannelGeneration(playlistId, nextGeneration)
-        }
-        val snapshotWriteStartedAt = TimeSource.Monotonic.markNow()
-        database.transaction {
-            insertChannelSnapshotBatched(
-                playlistId = playlistId,
-                generationId = nextGeneration,
-                channels = channels,
-                updatedAt = updatedAt,
-            )
-            if (reusingActiveGeneration) {
-                database.torveQueries.deleteStaleChannelsForPlaylistGeneration(
-                    userId = uid(),
-                    playlistId = playlistId,
-                    generationId = nextGeneration,
-                    updatedAt = updatedAt,
-                )
-            }
-            database.torveQueries.insertPlaylist(
-                user_id = uid(),
-                id = playlistId,
-                name = playlistName,
-                url = playlistUrl,
-                epg_url = epgUrl,
-                channel_count = channels.size.toLong(),
-                last_updated = updatedAt,
-                type = playlistType,
-                server = server,
-                username = username,
-                password = password,
-            )
-            setActiveChannelGeneration(playlistId, nextGeneration)
-            database.torveQueries.setPreference(user_id = uid(), key = channelLastSyncPrefKey(playlistId), value_ = updatedAt.toString())
-            database.torveQueries.setPreference(
-                user_id = uid(),
-                key = channelSnapshotSignaturePrefKey(playlistId),
-                value_ = incomingSignature,
-            )
-        }
-        val snapshotWriteMs = snapshotWriteStartedAt.elapsedNow().inWholeMilliseconds
-        if (!reusingActiveGeneration) {
-            clearStagedChannelGeneration(playlistId)
-        }
-        val pruneStartedAt = TimeSource.Monotonic.markNow()
-        if (!reusingActiveGeneration) {
-            runCatching {
-                pruneOlderChannelGenerations(playlistId, nextGeneration)
-            }.onFailure { error ->
-                channelDebugLog(
-                    "ChannelCatalog: stale generation cleanup failed playlistId=$playlistId generation=$nextGeneration error=${error.message}",
-                )
-            }
-        }
-        println(
-            "TorvePerf: iptv persistence playlistId=$playlistId itemCount=${channels.size} " +
-                "snapshotWriteMs=$snapshotWriteMs pruneMs=${pruneStartedAt.elapsedNow().inWholeMilliseconds}",
-        )
-
-        if (channels.size <= PLAYLIST_CACHE_MAX_CHANNELS) {
-            playlistCache[playlistId] = channels
-        } else {
-            playlistCache.remove(playlistId)
-        }
-        channelDebugLog(
-            "ChannelCatalog: committed playlistId=$playlistId generation=$nextGeneration channels=${channels.size}",
-        )
     }
 
     private fun pruneOlderChannelGenerations(playlistId: String, activeGeneration: Long) {
@@ -1925,9 +2061,8 @@ class ChannelRepositoryImpl(
         }
     }
 
-    // Fetches and persists Xtream channels type-by-type so each group's Channel objects
-    // can be released before the next group is fetched. Peak heap consumption drops from
-    // sum(live + VOD + series) to max(live, VOD, series).
+    // Live/VOD are written while decoding, retaining at most one small batch.
+    // The staged generation remains invisible until every group is complete.
     private suspend fun persistXtreamChannelsStreaming(
         playlistId: String,
         playlistName: String,
@@ -1941,197 +2076,211 @@ class ChannelRepositoryImpl(
         seriesCategories: List<XtreamCategory>,
         updatedAt: Long,
     ): Pair<Int, Int> {
-        val ownerId = uid()
-        val existingGeneration = getActiveChannelGeneration(playlistId)
-        val existingChannelCount = if (existingGeneration != null) {
-            database.torveQueries
-                .getTotalChannelCountForPlaylist(ownerId, playlistId, existingGeneration)
-                .executeAsOne().toInt()
-        } else 0
-        val newGeneration = nextChannelSnapshotGeneration(updatedAt, existingGeneration)
-        setStagedChannelGeneration(playlistId, newGeneration)
+        val writeKey = "${uid()}::$playlistId"
+        beginCatalogWrite(writeKey)
+        try {
+            val ownerId = uid()
+            val existingGeneration = getActiveChannelGeneration(playlistId)
+            val existingChannelCount = if (existingGeneration != null) {
+                database.torveQueries
+                    .getTotalChannelCountForPlaylist(ownerId, playlistId, existingGeneration)
+                    .executeAsOne().toInt()
+            } else 0
+            val newGeneration = nextChannelSnapshotGeneration(updatedAt, existingGeneration)
+            setStagedChannelGeneration(playlistId, newGeneration)
 
-        // lastChannelForNotify / lastSortIndexForNotify track which channel to use for the
-        // iptv_channel table-change notification when series is empty.
-        var lastChannelForNotify: Channel? = null
-        var lastSortIndexForNotify = -1
+            // lastChannelForNotify / lastSortIndexForNotify track which channel to use for the
+            // iptv_channel table-change notification when series is empty.
+            var lastChannelForNotify: Channel? = null
+            var lastSortIndexForNotify = -1
 
-        // --- Live: fetch, insert in one transaction, then release ---
-        var liveChannels = fetchXtreamLiveChannels(server, username, password, playlistId, liveCategories)
-        val liveCount = liveChannels.size
-        if (liveCount > 0) {
-            database.transaction { insertChannelGroupAllRaw(ownerId, playlistId, newGeneration, liveChannels, 0, updatedAt) }
-            lastChannelForNotify = liveChannels.last()
-            lastSortIndexForNotify = liveCount - 1
-        }
-        liveChannels = emptyList() // allow GC before VOD fetch
-
-        // --- VOD: fetch, insert, release ---
-        var vodChannels = fetchXtreamVodChannels(server, username, password, playlistId, vodCategories)
-        val vodCount = vodChannels.size
-        if (vodCount > 0) {
-            database.transaction { insertChannelGroupAllRaw(ownerId, playlistId, newGeneration, vodChannels, liveCount, updatedAt) }
-            lastChannelForNotify = vodChannels.last()
-            lastSortIndexForNotify = liveCount + vodCount - 1
-        }
-        vodChannels = emptyList() // allow GC before series fetch
-
-        // --- Series: still needs full in-memory dedup, but live+VOD are already GC-eligible ---
-        var seriesChannels = fetchXtreamSeriesChannels(server, username, password, playlistId, seriesCategories)
-        val seriesCount = seriesChannels.size
-        val totalCount = liveCount + vodCount + seriesCount
-
-        // Empty-replacement guard: don't wipe an existing playlist if the server returned nothing.
-        if (!shouldAcceptIncomingChannelSnapshot(existingChannelCount, totalCount)) {
-            channelDebugLog(
-                "ChannelCatalog: streaming rejected empty replacement playlistId=$playlistId " +
-                    "existing=$existingChannelCount incoming=$totalCount",
-            )
-            clearStagedChannelGeneration(playlistId)
-            // Prune the just-staged generation (has no channel rows, but clean up preferences).
-            runCatching { pruneOlderChannelGenerations(playlistId, existingGeneration ?: newGeneration) }
-            val existingLiveCount = database.torveQueries
-                .getPlaylist(userId = ownerId, playlistId = playlistId)
-                .executeAsOneOrNull()
-                ?.channel_count
-                ?.toInt()
-                ?: 0
-            return existingLiveCount to existingChannelCount
-        }
-
-        // Finalize: insert series + activate generation in one transaction.
-        val seriesBase = liveCount + vodCount
-        database.transaction {
-            // When series is empty but live/VOD channels were inserted via raw SQL only,
-            // emit iptv_channel notification via a re-insert of the last committed row.
-            if (seriesCount == 0 && lastChannelForNotify != null) {
-                val lc = lastChannelForNotify!!
-                database.torveQueries.insertChannel(
-                    user_id = ownerId,
-                    playlist_id = playlistId,
-                    generation_id = newGeneration,
-                    stable_id = stableChannelId(playlistId, lc),
-                    sort_index = lastSortIndexForNotify.toLong(),
-                    name = lc.name,
-                    stream_url = lc.url,
-                    tvg_id = lc.tvgId,
-                    tvg_name = lc.tvgName,
-                    logo_url = lc.tvgLogo,
-                    group_title = lc.groupTitle,
-                    tvg_language = lc.tvgLanguage,
-                    tvg_country = lc.tvgCountry,
-                    tvg_shift = lc.tvgShift?.toLong(),
-                    channel_number = lc.channelNumber?.toLong(),
-                    duration = lc.duration.toLong(),
-                    catchup_type = lc.catchupType,
-                    catchup_days = lc.catchupDays?.toLong(),
-                    catchup_source = lc.catchupSource,
-                    user_agent = lc.userAgent,
-                    vlc_options = lc.vlcOptions.joinToString("\n"),
-                    kodi_props = encodeKodiProps(lc.kodiProps),
-                    content_type = lc.contentType.name,
-                    updated_at = updatedAt,
-                )
+            fun writer(sortBase: Int) = BoundedChannelBatchWriter(CHANNEL_INSERT_BATCH_SIZE) { batch, offset ->
+                database.transaction {
+                    insertChannelGroupAllRaw(ownerId, playlistId, newGeneration, batch, sortBase + offset, updatedAt)
+                }
             }
-            if (seriesCount > 0) {
-                // All rows except last via raw SQL; last via generated query for iptv_channel notification.
-                val allButLast = seriesChannels.dropLast(1).withIndex().chunked(CHANNEL_INSERT_BATCH_SIZE)
-                allButLast.forEach { batch ->
-                    val sql = buildChannelBatchInsertSql(batch.size)
-                    val identifier = BULK_CHANNEL_INSERT_QUERY_ID.takeIf { batch.size == CHANNEL_INSERT_BATCH_SIZE }
-                    sqlDriver.execute(identifier, sql, batch.size * CHANNEL_INSERT_BIND_COUNT) {
-                        batch.forEachIndexed { batchIdx, (localIdx, channel) ->
-                            val offset = batchIdx * CHANNEL_INSERT_BIND_COUNT
-                            bindString(offset, ownerId)
-                            bindString(offset + 1, playlistId)
-                            bindLong(offset + 2, newGeneration)
-                            bindString(offset + 3, stableChannelId(playlistId, channel))
-                            bindLong(offset + 4, (seriesBase + localIdx).toLong())
-                            bindString(offset + 5, channel.name)
-                            bindString(offset + 6, channel.url)
-                            bindString(offset + 7, channel.tvgId)
-                            bindString(offset + 8, channel.tvgName)
-                            bindString(offset + 9, channel.tvgLogo)
-                            bindString(offset + 10, channel.groupTitle)
-                            bindString(offset + 11, channel.tvgLanguage)
-                            bindString(offset + 12, channel.tvgCountry)
-                            bindLong(offset + 13, channel.tvgShift?.toLong())
-                            bindLong(offset + 14, channel.channelNumber?.toLong())
-                            bindLong(offset + 15, channel.duration.toLong())
-                            bindString(offset + 16, channel.catchupType)
-                            bindLong(offset + 17, channel.catchupDays?.toLong())
-                            bindString(offset + 18, channel.catchupSource)
-                            bindString(offset + 19, channel.userAgent)
-                            bindString(offset + 20, channel.vlcOptions.joinToString("\n"))
-                            bindString(offset + 21, encodeKodiProps(channel.kodiProps))
-                            bindString(offset + 22, channel.contentType.name)
-                            bindLong(offset + 23, updatedAt)
-                        }
+            // A writer's deduplication IDs are released before the next group starts.
+            val liveCount = writer(0).let { live ->
+                fetchXtreamLiveChannels(server, username, password, playlistId, liveCategories, live)
+                lastChannelForNotify = live.last
+                live.count
+            }
+            if (liveCount > 0) {
+                lastSortIndexForNotify = liveCount - 1
+            }
+            val vodCount = writer(liveCount).let { vod ->
+                fetchXtreamVodChannels(server, username, password, playlistId, vodCategories, vod) {
+                    sqlDriver.execute(null, """DELETE FROM iptv_channel
+                        WHERE user_id = ? AND playlist_id = ? AND generation_id = ? AND content_type = 'VOD_MOVIE'""", 3) {
+                        bindString(0, ownerId); bindString(1, playlistId); bindLong(2, newGeneration)
                     }
                 }
-                val last = seriesChannels.last()
-                database.torveQueries.insertChannel(
-                    user_id = ownerId,
-                    playlist_id = playlistId,
-                    generation_id = newGeneration,
-                    stable_id = stableChannelId(playlistId, last),
-                    sort_index = (totalCount - 1).toLong(),
-                    name = last.name,
-                    stream_url = last.url,
-                    tvg_id = last.tvgId,
-                    tvg_name = last.tvgName,
-                    logo_url = last.tvgLogo,
-                    group_title = last.groupTitle,
-                    tvg_language = last.tvgLanguage,
-                    tvg_country = last.tvgCountry,
-                    tvg_shift = last.tvgShift?.toLong(),
-                    channel_number = last.channelNumber?.toLong(),
-                    duration = last.duration.toLong(),
-                    catchup_type = last.catchupType,
-                    catchup_days = last.catchupDays?.toLong(),
-                    catchup_source = last.catchupSource,
-                    user_agent = last.userAgent,
-                    vlc_options = last.vlcOptions.joinToString("\n"),
-                    kodi_props = encodeKodiProps(last.kodiProps),
-                    content_type = last.contentType.name,
-                    updated_at = updatedAt,
-                )
+                if (vod.count > 0) lastChannelForNotify = vod.last
+                vod.count
             }
-            database.torveQueries.insertPlaylist(
-                user_id = ownerId,
-                id = playlistId,
-                name = playlistName,
-                url = playlistUrl,
-                epg_url = epgUrl,
-                // This column is presented to users as a channel count. VOD
-                // movies and series remain in the same catalog snapshot but
-                // must not inflate the number of live channels.
-                channel_count = liveCount.toLong(),
-                last_updated = updatedAt,
-                type = "xtream",
-                server = server,
-                username = username,
-                password = null,
+            if (vodCount > 0) {
+                lastSortIndexForNotify = liveCount + vodCount - 1
+            }
+
+            // --- Series: still needs full in-memory dedup, but live+VOD are already GC-eligible ---
+            var seriesChannels = fetchXtreamSeriesChannels(server, username, password, playlistId, seriesCategories)
+            val seriesCount = seriesChannels.size
+            val totalCount = liveCount + vodCount + seriesCount
+
+            // Empty-replacement guard: don't wipe an existing playlist if the server returned nothing.
+            if (!shouldAcceptIncomingChannelSnapshot(existingChannelCount, totalCount)) {
+                channelDebugLog(
+                    "ChannelCatalog: streaming rejected empty replacement playlistId=$playlistId " +
+                        "existing=$existingChannelCount incoming=$totalCount",
+                )
+                clearStagedChannelGeneration(playlistId)
+                // Prune the just-staged generation (has no channel rows, but clean up preferences).
+                runCatching { pruneOlderChannelGenerations(playlistId, existingGeneration ?: newGeneration) }
+                val existingLiveCount = database.torveQueries
+                    .getPlaylist(userId = ownerId, playlistId = playlistId)
+                    .executeAsOneOrNull()
+                    ?.channel_count
+                    ?.toInt()
+                    ?: 0
+                return existingLiveCount to existingChannelCount
+            }
+
+            // Finalize: insert series + activate generation in one transaction.
+            val seriesBase = liveCount + vodCount
+            database.transaction {
+                // When series is empty but live/VOD channels were inserted via raw SQL only,
+                // emit iptv_channel notification via a re-insert of the last committed row.
+                if (seriesCount == 0 && lastChannelForNotify != null) {
+                    val lc = lastChannelForNotify!!
+                    database.torveQueries.insertChannel(
+                        user_id = ownerId,
+                        playlist_id = playlistId,
+                        generation_id = newGeneration,
+                        stable_id = stableChannelId(playlistId, lc),
+                        sort_index = lastSortIndexForNotify.toLong(),
+                        name = lc.name,
+                        stream_url = lc.url,
+                        tvg_id = lc.tvgId,
+                        tvg_name = lc.tvgName,
+                        logo_url = lc.tvgLogo,
+                        group_title = lc.groupTitle,
+                        tvg_language = lc.tvgLanguage,
+                        tvg_country = lc.tvgCountry,
+                        tvg_shift = lc.tvgShift?.toLong(),
+                        channel_number = lc.channelNumber?.toLong(),
+                        duration = lc.duration.toLong(),
+                        catchup_type = lc.catchupType,
+                        catchup_days = lc.catchupDays?.toLong(),
+                        catchup_source = lc.catchupSource,
+                        user_agent = lc.userAgent,
+                        vlc_options = lc.vlcOptions.joinToString("\n"),
+                        kodi_props = encodeKodiProps(lc.kodiProps),
+                        content_type = lc.contentType.name,
+                        updated_at = updatedAt,
+                    )
+                }
+                if (seriesCount > 0) {
+                    // All rows except last via raw SQL; last via generated query for iptv_channel notification.
+                    val allButLast = seriesChannels.dropLast(1).withIndex().chunked(CHANNEL_INSERT_BATCH_SIZE)
+                    allButLast.forEach { batch ->
+                        val sql = buildChannelBatchInsertSql(batch.size)
+                        val identifier = BULK_CHANNEL_INSERT_QUERY_ID.takeIf { batch.size == CHANNEL_INSERT_BATCH_SIZE }
+                        sqlDriver.execute(identifier, sql, batch.size * CHANNEL_INSERT_BIND_COUNT) {
+                            batch.forEachIndexed { batchIdx, (localIdx, channel) ->
+                                val offset = batchIdx * CHANNEL_INSERT_BIND_COUNT
+                                bindString(offset, ownerId)
+                                bindString(offset + 1, playlistId)
+                                bindLong(offset + 2, newGeneration)
+                                bindString(offset + 3, stableChannelId(playlistId, channel))
+                                bindLong(offset + 4, (seriesBase + localIdx).toLong())
+                                bindString(offset + 5, channel.name)
+                                bindString(offset + 6, channel.url)
+                                bindString(offset + 7, channel.tvgId)
+                                bindString(offset + 8, channel.tvgName)
+                                bindString(offset + 9, channel.tvgLogo)
+                                bindString(offset + 10, channel.groupTitle)
+                                bindString(offset + 11, channel.tvgLanguage)
+                                bindString(offset + 12, channel.tvgCountry)
+                                bindLong(offset + 13, channel.tvgShift?.toLong())
+                                bindLong(offset + 14, channel.channelNumber?.toLong())
+                                bindLong(offset + 15, channel.duration.toLong())
+                                bindString(offset + 16, channel.catchupType)
+                                bindLong(offset + 17, channel.catchupDays?.toLong())
+                                bindString(offset + 18, channel.catchupSource)
+                                bindString(offset + 19, channel.userAgent)
+                                bindString(offset + 20, channel.vlcOptions.joinToString("\n"))
+                                bindString(offset + 21, encodeKodiProps(channel.kodiProps))
+                                bindString(offset + 22, channel.contentType.name)
+                                bindLong(offset + 23, updatedAt)
+                            }
+                        }
+                    }
+                    val last = seriesChannels.last()
+                    database.torveQueries.insertChannel(
+                        user_id = ownerId,
+                        playlist_id = playlistId,
+                        generation_id = newGeneration,
+                        stable_id = stableChannelId(playlistId, last),
+                        sort_index = (totalCount - 1).toLong(),
+                        name = last.name,
+                        stream_url = last.url,
+                        tvg_id = last.tvgId,
+                        tvg_name = last.tvgName,
+                        logo_url = last.tvgLogo,
+                        group_title = last.groupTitle,
+                        tvg_language = last.tvgLanguage,
+                        tvg_country = last.tvgCountry,
+                        tvg_shift = last.tvgShift?.toLong(),
+                        channel_number = last.channelNumber?.toLong(),
+                        duration = last.duration.toLong(),
+                        catchup_type = last.catchupType,
+                        catchup_days = last.catchupDays?.toLong(),
+                        catchup_source = last.catchupSource,
+                        user_agent = last.userAgent,
+                        vlc_options = last.vlcOptions.joinToString("\n"),
+                        kodi_props = encodeKodiProps(last.kodiProps),
+                        content_type = last.contentType.name,
+                        updated_at = updatedAt,
+                    )
+                }
+                database.torveQueries.insertPlaylist(
+                    user_id = ownerId,
+                    id = playlistId,
+                    name = playlistName,
+                    url = playlistUrl,
+                    epg_url = epgUrl,
+                    // This column is presented to users as a channel count. VOD
+                    // movies and series remain in the same catalog snapshot but
+                    // must not inflate the number of live channels.
+                    channel_count = liveCount.toLong(),
+                    last_updated = updatedAt,
+                    type = "xtream",
+                    server = server,
+                    username = username,
+                    password = null,
+                )
+                setActiveChannelGeneration(playlistId, newGeneration)
+                database.torveQueries.setPreference(user_id = ownerId, key = channelLastSyncPrefKey(playlistId), value_ = updatedAt.toString())
+            }
+            seriesChannels = emptyList()
+
+            clearStagedChannelGeneration(playlistId)
+            runCatching { pruneOlderChannelGenerations(playlistId, newGeneration) }
+
+            if (totalCount <= PLAYLIST_CACHE_MAX_CHANNELS) {
+                // Too expensive to reload here; let the next read repopulate the cache.
+                playlistCache.remove(playlistId)
+            } else {
+                playlistCache.remove(playlistId)
+            }
+            println(
+                "TorvePerf: iptv streaming persistence playlistId=$playlistId " +
+                    "live=$liveCount vod=$vodCount series=$seriesCount total=$totalCount",
             )
-            setActiveChannelGeneration(playlistId, newGeneration)
-            database.torveQueries.setPreference(user_id = ownerId, key = channelLastSyncPrefKey(playlistId), value_ = updatedAt.toString())
+            return liveCount to totalCount
+        } finally {
+            endCatalogWrite(writeKey)
         }
-        seriesChannels = emptyList()
-
-        clearStagedChannelGeneration(playlistId)
-        runCatching { pruneOlderChannelGenerations(playlistId, newGeneration) }
-
-        if (totalCount <= PLAYLIST_CACHE_MAX_CHANNELS) {
-            // Too expensive to reload here; let the next read repopulate the cache.
-            playlistCache.remove(playlistId)
-        } else {
-            playlistCache.remove(playlistId)
-        }
-        println(
-            "TorvePerf: iptv streaming persistence playlistId=$playlistId " +
-                "live=$liveCount vod=$vodCount series=$seriesCount total=$totalCount",
-        )
-        return liveCount to totalCount
     }
 
     private fun insertChannelSnapshotBatched(
@@ -2787,23 +2936,26 @@ class ChannelRepositoryImpl(
     }
 
     private fun repairChannelCatalogIfNeeded(playlistId: String) {
-        val recovery = planChannelCatalogRecovery(
-            activeGeneration = getActiveChannelGeneration(playlistId),
-            stagedGeneration = getStagedChannelGeneration(playlistId),
-        )
-        recovery.staleGenerationToDelete?.let { generationId ->
-            database.torveQueries.clearChannelsForPlaylistGeneration(userId = uid(), playlistId = playlistId, generationId = generationId)
-            playlistCache.remove(playlistId)
-            channelDebugLog(
-                "ChannelCatalog: discarded interrupted staged generation playlistId=$playlistId generation=$generationId fallback=${recovery.fallbackActiveGeneration}",
+        database.transaction {
+            val recovery = planChannelCatalogRecovery(
+                activeGeneration = getActiveChannelGeneration(playlistId),
+                stagedGeneration = getStagedChannelGeneration(playlistId),
+                writeInProgress = activeCatalogWrites.value["${uid()}::$playlistId"] != null,
             )
-            println(
-                "ChannelCatalog: repaired staged generation playlistId=$playlistId " +
-                    "discardedGeneration=$generationId fallbackActive=${recovery.fallbackActiveGeneration ?: -1}",
-            )
-        }
-        if (recovery.clearStagedGeneration) {
-            clearStagedChannelGeneration(playlistId)
+            recovery.staleGenerationToDelete?.let { generationId ->
+                database.torveQueries.clearChannelsForPlaylistGeneration(userId = uid(), playlistId = playlistId, generationId = generationId)
+                playlistCache.remove(playlistId)
+                channelDebugLog(
+                    "ChannelCatalog: discarded interrupted staged generation playlistId=$playlistId generation=$generationId fallback=${recovery.fallbackActiveGeneration}",
+                )
+                println(
+                    "ChannelCatalog: repaired staged generation playlistId=$playlistId " +
+                        "discardedGeneration=$generationId fallbackActive=${recovery.fallbackActiveGeneration ?: -1}",
+                )
+            }
+            if (recovery.clearStagedGeneration) {
+                clearStagedChannelGeneration(playlistId)
+            }
         }
     }
 
@@ -2937,8 +3089,8 @@ class ChannelRepositoryImpl(
                 startTime = row.start_time,
                 endTime = row.end_time,
                 title = row.title,
-                subTitle = null,
-                description = null,
+                subTitle = row.sub_title,
+                description = row.description,
                 category = null,
                 iconUrl = null,
             )

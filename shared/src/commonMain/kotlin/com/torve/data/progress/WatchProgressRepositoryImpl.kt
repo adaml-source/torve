@@ -19,7 +19,14 @@ import com.torve.db.TorveDatabase
 import com.torve.domain.integrations.IntegrationSecretKey
 import com.torve.domain.integrations.IntegrationSecretStore
 import com.torve.domain.model.MediaType
+import com.torve.domain.model.MediaItem
+import com.torve.domain.model.continueWatchingIdentityKeys
 import com.torve.domain.model.WatchProgress
+import com.torve.domain.player.PlaybackViewingCoverage
+import com.torve.domain.player.ViewedRange
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
 import com.torve.domain.model.extractImdbIdOrNull
 import com.torve.domain.model.extractTmdbIdOrNull
 import com.torve.domain.repository.WatchProgressRepository
@@ -32,6 +39,8 @@ import com.torve.util.ioDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
+
+internal const val CONTINUE_WATCHING_HIDDEN_PREFIX = "continue_watching_hidden_v1:"
 
 class WatchProgressRepositoryImpl(
     private val database: TorveDatabase,
@@ -47,7 +56,7 @@ class WatchProgressRepositoryImpl(
     override val progressChanges: Flow<Unit> = _progressChanges.asSharedFlow()
 
     override suspend fun getInProgress(limit: Long): List<WatchProgress> = withContext(ioDispatcher) {
-        val userId = userIdProvider.currentUserId()
+        val userId = userIdProvider.currentDataUserId()
         val rows = database.torveQueries.getInProgress(userId = userId, limit = limit).executeAsList()
         // Return local data immediately — don't block on TMDB calls.
         val result = rows.map { row ->
@@ -63,11 +72,12 @@ class WatchProgressRepositoryImpl(
                 episodeNumber = row.episode_number?.toInt(),
                 showTitle = row.show_title,
                 updatedAt = row.updated_at,
+                verifiedWatched = completionState(row.user_id, row.media_id, row.media_type, row.season_number, row.episode_number),
             )
         }
         // Backfill missing poster/backdrop URLs from TMDB asynchronously.
         // This updates the DB so next read will have the URLs.
-        val needsEnrichment = rows.filter { it.poster_url == null || it.backdrop_url == null }
+        val needsEnrichment = rows.filter { it.poster_url.isNullOrBlank() || it.backdrop_url.isNullOrBlank() }
         if (needsEnrichment.isNotEmpty()) {
             CoroutineScope(ioDispatcher).launch {
                 for (row in needsEnrichment) {
@@ -81,21 +91,15 @@ class WatchProgressRepositoryImpl(
                             val d = tmdbClient.getTvDetail(tmdbId)
                             TmdbMappers.posterUrl(d.posterPath) to TmdbMappers.backdropUrl(d.backdropPath)
                         }
-                        if (poster != null || backdrop != null) {
-                            database.torveQueries.upsertProgress(
-                                user_id = row.user_id,
-                                media_id = row.media_id,
-                                media_type = row.media_type,
-                                title = row.title,
-                                poster_url = poster ?: row.poster_url,
-                                backdrop_url = backdrop ?: row.backdrop_url,
-                                position_ms = row.position_ms,
-                                duration_ms = row.duration_ms,
-                                season_number = row.season_number,
-                                episode_number = row.episode_number,
-                                show_title = row.show_title,
-                                updated_at = row.updated_at,
+                        if ((row.poster_url.isNullOrBlank() && !poster.isNullOrBlank()) ||
+                            (row.backdrop_url.isNullOrBlank() && !backdrop.isNullOrBlank())) {
+                            database.torveQueries.backfillProgressArtwork(
+                                posterUrl = poster,
+                                backdropUrl = backdrop,
+                                userId = row.user_id,
+                                mediaId = row.media_id,
                             )
+                            _progressChanges.tryEmit(Unit)
                         }
                     }
                 }
@@ -105,7 +109,7 @@ class WatchProgressRepositoryImpl(
     }
 
     override suspend fun getProgress(mediaId: String): WatchProgress? = withContext(ioDispatcher) {
-        val userId = userIdProvider.currentUserId()
+        val userId = userIdProvider.currentDataUserId()
         database.torveQueries.getProgress(userId = userId, mediaId = mediaId).executeAsOneOrNull()?.let { row ->
             WatchProgress(
                 mediaId = row.media_id,
@@ -119,49 +123,96 @@ class WatchProgressRepositoryImpl(
                 episodeNumber = row.episode_number?.toInt(),
                 showTitle = row.show_title,
                 updatedAt = row.updated_at,
+                verifiedWatched = completionState(row.user_id, row.media_id, row.media_type, row.season_number, row.episode_number),
             )
         }
     }
 
-    override suspend fun saveProgress(progress: WatchProgress) = withContext(ioDispatcher) {
-        val userId = userIdProvider.currentUserId()
+    override suspend fun playbackCoverage(progress: WatchProgress): PlaybackViewingCoverage? = withContext(ioDispatcher +
+        com.torve.data.auth.capturePersonalDataScope(userIdProvider)) {
+        database.torveQueries.getPlaybackCoverage(userIdProvider.currentDataUserId(), progress.mediaId,
+            if (progress.mediaType == MediaType.MOVIE) "movie" else "series",
+            progress.seasonNumber?.toLong() ?: -1, progress.episodeNumber?.toLong() ?: -1).executeAsOneOrNull()?.let { row ->
+            runCatching { PlaybackViewingCoverage(row.duration_ms, row.expected_runtime_ms,
+                Json.decodeFromString<List<ViewedRange>>(row.ranges_json)) }.getOrNull()
+        }
+    }
+
+    override suspend fun savePlaybackProgress(progress: WatchProgress, coverage: PlaybackViewingCoverage) =
+        persistProgress(progress, coverage = coverage.copy(ranges = coverage.normalized()))
+
+    override suspend fun saveProgress(progress: WatchProgress) = persistProgress(progress)
+    override suspend fun saveBookmark(progress: WatchProgress) = persistProgress(progress.copy(verifiedWatched = progress.verifiedWatched ?: false), verifiedCompletion = false)
+
+    private fun completionState(user: String, media: String, type: String, season: Long?, episode: Long?): Boolean? =
+        database.torveQueries.getPlaybackCoverage(user, media, type, season ?: -1, episode ?: -1).executeAsOneOrNull()?.let { it.completed == 1L }
+
+
+    override suspend fun markWatchedManually(progress: WatchProgress) = withContext(ioDispatcher +
+        com.torve.data.auth.capturePersonalDataScope(userIdProvider)) {
+        database.torveQueries.deletePlaybackCoverage(userIdProvider.currentDataUserId(), progress.mediaId)
+        persistProgress(progress, verifiedCompletion = true)
+    }
+
+    private suspend fun persistProgress(progress: WatchProgress, verifiedCompletion: Boolean? = null,
+        coverage: PlaybackViewingCoverage? = null) = withContext(ioDispatcher +
+        com.torve.data.auth.capturePersonalDataScope(userIdProvider)) {
+        val userId = userIdProvider.currentDataUserId()
+        com.torve.data.auth.capturePersonalDataScope(userIdProvider)
+        val prior = database.torveQueries.getProgress(userId, progress.mediaId).executeAsOneOrNull()
+        val previousCoverage = playbackCoverage(progress)
+        val completedBefore = if (coverage != null) previousCoverage?.complete == true else if (verifiedCompletion != null) false else prior != null && prior.season_number == progress.seasonNumber?.toLong() &&
+            prior.episode_number == progress.episodeNumber?.toLong() && prior.duration_ms > 0 &&
+            prior.position_ms.toDouble() / prior.duration_ms >= .85
         // Preserve existing poster/backdrop URLs if the new values are null,
         // so a failed TMDB lookup or Trakt sync doesn't overwrite good data.
-        val existing = runCatching { database.torveQueries.getProgress(userId = userId, mediaId = progress.mediaId).executeAsOneOrNull() }.getOrNull()
-        val posterUrl = progress.posterUrl ?: existing?.poster_url
-        val backdropUrl = progress.backdropUrl ?: existing?.backdrop_url
+        val existing = prior
+        val posterUrl = progress.posterUrl?.takeIf { it.isNotBlank() } ?: existing?.poster_url
+        val backdropUrl = progress.backdropUrl?.takeIf { it.isNotBlank() } ?: existing?.backdrop_url
         val showTitle = progress.showTitle ?: existing?.show_title
-        database.torveQueries.upsertProgress(
-            user_id = userId,
-            media_id = progress.mediaId,
-            media_type = when (progress.mediaType) {
-                MediaType.MOVIE -> "movie"
-                MediaType.SERIES -> "series"
-            },
-            title = progress.title,
-            poster_url = posterUrl,
-            backdrop_url = backdropUrl,
-            position_ms = progress.positionMs,
-            duration_ms = progress.durationMs,
-            season_number = progress.seasonNumber?.toLong(),
-            episode_number = progress.episodeNumber?.toLong(),
-            show_title = showTitle,
-            updated_at = Clock.System.now().toEpochMilliseconds(),
-        )
-        _progressChanges.tryEmit(Unit)
-
-        // Treat near-complete playback as watched; enqueue for eventual Trakt sync.
-        // Threshold matches Trakt's "scrobble stop" behavior at 80%+ — we use 85%
-        // so a viewer who finishes the episode but skips outro credits still gets
-        // marked watched and pushed to Trakt + Simkl.
-        val ratio = if (progress.durationMs > 0) {
-            progress.positionMs.toDouble() / progress.durationMs.toDouble()
-        } else {
-            0.0
+        val ratio = if (progress.durationMs > 0) progress.positionMs.toDouble() / progress.durationMs else 0.0
+        // Incidental bookmark/artwork saves must never bypass decoder evidence.
+        val automaticCompletion = verifiedCompletion ?: coverage?.let {
+            it.complete && kotlin.math.abs(it.durationMs - progress.durationMs) <= 2_000
+        } ?: (ratio >= .85 && previousCoverage == null && progress.verifiedWatched != false)
+        val episode = progress.mediaType == MediaType.SERIES && progress.seasonNumber != null && progress.episodeNumber != null
+        val completionId = if (episode) "${progress.mediaId}_s${progress.seasonNumber}e${progress.episodeNumber}" else "${progress.mediaId}_completed"
+        database.torveQueries.transaction {
+            if (coverage != null) database.torveQueries.upsertPlaybackCoverage(userId, progress.mediaId,
+                if (progress.mediaType == MediaType.MOVIE) "movie" else "series",
+                progress.seasonNumber?.toLong() ?: -1, progress.episodeNumber?.toLong() ?: -1,
+                coverage.durationMs, coverage.expectedRuntimeMs, Json.encodeToString(coverage.ranges), if (automaticCompletion) 1 else 0)
+            else if (progress.verifiedWatched == false && previousCoverage == null) database.torveQueries.upsertPlaybackCoverage(userId,
+                progress.mediaId, if (progress.mediaType == MediaType.MOVIE) "movie" else "series",
+                progress.seasonNumber?.toLong() ?: -1, progress.episodeNumber?.toLong() ?: -1,
+                progress.durationMs, 0, "[]", 0)
+            database.torveQueries.upsertProgress(
+                user_id = userId,
+                media_id = progress.mediaId,
+                media_type = when (progress.mediaType) {
+                    MediaType.MOVIE -> "movie"
+                    MediaType.SERIES -> "series"
+                },
+                title = progress.title,
+                poster_url = posterUrl,
+                backdrop_url = backdropUrl,
+                position_ms = progress.positionMs,
+                duration_ms = progress.durationMs,
+                season_number = progress.seasonNumber?.toLong(),
+                episode_number = progress.episodeNumber?.toLong(),
+                show_title = showTitle,
+                updated_at = Clock.System.now().toEpochMilliseconds(),
+            )
+            if (automaticCompletion && !completedBefore) database.torveQueries.insertHistory(userId, completionId, progress.mediaId,
+                if (progress.mediaType == MediaType.SERIES) "series" else "movie", progress.title, posterUrl, backdropUrl,
+                Clock.System.now().toEpochMilliseconds(), coverage?.watchedMs ?: progress.positionMs,
+                progress.seasonNumber?.toLong(), progress.episodeNumber?.toLong(), showTitle)
         }
-        if (ratio >= 0.85) {
+        _progressChanges.tryEmit(Unit)
+        if (automaticCompletion && !completedBefore) {
             val tmdbId = progress.mediaId.extractTmdbIdOrNull() ?: return@withContext
             val imdbId = resolveImdbId(progress.mediaId, progress.mediaType, tmdbId)
+            com.torve.data.auth.capturePersonalDataScope(userIdProvider)
             runCatching {
                 if (
                     progress.mediaType == MediaType.SERIES &&
@@ -215,17 +266,20 @@ class WatchProgressRepositoryImpl(
             }
             runCatching {
                 val token = integrationSecretStore.get(IntegrationSecretKey.SIMKL_ACCESS_TOKEN)
-                if (!token.isNullOrBlank() && progress.mediaType == MediaType.MOVIE) {
+                if (!token.isNullOrBlank()) {
                     val ids = SimklIds(tmdb = tmdbId, imdb = imdbId)
-                    val body = SimklSyncBody(movies = listOf(SimklSyncItem(ids)))
-                    simklClient.addToHistory(token, body)
+                    val body = if (progress.mediaType == MediaType.MOVIE) SimklSyncBody(movies = listOf(SimklSyncItem(ids)))
+                        else if (progress.seasonNumber != null && progress.episodeNumber != null)
+                            com.torve.data.simkl.simklEpisodeBody(ids, progress.seasonNumber, progress.episodeNumber)
+                        else null
+                    if (body != null) simklClient.addToHistory(token, body)
                 }
             }
         }
     }
 
     override suspend fun getAllProgress(): List<WatchProgress> = withContext(ioDispatcher) {
-        val userId = userIdProvider.currentUserId()
+        val userId = userIdProvider.currentDataUserId()
         database.torveQueries.getAllProgress(userId = userId).executeAsList().map { row ->
             WatchProgress(
                 mediaId = row.media_id,
@@ -239,13 +293,60 @@ class WatchProgressRepositoryImpl(
                 episodeNumber = row.episode_number?.toInt(),
                 showTitle = row.show_title,
                 updatedAt = row.updated_at,
+                verifiedWatched = completionState(row.user_id, row.media_id, row.media_type, row.season_number, row.episode_number),
             )
         }
     }
 
+    override suspend fun getContinueWatchingHiddenKeys(): Set<String> = withContext(ioDispatcher +
+        com.torve.data.auth.capturePersonalDataScope(userIdProvider)) {
+        database.torveQueries.getPreferenceKeys(userIdProvider.currentDataUserId()).executeAsList()
+            .filter { it.startsWith(CONTINUE_WATCHING_HIDDEN_PREFIX) }.map { it.removePrefix(CONTINUE_WATCHING_HIDDEN_PREFIX) }.toSet()
+    }
+
+    override suspend fun retainContinueWatchingHiddenAliases(item: MediaItem): Set<String> = withContext(ioDispatcher +
+        com.torve.data.auth.capturePersonalDataScope(userIdProvider)) {
+        val user = userIdProvider.currentDataUserId()
+        var changed = false
+        val result = database.torveQueries.transactionWithResult {
+            val hidden = database.torveQueries.getPreferenceKeys(user).executeAsList()
+                .filter { it.startsWith(CONTINUE_WATCHING_HIDDEN_PREFIX) }
+                .mapTo(mutableSetOf()) { it.removePrefix(CONTINUE_WATCHING_HIDDEN_PREFIX) }
+            val aliases = item.continueWatchingIdentityKeys()
+            // Re-read inside the transaction: a late metadata response must never
+            // undo an explicit restore performed while that response was in flight.
+            if (aliases.any(hidden::contains)) aliases.filterNot(hidden::contains).forEach { alias ->
+                database.torveQueries.setPreference(user, CONTINUE_WATCHING_HIDDEN_PREFIX + alias, "true")
+                hidden += alias
+                changed = true
+            }
+            hidden.toSet()
+        }
+        if (changed) _progressChanges.tryEmit(Unit)
+        result
+    }
+
+    override suspend fun setContinueWatchingHidden(item: MediaItem, hidden: Boolean) = withContext(ioDispatcher +
+        com.torve.data.auth.capturePersonalDataScope(userIdProvider)) {
+        val user = userIdProvider.currentDataUserId()
+        val existing = database.torveQueries.getPreferenceKeys(user).executeAsList().toSet()
+        val changed = item.continueWatchingIdentityKeys().map { CONTINUE_WATCHING_HIDDEN_PREFIX + it }
+            .filter { key -> (key in existing) != hidden }
+        if (changed.isEmpty()) return@withContext
+        database.torveQueries.transaction {
+            changed.forEach { key ->
+                if (hidden) database.torveQueries.setPreference(user, key, "true")
+                else database.torveQueries.deletePreference(user, key)
+            }
+        }
+        _progressChanges.tryEmit(Unit)
+        Unit
+    }
+
     override suspend fun deleteProgress(mediaId: String) = withContext(ioDispatcher) {
+        database.torveQueries.deletePlaybackCoverage(userIdProvider.currentDataUserId(), mediaId)
         database.torveQueries.deleteProgressByMediaId(
-            userId = userIdProvider.currentUserId(),
+            userId = userIdProvider.currentDataUserId(),
             mediaId = mediaId,
         )
         _progressChanges.tryEmit(Unit)
@@ -262,7 +363,8 @@ class WatchProgressRepositoryImpl(
     }
 
     override suspend fun clearAllProgress() = withContext(ioDispatcher) {
-        database.torveQueries.clearAllProgress(userId = userIdProvider.currentUserId())
+        database.torveQueries.clearPlaybackCoverage(userIdProvider.currentDataUserId())
+        database.torveQueries.clearAllProgress(userId = userIdProvider.currentDataUserId())
         _progressChanges.tryEmit(Unit)
         Unit
     }
@@ -271,7 +373,7 @@ class WatchProgressRepositoryImpl(
         val playbackItems = traktApi.getPlaybackProgress()
         if (playbackItems.isEmpty()) return@withContext
 
-        val userId = userIdProvider.currentUserId()
+        val userId = userIdProvider.currentDataUserId()
         val localById = database.torveQueries.getAllProgress(userId = userId).executeAsList()
             .associateBy { it.media_id }
         val episodeRuntimeCache = mutableMapOf<Pair<Int, Int>, Map<Int, Long>>()

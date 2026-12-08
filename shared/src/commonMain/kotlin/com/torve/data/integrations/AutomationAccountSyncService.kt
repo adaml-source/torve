@@ -21,53 +21,30 @@ class AutomationAccountSyncService(
     private val authClient: AuthClient,
     private val accountSettingsApi: AccountSettingsApi,
     private val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true },
+    private val userIds: com.torve.data.auth.UserIdProvider? = null,
 ) {
+    private fun scopedType(): String = profileIntegrationType(INTEGRATION_TYPE, userIds?.currentProfileId() ?: "default")
     suspend fun preferredStorageMode(): IntegrationStorageMode =
         if (authClient.getCurrentUser() != null) IntegrationStorageMode.ACCOUNT
         else IntegrationStorageMode.DEVICE_ONLY
 
-    /** Remove only account-owned descriptors during sign-out; device-only entries remain. */
-    suspend fun clearLocalAccountInstances() {
-        repository.list()
-            .filter { it.storageMode == IntegrationStorageMode.ACCOUNT }
-            .forEach { repository.remove(it.id) }
-    }
-
-    /**
-     * One-time safe migration for connections created before account sync existed.
-     * A device-local stack is uploaded only when the backend has no *Arr record,
-     * so a stale device can never overwrite an existing account copy.
-     *
-     * @return true only when a local stack was successfully promoted and uploaded.
-     */
-    suspend fun pushLocalIfRemoteMissing(
-        remoteIntegrations: List<IntegrationMetadataDto>,
-    ): Boolean {
-        if (remoteIntegrations.any { it.integrationType == INTEGRATION_TYPE }) return false
-        val localInstances = repository.list()
-        if (localInstances.isEmpty()) return false
-        val snapshot = localInstances.map { it to repository.apiKey(it).orEmpty() }
-        return try {
-            localInstances.forEach { instance ->
-                if (instance.storageMode != IntegrationStorageMode.ACCOUNT) {
-                    // Omitting apiKey deliberately preserves the existing encrypted local secret.
-                    repository.save(instance.copy(storageMode = IntegrationStorageMode.ACCOUNT))
-                }
-            }
-            val synced = push() == AutomationSyncResult.Synced
-            if (synced.not()) restoreSnapshot(snapshot)
-            synced
-        } catch (failure: Throwable) {
-            restoreSnapshot(snapshot)
-            throw failure
+    /** Clear account copies while retaining independent device settings and legacy rows still on the account. */
+    suspend fun clearLocalAccountInstances(retainedIds: Set<String> = emptySet()): Boolean {
+        val removed = repository.list().filter {
+            it.storageMode == IntegrationStorageMode.ACCOUNT && it.id !in retainedIds
         }
+        removed.forEach { repository.remove(it.id) }
+        return removed.isNotEmpty()
     }
 
     suspend fun push(): AutomationSyncResult {
+        val owner = userIds?.let { com.torve.data.auth.PersonalDataScope(it.currentUserId(), it.currentProfileId()) }
+        val type = scopedType()
         val token = authClient.getValidAccessToken() ?: return AutomationSyncResult.NotSignedIn
         val accountInstances = repository.list().filter { it.storageMode == IntegrationStorageMode.ACCOUNT }
+        userIds?.let { owner?.check(it) }
         if (accountInstances.isEmpty()) {
-            return if (accountSettingsApi.deleteIntegration(token, INTEGRATION_TYPE)) {
+            return if (accountSettingsApi.deleteIntegration(token, type)) {
                 AutomationSyncResult.Synced
             } else {
                 AutomationSyncResult.Failed
@@ -87,11 +64,12 @@ class AutomationAccountSyncService(
             accountInstances,
         )
         credentials[DESCRIPTORS_CREDENTIAL] = descriptors
+        userIds?.let { owner?.check(it) }
         val saved = accountSettingsApi.saveIntegration(
             accessToken = token,
-            integrationType = INTEGRATION_TYPE,
+            integrationType = type,
             request = SaveIntegrationRequest(
-                integrationType = INTEGRATION_TYPE,
+                integrationType = type,
                 storageMode = "account",
                 credentials = credentials,
                 displayIdentifier = "*Arr media automation",
@@ -102,6 +80,7 @@ class AutomationAccountSyncService(
                     // Publishing them as account-private metadata lets the web portal
                     // show what is configured without returning decrypted credentials.
                     "instances_json" to descriptors,
+                    "torve_profile_id" to (owner?.profile ?: "default"),
                 ),
             ),
         )
@@ -225,10 +204,12 @@ class AutomationAccountSyncService(
 
     /** Returns the number of valid account connections applied locally. */
     suspend fun restore(accessToken: String, metadata: IntegrationMetadataDto): Int {
+        val owner = userIds?.let { com.torve.data.auth.PersonalDataScope(it.currentUserId(), it.currentProfileId()) }
         val safeCredentials = accountSettingsApi.getIntegrationCredentials(
             accessToken = accessToken,
-            integrationType = INTEGRATION_TYPE,
+            integrationType = scopedType(),
         )
+        userIds?.let { owner?.check(it) }
         if (safeCredentials.isNullOrEmpty()) return 0
         return restoreSafely(metadata, safeCredentials).restored
     }

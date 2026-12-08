@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="seerr_sign_in_site">Iniciar sessão no Seerr</string>
+    <string name="seerr_sign_in_provider">Iniciar sessão com %1$s</string>
+    <string name="seerr_sign_in_email_help">Usa o endereço de e-mail e a palavra-passe deste site Seerr.</string>
+    <string name="seerr_sign_in_provider_help">Usa a tua conta %1$s para este servidor.</string>
+    <string name="seerr_sign_in_open_failed">Não foi possível abrir o início de sessão no Plex.</string>
+    <string name="emby_phone_setup_description">Inicia sessão com a conta do teu servidor Emby.</string>
+    <string name="plex_phone_setup_description">Inicia sessão no Plex para encontrares os teus servidores e os partilhados.</string>
+    <string name="jellyfin_disconnect_browsing_message">Isto remove a ligação de navegação. Se estiver sincronizada, também será removida do teu perfil Torve.</string>
+</resources>

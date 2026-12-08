@@ -1,5 +1,7 @@
 package com.torve.android.ui.settings
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +89,8 @@ fun AutomationAdministrationScreen(
     onManageConnections: () -> Unit = onBack,
     initialFocusRequester: FocusRequester? = null,
     viewModel: AutomationAdministrationViewModel = koinInject(),
+    embedded: Boolean = false,
+    onEmbeddedFocus: ((FocusRequester) -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsState()
     var profileIndex by remember { mutableIntStateOf(0) }
@@ -94,16 +99,18 @@ fun AutomationAdministrationScreen(
     val tvRefreshFocusRequester = remember { FocusRequester() }
     val tvContentFocusRequester = remember { FocusRequester() }
     val isTvFocusMode = initialFocusRequester != null
+    val pane = com.torve.android.ui.community.LocalEmbeddedSettingsControls.current
 
     // Always let one remote Back press leave this TV-only administration page.
-    BackHandler(enabled = isTvFocusMode, onBack = onBack)
+    BackHandler(enabled = isTvFocusMode && !embedded, onBack = onBack)
 
     LaunchedEffect(state.selectedInstanceId, state.qualityProfiles.size, state.rootFolders.size) {
         profileIndex = profileIndex.coerceIn(0, (state.qualityProfiles.size - 1).coerceAtLeast(0))
         rootIndex = rootIndex.coerceIn(0, (state.rootFolders.size - 1).coerceAtLeast(0))
     }
 
-    LaunchedEffect(initialFocusRequester) {
+    LaunchedEffect(initialFocusRequester, embedded) {
+        if (embedded) return@LaunchedEffect
         initialFocusRequester?.let { requester ->
             delay(120)
             runCatching { requester.requestFocus() }
@@ -113,18 +120,27 @@ fun AutomationAdministrationScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .then(if (pane != null) Modifier else if (embedded && initialFocusRequester != null) {
+                Modifier.onFocusChanged { if (it.hasFocus) onEmbeddedFocus?.invoke(initialFocusRequester) }.focusGroup()
+            } else Modifier.background(MaterialTheme.colorScheme.background))
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .then(if (pane != null) Modifier.padding(bottom = 40.dp)
+                else if (embedded) Modifier.padding(start = 4.dp, end = 8.dp, bottom = 24.dp)
+                else Modifier.padding(horizontal = 20.dp, vertical = 16.dp)),
+        verticalArrangement = Arrangement.spacedBy(if (pane != null) 4.dp else 12.dp),
     ) {
-        Row(
+        if (pane != null) {
+            pane.Action("Connections", if (state.instances.isEmpty()) "No *Arr connections saved" else "Manage *Arr connections",
+                true, Modifier, true, onManageConnections)
+            if (state.instances.isNotEmpty()) {
+                pane.Action("Refresh", if (state.isRefreshing) "Refreshing…" else null,
+                    !state.isRefreshing, Modifier, false, viewModel::refresh)
+            }
+        } else Row(
             modifier = if (isTvFocusMode) Modifier.focusGroup() else Modifier,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(
-                onClick = onBack,
-                modifier = if (isTvFocusMode) {
+            if (!embedded) com.torve.android.ui.components.BackButton(onClick = onBack, modifier = if (isTvFocusMode) {
                     Modifier
                         .focusRequester(tvBackFocusRequester)
                         .focusProperties {
@@ -133,13 +149,10 @@ fun AutomationAdministrationScreen(
                         }
                 } else {
                     Modifier
-                },
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Snow)
-            }
-            Column(Modifier.weight(1f)) {
-                Text("*Arr media automation", color = Snow, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text("Sonarr, Radarr, Prowlarr, Bazarr and Tdarr", color = Silver, style = MaterialTheme.typography.bodySmall)
+                })
+            if (!embedded) Column(Modifier.weight(1f)) {
+                Text(localizedUiText("*Arr media automation"), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(localizedUiText("Sonarr, Radarr, Prowlarr, Bazarr and Tdarr"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
             OutlinedButton(
                 onClick = onManageConnections,
@@ -148,14 +161,14 @@ fun AutomationAdministrationScreen(
                         Modifier
                             .focusRequester(it)
                             .focusProperties {
-                                left = tvBackFocusRequester
+                                if (!embedded) left = tvBackFocusRequester
                                 right = tvRefreshFocusRequester
                                 down = tvContentFocusRequester
                             }
                     }
                     ?: Modifier,
             ) {
-                Text("Connections", color = Snow)
+                Text(localizedUiText("Connections"), color = MaterialTheme.colorScheme.onSurface)
             }
             IconButton(
                 onClick = viewModel::refresh,
@@ -174,14 +187,14 @@ fun AutomationAdministrationScreen(
                 if (state.isRefreshing) {
                     CircularProgressIndicator(Modifier.size(22.dp), color = Amber, strokeWidth = 2.dp)
                 } else {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Amber)
+                    Icon(Icons.Default.Refresh, contentDescription = localizedUiText("Refresh"), tint = Amber)
                 }
             }
         }
 
         if (state.instances.isEmpty()) {
-            AdminCard {
-                Text("No *Arr or media automation services are configured on this device.", color = Snow)
+            if (pane == null) AdminCard {
+                Text(localizedUiText("No *Arr or media automation services are configured on this device."), color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = onManageConnections,
@@ -193,10 +206,20 @@ fun AutomationAdministrationScreen(
                         Modifier
                     },
                     colors = adminButtonColors(),
-                ) { Text("Add connection") }
+                ) { Text(localizedUiText("Add connection")) }
             }
         } else {
-            Text("Service", color = Silver, style = MaterialTheme.typography.labelLarge)
+            val sections = supportedSections(state)
+            if (pane != null) {
+                val selected = state.instances.firstOrNull { it.id == state.selectedInstanceId }
+                pane.Choice("Service", selected?.name.orEmpty(), state.selectedInstanceId.orEmpty(),
+                    state.instances.map { it.id to it.name }) { viewModel.selectInstance(it) }
+                if (sections.size > 1) pane.Choice("Section", state.section.name.lowercase().replaceFirstChar(Char::uppercase),
+                    state.section.name, sections.map { it.name to it.name.lowercase().replaceFirstChar(Char::uppercase) }) {
+                    viewModel.selectSection(AutomationAdminSection.valueOf(it))
+                }
+            } else {
+            Text(localizedUiText("Service"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
             Row(
                 modifier = Modifier.fillMaxWidth().focusGroup().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -218,7 +241,6 @@ fun AutomationAdministrationScreen(
                 }
             }
 
-            val sections = supportedSections(state)
             Row(
                 modifier = Modifier.fillMaxWidth().focusGroup().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -228,8 +250,9 @@ fun AutomationAdministrationScreen(
                     OutlinedButton(
                         onClick = { viewModel.selectSection(section) },
                         colors = adminChoiceButtonColors(state.section == section),
-                    ) { Text(label) }
+                    ) { Text(localizedUiText(label)) }
                 }
+            }
             }
 
             state.busyAction?.let { action ->
@@ -263,17 +286,17 @@ fun AutomationAdministrationScreen(
             title = { Text(confirmation.title) },
             text = { Text(confirmation.description) },
             dismissButton = {
-                TextButton(onClick = viewModel::dismissConfirmation) { Text("Cancel") }
+                TextButton(onClick = viewModel::dismissConfirmation) { Text(localizedUiText("Cancel")) }
             },
             confirmButton = {
                 Row {
                     if (confirmation.kind == AutomationConfirmationKind.REMOVE_QUEUE_ITEM) {
                         TextButton(onClick = { viewModel.confirmPendingAction(blocklistAndSearchAgain = true) }) {
-                            Text("Blocklist & search", color = Amber)
+                            Text(localizedUiText("Blocklist & search"), color = Amber)
                         }
                     }
                     TextButton(onClick = { viewModel.confirmPendingAction() }) {
-                        Text("Confirm", color = Ruby)
+                        Text(localizedUiText("Confirm"), color = Ruby)
                     }
                 }
             },
@@ -291,29 +314,29 @@ private fun LibraryAdmin(
     onNextRoot: () -> Unit,
 ) {
     AdminCard {
-        Text("Add a title", color = Snow, fontWeight = FontWeight.SemiBold)
-        Text("Lookup does not add anything until you select Add.", color = Silver, style = MaterialTheme.typography.bodySmall)
+        Text(localizedUiText("Add a title"), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+        Text(localizedUiText("Lookup does not add anything until you select Add."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = state.searchQuery,
             onValueChange = viewModel::updateSearchQuery,
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("Movie or series") },
+            label = { Text(localizedUiText("Movie or series")) },
             singleLine = true,
         )
         Spacer(Modifier.height(8.dp))
         Button(onClick = viewModel::lookupMedia, enabled = state.busyAction == null, colors = adminButtonColors()) {
-            Text("Search")
+            Text(localizedUiText("Search"))
         }
         if (state.lookupResults.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             OutlinedButton(onClick = onNextProfile, modifier = Modifier.fillMaxWidth()) {
-                Text("Quality: ${state.qualityProfiles.getOrNull(profileIndex)?.name ?: "Not available"}", color = Snow)
+                Text(localizedUiText("Quality: ${state.qualityProfiles.getOrNull(profileIndex)?.name ?: "Not available"}"), color = MaterialTheme.colorScheme.onSurface)
             }
             OutlinedButton(onClick = onNextRoot, modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    "Folder: ${state.rootFolders.getOrNull(rootIndex)?.path ?: "Not available"}",
-                    color = Snow,
+                    localizedUiText("Folder: ${state.rootFolders.getOrNull(rootIndex)?.path ?: "Not available"}"),
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -330,7 +353,7 @@ private fun LibraryAdmin(
         }
     }
     if (state.library.isNotEmpty()) {
-        Text("Managed library (${state.library.size})", color = Snow, fontWeight = FontWeight.SemiBold)
+        Text(localizedUiText("Managed library (${state.library.size})"), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
         state.library.forEach { item ->
             MediaAdminRow(item, item.primaryActionLabel()) { viewModel.activateLibraryItem(item) }
         }
@@ -342,10 +365,10 @@ private fun MediaAdminRow(item: AutomationLibraryItem, action: String, onClick: 
     AdminCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(item.title, color = Snow, fontWeight = FontWeight.SemiBold)
+                Text(item.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
                 Text(
                     item.statusParts().joinToString(" · "),
-                    color = Silver,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -356,42 +379,42 @@ private fun MediaAdminRow(item: AutomationLibraryItem, action: String, onClick: 
 
 @Composable
 private fun ReleaseAdmin(releases: List<AutomationRelease>, viewModel: AutomationAdministrationViewModel) {
-    EmptyHint(releases.isEmpty(), "Choose Find releases from a managed movie.")
+    EmptyHint(releases.isEmpty(), localizedUiText("Choose Find releases from a managed movie."))
     releases.forEach { release ->
         AdminCard {
-            Text(release.title, color = Snow, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(release.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                listOfNotNull(release.quality, release.indexer, release.seeders?.let { "$it seeders" }, release.sizeBytes?.let(::formatBytes)).joinToString(" · "),
-                color = Silver,
+                localizedUiText(listOfNotNull(release.quality, release.indexer, release.seeders?.let { "$it seeders" }, release.sizeBytes?.let(::formatBytes)).joinToString(" · ")),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
             if (release.rejections.isNotEmpty()) {
                 Text(release.rejections.joinToString(" · "), color = Ruby, style = MaterialTheme.typography.bodySmall, maxLines = 2)
             }
             Spacer(Modifier.height(6.dp))
-            Button(onClick = { viewModel.grabRelease(release) }, colors = adminButtonColors()) { Text("Grab release") }
+            Button(onClick = { viewModel.grabRelease(release) }, colors = adminButtonColors()) { Text(localizedUiText("Grab release")) }
         }
     }
 }
 
 @Composable
 private fun QueueAdmin(queue: List<AutomationQueueItem>, viewModel: AutomationAdministrationViewModel) {
-    EmptyHint(queue.isEmpty(), "The acquisition queue is empty.")
+    EmptyHint(queue.isEmpty(), localizedUiText("The acquisition queue is empty."))
     queue.forEach { item -> QueueRow(item, viewModel) }
 }
 
 @Composable
 private fun QueueRow(item: AutomationQueueItem, viewModel: AutomationAdministrationViewModel) {
     AdminCard {
-        Text(item.title, color = Snow, fontWeight = FontWeight.SemiBold)
+        Text(item.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
         Text(
             listOfNotNull(item.status, item.progressPercent?.let { "${it.toInt()}%" }, item.timeLeft, item.errorMessage).joinToString(" · "),
             color = if (item.errorMessage == null) Silver else Ruby,
             style = MaterialTheme.typography.bodySmall,
         )
         Row(modifier = Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { viewModel.retryQueueItem(item) }) { Text("Retry", color = Amber) }
-            OutlinedButton(onClick = { viewModel.requestRemoveQueueItem(item) }) { Text("Remove", color = Ruby) }
+            OutlinedButton(onClick = { viewModel.retryQueueItem(item) }) { Text(localizedUiText("Retry"), color = Amber) }
+            OutlinedButton(onClick = { viewModel.requestRemoveQueueItem(item) }) { Text(localizedUiText("Remove"), color = Ruby) }
         }
     }
 }
@@ -404,25 +427,25 @@ private fun IndexerAdmin(indexers: List<AutomationIndexer>, viewModel: Automatio
     var apiKey by remember { mutableStateOf("") }
     var protocol by remember { mutableStateOf(AutomationIndexerProtocol.TORRENT) }
     AdminCard {
-        Text("Add generic indexer", color = Snow, fontWeight = FontWeight.SemiBold)
-        Text("Supports Torznab torrent and Newznab usenet endpoints.", color = Silver, style = MaterialTheme.typography.bodySmall)
+        Text(localizedUiText("Add generic indexer"), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+        Text(localizedUiText("Supports Torznab torrent and Newznab usenet endpoints."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Row(modifier = Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AutomationIndexerProtocol.entries.forEach { choice ->
                 val label = if (choice == AutomationIndexerProtocol.TORRENT) "Torznab" else "Newznab"
                 OutlinedButton(
                     onClick = { protocol = choice },
                     colors = adminChoiceButtonColors(protocol == choice),
-                ) { Text(label) }
+                ) { Text(localizedUiText(label)) }
             }
         }
-        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
-        OutlinedTextField(baseUrl, { baseUrl = it }, Modifier.fillMaxWidth(), label = { Text("Base URL") }, singleLine = true)
-        OutlinedTextField(apiPath, { apiPath = it }, Modifier.fillMaxWidth(), label = { Text("API path") }, singleLine = true)
+        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text(localizedUiText("Name")) }, singleLine = true)
+        OutlinedTextField(baseUrl, { baseUrl = it }, Modifier.fillMaxWidth(), label = { Text(localizedUiText("Base URL")) }, singleLine = true)
+        OutlinedTextField(apiPath, { apiPath = it }, Modifier.fillMaxWidth(), label = { Text(localizedUiText("API path")) }, singleLine = true)
         OutlinedTextField(
             apiKey,
             { apiKey = it },
             Modifier.fillMaxWidth(),
-            label = { Text("Indexer API key") },
+            label = { Text(localizedUiText("Indexer API key")) },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
         )
@@ -440,21 +463,21 @@ private fun IndexerAdmin(indexers: List<AutomationIndexer>, viewModel: Automatio
             },
             enabled = name.isNotBlank() && baseUrl.isNotBlank(),
             colors = adminButtonColors(),
-        ) { Text("Add and enable") }
+        ) { Text(localizedUiText("Add and enable")) }
     }
-    EmptyHint(indexers.isEmpty(), "No indexers are attached to this service.")
+    EmptyHint(indexers.isEmpty(), localizedUiText("No indexers are attached to this service."))
     indexers.forEach { indexer ->
         AdminCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(indexer.name, color = Snow, fontWeight = FontWeight.SemiBold)
-                    Text(listOfNotNull(indexer.implementation, indexer.protocol, indexer.status).joinToString(" · "), color = Silver, style = MaterialTheme.typography.bodySmall)
+                    Text(indexer.name, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                    Text(listOfNotNull(indexer.implementation, indexer.protocol, indexer.status).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = indexer.enabled, onCheckedChange = { viewModel.setIndexerEnabled(indexer, it) })
             }
             Row(modifier = Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { viewModel.testIndexer(indexer) }) { Text("Test", color = Amber) }
-                OutlinedButton(onClick = { viewModel.requestDeleteIndexer(indexer) }) { Text("Delete", color = Ruby) }
+                OutlinedButton(onClick = { viewModel.testIndexer(indexer) }) { Text(localizedUiText("Test"), color = Amber) }
+                OutlinedButton(onClick = { viewModel.requestDeleteIndexer(indexer) }) { Text(localizedUiText("Delete"), color = Ruby) }
             }
         }
     }
@@ -462,11 +485,11 @@ private fun IndexerAdmin(indexers: List<AutomationIndexer>, viewModel: Automatio
 
 @Composable
 private fun SubtitleAdmin(state: AutomationAdministrationUiState, viewModel: AutomationAdministrationViewModel) {
-    EmptyHint(state.wantedSubtitles.isEmpty(), "Bazarr has no wanted subtitles right now.")
+    EmptyHint(state.wantedSubtitles.isEmpty(), localizedUiText("Bazarr has no wanted subtitles right now."))
     state.wantedSubtitles.forEach { target -> SubtitleTargetRow(target, viewModel) }
     val target = state.selectedSubtitleTarget
     if (target != null && state.subtitleCandidates.isNotEmpty()) {
-        Text("Candidates for ${target.title}", color = Snow, fontWeight = FontWeight.SemiBold)
+        Text(localizedUiText("Candidates for ${target.title}"), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
         state.subtitleCandidates.forEach { candidate -> SubtitleCandidateRow(target, candidate, viewModel) }
     }
 }
@@ -474,12 +497,12 @@ private fun SubtitleAdmin(state: AutomationAdministrationUiState, viewModel: Aut
 @Composable
 private fun SubtitleTargetRow(target: AutomationSubtitleTarget, viewModel: AutomationAdministrationViewModel) {
     AdminCard {
-        Text(target.title, color = Snow, fontWeight = FontWeight.SemiBold)
-        Text("Missing: ${target.missingLanguages.joinToString().ifBlank { "configured languages" }}", color = Silver, style = MaterialTheme.typography.bodySmall)
+        Text(target.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+        Text(localizedUiText("Missing: ${target.missingLanguages.joinToString().ifBlank { "configured languages" }}"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Row(modifier = Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { viewModel.searchSubtitles(target) }, colors = adminButtonColors()) { Text("Interactive search") }
+            Button(onClick = { viewModel.searchSubtitles(target) }, colors = adminButtonColors()) { Text(localizedUiText("Interactive search")) }
             OutlinedButton(onClick = { viewModel.searchMissingSubtitle(target, target.missingLanguages.firstOrNull().orEmpty()) }) {
-                Text("Auto search", color = Amber)
+                Text(localizedUiText("Auto search"), color = Amber)
             }
         }
     }
@@ -494,10 +517,10 @@ private fun SubtitleCandidateRow(
     AdminCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("${candidate.language} · ${candidate.provider}", color = Snow, fontWeight = FontWeight.SemiBold)
-                Text(listOfNotNull(candidate.score?.let { "Score ${it.toInt()}" }, candidate.release).joinToString(" · "), color = Silver, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                Text("${candidate.language} · ${candidate.provider}", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                Text(localizedUiText(listOfNotNull(candidate.score?.let { "Score ${it.toInt()}" }, candidate.release).joinToString(" · ")), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2)
             }
-            Button(onClick = { viewModel.downloadSubtitle(target, candidate) }, colors = adminButtonColors()) { Text("Download") }
+            Button(onClick = { viewModel.downloadSubtitle(target, candidate) }, colors = adminButtonColors()) { Text(localizedUiText("Download")) }
         }
     }
 }
@@ -506,67 +529,67 @@ private fun SubtitleCandidateRow(
 private fun TdarrAdmin(state: AutomationAdministrationUiState, viewModel: AutomationAdministrationViewModel) {
     val tdarr = state.tdarr
     if (tdarr == null) {
-        EmptyHint(true, "Connect to Tdarr and refresh to load libraries, nodes and jobs.")
+        EmptyHint(true, localizedUiText("Connect to Tdarr and refresh to load libraries, nodes and jobs."))
         return
     }
-    Text("Libraries", color = Snow, fontWeight = FontWeight.SemiBold)
+    Text(localizedUiText("Libraries"), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
     tdarr.libraries.forEach { library ->
         AdminCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(library.name, color = Snow, fontWeight = FontWeight.SemiBold)
-                    Text(library.sourcePath.orEmpty(), color = Silver, style = MaterialTheme.typography.bodySmall)
+                    Text(library.name, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                    Text(library.sourcePath.orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
-                Button(onClick = { viewModel.scanTdarrLibrary(TdarrScanRequest(library.id)) }, colors = adminButtonColors()) { Text("Scan") }
+                Button(onClick = { viewModel.scanTdarrLibrary(TdarrScanRequest(library.id)) }, colors = adminButtonColors()) { Text(localizedUiText("Scan")) }
             }
         }
     }
-    Text("Automations", color = Snow, fontWeight = FontWeight.SemiBold)
+    Text(localizedUiText("Automations"), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
     tdarr.automations.forEach { automation ->
         AdminCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(automation.name, color = Snow, modifier = Modifier.weight(1f))
+                Text(automation.name, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                 Button(
                     onClick = { viewModel.runTdarrAutomation(TdarrRunAutomationRequest(automation.id, executeImmediately = true)) },
                     colors = adminButtonColors(),
-                ) { Text("Run") }
+                ) { Text(localizedUiText("Run")) }
             }
         }
     }
-    Text("Nodes and active workers", color = Snow, fontWeight = FontWeight.SemiBold)
+    Text(localizedUiText("Nodes and active workers"), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
     tdarr.nodes.forEach { node ->
         AdminCard {
-            Text("${node.name} · ${if (node.online) "online" else "offline"}", color = if (node.online) Emerald else Ruby, fontWeight = FontWeight.SemiBold)
+            Text(localizedUiText("${node.name} · ${if (node.online) "online" else "offline"}"), color = if (node.online) Emerald else Ruby, fontWeight = FontWeight.SemiBold)
             Row(modifier = Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
                     viewModel.changeTdarrWorkerLimit(TdarrWorkerLimitRequest(node.id, "transcodecpu", TdarrWorkerLimitChange.DECREASE))
-                }) { Text("CPU −", color = Snow) }
+                }) { Text("CPU −", color = MaterialTheme.colorScheme.onSurface) }
                 OutlinedButton(onClick = {
                     viewModel.changeTdarrWorkerLimit(TdarrWorkerLimitRequest(node.id, "transcodecpu", TdarrWorkerLimitChange.INCREASE))
                 }) { Text("CPU +", color = Amber) }
             }
             node.workers.forEach { worker ->
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                    Text("${worker.workerType} · ${worker.status}", color = Silver, modifier = Modifier.weight(1f))
+                    Text("${worker.workerType} · ${worker.status}", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                     OutlinedButton(onClick = { viewModel.requestCancelTdarrWorker(TdarrWorkerAction(node.id, worker.workerId)) }) {
-                        Text("Cancel", color = Ruby)
+                        Text(localizedUiText("Cancel"), color = Ruby)
                     }
                 }
             }
         }
     }
-    Text("Jobs (${tdarr.jobs.size})", color = Snow, fontWeight = FontWeight.SemiBold)
+    Text(localizedUiText("Jobs (${tdarr.jobs.size})"), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
     tdarr.jobs.take(100).forEach { job ->
         AdminCard {
-            Text(job.file.substringAfterLast('/').substringAfterLast('\\'), color = Snow, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(job.status, job.progressPercent?.let { "${it.toInt()}%" }).joinToString(" · "), color = Silver, style = MaterialTheme.typography.bodySmall)
+            Text(job.file.substringAfterLast('/').substringAfterLast('\\'), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull(job.status, job.progressPercent?.let { "${it.toInt()}%" }).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             Row(
                 modifier = Modifier.fillMaxWidth().focusGroup().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 tdarrJobActions(job).forEach { action ->
                     OutlinedButton(onClick = { viewModel.actOnTdarrJob(TdarrJobActionRequest(job.id, action)) }) {
-                        Text(action.label(), color = if (action == TdarrJobAction.SKIP) Ruby else Snow)
+                        Text(localizedUiText(action.label()), color = if (action == TdarrJobAction.SKIP) Ruby else Snow)
                     }
                 }
             }
@@ -585,10 +608,12 @@ private fun TdarrJobAction.label(): String = name.lowercase().replaceFirstChar {
 
 @Composable
 private fun AdminCard(content: @Composable ColumnScope.() -> Unit) {
+    val embedded = com.torve.android.ui.community.LocalEmbeddedSettingsControls.current != null
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Gunmetal.copy(alpha = 0.86f)),
-        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().then(if (embedded) Modifier.padding(4.dp) else Modifier),
+        colors = CardDefaults.cardColors(containerColor = if (embedded) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .35f)
+            else MaterialTheme.colorScheme.surface.copy(alpha = .86f)),
+        shape = RoundedCornerShape(if (embedded) 20.dp else 12.dp),
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), content = content)
     }
@@ -604,17 +629,19 @@ private fun AdminStatus(message: String, color: androidx.compose.ui.graphics.Col
             CircularProgressIndicator(Modifier.size(18.dp), color = color, strokeWidth = 2.dp)
             Spacer(Modifier.width(8.dp))
         }
-        Text(message, color = color, style = MaterialTheme.typography.bodySmall)
+        Text(localizedUiText(message), color = color, style = MaterialTheme.typography.bodySmall)
     }
 }
 
 @Composable
 private fun EmptyHint(show: Boolean, text: String) {
-    if (show) AdminCard { Text(text, color = Silver) }
+    if (show) AdminCard { Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant) }
 }
 
 @Composable
-private fun adminButtonColors() = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian)
+private fun adminButtonColors() = if (com.torve.android.ui.community.LocalEmbeddedSettingsControls.current != null)
+    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurface)
+else ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian)
 
 @Composable
 private fun adminChoiceButtonColors(selected: Boolean) = ButtonDefaults.outlinedButtonColors(

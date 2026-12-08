@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
+import com.torve.presentation.settings.OptionalAppFeature
+import com.torve.presentation.settings.isAppFeatureEnabled
 
 enum class AcquisitionStage {
     REQUESTED,
@@ -114,12 +116,17 @@ class PermanentLibraryViewModel(
     private val adminClient: AutomationAdminClient,
     private val telemetry: TelemetryEmitter = NoOpTelemetryEmitter(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main),
+    private val metadataRepository: com.torve.domain.repository.MetadataRepository? = null,
+    private val requestMonitor: LibraryRequestMonitor? = null,
+    private val featurePreferences: com.torve.domain.repository.PreferencesRepository? = null,
 ) {
     private val _state = MutableStateFlow(PermanentLibraryUiState())
     val state: StateFlow<PermanentLibraryUiState> = _state.asStateFlow()
 
     private var pollJob: Job? = null
     private var previousStages: Map<String, AcquisitionStage>? = null
+    private data class CachedArtwork(val item: com.torve.domain.model.MediaItem?, val loadedAt: Long)
+    private val queueArtwork = mutableMapOf<String, CachedArtwork>()
 
     init {
         refresh(showLoading = true)
@@ -369,11 +376,15 @@ class PermanentLibraryViewModel(
     }
 
     private suspend fun loadSnapshot(): PermanentLibraryUiState = coroutineScope {
+        if (featurePreferences?.isAppFeatureEnabled(OptionalAppFeature.ARR_STACK) == false) {
+            return@coroutineScope PermanentLibraryUiState()
+        }
         val configured = async { runCatching { lifecycleService.isConfigured() }.getOrDefault(false) }
         val entries = async { lifecycleService.listRecent(60) }
         val queues = async { loadQueueSnapshots() }
         val lifecycleEntries = entries.await()
         val queueEntries = queues.await()
+        for (entry in lifecycleEntries) requestMonitor?.track(entry.status, entry.title)
         val merged = lifecycleEntries.map { entry ->
             entry.mergeWith(queueEntries.bestMatch(entry))
         }.toMutableList()
@@ -410,12 +421,35 @@ class PermanentLibraryViewModel(
         val queue = (queueResult.await() as? AutomationAdminResult.Success)?.value.orEmpty()
         val libraryById = library.associateBy(AutomationLibraryItem::id)
         queue.map { row ->
-            QueueSnapshot(
+            val snapshot = QueueSnapshot(
                 instance = instance,
                 queue = row,
                 libraryItem = row.mediaId?.let(libraryById::get),
             )
+            snapshot.copy(catalogItem = resolveQueueArtwork(snapshot))
         }
+    }
+
+    private suspend fun resolveQueueArtwork(queue: QueueSnapshot): com.torve.domain.model.MediaItem? {
+        val metadata = metadataRepository ?: return null
+        val title = (queue.libraryItem?.title ?: queue.queue.title).releaseDisplayTitle()
+        val key = "${queue.mediaType}:$title:${queue.libraryItem?.year}"
+        val now = Clock.System.now().toEpochMilliseconds()
+        queueArtwork[key]?.takeIf { now - it.loadedAt < 300_000L }?.let { return it.item }
+        val item = runCatching {
+            if (queue.mediaType == MediaType.MOVIE && queue.libraryItem?.externalId != null) {
+                metadata.getDetail("movie", queue.libraryItem.externalId)
+            } else {
+                // Only a unique exact title (and known year) can supply artwork.
+                metadata.searchMulti(title).filter {
+                    it.type == queue.mediaType && it.title.normalizedLibraryTitle() == title.normalizedLibraryTitle() &&
+                        (queue.libraryItem?.year == null || it.year == queue.libraryItem.year)
+                }.singleOrNull()
+            }
+        }.getOrNull()
+        if (queueArtwork.size >= 64) queueArtwork.remove(queueArtwork.keys.first())
+        queueArtwork[key] = CachedArtwork(item, now)
+        return item
     }
 }
 
@@ -423,11 +457,12 @@ private data class QueueSnapshot(
     val instance: AutomationInstance,
     val queue: AutomationQueueItem,
     val libraryItem: AutomationLibraryItem?,
+    val catalogItem: com.torve.domain.model.MediaItem? = null,
 ) {
     val mediaType: MediaType
         get() = when (queue.mediaKind ?: libraryItem?.kind) {
             AutomationMediaKind.SERIES, AutomationMediaKind.EPISODE -> MediaType.SERIES
-            else -> MediaType.MOVIE
+            else -> if (instance.serviceType == AutomationServiceType.SONARR) MediaType.SERIES else MediaType.MOVIE
         }
 
     fun toLifecycleItem(): AcquisitionLifecycleItem {
@@ -439,16 +474,17 @@ private data class QueueSnapshot(
             queue.status.contains("download", ignoreCase = true) -> AcquisitionStage.DOWNLOADING
             else -> AcquisitionStage.SEARCHING
         }
-        val tmdbId = if (mediaType == MediaType.MOVIE) library?.externalId else null
+        val tmdbId = catalogItem?.tmdbId ?: if (mediaType == MediaType.MOVIE) library?.externalId else null
         val tvdbId = if (mediaType == MediaType.SERIES) library?.externalId else null
         return AcquisitionLifecycleItem(
             tmdbId = tmdbId,
             tvdbId = tvdbId,
             mediaType = mediaType,
-            title = library?.title ?: queue.title,
-            year = library?.year,
-            overview = library?.overview,
-            posterUrl = library?.posterUrl,
+            title = catalogItem?.title ?: (library?.title ?: queue.title).releaseDisplayTitle(),
+            year = library?.year ?: catalogItem?.year,
+            overview = library?.overview ?: catalogItem?.overview,
+            posterUrl = catalogItem?.posterUrl ?: library?.posterUrl?.takeIf { it.startsWith("http") },
+            backdropUrl = catalogItem?.backdropUrl,
             stage = stage,
             statusLabel = queueStatusLabel(queue, error),
             progressPercent = queue.progressPercent,
@@ -498,8 +534,8 @@ private fun MediaLifecycleEntry.mergeWith(queue: QueueSnapshot?): AcquisitionLif
         title = title,
         year = year,
         overview = overview,
-        posterUrl = posterUrl,
-        backdropUrl = backdropUrl,
+        posterUrl = posterUrl?.takeIf { it.isNotBlank() } ?: queue?.catalogItem?.posterUrl ?: queue?.libraryItem?.posterUrl,
+        backdropUrl = backdropUrl?.takeIf { it.isNotBlank() } ?: queue?.catalogItem?.backdropUrl,
         rating = rating,
         requestId = status.requestId,
         stage = stage,
@@ -526,12 +562,13 @@ private fun List<QueueSnapshot>.bestMatch(entry: MediaLifecycleEntry): QueueSnap
             MediaType.MOVIE -> queue.mediaType == MediaType.MOVIE &&
                 queue.libraryItem?.externalId == entry.status.tmdbId
             MediaType.SERIES -> queue.mediaType == MediaType.SERIES &&
-                entry.tvdbId != null && queue.libraryItem?.externalId == entry.tvdbId
+                ((entry.tvdbId != null && queue.libraryItem?.externalId == entry.tvdbId) ||
+                    queue.catalogItem?.tmdbId == entry.status.tmdbId)
             else -> false
         }
     } ?: firstOrNull { queue ->
         queue.mediaType == entry.status.mediaType &&
-            (queue.libraryItem?.title ?: queue.queue.title).normalizedLibraryTitle() ==
+            (queue.libraryItem?.title ?: queue.queue.title).releaseDisplayTitle().normalizedLibraryTitle() ==
             entry.title.normalizedLibraryTitle()
     }
 }
@@ -541,8 +578,9 @@ private fun AcquisitionLifecycleItem.matches(queue: QueueSnapshot): Boolean {
     val externalId = queue.libraryItem?.externalId
     if (mediaType == MediaType.MOVIE && tmdbId != null && tmdbId == externalId) return true
     if (mediaType == MediaType.SERIES && tvdbId != null && tvdbId == externalId) return true
+    if (tmdbId != null && tmdbId == queue.catalogItem?.tmdbId) return true
     return title.normalizedLibraryTitle() ==
-        (queue.libraryItem?.title ?: queue.queue.title).normalizedLibraryTitle()
+        (queue.libraryItem?.title ?: queue.queue.title).releaseDisplayTitle().normalizedLibraryTitle()
 }
 
 private fun queueStatusLabel(queue: AutomationQueueItem, error: String?): String {
@@ -576,3 +614,8 @@ private fun stageRank(stage: AcquisitionStage): Int = when (stage) {
 private fun String.normalizedLibraryTitle(): String = lowercase()
     .replace(Regex("[^a-z0-9]+"), " ")
     .trim()
+
+internal fun String.releaseDisplayTitle(): String {
+    val season = Regex("(?i)[ ._-]+S\\d{1,3}(?:E\\d{1,3})?(?=[ ._-]|$)").find(this)
+    return if (season != null) substring(0, season.range.first).replace('.', ' ').replace('_', ' ').trim() else this
+}

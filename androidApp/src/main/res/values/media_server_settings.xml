@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="seerr_sign_in_site">Sign in to Seerr</string>
+    <string name="seerr_sign_in_provider">Sign in with %1$s</string>
+    <string name="seerr_sign_in_email_help">Use the email address and password for this Seerr site.</string>
+    <string name="seerr_sign_in_provider_help">Use your %1$s account for this server.</string>
+    <string name="seerr_sign_in_open_failed">Couldn’t open Plex sign-in.</string>
+    <string name="emby_phone_setup_description">Sign in with your Emby server account.</string>
+    <string name="plex_phone_setup_description">Sign in with Plex to find your own and shared servers.</string>
+    <string name="jellyfin_disconnect_browsing_message">This removes the browsing connection. A synced connection is also removed from your Torve profile.</string>
+</resources>

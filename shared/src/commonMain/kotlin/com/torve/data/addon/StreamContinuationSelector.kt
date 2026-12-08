@@ -7,6 +7,7 @@ import kotlin.math.roundToInt
 
 /** How closely an autoplay candidate preserves the source that is already playing. */
 enum class ContinuationFallbackTier(val priority: Int) {
+    SAME_EPISODE_GROUP(-1),
     SAME_RELEASE_FAMILY(0),
     SAME_FORMAT(1),
     SAME_OR_HIGHER_RESOLUTION(2),
@@ -73,6 +74,8 @@ data class SourceProfile(
     val fileIndex: Int?,
     val movieHash: String? = null,
     val movieHashAvailable: Boolean = false,
+    val bingeGroup: String? = null,
+    val addonBaseUrl: String? = null,
 ) {
     fun debugSummary(): String = buildString {
         append("family=").append(releaseFamily ?: "unknown")
@@ -177,6 +180,8 @@ data class SourceProfile(
                 fps = parseReleaseFps(releaseName),
                 infoHash = stream.infoHash?.lowercase(),
                 fileIndex = stream.fileIdx,
+                bingeGroup = stream.bingeGroup?.trim()?.takeIf { it.isNotEmpty() },
+                addonBaseUrl = stream.addonBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() },
             )
         }
     }
@@ -222,6 +227,11 @@ class StreamContinuationSelector(
         (hostAdjustment + sessionAdjustment).coerceIn(-32, 24)
     },
 ) {
+    /** Cached startup results must not win before the matching add-on has answered. */
+    fun canStartFromPartialResults(candidates: List<ParsedStream>, reference: SourceProfile?): Boolean =
+        reference == null || reference.bingeGroup == null || reference.addonBaseUrl == null ||
+            candidates.any { reference.matchesEpisodeGroup(SourceProfile.from(it)) }
+
     fun rankSourcesForContinuation(
         candidates: List<ParsedStream>,
         reference: SourceProfile,
@@ -250,6 +260,8 @@ class StreamContinuationSelector(
         fun factor(label: String, points: Int) {
             if (points != 0) factors += ContinuationScoreFactor(label, points)
         }
+        val sameEpisodeGroup = reference.matchesEpisodeGroup(candidate)
+        if (sameEpisodeGroup) factor("same episode group", 40)
 
         val sameStem = knownEqual(reference.seriesStem, candidate.seriesStem)
         val sameGroup = knownEqual(reference.releaseGroup, candidate.releaseGroup)
@@ -334,6 +346,7 @@ class StreamContinuationSelector(
             characteristicsCompatible(reference.codec, candidate.codec) &&
             characteristicsCompatible(reference.dynamicRange, candidate.dynamicRange)
         val tier = when {
+            sameEpisodeGroup -> ContinuationFallbackTier.SAME_EPISODE_GROUP
             (exactFamily || nearFamily) && sameResolution && sameFormat && sizeComparable ->
                 ContinuationFallbackTier.SAME_RELEASE_FAMILY
             sameResolution && sameFormat && sizeComparable ->
@@ -487,6 +500,9 @@ class SourceContinuationSession {
 
     fun currentProfile(): SourceProfile? = active
 
+    fun profileForPlayback(playbackUrl: String): SourceProfile? =
+        active?.takeIf { canonicalPlaybackUrl(playbackUrl) in activePlaybackUrls }
+
     fun currentStream(): ParsedStream? = activeStream
 
     fun recordMovieHash(movieHash: String, fileSize: Long): SourceProfile? {
@@ -516,6 +532,13 @@ class SourceContinuationSession {
 object SourceContinuationSessionStore {
     val session = SourceContinuationSession()
 }
+
+/** Treat the hint as opaque and local to one configured add-on, never a global group name. */
+internal fun SourceProfile.matchesEpisodeGroup(candidate: SourceProfile): Boolean =
+    !bingeGroup.isNullOrBlank() && bingeGroup == candidate.bingeGroup &&
+        !addonBaseUrl.isNullOrBlank() && addonBaseUrl == candidate.addonBaseUrl &&
+        (resolutionHeight == null || candidate.resolutionHeight == null || resolutionHeight == candidate.resolutionHeight) &&
+        (languages.isEmpty() || candidate.languages.isEmpty() || languages.intersect(candidate.languages).isNotEmpty())
 
 /** Canonical release identity shared by source continuity and subtitle matching. */
 typealias MediaReleaseFingerprint = SourceProfile

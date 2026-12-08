@@ -15,6 +15,8 @@ enum class IntegrationSecretKey {
     DEBRID_RD_CLIENT_ID,
     DEBRID_RD_CLIENT_SECRET,
     SIMKL_ACCESS_TOKEN,
+    /** User-supplied NAS/WebDAV credentials; device-only and profile-scoped. */
+    WEBDAV_CONNECTION,
     JELLYFIN_API_KEY,
     PLEX_ACCESS_TOKEN,
     SEERR_API_KEY,

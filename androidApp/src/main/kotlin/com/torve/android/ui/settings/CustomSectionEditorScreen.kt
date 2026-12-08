@@ -1,5 +1,7 @@
 package com.torve.android.ui.settings
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -73,6 +75,7 @@ import com.torve.domain.repository.MetadataRepository
 import com.torve.presentation.home.HomeViewModel
 import com.torve.presentation.settings.SettingsViewModel
 import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -113,6 +116,10 @@ fun CustomSectionEditorScreen(
     var castPersons by remember { mutableStateOf(existingSection?.filters?.withCast ?: emptyList()) }
     var crewPersons by remember { mutableStateOf(existingSection?.filters?.withCrew ?: emptyList()) }
     var keywordIds by remember { mutableStateOf(existingSection?.filters?.withKeywords ?: emptyList()) }
+    var excludedGenreIds by remember { mutableStateOf(existingSection?.filters?.excludedGenreIds.orEmpty()) }
+    var moodId by remember { mutableStateOf(existingSection?.filters?.moodId) }
+    var requireAllKeywords by remember { mutableStateOf(existingSection?.filters?.requireAllKeywords ?: false) }
+    var catalogueTitles by remember { mutableStateOf(existingSection?.filters?.catalogueTitles.orEmpty()) }
     var specificItems: List<SpecificItem> by remember {
         val initial = existingSection?.filters?.specificTmdbIds?.map {
             SpecificItem(tmdbId = it.tmdbId, title = it.title, mediaType = it.mediaType)
@@ -156,73 +163,39 @@ fun CustomSectionEditorScreen(
     )
 
     fun performAiSearch() {
-        if (aiSearchQuery.isBlank()) return
+        if (aiSearchQuery.isBlank() || isAiSearching) return
         isAiSearching = true
         aiSearchError = null
         scope.launch {
             try {
                 val aiKey = settingsState.activeAiApiKey
                 val normalizedQuery = normalizeAiQuery(aiSearchQuery)
-                val result = if (aiKey.isNotBlank()) {
-                    keywordSearchService.searchWithAi(settingsState.aiProvider, aiKey, normalizedQuery)
-                } else {
-                    keywordSearchService.searchWithTmdbFallback(normalizedQuery)
-                }
+                val result = if (aiKey.isBlank()) keywordSearchService.searchCatalogueForCustomRow(aiSearchQuery, mediaType)
+                else keywordSearchService.searchForCustomRow(settingsState.aiProvider, aiKey, aiSearchQuery)
+                specificItems = result.specificItems
+                catalogueTitles = result.catalogueTitles
+                if (result.title.isNotBlank()) title = result.title
+                selectedGenres = result.genreIds
+                keywordIds = result.keywordIds
+                excludedGenreIds = result.excludedGenreIds
+                moodId = result.moodId
+                requireAllKeywords = keywordIds.isNotEmpty()
+                inferredKeywordTerms = result.inferredKeywordTerms
+                yearFrom = result.yearFrom?.toString().orEmpty()
+                yearTo = result.yearTo?.toString().orEmpty()
+                if (result.sortBy.isNotBlank()) sortBy = result.sortBy
+                result.minRating?.let { minRating = it.toString() }
+                result.mediaType?.let { mediaType = it }
 
-                if (result.mode == "specific" && result.specificItems.isNotEmpty()) {
-                    // Specific mode: set matched titles, clear discover filters
-                    specificItems = result.specificItems
-                    if (result.title.isNotBlank()) title = result.title
-                    selectedGenres = emptyList()
-                    keywordIds = emptyList()
-                    inferredKeywordTerms = result.inferredKeywordTerms
-                    yearFrom = ""
-                    yearTo = ""
-                    minRating = ""
-                    sortBy = "popularity.desc"
-                } else if (result.mode == "person_filtered" && result.specificItems.isNotEmpty()) {
-                    // Person filtered with AI-identified specific titles
-                    specificItems = result.specificItems
-                    if (result.title.isNotBlank()) title = result.title
-                    selectedGenres = emptyList()
-                    keywordIds = emptyList()
-                    inferredKeywordTerms = emptyList()
-                    yearFrom = ""
-                    yearTo = ""
-                    minRating = ""
-                    sortBy = "popularity.desc"
-                } else if ((result.mode == "person_credits" || result.mode == "person_filtered") && result.personId != null) {
-                    // Person credits or person_filtered fallback (no specific titles): add as cast/crew filter
-                    specificItems = emptyList()
-                    if (result.title.isNotBlank()) title = result.title
-                    val pId = result.personId!!
-                    val saved = SavedPerson(pId, result.personName ?: "")
+                val personId = result.personId
+                if (personId != null) {
+                    val saved = SavedPerson(personId, result.personName.orEmpty())
                     if (result.isDirector) {
                         crewPersons = (crewPersons + saved).distinctBy { it.id }
                     } else {
                         castPersons = (castPersons + saved).distinctBy { it.id }
                     }
-                    if (result.genreIds.isNotEmpty()) selectedGenres = result.genreIds
-                    if (result.keywordIds.isNotEmpty()) keywordIds = result.keywordIds
-                    inferredKeywordTerms = result.inferredKeywordTerms
-                    result.yearFrom?.let { yearFrom = it.toString() }
-                    result.yearTo?.let { yearTo = it.toString() }
-                    if (result.sortBy.isNotBlank()) sortBy = result.sortBy
-                    result.minRating?.let { minRating = it.toString() }
-                    result.mediaType?.let { mediaType = it }
-                } else {
-                    // Discover mode: auto-fill filter fields, clear specific items
-                    specificItems = emptyList()
-                    if (result.title.isNotBlank()) title = result.title
-                    if (result.genreIds.isNotEmpty()) selectedGenres = result.genreIds
-                    if (result.keywordIds.isNotEmpty()) keywordIds = result.keywordIds
-                    inferredKeywordTerms = result.inferredKeywordTerms
-                    result.yearFrom?.let { yearFrom = it.toString() }
-                    result.yearTo?.let { yearTo = it.toString() }
-                    if (result.sortBy.isNotBlank()) sortBy = result.sortBy
-                    result.minRating?.let { minRating = it.toString() }
-                    result.mediaType?.let { mediaType = it }
-
+                } else if (specificItems.isEmpty() && catalogueTitles.isEmpty()) {
                     val lowered = normalizedQuery.lowercase()
 
                     // Country / region parsing (origin country)
@@ -414,6 +387,8 @@ fun CustomSectionEditorScreen(
                         mediaType = if (lowered.contains("movie") || lowered.contains("movies")) "both" else "movie"
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 aiSearchError = e.message ?: "Search failed"
             } finally {
@@ -439,10 +414,10 @@ fun CustomSectionEditorScreen(
             BackButton(onClick = onBack)
             Spacer(Modifier.width(12.dp))
             Text(
-                if (isEditing) "Edit Section" else "New Custom Section",
+                localizedUiText(if (isEditing) "Edit Section" else "New Custom Section"),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-                color = Snow,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
             if (isEditing) {
@@ -450,21 +425,22 @@ fun CustomSectionEditorScreen(
                     viewModel.deleteCustomSection(sectionId!!)
                     onBack()
                 }) {
-                    Icon(Icons.Rounded.Delete, "Delete", tint = Ruby)
+                    Icon(Icons.Rounded.Delete, localizedUiText("Delete"), tint = Ruby)
                 }
             }
         }
 
         Column(Modifier.padding(horizontal = 16.dp)) {
             // ── AI-Powered Search ──
-            SectionLabel("Describe what you want")
+            SectionLabel(localizedUiText("Describe what you want"))
             OutlinedTextField(
                 value = aiSearchQuery,
-                onValueChange = { aiSearchQuery = it },
+                onValueChange = { aiSearchQuery = it; aiSearchError = null },
+                enabled = !isAiSearching,
                 placeholder = {
                     Text(
-                        "e.g. christmas movies, dark sci-fi thriller 90s...",
-                        color = Silver.copy(alpha = 0.6f),
+                        localizedUiText("e.g. christmas movies, dark sci-fi thriller 90s..."),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                     )
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -481,7 +457,7 @@ fun CustomSectionEditorScreen(
                         )
                     } else {
                         IconButton(onClick = { performAiSearch() }) {
-                            Icon(Icons.Rounded.Search, "Search", tint = Amber)
+                            Icon(Icons.Rounded.Search, localizedUiText("Search"), tint = Amber)
                         }
                     }
                 },
@@ -493,16 +469,16 @@ fun CustomSectionEditorScreen(
 
             if (settingsState.activeAiApiKey.isBlank()) {
                 Text(
-                    "Tip: Add an AI API key in Settings for smarter AI results",
+                    localizedUiText("Tip: Add an AI API key in Settings for smarter AI results"),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Silver.copy(alpha = 0.6f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
 
             if (inferredKeywordTerms.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
-                SectionLabel("Inferred Keywords")
+                SectionLabel(localizedUiText("Inferred Keywords"))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -521,7 +497,7 @@ fun CustomSectionEditorScreen(
 
             aiSearchError?.let { error ->
                 Text(
-                    error,
+                    localizedUiText(error),
                     style = MaterialTheme.typography.bodySmall,
                     color = Ruby,
                     modifier = Modifier.padding(top = 4.dp),
@@ -529,9 +505,9 @@ fun CustomSectionEditorScreen(
             }
 
             // Matched Titles (specific mode)
-            if (specificItems.isNotEmpty()) {
+            if (specificItems.isNotEmpty() || catalogueTitles.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
-                SectionLabel("Matched Titles")
+                SectionLabel(localizedUiText("Matched Titles"))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -542,7 +518,19 @@ fun CustomSectionEditorScreen(
                             onClick = { specificItems = specificItems.filter { it.tmdbId != item.tmdbId } },
                             label = { Text(item.title) },
                             trailingIcon = {
-                                Icon(Icons.Rounded.Close, "Remove", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Close, localizedUiText("Remove"), modifier = Modifier.size(16.dp))
+                            },
+                            colors = chipColors(),
+                            shape = RoundedCornerShape(20.dp),
+                        )
+                    }
+                    catalogueTitles.forEach { item ->
+                        FilterChip(
+                            selected = true,
+                            onClick = { catalogueTitles = catalogueTitles - item },
+                            label = { Text(item.title) },
+                            trailingIcon = {
+                                Icon(Icons.Rounded.Close, localizedUiText("Remove"), modifier = Modifier.size(16.dp))
                             },
                             colors = chipColors(),
                             shape = RoundedCornerShape(20.dp),
@@ -565,7 +553,7 @@ fun CustomSectionEditorScreen(
             )
 
             // Discover filters (hidden when specific titles are selected)
-            if (specificItems.isEmpty()) {
+            if (specificItems.isEmpty() && catalogueTitles.isEmpty()) {
                 Spacer(Modifier.height(20.dp))
 
                 // Media Type
@@ -575,7 +563,7 @@ fun CustomSectionEditorScreen(
                         FilterChip(
                             selected = mediaType == value,
                             onClick = { mediaType = value },
-                            label = { Text(label) },
+                            label = { Text(localizedUiText(label)) },
                             colors = chipColors(),
                             shape = RoundedCornerShape(20.dp),
                         )
@@ -591,7 +579,7 @@ fun CustomSectionEditorScreen(
                         FilterChip(
                             selected = sortBy == value,
                             onClick = { sortBy = value },
-                            label = { Text(label) },
+                            label = { Text(localizedUiText(label)) },
                             colors = chipColors(),
                             shape = RoundedCornerShape(20.dp),
                         )
@@ -634,7 +622,7 @@ fun CustomSectionEditorScreen(
                                 onClick = { keywordIds = keywordIds - kwId },
                                 label = { Text("#$kwId") },
                                 trailingIcon = {
-                                    Icon(Icons.Rounded.Close, "Remove", modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.Close, localizedUiText("Remove"), modifier = Modifier.size(16.dp))
                                 },
                                 colors = chipColors(),
                                 shape = RoundedCornerShape(20.dp),
@@ -682,7 +670,7 @@ fun CustomSectionEditorScreen(
                 Spacer(Modifier.height(20.dp))
 
                 // Actors
-                SectionLabel("Actors")
+                SectionLabel(localizedUiText("Actors"))
                 PersonChips(persons = castPersons, onRemove = { p -> castPersons = castPersons.filter { it.id != p.id } })
                 PersonSearchField(
                     query = personSearchQuery.takeIf { searchingForRole == "cast" } ?: "",
@@ -703,7 +691,7 @@ fun CustomSectionEditorScreen(
                 Spacer(Modifier.height(20.dp))
 
                 // Directors
-                SectionLabel("Directors / Crew")
+                SectionLabel(localizedUiText("Directors / Crew"))
                 PersonChips(persons = crewPersons, onRemove = { p -> crewPersons = crewPersons.filter { it.id != p.id } })
                 PersonSearchField(
                     query = personSearchQuery.takeIf { searchingForRole == "crew" } ?: "",
@@ -728,20 +716,28 @@ fun CustomSectionEditorScreen(
             Button(
                 onClick = {
                     if (title.isBlank()) return@Button
-                    val filters = if (specificItems.isNotEmpty()) {
+                    val filters = if (specificItems.isNotEmpty() || catalogueTitles.isNotEmpty()) {
                         CustomSectionFilters(
+                            genreIds = selectedGenres,
+                            sortBy = sortBy,
+                            minRating = minRating.replace(',', '.').toFloatOrNull(),
+                            yearFrom = yearFrom.toIntOrNull(),
+                            yearTo = yearTo.toIntOrNull(),
                             specificTmdbIds = specificItems.map {
                                 SpecificTmdbItem(tmdbId = it.tmdbId, title = it.title, mediaType = it.mediaType)
                             },
+                            excludedGenreIds = excludedGenreIds,
+                            moodId = moodId,
+                            catalogueTitles = catalogueTitles,
                         )
                     } else {
                         CustomSectionFilters(
                             genreIds = selectedGenres,
                             sortBy = sortBy,
-                            minRating = minRating.toFloatOrNull(),
+                            minRating = minRating.replace(',', '.').toFloatOrNull(),
                             yearFrom = yearFrom.toIntOrNull(),
                             yearTo = yearTo.toIntOrNull(),
-                            originCountries = if (originCountries.isEmpty()) listOf("US") else originCountries,
+                            originCountries = originCountries,
                             originalLanguage = originalLanguage.takeIf { it.isNotBlank() },
                             runtimeGte = runtimeGte.toIntOrNull(),
                             runtimeLte = runtimeLte.toIntOrNull(),
@@ -752,6 +748,9 @@ fun CustomSectionEditorScreen(
                             withCast = castPersons,
                             withCrew = crewPersons,
                             withKeywords = keywordIds,
+                            excludedGenreIds = excludedGenreIds,
+                            moodId = moodId,
+                            requireAllKeywords = requireAllKeywords,
                         )
                     }
                     if (isEditing && existingSection != null) {
@@ -774,7 +773,8 @@ fun CustomSectionEditorScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
-                enabled = title.isNotBlank(),
+                enabled = title.isNotBlank() && !isAiSearching && aiSearchError == null &&
+                    (minRating.isBlank() || minRating.replace(',', '.').toFloatOrNull()?.let { it in 0f..10f } == true),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Amber,
                     contentColor = Obsidian,
@@ -873,7 +873,7 @@ private fun SectionLabel(text: String) {
     Text(
         text,
         style = MaterialTheme.typography.labelLarge,
-        color = Silver,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(bottom = 8.dp),
     )
 }
@@ -882,7 +882,7 @@ private fun SectionLabel(text: String) {
 private fun chipColors() = FilterChipDefaults.filterChipColors(
     selectedContainerColor = Amber,
     selectedLabelColor = Obsidian,
-    containerColor = Gunmetal,
+    containerColor = MaterialTheme.colorScheme.surface,
     labelColor = Silver,
 )
 
@@ -901,7 +901,7 @@ private fun PersonChips(persons: List<SavedPerson>, onRemove: (SavedPerson) -> U
                 onClick = { onRemove(person) },
                 label = { Text(person.name) },
                 trailingIcon = {
-                    Icon(Icons.Rounded.Close, "Remove", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Close, localizedUiText("Remove"), modifier = Modifier.size(16.dp))
                 },
                 colors = chipColors(),
                 shape = RoundedCornerShape(20.dp),
@@ -921,12 +921,12 @@ private fun PersonSearchField(
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
-        placeholder = { Text(stringResource(R.string.custom_search_person), color = Silver) },
+        placeholder = { Text(stringResource(R.string.custom_search_person), color = MaterialTheme.colorScheme.onSurfaceVariant) },
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         trailingIcon = {
             IconButton(onClick = onSearch) {
-                Icon(Icons.Rounded.Search, "Search", tint = Silver)
+                Icon(Icons.Rounded.Search, localizedUiText("Search"), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -969,9 +969,9 @@ private fun PersonSearchField(
                         )
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text(person.name, color = Snow, style = MaterialTheme.typography.bodyMedium)
+                            Text(person.name, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
                             person.knownForDepartment?.let {
-                                Text(it, color = Silver, style = MaterialTheme.typography.labelSmall)
+                                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }

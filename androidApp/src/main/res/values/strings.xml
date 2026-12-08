@@ -1,5 +1,31 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="jellyfin_available">Available on Jellyfin</string>
+    <string name="emby_available">Available on Emby</string>
+    <string name="emby_unavailable">Unavailable on Emby</string>
+    <string name="jellyfin_unavailable">Unavailable on Jellyfin</string>
+    <string name="seerr_guest_request_details">Audio depends on the request site’s server settings. Seerr may require approval.</string>
+    <string name="search_ai_toggle">AI Search</string>
+    <string name="search_ai_submit">Search</string>
+    <string name="search_ai_hint">Describe a story, mood, genre or person, then tap Search.</string>
+    <string name="search_ai_placeholder">Describe what you want to watch</string>
+    <string name="playback_audio_language">Preferred audio language</string>
+    <string name="playback_language_interface">App language</string>
+    <string name="playback_language_subtitle_fallback">Include matching subtitles</string>
+    <string name="playback_language_subtitle_description">Also show sources with subtitles in your selected language when matching audio is unavailable, and select those subtitles automatically.</string>
+    <string name="source_language_any">Any language</string>
+    <string name="source_language_setting">Setting · %1$s</string>
+    <string name="source_language_use_setting">Use playback setting</string>
+    <string name="source_language_audio_only">Match audio hints or checked tracks. Source hints are not verified audio.</string>
+    <string name="source_language_audio_or_subtitles">Match audio or subtitles in the selected language.</string>
+    <string name="source_tracks_checking">Checking audio and subtitle tracks…</string>
+    <string name="source_tracks_more">Check more sources</string>
+    <string name="source_tracks_retry">Retry unavailable track checks</string>
+    <string name="source_language_no_match">No matching sources. Try Any language to include unknown tracks, or check more sources.</string>
+    <string name="source_audio_label">Audio: %1$s</string>
+    <string name="source_subtitle_label">Subtitles: %1$s</string>
+    <string name="source_tracks_verified">Checked file tracks</string>
+    <string name="source_tracks_hint">Source information · tracks not checked</string>
     <!-- App -->
     <string name="app_name">Torve</string>
     <string name="widget_description">Shows your continue watching list</string>
@@ -91,7 +117,7 @@
     <string name="settings_receive_credentials">Receive credentials from another device</string>
     <string name="settings_transfer_diagnostics">Transfer diagnostics</string>
     <string name="tv_settings_import_setup_title">Import setup from another device</string>
-    <string name="tv_settings_import_setup_subtitle">Receive providers, IPTV, Panda, and integration credentials from a phone or desktop that already works.</string>
+    <string name="tv_settings_import_setup_subtitle">Receive extension, IPTV, and connection settings from a phone or desktop that already works.</string>
 
     <!-- Recovery card: shown when 2+ transferable categories have no local credentials. -->
     <string name="recovery_card_title">Restore setup from another device</string>
@@ -439,6 +465,8 @@
 
     <!-- Stream picker -->
     <string name="stream_resolving">Resolving stream…</string>
+    <string name="tv_sync_selected_source_unavailable">This source is unavailable on the TV. Choose another source here.</string>
+    <string name="tv_sync_title_unavailable">This title is unavailable on the TV.</string>
     <string name="stream_best_match">Best Match</string>
     <string name="stream_other_options">Other Options</string>
     <string name="stream_available">Available Streams</string>
@@ -551,14 +579,28 @@
     <string name="action_play_external">Play in External Player…</string>
     <string name="action_download">Download</string>
     <string name="action_download_queued">Download queued</string>
+    <string name="detail_download_source">Choose download source</string>
+    <string name="detail_download_browse_sources">Browse extension sources</string>
+    <string name="detail_download_episode">Download S%1$d E%2$d</string>
+    <string name="detail_download_season">Download season %1$d</string>
+    <string name="detail_download_show">Download entire show</string>
+    <string name="detail_download_no_sources">No download sources available.</string>
+    <string name="detail_download_insufficient_space">Not enough free storage.</string>
+    <string name="detail_download_already_saved">Already in Downloads.</string>
+    <string name="detail_download_batch_scope">Queue available episodes from this extension.</string>
+    <string name="detail_download_batch_result">Queued %1$d of %2$d episodes. Existing downloads are kept.</string>
+    <string name="detail_download_preparing">Preparing downloads…</string>
     <string name="action_copy_url">Copy URL</string>
     <string name="action_url_copied">URL copied to clipboard</string>
     <string name="action_stream_actions">Stream Actions</string>
 
     <!-- Stream Picker -->
-    <string name="picker_select_stream">Select Stream</string>
+    <string name="picker_select_stream">Select source</string>
     <string name="picker_cached">Cached</string>
     <string name="picker_streams_found">%1$d streams found</string>
+    <string name="picker_source_score">Score %1$d</string>
+    <string name="picker_download_result">Download %1$s</string>
+    <string name="picker_track_hint">Source hint</string>
 
     <!-- Watchlist Screen -->
     <string name="watchlist_title">Watchlist</string>
@@ -620,6 +662,7 @@
 
     <!-- Integrations Screen -->
     <string name="integrations_title">Integrations</string>
+    <string name="extension_already_installed">Already installed</string>
     <string name="integrations_subtitle">Connect external services to sync your library and progress.</string>
     <string name="integrations_omdb_desc">Free API key for IMDb, Rotten Tomatoes, and Metacritic ratings. Get yours at omdbapi.com</string>
     <string name="integrations_omdb_hint">Get a free key at omdbapi.com (1,000 requests/day).</string>
@@ -933,6 +976,10 @@
 
     <!-- Download Catalogue -->
     <string name="download_delete_title">Delete %1$s?</string>
+    <string name="download_delete_active_title">Delete unfinished downloads</string>
+    <string name="download_delete_active_desc">Stop the selected downloads and remove their partial files.</string>
+    <string name="download_delete_active_action">Delete selected (%1$d)</string>
+    <string name="download_active_episode_label">S%1$d E%2$d</string>
     <string name="download_delete_movie">This will delete the movie (%1$s).</string>
     <string name="download_delete_show">This will delete all %1$d episodes (%2$s).</string>
     <string name="download_delete_all_watched">Delete All Watched?</string>
@@ -1168,6 +1215,10 @@
     <string name="tv_section_continue_watching_movies">Continue Watching Movies</string>
     <string name="tv_section_continue_watching_shows">Continue Watching Shows</string>
     <string name="tv_section_recommended">Recommended</string>
+    <string name="tv_catalog_browse_by_genre">Browse by genre</string>
+    <string name="tv_catalog_trending">Trending</string>
+    <string name="tv_catalog_popular">Popular</string>
+    <string name="tv_catalog_top_rated">Top Rated</string>
     <string name="tv_section_trending_movies">Trending Movies</string>
     <string name="tv_section_trending_shows">Trending TV Shows</string>
     <string name="tv_section_popular_movies">Popular Movies</string>
@@ -1415,6 +1466,7 @@
     <!-- TV Ratings Settings -->
     <string name="tv_ratings_title">Rating Providers</string>
     <string name="tv_ratings_show_on_detail">Show Ratings on Detail Page</string>
+    <string name="tv_ratings_show_on_posters">Show ratings on posters</string>
     <string name="tv_ratings_show_torve_score">Show Torve Score</string>
     <string name="tv_ratings_section_sources">Rating Sources</string>
     <string name="tv_ratings_max_on_cards">Max Ratings on Cards</string>
@@ -1452,6 +1504,9 @@
     <string name="tv_home_layout_ai_hint">e.g. cozy winter movies, dark sci-fi thrillers…</string>
     <string name="tv_home_layout_ai_search">Find with AI</string>
     <string name="tv_home_layout_ai_searching">Searching…</string>
+    <string name="tv_home_layout_ai_title_count">%1$d titles ready to save</string>
+    <string name="tv_home_layout_ai_ready">Results ready to save</string>
+    <string name="tv_home_layout_duplicate_custom">A custom section already uses these results.</string>
     <string name="tv_home_layout_ai_found">AI filled: %s</string>
     <string name="tv_home_layout_ai_error">AI search failed — try again</string>
     <string name="tv_home_layout_save">Save Section</string>
@@ -1752,6 +1807,9 @@
     <string name="channels_tap_heart">Tap the heart on any channel to add it here.</string>
     <string name="channels_no_programme">No programme info</string>
     <string name="channels_filter">Filter</string>
+    <string name="channels_all_countries">All countries</string>
+    <string name="channels_search_countries">Search countries</string>
+    <string name="channels_no_countries">This playlist has no country information.</string>
     <string name="channels_sort">Sort</string>
     <string name="channels_select_countries">Select countries and categories you want to see</string>
     <string name="channels_toggle_view_cd">Toggle view</string>
@@ -2016,7 +2074,7 @@
     <string name="tv_iptv_loading_epg">Loading guide…</string>
     <string name="tv_iptv_epg_not_configured">Program guide not configured. Open Settings &gt; Channels to add a guide data URL.</string>
     <string name="tv_iptv_open_settings">Open Settings</string>
-    <string name="tv_home_layout_instructions">Press OK to enable or disable. Press RIGHT to enter move mode, UP or DOWN to reorder, LEFT to finish.</string>
+    <string name="tv_home_layout_instructions">Press RIGHT to move a section, UP or DOWN to reorder, then LEFT or OK to finish.</string>
     <string name="tv_settings_sign_in_share">Sign in to sync account devices.</string>
 
     <!-- User-facing error messages (mapped from UserFacingError) -->
@@ -2055,6 +2113,13 @@
     <string name="error_content_load_failed">Could not load content. Please try again.</string>
     <string name="error_search_failed">Search failed. Please try again.</string>
     <string name="error_streams_load_failed">Could not load streams. Please try again.</string>
+    <string name="detail_explore_collections">Explore collections</string>
+    <string name="detail_play_on_tv">Play on TV</string>
+    <string name="error_streams_search_timeout">The source search timed out. Try again or check your enabled extensions.</string>
+    <string name="error_streams_filtered_out">All sources were hidden by your filters. Adjust your source filters in Settings.</string>
+    <string name="error_streams_none_found">No sources were found. Check your enabled extensions and connected playback services.</string>
+    <string name="error_streams_no_preference_match">No source matched your playback preferences. Choose a source or adjust your preferences.</string>
+    <string name="error_streams_provider_open_failed">Your providers couldn’t open a source. Choose another source or try again.</string>
     <string name="error_stream_resolve_failed">Could not resolve stream. Try another source.</string>
     <string name="error_stream_reference_unavailable">This source is no longer available. Refresh sources or try another one.</string>
     <string name="error_stream_resolve_timeout">Stream resolution timed out. Try another source.</string>
@@ -2240,8 +2305,8 @@
     <string name="transfer_category_trakt_simkl_desc">OAuth access, refresh, and client-secret tokens.</string>
     <string name="transfer_category_ai_keys">AI and metadata keys</string>
     <string name="transfer_category_ai_keys_desc">OpenAI, Claude, Gemini, Perplexity, DeepSeek, MDBList, and OMDB keys.</string>
-    <string name="transfer_category_panda">Panda / Usenet</string>
-    <string name="transfer_category_panda_desc">Panda token, NzbDAV credentials, and locally cached Panda provider keys.</string>
+    <string name="transfer_category_panda">Provider configuration</string>
+    <string name="transfer_category_panda_desc">Saved provider and Usenet credentials.</string>
     <string name="transfer_category_arr_stack">Media automation</string>
     <string name="transfer_category_arr_stack_desc">Seerr, Sonarr, Radarr, Prowlarr, Bazarr, and Tdarr API keys plus server URLs.</string>
     <string name="transfer_selected_categories">selected categories</string>
@@ -2313,8 +2378,28 @@
     <string name="integrations_automation_default">Use as default for this service and quality</string>
     <string name="integrations_tdarr_read_only_probe">Tdarr uses its documented read-only server status endpoint. No API key is required.</string>
     <string name="integrations_save_test">Save and test</string>
-    <string name="detail_add_to_library">Download to my library</string>
-    <string name="detail_add_season_to_library">Monitor &amp; download season %1$d</string>
+    <string name="detail_add_to_library">Add to library</string>
+    <string name="detail_add_season_to_library">Add season %1$d to library</string>
+    <string name="detail_library_availability">Library availability</string>
+    <string name="detail_library_checking">Checking library availability…</string>
+    <string name="detail_library_check_failed">Library availability couldn\'t be checked.</string>
+    <string name="detail_library_check_no_request">No request was sent. You can still watch streams.</string>
+    <string name="detail_library_check_again">Check again</string>
+    <string name="detail_library_not_requested">No library copy reported by Seerr</string>
+    <string name="detail_library_unknown">Library availability unknown</string>
+    <string name="detail_library_request_explanation">Requests a copy for your media server through Seerr. This does not download to your phone or add to your watchlist.</string>
+    <string name="detail_library_request_confirm">Request a library copy?</string>
+    <string name="detail_library_season_request_confirm">Request season %1$d?</string>
+    <string name="detail_library_request_submit">Send request</string>
+    <string name="detail_library_submitting">Sending library request…</string>
+    <string name="detail_library_restarting">Restarting library request…</string>
+    <string name="detail_library_removing">Removing library request…</string>
+    <string name="detail_library_declined">Library request declined</string>
+    <string name="detail_library_failed">Library request needs attention</string>
+    <string name="detail_library_removed">Library request removed</string>
+    <string name="detail_library_cancel_request">Cancel library request</string>
+    <string name="detail_library_remove_request">Remove library request</string>
+    <string name="detail_library_keep_files">Downloaded files stay in your library.</string>
     <string name="detail_library_request_pending">Waiting for approval</string>
     <string name="detail_library_request_approved">Request approved</string>
     <string name="detail_library_request_processing">Preparing library copy</string>
@@ -2333,5 +2418,176 @@
     <string name="player_skip_intro">Skip Intro</string>
     <string name="player_skip_recap">Skip Recap</string>
     <string name="player_extra_scene_remains">Extra scene detected</string>
-</resources>
+    <!-- Playback priority, explicit library actions, and connection repair. -->
+    <string name="product_more">More</string>
+    <string name="home_clear_search">Clear search</string>
+    <string name="detail_watch_now">Watch now</string>
+    <string name="detail_resume_episode">Resume · S%1$02dE%2$02d</string>
+    <string name="detail_watch_episode">Watch now · S%1$02dE%2$02d</string>
+    <string name="detail_resume_position">Resume from %1$s</string>
+    <string name="detail_mark_show_watched">Mark show watched</string>
+    <string name="detail_clear_show_history">Clear show history</string>
+    <string name="detail_mark_movie_watched">Mark movie watched</string>
+    <string name="detail_mark_movie_unwatched">Mark movie unwatched</string>
+    <string name="detail_confirm_show_watched">This changes watched history for the whole show. Individual episodes can be changed in the episode list.</string>
+    <string name="detail_confirm_clear_history">This removes watched history for the whole show. Your watchlist and favorites stay saved.</string>
+    <string name="detail_confirm_movie_watched">Mark this movie as watched?</string>
+    <string name="detail_confirm_movie_unwatched">Remove the watched status for this movie?</string>
+    <string name="detail_your_rating">Your rating</string>
+    <string name="detail_remove_rating">Remove rating</string>
+    <string name="detail_rated_value">Your rating · %1$d/10</string>
+    <string name="repair_title">Status &amp; Repair</string>
+    <string name="repair_open_settings">Open settings</string>
+    <string name="repair_refresh_all">Check all</string>
+    <string name="repair_no_connections">Connect the services you use. Optional services can stay unconnected.</string>
+    <string name="repair_connection_summary">%1$d connected · %2$d to review</string>
+    <string name="repair_available_connections">Available connections (%1$d)</string>
+    <string name="repair_check_again">Check again</string>
+    <string name="repair_connected">Connected</string>
+    <string name="repair_setup_incomplete">Setup incomplete</string>
+    <string name="repair_unverified">Not yet verified</string>
+    <string name="repair_not_connected">Not connected</string>
+    <string name="repair_auth_rejected">Sign-in rejected</string>
+    <string name="repair_unreachable">Server unreachable</string>
+    <string name="repair_check_failed">Could not verify connection</string>
+    <string name="repair_checking">Checking…</string>
+    <string name="repair_update_credentials">Update credentials</string>
+    <string name="repair_finish_setup">Finish setup</string>
+    <string name="repair_review_connections">Review connections</string>
+    <string name="repair_connect">Connect</string>
+    <string name="repair_try_again">Try again</string>
+    <string name="repair_diagnostics">Diagnostics</string>
+    <string name="repair_connection_settings">Connection settings · %1$s</string>
 
+    <string name="gap_home_returning_title">Start with your shows</string>
+    <string name="gap_home_returning_detail">Show the next episodes before discovery. Hidden shelves stay hidden.</string>
+    <string name="gap_home_more_shows">View all %1$d shows</string>
+    <string name="gap_library_filter">Sort &amp; filter</string>
+    <string name="gap_library_filters_active">%1$d active filters</string>
+    <string name="gap_connections_title">Connections</string>
+    <string name="gap_connections_detail">Connection checks, setup and sync in one place.</string>
+    <string name="gap_connections_services">Your services</string>
+    <string name="gap_connections_sync">Watch history sync</string>
+    <string name="gap_connections_workflows">What your setup supports</string>
+    <string name="gap_check_connections">Check connections</string>
+
+    <string name="gap_files_title">Files</string>
+    <string name="gap_files_description">Browse and play your NAS or WebDAV videos.</string>
+    <string name="gap_files_connection">Connection</string>
+    <string name="gap_files_connect">Connect WebDAV</string>
+    <string name="gap_files_restricted">Files without age ratings are unavailable in this restricted profile.</string>
+    <string name="gap_files_auth_error">The server rejected your sign-in. Check the connection credentials.</string>
+    <string name="gap_files_address_error">Check the WebDAV folder address and server configuration.</string>
+    <string name="gap_files_network_error">Could not reach this connection. Try again.</string>
+    <string name="gap_files_empty">No videos or subfolders in this folder.</string>
+    <string name="gap_files_not_connected">Connect a WebDAV folder to browse your videos.</string>
+    <string name="gap_files_device_scope">Credentials stay on this device for the active profile.</string>
+    <string name="gap_files_address">Folder address</string>
+    <string name="gap_files_username">Username</string>
+    <string name="gap_files_password">Password</string>
+    <string name="gap_files_disconnect">Disconnect</string>
+    <string name="gap_files_resume">Resume at %1$s</string>
+    <string name="gap_refresh">Refresh</string>
+
+    <string name="gap_recommendation_options">Recommendation options</string>
+    <string name="gap_recommendation_hide">Not interested</string>
+    <string name="gap_recommendation_hide_detail">Hide this recommendation for the active profile.</string>
+    <string name="gap_recommendation_reset">Reset hidden recommendations</string>
+    <string name="gap_recommendation_reset_detail">Allow previously hidden titles to appear again.</string>
+    <string name="gap_recommendation_watched">Because you watched %1$s</string>
+    <string name="gap_recommendation_saved">Because you saved %1$s</string>
+    <string name="gap_recommendation_like">Because you like %1$s</string>
+    <string name="gap_recommendation_genre">Popular in %1$s</string>
+    <string name="gap_recommendation_rated">Highly rated</string>
+    <string name="gap_remote_title">Remote</string>
+    <string name="gap_remote_detail">Control your TV or Kodi on the same Wi-Fi.</string>
+    <string name="gap_remote_choose">Choose a device</string>
+    <string name="gap_remote_sending">Sending request…</string>
+    <string name="gap_remote_select">Select a paired TV or configured Kodi device</string>
+    <string name="gap_remote_kodi">Kodi controls · same Wi-Fi required</string>
+    <string name="gap_remote_ready">Secure connection ready</string>
+    <string name="gap_remote_open">Open Torve on the TV, then connect</string>
+    <string name="gap_remote_connect">Connect to TV</string>
+    <string name="gap_remote_empty">Pair your first TV</string>
+    <string name="gap_remote_empty_detail">Pair a TV in Devices, or add Kodi in Connections.</string>
+    <string name="gap_remote_devices">Open Devices</string>
+    <string name="gap_remote_up">Up</string>
+    <string name="gap_remote_down">Down</string>
+    <string name="gap_remote_left">Left</string>
+    <string name="gap_remote_right">Right</string>
+    <string name="gap_remote_back">Back</string>
+    <string name="gap_remote_home">Home</string>
+    <string name="gap_remote_menu">Menu</string>
+    <string name="gap_remote_rewind">Rewind</string>
+    <string name="gap_remote_forward">Forward</string>
+    <string name="gap_remote_play">Play / pause</string>
+    <string name="gap_remote_stop">Stop playback</string>
+    <string name="gap_remote_seek">Seek step: %1$d seconds</string>
+    <string name="gap_remote_manage">Manage paired devices</string>
+    <string name="gap_remote_paired">Paired TV</string>
+    <string name="gap_remote_failed">The device did not respond. Open Torve or Kodi on the same Wi-Fi and reconnect.</string>
+    <string name="gap_remote_connect_failed">Could not connect. Open Torve on the TV and use the same Wi-Fi.</string>
+    <string name="gap_alerts_schedule">Android checks periodically when a connection is available; alerts may be delayed by battery restrictions.</string>
+    <string name="gap_alerts_check">Check episode alerts now</string>
+    <string name="gap_alerts_last">Last completed check: %1$s</string>
+    <string name="gap_alerts_never">No completed background check yet</string>
+
+    <!-- Google Play update delivery -->
+    <string name="play_update_settings">App updates</string>
+    <string name="play_update_available">A Torve update is available</string>
+    <string name="play_update_available_body">Get the latest improvements through Google Play. You can keep using Torve while it downloads.</string>
+    <string name="play_update_ready">Torve is ready to update</string>
+    <string name="play_update_ready_body">Restart when you are ready to install the downloaded update.</string>
+    <string name="play_update_later">Later</string>
+    <string name="play_update_action">Update</string>
+    <string name="play_update_restart">Restart &amp; update</string>
+    <string name="play_update_check">Check for updates</string>
+    <string name="play_update_checking">Checking Google Play…</string>
+    <string name="play_update_current">You have the latest update available to you on Google Play.</string>
+    <string name="play_update_downloading">Downloading your update in the background…</string>
+    <string name="play_update_installing">Installing your update…</string>
+    <string name="play_update_check_failed">Could not check Google Play. Try again when connected.</string>
+    <string name="play_update_check_description">Updates are checked when you open Torve and periodically in the background.</string>
+    <string name="play_update_notifications_description">Allow update notifications to hear about new versions while Torve is closed. Update prompts also appear inside the app.</string>
+    <string name="play_update_enable_notifications">Enable update notifications</string>
+    <string name="panda_field_edit">Select to edit</string>
+    <string name="panda_connections_title">Connections</string>
+    <string name="channels_guide_choose_group">Choose channel group</string>
+    <string name="channels_guide_search_groups">Search groups</string>
+    <string name="channels_guide_loading">Loading programme guide…</string>
+    <string name="channels_guide_failed">Could not load the programme guide. Try again.</string>
+    <string name="phone_home_resume_bar">Show resume bar</string>
+    <string name="phone_home_resume_bar_detail">Show a playback shortcut above your Home rows.</string>
+    <string name="phone_home_compact_up_next">Compact Up Next</string>
+    <string name="phone_home_compact_up_next_detail">Show up to three episodes in a compact list. Follows your row order.</string>
+    <string name="detail_watch_more_services">%1$s · +%2$d more</string>
+    <string name="detail_watch_unavailable">Availability unavailable</string>
+    <string name="detail_watch_expanded">Expanded</string>
+    <string name="detail_watch_collapsed">Collapsed</string>
+    <string name="detail_watch_on_tmdb">View options on TMDB</string>
+    <string name="detail_watch_attribution">Availability: TMDB / JustWatch</string>
+    <string name="detail_watch_subscription">Subscription</string>
+    <string name="detail_watch_rent">Rent</string>
+    <string name="detail_watch_buy">Buy</string>
+    <string name="detail_watch_free">Free</string>
+    <string name="detail_watch_ads">With ads</string>
+    <string name="detail_library_help">About library requests</string>
+    <string name="detail_library_not_in_library">Not in library</string>
+    <string name="nav_calendar">Calendar</string>
+    <string name="upgrade_hideWatched">Hide watched titles</string>
+    <string name="upgrade_hideWatched_desc">Completed titles are hidden while browsing and searching. Your library and history stay available.</string>
+    <string name="upgrade_excludeSeasonPacks">Exclude season packs</string>
+    <string name="upgrade_excludeSeasonPacks_desc">Keep individual episodes in source results.</string>
+    <string name="upgrade_matchFrameRate">Match video frame rate</string>
+    <string name="upgrade_matchFrameRate_desc">Request a display refresh rate that matches the video. Some TVs briefly blank when switching.</string>
+    <string name="upgrade_keepSubtitlesAboveControls">Keep subtitles above controls</string>
+    <string name="upgrade_keepSubtitlesAboveControls_desc">Keep subtitles visible while playback controls are open.</string>
+    <string name="tv_action_remove_continue">Remove from Continue Watching</string>
+    <string name="tv_action_restore_continue">Show in Continue Watching</string>
+    <string name="tv_continue_removed">Removed from Continue Watching. Your watched history and resume point are saved.</string>
+    <string name="tv_continue_restored">Restored to Continue Watching if episodes remain unwatched.</string>
+    <string name="tv_continue_update_failed">Could not update Continue Watching. Please try again.</string>
+    <string name="continue_watching_manage">Manage Continue Watching</string>
+    <string name="continue_watching_history_kept">Your watched history and resume position stay saved. You can restore this title from its details.</string>
+    <string name="nav_media_servers">Media servers</string>
+</resources>

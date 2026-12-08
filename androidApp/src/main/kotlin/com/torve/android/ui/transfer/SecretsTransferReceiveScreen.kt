@@ -145,9 +145,7 @@ fun SecretsTransferReceiveScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.transfer_receive_title)) },
                 navigationIcon = {
-                    IconButton(onClick = ::closeReceiveScreen) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
+                    com.torve.android.ui.components.BackButton(onClick = ::closeReceiveScreen)
                 },
             )
         },

@@ -1,7 +1,13 @@
 package com.torve.android.ui.watchlist
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import com.torve.presentation.watching.ContinueWatchingEntry
+import com.torve.presentation.watching.continueWatchingEntries
+import com.torve.android.ui.home.asWatchingEpisodeOrNull
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +27,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -29,8 +37,17 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.torve.android.ui.community.adaptiveColumns
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
@@ -53,6 +71,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.torve.android.R
+import androidx.compose.foundation.layout.heightIn
 import com.torve.android.ui.components.CardSize
 import com.torve.android.ui.components.LocalCardStyle
 import com.torve.android.ui.components.LocalRatingPrefs
@@ -77,6 +96,7 @@ import com.torve.presentation.library.AcquisitionLifecycleItem
 import com.torve.presentation.library.AcquisitionStage
 import com.torve.presentation.library.PermanentLibraryViewModel
 import com.torve.presentation.settings.SettingsViewModel
+import com.torve.domain.lanlibrary.PlaybackRoute
 import com.torve.presentation.watchlist.WatchlistViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -89,7 +109,20 @@ fun WatchlistScreen(
     onContinueWatchingClick: (WatchProgress) -> Unit = {},
     onHistoryItemClick: (WatchHistoryEntry) -> Unit = {},
     onDownloadsClick: () -> Unit = {},
-    onJellyfinItemPlay: (streamUrl: String, title: String) -> Unit = { _, _ -> },
+    onJellyfinItemPlay: (route: PlaybackRoute.JellyfinStream, item: MediaItem, season: Int?, episode: Int?) -> Unit = { _, _, _, _ -> },
+    onLibraryCollection: (String) -> Unit = {},
+    onOpenPlex: () -> Unit = {},
+    onServerLibraryPlay: (String, String, MediaItem?) -> Unit = { _, _, _ -> },
+    onServerPerson: (Int) -> Unit = {},
+    onEpisode: (com.torve.presentation.watching.WatchingEpisode) -> Unit = {},
+    onOpenEpisode: (MediaItem, Int?, Int?) -> Unit = { item, _, _ -> onMediaClick(item) },
+    downloadsContent: (@Composable (onBack: () -> Unit) -> Unit)? = null,
+    onToolsClick: () -> Unit = {},
+    onCollectionsClick: () -> Unit = onToolsClick,
+    onYourShowsClick: () -> Unit = {},
+    onFilesClick: () -> Unit = {},
+    onJellyfinSetup: () -> Unit = onToolsClick,
+    onServerLibrarySetup: (String) -> Unit = { onToolsClick() },
     watchlistViewModel: WatchlistViewModel = koinInject(),
     settingsViewModel: SettingsViewModel = koinInject(),
     ratingsEnricher: RatingsEnricher = koinInject(),
@@ -102,24 +135,40 @@ fun WatchlistScreen(
     val settingsState by settingsViewModel.state.collectAsState()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
-    val isJellyfinConnected by produceState(false) {
-        value = jellyfinBrowserViewModel.isConnected()
+    var primarySection by rememberSaveable { mutableIntStateOf(0) }
+    var watchlistSection by rememberSaveable { mutableIntStateOf(0) }
+    val libraryDestinations = buildList {
+        add(Triple(0, "Watchlist", Icons.Rounded.BookmarkBorder)); add(Triple(1, "Favorites", Icons.Rounded.FavoriteBorder))
+        add(Triple(3, "Downloads", Icons.Rounded.Download))
+        if (settingsState.serverLibraries.any { it.provider == "plex" }) add(Triple(4, "Plex", Icons.Rounded.LiveTv))
+        if (settingsState.serverLibraries.any { it.provider == "jellyfin" }) add(Triple(2, "Jellyfin", Icons.Rounded.Storage))
+        if (settingsState.serverLibraries.any { it.provider == "emby" }) add(Triple(5, "Emby", Icons.Rounded.Storage))
     }
-
-    val tabs = buildList {
-        add(stringResource(R.string.watchlist_title))
-        add(stringResource(R.string.channels_favorites))
-        add("Requests & downloads")
-        add(stringResource(R.string.download_title))
-        if (isJellyfinConnected) add(stringResource(R.string.watchlist_jellyfin))
+    LaunchedEffect(libraryDestinations.map { it.first }) { if (libraryDestinations.none { it.first == primarySection }) primarySection = 0 }
+    var menu by remember { mutableStateOf(false) }
+    val progressRepository: com.torve.domain.repository.WatchProgressRepository = koinInject()
+    val progress by produceState<List<WatchProgress>>(emptyList(), settingsState.personalDataUserId, watchlistSection) {
+        value = emptyList()
+        value = progressRepository.getInProgress(100)
+        progressRepository.progressChanges.collect { value = progressRepository.getInProgress(100) }
     }
-
-    // Guard against tab index out of bounds when Jellyfin disconnects
-    if (selectedTab >= tabs.size) selectedTab = 0
-
-    LaunchedEffect(Unit) {
-        watchlistViewModel.loadWatchlist()
-        mediaFavoritesRepository.refresh(force = true)
+    val watching: com.torve.presentation.watching.WatchingHubViewModel = koinInject()
+    val rawWatching by watching.state.collectAsState()
+    val ids: com.torve.data.auth.UserIdProvider = koinInject()
+    val currentWatching = rawWatching.takeIf { it.personalDataUserId == ids.currentDataUserId() }
+    val continuing = remember(progress, currentWatching) {
+        continueWatchingEntries(progress, currentWatching?.upNext.orEmpty(), currentWatching?.hiddenContinueWatchingKeys.orEmpty())
+    }
+    var continueManagement by remember(settingsState.personalDataUserId) { mutableStateOf<MediaItem?>(null) }
+    continueManagement?.let { item -> com.torve.android.ui.home.ContinueWatchingManager(item) { continueManagement = null } }
+    var loadedLibraryOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(settingsState.personalDataUserId) {
+        val owner = settingsState.personalDataUserId ?: return@LaunchedEffect
+        if (loadedLibraryOwner != owner) {
+            loadedLibraryOwner = owner
+            watchlistViewModel.loadWatchlist()
+            mediaFavoritesRepository.refresh(force = true)
+        }
     }
 
     var enrichedWatchlist by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
@@ -137,6 +186,7 @@ fun WatchlistScreen(
                 type = wlItem.mediaType,
             )
         }
+        enrichedWatchlist = baseItems
         // Always enrich — the enricher falls back to OMDB and Trakt tiers when
         // no MDBList key is configured, so IMDB ratings (needed by the "Highest
         // IMDB Rating" sort) still populate without a paid key.
@@ -145,14 +195,6 @@ fun WatchlistScreen(
             ratingsEnricher.enrichList(baseItems, apiKey)
         }
     }
-    var enrichedFavorites by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    LaunchedEffect(favoritesState.items, settingsState.mdblistApiKey) {
-        val baseItems = favoritesState.items.map { it.toMediaItem() }
-        enrichedFavorites = withContext(Dispatchers.Default) {
-            ratingsEnricher.enrichList(baseItems, settingsState.mdblistApiKey)
-        }
-    }
-
     val defaultCardStyle = resolveCardStyle(
         presets = settingsState.cardStylePresets,
         presetId = null,
@@ -165,79 +207,80 @@ fun WatchlistScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Obsidian)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
-        // Header
-        Text(
-            text = stringResource(R.string.nav_library),
-            style = MaterialTheme.typography.headlineLarge,
-            color = Snow,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-        )
-
-        // Sub-tabs — horizontally scrollable chips
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(tabs.size) { index ->
-                val selected = selectedTab == index
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) Amber.copy(alpha = 0.2f) else Gunmetal)
-                        .clickable { selectedTab = index }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        text = tabs[index],
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) Amber else Torve.colors.textSecondary,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        maxLines = 1,
-                    )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.lazy.LazyRow(Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
+                libraryDestinations.forEach { (index, label, icon) ->
+                    item(label) {
+                        com.torve.android.ui.components.MobileLibraryDestination(label, icon, primarySection == index,
+                            { primarySection = index }, Modifier.testTag("library_destination_$index"))
+                    }
+                }
+            }
+            Box {
+                androidx.compose.material3.IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreHoriz, contentDescription = localizedUiText("Library menu")) }
+                androidx.compose.material3.DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                    listOf("Viewing history" to "history", "Requests" to "requests", "Cloud files" to "cloud").forEach { (title, kind) ->
+                        androidx.compose.material3.DropdownMenuItem(text = { Text(title) }, onClick = { menu = false; onLibraryCollection(kind) })
+                    }
+                    androidx.compose.material3.DropdownMenuItem(text = { Text(localizedUiText("Saved collections")) }, onClick = { menu = false; onCollectionsClick() })
+                    androidx.compose.material3.DropdownMenuItem(text = { Text(localizedUiText("Library tools")) }, onClick = { menu = false; onToolsClick() })
                 }
             }
         }
-
-        Spacer(Modifier.height(16.dp))
-
-        when (selectedTab) {
-            0 -> WatchlistTab(
-                items = enrichedWatchlist,
-                isLoading = watchlistState.isLoading,
-                onMediaClick = onMediaClick,
-                emptyTitle = stringResource(R.string.watchlist_empty),
-                emptyDescription = stringResource(R.string.watchlist_empty_desc),
-            )
-            1 -> WatchlistTab(
-                items = enrichedFavorites,
-                isLoading = favoritesState.isLoading,
-                onMediaClick = onMediaClick,
-                emptyTitle = "No favorites yet",
-                emptyDescription = "Movies and shows you favorite appear here.",
-            )
-            2 -> RequestsTab(
-                viewModel = permanentLibraryViewModel,
-                onMediaClick = onMediaClick,
-            )
-            3 -> {
-                LaunchedEffect(Unit) {
-                    onDownloadsClick()
-                    selectedTab = 0
+        when (primarySection) {
+            // Use the same owner-scoped, policy-filtered browser as the
+            // existing Favorites destination, including its metadata hydration.
+            1 -> com.torve.android.ui.community.LibraryCollectionScreen("favorites", onBack = { primarySection = 0 },
+                onOpen = { row, _ -> onOpenEpisode(MediaItem(id = row.mediaId, type = if (row.mediaType == "tv") MediaType.SERIES else MediaType.MOVIE,
+                    title = row.title, posterUrl = row.artwork), row.season.takeIf { it > 0 }, row.episode.takeIf { it > 0 }) },
+                onPlay = { _, _ -> }, onSetup = onToolsClick)
+            2, 4, 5 -> ServerLibraryScreen(provider = when (primarySection) { 4 -> "plex"; 5 -> "emby"; else -> "jellyfin" },
+                onSetup = { onServerLibrarySetup(when (primarySection) { 4 -> "plex"; 5 -> "emby"; else -> "jellyfin" }) }, onPlay = onServerLibraryPlay, onPerson = onServerPerson)
+            3 -> if (downloadsContent != null) downloadsContent { primarySection = 0 } else com.torve.android.ui.download.DownloadScreen(onBack = { primarySection = 0 })
+            else -> {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Watchlist", "In Progress", "History").forEachIndexed { index, label ->
+                        androidx.compose.material3.FilterChip(watchlistSection == index, { watchlistSection = index }, label = { Text(localizedUiText(label)) })
+                    }
                 }
-            }
-            4 -> if (isJellyfinConnected) {
-                JellyfinTab(
-                    viewModel = jellyfinBrowserViewModel,
-                    onItemPlay = onJellyfinItemPlay,
-                )
+                when (watchlistSection) {
+                    1 -> InProgressTab(continuing, true, onItemClick = { entry ->
+                        val episode = entry.asWatchingEpisodeOrNull()
+                        if (episode != null) onEpisode(episode)
+                        else progress.firstOrNull { it.mediaId == entry.item.id }?.let(onContinueWatchingClick) ?: onMediaClick(entry.item)
+                    }, onManage = { continueManagement = it.item })
+                    2 -> com.torve.android.ui.community.LibraryCollectionScreen("history", onBack = { watchlistSection = 0 },
+                        onOpen = { row, _ -> onOpenEpisode(MediaItem(id = row.mediaId, type = if (row.mediaType == "tv") MediaType.SERIES else MediaType.MOVIE, title = row.title, posterUrl = row.artwork), row.season.takeIf { it > 0 }, row.episode.takeIf { it > 0 }) },
+                        onPlay = { _, _ -> }, onSetup = onToolsClick)
+                    else -> WatchlistTab(enrichedWatchlist, watchlistState.isLoading, onMediaClick,
+                        stringResource(R.string.watchlist_empty), stringResource(R.string.watchlist_empty_desc))
+                }
             }
         }
     }
+    }
+}
+
+@Composable
+fun PhoneJellyfinLibraryScreen(onBack: () -> Unit, onSetup: () -> Unit,
+    onMediaClick: (MediaItem) -> Unit,
+    onPlay: (PlaybackRoute.JellyfinStream, MediaItem, Int?, Int?) -> Unit,
+    viewModel: JellyfinBrowserViewModel = koinInject(), settings: SettingsViewModel = koinInject()) {
+    val state by settings.state.collectAsState()
+    val connected by produceState<Boolean?>(null, state.personalDataUserId, state.jellyfinConnected) { value = viewModel.isConnected() }
+    com.torve.android.ui.product.ProductPage(localizedUiText("Jellyfin"), onBack = onBack) {
+        when (connected) {
+            null -> CircularProgressIndicator(Modifier.padding(20.dp))
+            true -> JellyfinTab(viewModel, state.personalDataUserId.orEmpty(), onPlay, onMediaClick)
+            false -> Column(Modifier.padding(20.dp)) {
+                Text(stringResource(R.string.jellyfin_not_connected), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = onSetup) { Text(localizedUiText("Open connection settings")) }
+            }
+        }
     }
 }
 
@@ -248,8 +291,11 @@ private fun RequestsTab(
 ) {
     val state by viewModel.state.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
-    DisposableEffect(viewModel) {
-        viewModel.startPolling()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
+    DisposableEffect(viewModel, lifecycleState) {
+        if (lifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) viewModel.startPolling()
+        else viewModel.stopPolling()
         onDispose { viewModel.stopPolling() }
     }
 
@@ -279,11 +325,11 @@ private fun RequestsTab(
             contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (state.isConfigured) {
+                    text = localizedUiText(if (state.isConfigured) {
                         "Nothing is being prepared. Use Add to library on any movie or show."
                     } else {
                         "Connect Seerr in Settings to save movies and shows permanently."
-                    },
+                    }),
                     color = Torve.colors.textSecondary,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
@@ -299,7 +345,7 @@ private fun RequestsTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Gunmetal)
+                        .background(MaterialTheme.colorScheme.surface)
                         .clickable(enabled = item.tmdbId != null) {
                             item.tmdbId?.let {
                                 onMediaClick(
@@ -328,11 +374,11 @@ private fun RequestsTab(
                             .width(72.dp)
                             .aspectRatio(2f / 3f)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Obsidian),
+                            .background(MaterialTheme.colorScheme.background),
                         contentScale = ContentScale.Crop,
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(item.title, color = Snow, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                        Text(item.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, maxLines = 2)
                         item.year?.let { Text(it.toString(), color = Torve.colors.textTertiary) }
                         Spacer(Modifier.height(6.dp))
                         Text(
@@ -350,7 +396,7 @@ private fun RequestsTab(
                             )
                         }
                         item.timeLeft?.takeIf { it.isNotBlank() }?.let {
-                            Text("$it remaining", color = Torve.colors.textTertiary, style = MaterialTheme.typography.labelSmall)
+                            Text(localizedUiText("$it remaining"), color = Torve.colors.textTertiary, style = MaterialTheme.typography.labelSmall)
                         }
                         if (item.canRetry || item.canCancel) {
                             Row(
@@ -362,7 +408,7 @@ private fun RequestsTab(
                                         enabled = state.actionInProgressStableId == null,
                                         onClick = { viewModel.retryAcquisition(item.stableId) },
                                     ) {
-                                        Text("Retry", color = Amber)
+                                        Text(localizedUiText("Retry"), color = Amber)
                                     }
                                 }
                                 if (item.canCancel) {
@@ -370,7 +416,7 @@ private fun RequestsTab(
                                         enabled = state.actionInProgressStableId == null,
                                         onClick = { viewModel.cancelAcquisition(item.stableId) },
                                     ) {
-                                        Text("Cancel download", color = Ruby)
+                                        Text(localizedUiText("Cancel download"), color = Ruby)
                                     }
                                 }
                             }
@@ -395,10 +441,10 @@ private fun WatchlistTab(
     emptyTitle: String,
     emptyDescription: String,
 ) {
-    var sortMode by remember { mutableStateOf(com.torve.presentation.seeall.SeeAllSortMode.DEFAULT) }
-    var yearFrom by remember { mutableStateOf<Int?>(null) }
-    var yearTo by remember { mutableStateOf<Int?>(null) }
-    var genreIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var sortMode by rememberSaveable { mutableStateOf(com.torve.presentation.seeall.SeeAllSortMode.IMDB_DESC) }
+    var yearFrom by rememberSaveable { mutableStateOf<Int?>(null) }
+    var yearTo by rememberSaveable { mutableStateOf<Int?>(null) }
+    var genreIds by rememberSaveable { mutableStateOf<Set<Int>>(emptySet()) }
 
     if (isLoading) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -461,22 +507,18 @@ private fun WatchlistTab(
     val years = items.mapNotNull { it.year }.filter { it in 1900..2100 }
     val yearRange = if (years.isEmpty()) null else years.min()..years.max()
 
-    // After any sort / filter change, snap both horizontal rows back to the
-    // first card so the user sees the newly-sorted top item — the LazyRow
-    // preserves its scroll offset by default, which meant the top-rated pick
-    // ended up off-screen after picking "Highest IMDB Rating".
-    val moviesRowState = rememberLazyListState()
-    val showsRowState = rememberLazyListState()
-    LaunchedEffect(sortMode, yearFrom, yearTo, genreIds) {
-        moviesRowState.scrollToItem(0)
-        showsRowState.scrollToItem(0)
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp),
-    ) {
-        item {
+    val density = com.torve.android.ui.community.rememberPageGrid("watchlist")
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    var query by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(sortMode, yearFrom, yearTo, genreIds, query) { gridState.scrollToItem(0) }
+    Column {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.OutlinedTextField(query, { query = it }, singleLine = true, label = { Text(localizedUiText("Search your watchlist")) }, modifier = Modifier.weight(1f))
+            com.torve.android.ui.community.PageGridMenu(density)
+        }
+        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(androidx.compose.foundation.lazy.grid.GridCells.Fixed(density.adaptiveColumns()), state = gridState,
+            contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
             com.torve.android.ui.components.MediaSortFilterBar(
                 currentSort = sortOptions.first { it.key == sortMode.name },
                 availableSorts = sortOptions,
@@ -491,58 +533,17 @@ private fun WatchlistTab(
                 selectedYearTo = yearTo,
                 onYearRangeChanged = { from, to -> yearFrom = from; yearTo = to },
                 onClearFilters = { yearFrom = null; yearTo = null; genreIds = emptySet() },
+                compact = true,
             )
-        }
-        if (movies.isNotEmpty()) {
-            item {
-                Text(
-                    "${stringResource(R.string.watchlist_movies)} (${movies.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Amber,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                )
-            }
-            item {
-                LazyRow(
-                    state = moviesRowState,
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(movies, key = { "${it.type}:${it.id}" }) { wlItem ->
-                        PosterCard(
-                            item = wlItem,
-                            onClick = { onMediaClick(wlItem) },
-                            sizeOverride = CardSize.MEDIUM,
-                        )
-                    }
-                }
-            }
-            item { Spacer(Modifier.height(16.dp)) }
-        }
 
-        if (shows.isNotEmpty()) {
-            item {
-                Text(
-                    "${stringResource(R.string.watchlist_tv_shows)} (${shows.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Amber,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                )
             }
-            item {
-                LazyRow(
-                    state = showsRowState,
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(shows, key = { "${it.type}:${it.id}" }) { wlItem ->
-                        PosterCard(
-                            item = wlItem,
-                            onClick = { onMediaClick(wlItem) },
-                            sizeOverride = CardSize.MEDIUM,
-                        )
+            val groups = listOf("Movies" to movies, "TV Shows" to shows)
+            groups.forEach { (title, source) ->
+                val entries = source.filter { query.isBlank() || it.title.contains(query.trim(), true) }
+                if (entries.isNotEmpty()) {
+                    item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { Text(title, style = MaterialTheme.typography.titleMedium) }
+                    items(entries.size, key = { "${entries[it].type}:${entries[it].id}" }) { index ->
+                        PosterCard(entries[index], { onMediaClick(entries[index]) }, fillCell = true)
                     }
                 }
             }
@@ -552,9 +553,10 @@ private fun WatchlistTab(
 
 @Composable
 private fun InProgressTab(
-    items: List<WatchProgress>,
+    items: List<ContinueWatchingEntry>,
     isLoaded: Boolean,
-    onItemClick: (WatchProgress) -> Unit,
+    onItemClick: (ContinueWatchingEntry) -> Unit,
+    onManage: (ContinueWatchingEntry) -> Unit,
 ) {
     if (!isLoaded) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -587,33 +589,36 @@ private fun InProgressTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(items, key = { it.mediaId }) { progress ->
+        items(items, key = { "${it.item.type}:${it.item.id}" }) { entry ->
             ContinueWatchingCard(
-                progress = progress,
-                onClick = { onItemClick(progress) },
+                entry = entry,
+                onClick = { onItemClick(entry) },
+                onManage = { onManage(entry) },
             )
         }
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ContinueWatchingCard(
-    progress: WatchProgress,
+    entry: ContinueWatchingEntry,
     onClick: () -> Unit,
+    onManage: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Gunmetal)
-            .clickable(onClick = onClick)
+            .background(MaterialTheme.colorScheme.surface)
+            .combinedClickable(onClick = onClick, onLongClick = onManage)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Poster — content-policy: no real artwork for placeholder items
         AsyncImage(
-            model = if (progress.isContentPlaceholder) null else progress.posterUrl,
-            contentDescription = if (progress.isContentPlaceholder) null else progress.title,
+            model = if (entry.item.isContentPlaceholder) null else entry.item.posterUrl,
+            contentDescription = if (entry.item.isContentPlaceholder) null else entry.item.title,
             modifier = Modifier
                 .width(70.dp)
                 .aspectRatio(2f / 3f)
@@ -625,25 +630,25 @@ private fun ContinueWatchingCard(
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = progress.title,
+                text = entry.item.title,
                 style = MaterialTheme.typography.bodyLarge,
-                color = Snow,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (progress.seasonNumber != null && progress.episodeNumber != null) {
+            val season = entry.season
+            val episode = entry.episode
+            if (season != null && episode != null) {
                 Text(
-                    stringResource(R.string.episode_format, progress.seasonNumber!!, progress.episodeNumber!!),
+                    stringResource(R.string.episode_format, season, episode),
                     style = MaterialTheme.typography.bodySmall,
                     color = Amber,
                 )
             }
             Spacer(Modifier.height(8.dp))
             // Progress bar
-            val progressPercent = if (progress.durationMs > 0) {
-                (progress.positionMs.toFloat() / progress.durationMs).coerceIn(0f, 1f)
-            } else 0f
+            val progressPercent = entry.progressPercent ?: 0f
             LinearProgressIndicator(
                 progress = { progressPercent },
                 modifier = Modifier
@@ -654,12 +659,15 @@ private fun ContinueWatchingCard(
                 trackColor = Obsidian,
             )
             Spacer(Modifier.height(4.dp))
-            val remaining = ((progress.durationMs - progress.positionMs) / 60000).toInt()
             Text(
-                "${remaining}min remaining",
+                stringResource(R.string.continue_watching_manage),
                 style = MaterialTheme.typography.labelSmall,
                 color = Torve.colors.textTertiary,
             )
+        }
+        androidx.compose.material3.IconButton(onClick = onManage) {
+            Icon(androidx.compose.material.icons.Icons.Rounded.MoreHoriz,
+                contentDescription = stringResource(R.string.continue_watching_manage))
         }
     }
 }
@@ -719,7 +727,7 @@ private fun HistoryEntryCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(Gunmetal)
+            .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -741,7 +749,7 @@ private fun HistoryEntryCard(
             Text(
                 text = entry.title,
                 style = MaterialTheme.typography.bodyMedium,
-                color = Snow,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -836,12 +844,14 @@ private fun buildMobileJellyfinRows(
 @Composable
 private fun JellyfinTab(
     viewModel: JellyfinBrowserViewModel,
-    onItemPlay: (streamUrl: String, title: String) -> Unit,
+    ownerId: String,
+    onItemPlay: (route: PlaybackRoute.JellyfinStream, item: MediaItem, season: Int?, episode: Int?) -> Unit,
+    onMediaClick: (MediaItem) -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
     var selectedScope by rememberSaveable { mutableStateOf(JellyfinMobileScope.ALL) }
 
-    LaunchedEffect(Unit) { viewModel.loadLibrary() }
+    LaunchedEffect(ownerId) { viewModel.loadLibraryForOwner(ownerId) }
 
     if (state.isLoading && state.sections.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -852,7 +862,7 @@ private fun JellyfinTab(
 
     state.error?.let { error ->
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(error, color = Torve.colors.textSecondary, style = MaterialTheme.typography.bodyMedium)
+            Text(localizedUiText(error), color = Torve.colors.textSecondary, style = MaterialTheme.typography.bodyMedium)
         }
         return
     }
@@ -900,7 +910,7 @@ private fun JellyfinTab(
                             .padding(horizontal = 14.dp, vertical = 9.dp),
                     ) {
                         Text(
-                            text = scope.label,
+                            text = localizedUiText(scope.label),
                             color = if (selected) Amber else Torve.colors.textSecondary,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -931,6 +941,7 @@ private fun JellyfinTab(
                             item = jfItem,
                             viewModel = viewModel,
                             onPlay = onItemPlay,
+                            onMediaClick = onMediaClick,
                         )
                     }
                 }
@@ -944,7 +955,8 @@ private fun JellyfinTab(
 private fun JellyfinItemCard(
     item: JellyfinBrowseItem,
     viewModel: JellyfinBrowserViewModel,
-    onPlay: (streamUrl: String, title: String) -> Unit,
+    onPlay: (route: PlaybackRoute.JellyfinStream, item: MediaItem, season: Int?, episode: Int?) -> Unit,
+    onMediaClick: (MediaItem) -> Unit,
 ) {
     val imageUrl by produceState<String?>(null, item.id) {
         value = item.fallbackPosterUrl ?: viewModel.buildImageUrl(
@@ -952,14 +964,57 @@ private fun JellyfinItemCard(
         )
     }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var episodes by remember(item.id) { mutableStateOf<List<JellyfinBrowseItem>?>(null) }
+    var error by remember(item.id) { mutableStateOf<String?>(null) }
+    fun playLibraryItem(selected: JellyfinBrowseItem) {
+        scope.launch {
+            try {
+                val route = viewModel.buildAuthenticatedStream(selected.id) ?: error("Library connection unavailable")
+                onPlay(route, MediaItem(
+                    id = item.providerIds?.tmdb?.toIntOrNull()?.takeIf { it > 0 }?.toString()
+                        ?: "jf_${if (selected.isEpisode) item.id else selected.id}", title = item.displayTitle,
+                    tmdbId = item.providerIds?.tmdb?.toIntOrNull(), imdbId = item.providerIds?.imdb,
+                    type = if (selected.isEpisode) MediaType.SERIES else MediaType.MOVIE,
+                    posterUrl = imageUrl, backdropUrl = item.fallbackBackdropUrl ?: viewModel.buildBackdropImageUrl(item.id),
+                ), selected.parentIndexNumber, selected.indexNumber)
+                episodes = null
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { error = e.message ?: "Unable to open library copy" }
+        }
+    }
+    episodes?.let { available ->
+        androidx.compose.material3.AlertDialog(onDismissRequest = { episodes = null },
+            title = { Text(item.displayTitle) },
+            text = { androidx.compose.foundation.lazy.LazyColumn {
+                items(available) { episode ->
+                    TextButton(onClick = { playLibraryItem(episode) }) {
+                        Text(episode.displaySubtitle ?: episode.name)
+                    }
+                }
+            } }, confirmButton = { TextButton(onClick = { episodes = null }) { Text(localizedUiText("Close")) } })
+    }
+    error?.let { message ->
+        androidx.compose.material3.AlertDialog(onDismissRequest = { error = null },
+            text = { Text(localizedUiText(message)) }, confirmButton = { TextButton(onClick = { error = null }) { Text(localizedUiText("Close")) } })
+    }
 
     Column(
         modifier = Modifier
             .width(120.dp)
             .clickable {
                 scope.launch {
-                    val url = viewModel.buildStreamUrl(item.id)
-                    if (url != null) onPlay(url, item.name)
+                    if (item.type.equals("Series", ignoreCase = true)) {
+                        try {
+                            val detail = viewModel.mediaDetails(item)
+                            if (detail != null) onMediaClick(detail)
+                            else {
+                                val found = viewModel.seriesEpisodes(item.id)
+                                if (found.isEmpty()) error = "No playable episodes in this library copy"
+                                else episodes = found
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) { error = e.message ?: "Unable to open library copy" }
+                    } else playLibraryItem(item)
                 }
             },
     ) {
@@ -970,14 +1025,14 @@ private fun JellyfinItemCard(
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(8.dp))
-                .background(Gunmetal),
+                .background(MaterialTheme.colorScheme.surface),
             contentScale = ContentScale.Crop,
         )
         Spacer(Modifier.height(6.dp))
         Text(
             text = item.displayTitle,
             style = MaterialTheme.typography.bodySmall,
-            color = Snow,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1028,7 +1083,7 @@ private fun DownloadsTab(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Tap the download icon on an episode to save it for offline access.",
+                    text = localizedUiText("Tap the download icon on an episode to save it for offline access."),
                     style = MaterialTheme.typography.bodySmall,
                     color = Torve.colors.textTertiary,
                 )
@@ -1047,7 +1102,7 @@ private fun DownloadsTab(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Gunmetal)
+                    .background(MaterialTheme.colorScheme.surface)
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1068,7 +1123,7 @@ private fun DownloadsTab(
                         text = dl.title,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = Snow,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1085,7 +1140,7 @@ private fun DownloadsTab(
                         com.torve.domain.model.DownloadStatus.PAUSED -> "Paused"
                     }
                     Text(
-                        text = statusText,
+                        text = localizedUiText(statusText),
                         style = MaterialTheme.typography.bodySmall,
                         color = when (dl.status) {
                             com.torve.domain.model.DownloadStatus.COMPLETED -> Amber

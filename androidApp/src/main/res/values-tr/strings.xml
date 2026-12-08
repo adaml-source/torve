@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- App -->
-    <string name="app_name">Torve</string>
+    <string name="app_name">"Torve"</string>
     <string name="widget_description">İzlemeye devam listeni gösterir</string>
     <string name="widget_name">İzlemeye Devam Et</string>
 
     <!-- Navigation -->
-    <string name="nav_home">Ana Sayfa</string>
+    <string name="nav_home">"Home"</string>
     <string name="nav_movies">Filmler</string>
     <string name="nav_tv_shows">Diziler</string>
     <string name="nav_channels">Canlı TV</string>
@@ -99,7 +99,7 @@
     <string name="settings_scrobble_desc">İzlediklerini otomatik olarak takip et</string>
     <string name="settings_api_status">API: %1$s</string>
 
-    <string name="settings_simkl">SIMKL</string>
+    <string name="settings_simkl">"SIMKL"</string>
     <string name="settings_connect_simkl">SIMKL Bağla</string>
 
     <string name="settings_live_tv">Kanallar</string>
@@ -271,6 +271,9 @@
     <string name="picker_select_stream">Yayın Seç</string>
     <string name="picker_cached">Önbellekte</string>
     <string name="picker_streams_found">%1$d yayın bulundu</string>
+    <string name="picker_source_score">Puan %1$d</string>
+    <string name="picker_download_result">%1$s kaynağını indir</string>
+    <string name="picker_track_hint">Kaynak ipucu</string>
 
     <!-- Watchlist Screen -->
     <string name="watchlist_title">İzleme Listesi</string>
@@ -319,6 +322,7 @@
 
     <!-- Integrations Screen -->
     <string name="integrations_title">Entegrasyonlar</string>
+    <string name="extension_already_installed">Zaten yüklü</string>
     <string name="integrations_subtitle">Kütüphanenizi ve ilerlemenizi senkronize etmek için harici servisleri bağlayın.</string>
     <string name="integrations_omdb_desc">IMDb, Rotten Tomatoes ve Metacritic puanları için ücretsiz API anahtarı. omdbapi.com adresinden alın</string>
     <string name="integrations_omdb_hint">omdbapi.com adresinden ücretsiz anahtar alın (günde 1.000 istek).</string>
@@ -346,7 +350,7 @@
     <string name="integrations_open_browser">Tarayıcıda Aç</string>
 
     <!-- MDBList Screen -->
-    <string name="mdblist_title">MDBList</string>
+    <string name="mdblist_title">"MDBList"</string>
     <string name="mdblist_api_key_hint">Ücretsiz API anahtarınızı mdblist.com/preferences adresinden alın</string>
     <string name="mdblist_enter_key">MDBList API anahtarı girin</string>
     <string name="mdblist_saved">Kaydedildi</string>
@@ -499,11 +503,11 @@
     <string name="panda_language_any">Herhangi biri</string>
 
     <!-- Panda Usenet Setup -->
-    <string name="panda_setup_usenet_title">Usenet</string>
+    <string name="panda_setup_usenet_title">"Usenet"</string>
     <string name="panda_setup_usenet_desc">Ek streaming kaynakları için Usenet yapılandırın. Easynews, doğrudan HTTP streaming ile en basit kurulumu sunar.</string>
     <string name="panda_setup_usenet_enable">Usenet etkinleştir</string>
     <string name="panda_setup_usenet_provider">Usenet sağlayıcısı</string>
-    <string name="panda_setup_usenet_easynews">Easynews</string>
+    <string name="panda_setup_usenet_easynews">"Easynews"</string>
     <string name="panda_setup_usenet_easynews_desc">Yerleşik arama ile doğrudan HTTP streaming. Indexer gerekmez.</string>
     <string name="panda_setup_usenet_generic">Genel NNTP</string>
     <string name="panda_setup_usenet_generic_desc">Herhangi bir Usenet sağlayıcısı. NZB indexer ve indirme istemcisi gerektirir.</string>
@@ -513,7 +517,7 @@
     <string name="panda_setup_usenet_password">Şifre</string>
     <string name="panda_setup_usenet_ssl">SSL kullan</string>
     <string name="panda_setup_usenet_connections">Bağlantılar</string>
-    <string name="panda_setup_usenet_indexer">NZB indexer</string>
+    <string name="panda_setup_usenet_indexer">"NZB indeksleyici"</string>
     <string name="panda_setup_usenet_indexer_key">Indexer API anahtarı</string>
     <string name="panda_setup_usenet_indexer_url">Özel indexer URL</string>
     <string name="panda_setup_usenet_client">İndirme istemcisi</string>
@@ -529,8 +533,8 @@
     <string name="panda_setup_usenet_client_pass">İstemci şifresi</string>
     <string name="panda_setup_usenet_client_key">İstemci API anahtarı</string>
     <string name="panda_setup_usenet_add_indexer">Başka bir indeksleyici ekle</string>
-    <string name="panda_setup_review_usenet">Usenet</string>
-    <string name="panda_setup_review_indexer">NZB indexer</string>
+    <string name="panda_setup_review_usenet">"Usenet"</string>
+    <string name="panda_setup_review_indexer">"NZB indeksleyici"</string>
     <string name="panda_setup_review_client">İndirme istemcisi</string>
 
     <!-- Category Manager Sheet -->
@@ -850,7 +854,7 @@
     <string name="tv_settings_section_account">Hesap</string>
     <string name="tv_settings_section_app">Uygulama</string>
     <string name="tv_settings_section_about">Hakkında</string>
-    <string name="tv_settings_trakt">Trakt</string>
+    <string name="tv_settings_trakt">"Trakt"</string>
     <string name="tv_settings_phone_pairing">Telefon eşleştirme</string>
     <string name="tv_settings_language">Dil</string>
     <string name="tv_settings_playback_quality">Oynatma kalitesi</string>
@@ -966,7 +970,7 @@
     <string name="tv_settings_mode_ios_desc">Ayarları senkronize etmek için iPhone\'unuzu eşleştirin</string>
     <string name="tv_settings_mode_tv_only">Sadece TV — mobil uygulama yok</string>
     <string name="tv_settings_mode_tv_only_desc">Her şeyi doğrudan TV\'nizde kurun</string>
-    <string name="tv_settings_simkl">SIMKL</string>
+    <string name="tv_settings_simkl">"SIMKL"</string>
     <string name="tv_settings_sync_note">Ana sayfa düzenini, kart stillerini ve değerlendirme kaynaklarını özelleştirmek için — uygulamada yapılandırın ve Senkronize Et\'e dokunun.</string>
 
     <!-- TV Detail -->
@@ -985,20 +989,20 @@
 
     <!-- TV Settings: Integrations -->
     <string name="tv_settings_section_integrations">Entegrasyonlar</string>
-    <string name="tv_settings_omdb">OMDB</string>
+    <string name="tv_settings_omdb">"OMDB"</string>
     <string name="tv_settings_omdb_api_key">OMDB API anahtarı</string>
     <string name="tv_settings_omdb_test">OMDB\'yi test et</string>
-    <string name="tv_settings_mdblist">MDBList</string>
+    <string name="tv_settings_mdblist">"MDBList"</string>
     <string name="tv_settings_mdblist_api_key">MDBList API anahtarı</string>
-    <string name="tv_settings_jellyfin">Jellyfin</string>
+    <string name="tv_settings_jellyfin">"Jellyfin"</string>
     <string name="tv_settings_jellyfin_url">Jellyfin sunucu URL\'si</string>
     <string name="tv_settings_jellyfin_api_key">Jellyfin API anahtarı</string>
     <string name="tv_settings_jellyfin_test">Jellyfin\'i test et</string>
-    <string name="tv_settings_plex">Plex</string>
+    <string name="tv_settings_plex">"Plex"</string>
     <string name="tv_settings_plex_url">Plex sunucu URL\'si</string>
     <string name="tv_settings_plex_token">Plex erişim tokeni</string>
     <string name="tv_settings_plex_test">Plex\'i test et</string>
-    <string name="tv_settings_kodi">Kodi</string>
+    <string name="tv_settings_kodi">"Kodi"</string>
     <string name="tv_settings_kodi_name">Ad</string>
     <string name="tv_settings_kodi_ip">Host / IP</string>
     <string name="tv_settings_kodi_port">Port</string>
@@ -1043,6 +1047,7 @@
     <!-- TV Ratings Settings -->
     <string name="tv_ratings_title">Değerlendirme kaynakları</string>
     <string name="tv_ratings_show_on_detail">Detay sayfasında değerlendirmeleri göster</string>
+    <string name="tv_ratings_show_on_posters">Posterlerde değerlendirmeleri göster</string>
     <string name="tv_ratings_show_torve_score">Torve puanını göster</string>
     <string name="tv_ratings_section_sources">Değerlendirme kaynakları</string>
     <string name="tv_ratings_max_on_cards">Kartlarda maks. değerlendirme</string>
@@ -1121,7 +1126,7 @@
     <string name="tv_settings_section_profile_signin">Profil ve oturum açma</string>
 
     <!-- Missing keys (Part 1) -->
-    <string name="watchlist_jellyfin">Jellyfin</string>
+    <string name="watchlist_jellyfin">"Jellyfin"</string>
     <string name="jellyfin_library_empty">Jellyfin sunucunuzda öğe bulunamadı</string>
     <string name="jellyfin_not_connected">Jellyfin sunucunuzu Ayarlar → Entegrasyonlar bölümünden bağlayın</string>
     <string name="tv_settings_cat_account">Hesap</string>
@@ -1604,7 +1609,7 @@
     <string name="paywall_recurring_label">No billing</string>
     <string name="paywall_choose_monthly">Continue</string>
     <string name="paywall_choose_lifetime">Continue</string>
-    <string name="paywall_retry_verification">Refresh access</string>
+    <string name="paywall_retry_verification">"Erişimi yenile"</string>
     <string name="premium_refresh_access">Erişimi yenile</string>
     <string name="paywall_needs_verification_title">Verify your email to use Torve on this device</string>
     <string name="paywall_needs_verification_body">Verify your email to keep your account secure on this device.</string>
@@ -1765,7 +1770,7 @@
     <string name="usenet_playback_link_expired">Oynatma bağlantısının süresi doldu, yenileniyor</string>
 
     <!-- NzbDAV integration card -->
-    <string name="integrations_nzbdav_title">NzbDAV</string>
+    <string name="integrations_nzbdav_title">"NzbDAV"</string>
     <string name="integrations_nzbdav_desc">Torve, Usenet kaynaklarını yayınlamak için NzbDAV örneğinizi kullanır. Bağlantı Torve arka ucu tarafından yönetilir.</string>
     <string name="integrations_nzbdav_base_url">Temel URL</string>
     <string name="integrations_nzbdav_api_key">API anahtarı</string>
@@ -2012,7 +2017,7 @@
     <string name="transfer_auto_import_unavailable_body">%1$s Aşağıdaki yapıştırma alanını kullan.</string>
     <string name="transfer_category_debrid">Debrid</string>
     <string name="transfer_category_debrid_desc">Real-Debrid, AllDebrid, Premiumize, TorBox ve RD OAuth tokenleri.</string>
-    <string name="transfer_category_iptv">IPTV</string>
+    <string name="transfer_category_iptv">"IPTV"</string>
     <string name="transfer_category_iptv_desc">Kimlik bilgileriyle birlikte Xtream ve M3U oynatma listeleri.</string>
     <string name="transfer_category_plex_jellyfin">Plex / Jellyfin</string>
     <string name="transfer_category_plex_jellyfin_desc">Plex tokeni ve Jellyfin API anahtarı, ayrıca sunucu URL adresleri.</string>
@@ -2185,8 +2190,8 @@
     <string name="integrations_automation_default">Bu hizmet ve kalite için varsayılan olarak kullan</string>
     <string name="integrations_tdarr_read_only_probe">Tdarr, belgelenmiş salt okunur sunucu durumu uç noktasını kullanır. API anahtarı gerekmez.</string>
     <string name="integrations_save_test">Kaydet ve test et</string>
-    <string name="detail_add_to_library">Kitaplığıma indir</string>
-    <string name="detail_add_season_to_library">%1$d. sezonu izle ve indir</string>
+    <string name="detail_add_to_library">Kitaplığa ekle</string>
+    <string name="detail_add_season_to_library">%1$d. sezonu kitaplığa ekle</string>
     <string name="detail_library_request_pending">Onay bekleniyor</string>
     <string name="detail_library_request_approved">İstek onaylandı</string>
     <string name="detail_library_request_processing">Kitaplık kopyası hazırlanıyor</string>
@@ -2232,4 +2237,130 @@
     <string name="tv_settings_check_for_updates_up_to_date">Torve güncel</string>
     <string name="tv_settings_check_for_updates_failed">Sürüm sunucusu denetlenemedi. Ağı kontrol edip tekrar deneyin.</string>
     <string name="tv_settings_check_for_updates_available">Torve %1$s kullanıma hazır — Downloader’ı açmak için seçin</string>
+    <!-- Playback priority, explicit library actions, and connection repair. -->
+    <string name="product_more">Diğer</string>
+    <string name="home_clear_search">Aramayı temizle</string>
+    <string name="detail_watch_now">Şimdi izle</string>
+    <string name="detail_resume_episode">Devam et · S%1$02dB%2$02d</string>
+    <string name="detail_watch_episode">İzle · S%1$02dB%2$02d</string>
+    <string name="detail_resume_position">%1$s konumundan devam et</string>
+    <string name="detail_mark_show_watched">Diziyi izlendi işaretle</string>
+    <string name="detail_clear_show_history">Dizi geçmişini temizle</string>
+    <string name="detail_mark_movie_watched">Filmi izlendi işaretle</string>
+    <string name="detail_mark_movie_unwatched">Filmi izlenmedi işaretle</string>
+    <string name="detail_confirm_show_watched">Bu işlem tüm dizinin izleme geçmişini değiştirir. Bölümleri bölüm listesinden ayrı ayrı değiştirebilirsiniz.</string>
+    <string name="detail_confirm_clear_history">Bu işlem tüm dizinin izleme geçmişini siler. İzleme listeniz ve favorileriniz korunur.</string>
+    <string name="detail_confirm_movie_watched">Bu film izlendi olarak işaretlensin mi?</string>
+    <string name="detail_confirm_movie_unwatched">Bu filmin izlendi durumu kaldırılsın mı?</string>
+    <string name="detail_your_rating">Puanınız</string>
+    <string name="detail_remove_rating">Puanı kaldır</string>
+    <string name="detail_rated_value">Puanınız · %1$d/10</string>
+    <string name="repair_title">Durum ve onarım</string>
+    <string name="repair_open_settings">Ayarları aç</string>
+    <string name="repair_refresh_all">Tümünü kontrol et</string>
+    <string name="repair_no_connections">Kullandığınız hizmetleri bağlayın. İsteğe bağlı hizmetler bağlı olmayabilir.</string>
+    <string name="repair_connection_summary">%1$d bağlı · %2$d ilgilenmenizi gerektiriyor</string>
+    <string name="repair_available_connections">Kullanılabilir bağlantılar (%1$d)</string>
+    <string name="repair_check_again">Yeniden kontrol et</string>
+    <string name="repair_connected">Bağlı</string>
+    <string name="repair_setup_incomplete">Kurulum eksik</string>
+    <string name="repair_unverified">Henüz doğrulanmadı</string>
+    <string name="repair_not_connected">Bağlı değil</string>
+    <string name="repair_auth_rejected">Oturum açma reddedildi</string>
+    <string name="repair_unreachable">Sunucuya ulaşılamıyor</string>
+    <string name="repair_check_failed">Bağlantı doğrulanamadı</string>
+    <string name="repair_checking">Kontrol ediliyor…</string>
+    <string name="repair_update_credentials">Kimlik bilgilerini güncelle</string>
+    <string name="repair_finish_setup">Kurulumu tamamla</string>
+    <string name="repair_review_connections">Bağlantıları incele</string>
+    <string name="repair_connect">Bağla</string>
+    <string name="repair_try_again">Yeniden dene</string>
+    <string name="repair_diagnostics">Tanılama</string>
+    <string name="repair_connection_settings">Bağlantı ayarları · %1$s</string>
+
+    <string name="gap_home_returning_title">Dizilerinle başla</string>
+    <string name="gap_home_returning_detail">Keşiften önce sıradaki bölümleri gösterir. Gizli raflar gizli kalır.</string>
+    <string name="gap_home_more_shows">%1$d dizinin tümünü göster</string>
+    <string name="gap_library_filter">Sırala ve filtrele</string>
+    <string name="gap_library_filters_active">%1$d etkin filtre</string>
+    <string name="gap_connections_title">Bağlantılar</string>
+    <string name="gap_connections_detail">Bağlantı kontrolü, kurulum ve eşitleme tek yerde.</string>
+    <string name="gap_connections_services">Hizmetlerin</string>
+    <string name="gap_connections_sync">İzleme geçmişi eşitleme</string>
+    <string name="gap_connections_workflows">Kurulumunun destekledikleri</string>
+    <string name="gap_check_connections">Bağlantıları kontrol et</string>
+
+    <string name="gap_files_title">Dosyalar</string>
+    <string name="gap_files_description">NAS veya WebDAV videolarına göz at ve oynat.</string>
+    <string name="gap_files_connection">Bağlantı</string>
+    <string name="gap_files_connect">WebDAV bağla</string>
+    <string name="gap_files_restricted">Yaş derecesi olmayan dosyalar bu kısıtlı profilde kullanılamaz.</string>
+    <string name="gap_files_auth_error">Sunucu oturum açmayı reddetti. Kimlik bilgilerini kontrol et.</string>
+    <string name="gap_files_address_error">WebDAV klasör adresini ve sunucu ayarlarını kontrol et.</string>
+    <string name="gap_files_network_error">Bu bağlantıya ulaşılamadı. Tekrar dene.</string>
+    <string name="gap_files_empty">Bu klasörde video veya alt klasör yok.</string>
+    <string name="gap_files_not_connected">Videolarını görmek için bir WebDAV klasörü bağla.</string>
+    <string name="gap_files_device_scope">Kimlik bilgileri etkin profil için bu cihazda kalır.</string>
+    <string name="gap_files_address">Klasör adresi</string>
+    <string name="gap_files_username">Kullanıcı adı</string>
+    <string name="gap_files_password">Parola</string>
+    <string name="gap_files_disconnect">Bağlantıyı kes</string>
+    <string name="gap_files_resume">%1$s konumundan devam et</string>
+    <string name="gap_refresh">Yenile</string>
+
+    <string name="gap_recommendation_options">Öneri seçenekleri</string>
+    <string name="gap_recommendation_hide">İlgilenmiyorum</string>
+    <string name="gap_recommendation_hide_detail">Bu öneriyi etkin profil için gizle.</string>
+    <string name="gap_recommendation_reset">Gizlenen önerileri sıfırla</string>
+    <string name="gap_recommendation_reset_detail">Gizlenen içeriklerin yeniden görünmesine izin ver.</string>
+    <string name="gap_recommendation_watched">%1$s izlediğin için</string>
+    <string name="gap_recommendation_saved">%1$s kaydettiğin için</string>
+    <string name="gap_recommendation_like">%1$s sevdiğin için</string>
+    <string name="gap_recommendation_genre">%1$s türünde popüler</string>
+    <string name="gap_recommendation_rated">Yüksek puanlı</string>
+    <string name="gap_remote_title">Uzaktan kumanda</string>
+    <string name="gap_remote_detail">Aynı Wi-Fi üzerindeki TV veya Kodi cihazını kontrol et.</string>
+    <string name="gap_remote_choose">Cihaz seç</string>
+    <string name="gap_remote_sending">İstek gönderiliyor…</string>
+    <string name="gap_remote_select">Eşlenmiş TV veya yapılandırılmış Kodi cihazı seç</string>
+    <string name="gap_remote_kodi">Kodi kontrolleri · aynı Wi-Fi gerekli</string>
+    <string name="gap_remote_ready">Güvenli bağlantı hazır</string>
+    <string name="gap_remote_open">TV üzerinde Torve uygulamasını aç, ardından bağlan</string>
+    <string name="gap_remote_connect">TV cihazına bağlan</string>
+    <string name="gap_remote_empty">İlk TV cihazını eşle</string>
+    <string name="gap_remote_empty_detail">Cihazlar bölümünde TV eşle veya Bağlantılar bölümünde Kodi ekle.</string>
+    <string name="gap_remote_devices">Cihazları aç</string>
+    <string name="gap_remote_up">Yukarı</string>
+    <string name="gap_remote_down">Aşağı</string>
+    <string name="gap_remote_left">Sol</string>
+    <string name="gap_remote_right">Sağ</string>
+    <string name="gap_remote_back">Geri</string>
+    <string name="gap_remote_home">"Home"</string>
+    <string name="gap_remote_menu">Menü</string>
+    <string name="gap_remote_rewind">Geri sar</string>
+    <string name="gap_remote_forward">İleri sar</string>
+    <string name="gap_remote_play">Oynat / duraklat</string>
+    <string name="gap_remote_stop">Oynatmayı durdur</string>
+    <string name="gap_remote_seek">Atlama adımı: %1$d saniye</string>
+    <string name="gap_remote_manage">Eşlenmiş cihazları yönet</string>
+    <string name="gap_remote_paired">Eşlenmiş TV</string>
+    <string name="gap_remote_failed">Cihaz yanıt vermedi. Torve veya Kodi uygulamasını aynı Wi-Fi üzerinde açıp yeniden bağlan.</string>
+    <string name="gap_remote_connect_failed">Bağlantı kurulamadı. TV üzerinde Torve uygulamasını aç ve aynı Wi-Fi ağını kullan.</string>
+    <string name="gap_alerts_schedule">Android bağlantı varken düzenli kontrol yapar; pil kısıtlamaları bildirimleri geciktirebilir.</string>
+    <string name="gap_alerts_check">Bölüm bildirimlerini şimdi kontrol et</string>
+    <string name="gap_alerts_last">Son tamamlanan kontrol: %1$s</string>
+    <string name="gap_alerts_never">Henüz tamamlanmış arka plan kontrolü yok</string>
+    <string name="detail_watch_more_services">%1$s · +%2$d daha</string>
+    <string name="detail_watch_unavailable">İzleme bilgisi alınamadı</string>
+    <string name="detail_watch_expanded">Genişletilmiş</string>
+    <string name="detail_watch_collapsed">Daraltılmış</string>
+    <string name="detail_watch_on_tmdb">TMDB seçeneklerini görüntüle</string>
+    <string name="detail_watch_attribution">İzleme bilgisi: TMDB / JustWatch</string>
+    <string name="detail_watch_subscription">Abonelik</string>
+    <string name="detail_watch_rent">Kirala</string>
+    <string name="detail_watch_buy">Satın al</string>
+    <string name="detail_watch_free">Ücretsiz</string>
+    <string name="detail_watch_ads">Reklamlı</string>
+    <string name="detail_library_help">Kitaplık istekleri hakkında</string>
+    <string name="detail_library_not_in_library">Kitaplıkta yok</string>
 </resources>

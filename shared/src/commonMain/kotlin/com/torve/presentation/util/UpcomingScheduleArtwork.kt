@@ -97,3 +97,41 @@ private fun String.normalizedScheduleTitle(): String =
         .split(' ', '\t', '\n', '\r')
         .filter { it.isNotBlank() }
         .joinToString(" ")
+
+/** A dated calendar cache can still be incomplete when an artwork provider was unavailable. */
+internal fun List<MediaItem>.needsSchedulePresentationRefresh(): Boolean = any { item ->
+    item.id.startsWith("trakt-calendar:") &&
+        ((item.posterUrl.isNullOrBlank() && item.backdropUrl.isNullOrBlank()) ||
+            (item.releaseDate.isNullOrBlank() && item.id.split(":", limit = 5).getOrNull(4).isNullOrBlank()))
+}
+
+internal fun List<MediaItem>.mergeScheduleVisualsFrom(previous: List<MediaItem>): List<MediaItem> {
+        if (isEmpty() || previous.isEmpty()) return this
+        val usable = previous.filter { !it.posterUrl.isNullOrBlank() || !it.backdropUrl.isNullOrBlank() }
+        val previousById = usable.associateBy { it.id }
+        val previousByTmdb = usable.mapNotNull { item ->
+            item.tmdbId?.let { tmdbId -> tmdbId to item }
+        }.toMap()
+        val previousByTitle = usable.groupBy { it.title.normalizedScheduleTitle() }
+        return map { item ->
+            if (!item.id.startsWith("trakt-calendar:")) return@map item
+            val cached = previousById[item.id]
+                ?: item.tmdbId?.let { previousByTmdb[it] }
+                ?: previousByTitle[item.title.substringBefore(" - S").normalizedScheduleTitle()]?.firstOrNull { candidate ->
+                    candidate.type == item.type &&
+                        (item.tmdbId == null || candidate.tmdbId == null || item.tmdbId == candidate.tmdbId) &&
+                        (item.year == null || candidate.year == null || item.year == candidate.year)
+                }
+                ?: return@map item
+            item.copy(
+                posterUrl = item.posterUrl.takeUnless { it.isNullOrBlank() } ?: cached.posterUrl,
+                backdropUrl = item.backdropUrl.takeUnless { it.isNullOrBlank() } ?: cached.backdropUrl,
+                logoUrl = item.logoUrl.takeUnless { it.isNullOrBlank() } ?: cached.logoUrl,
+                overview = item.overview.takeUnless { it.isNullOrBlank() } ?: cached.overview,
+                rating = item.rating ?: cached.rating,
+                ratings = item.ratings ?: cached.ratings,
+                genres = item.genres.ifEmpty { cached.genres },
+                runtime = item.runtime ?: cached.runtime,
+            )
+        }
+    }

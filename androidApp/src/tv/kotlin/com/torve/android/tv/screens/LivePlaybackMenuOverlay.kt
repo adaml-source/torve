@@ -1,5 +1,8 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
+import com.torve.android.tv.components.tvGlassControl
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -45,6 +48,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Timer
@@ -186,6 +190,7 @@ internal fun LivePlaybackMenuOverlay(
     onSeekTimeshift: (Long) -> Unit,
     onStartFromBeginning: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onStopPlayback: () -> Unit,
     onSetSubtitleDelay: (Int) -> Unit,
     onSelectPictureFormat: (String) -> Unit,
     onSelectAudioTrack: (Int) -> Unit,
@@ -257,6 +262,9 @@ internal fun LivePlaybackMenuOverlay(
                     if (timeshiftAvailable) onToggleTimeshiftPause() else onTogglePlayPause()
                 },
             ),
+        )
+        add(
+            LiveOsdControl("stop", "Stop", "Return to channels", Icons.Filled.Stop, onClick = onStopPlayback),
         )
         add(
             LiveOsdControl("channels", "Channels", currentChannel?.name.orEmpty(), Icons.Filled.List) {
@@ -466,14 +474,7 @@ internal fun LivePlaybackMenuOverlay(
             add(backOption(::closePanelOrOsd))
         }
 
-        LiveOsdPanel.SUBTITLE_DELAY -> listOf(
-            LiveOsdOption("delay_earlier_500", "Earlier", "−500 ms", onClick = { onSetSubtitleDelay((subtitleDelayMs - 500).coerceAtLeast(-10_000)) }),
-            LiveOsdOption("delay_earlier_100", "Earlier", "−100 ms", onClick = { onSetSubtitleDelay((subtitleDelayMs - 100).coerceAtLeast(-10_000)) }),
-            LiveOsdOption("delay_reset", "Reset", "0 ms", selected = subtitleDelayMs == 0, onClick = { onSetSubtitleDelay(0) }),
-            LiveOsdOption("delay_later_100", "Later", "+100 ms", onClick = { onSetSubtitleDelay((subtitleDelayMs + 100).coerceAtMost(10_000)) }),
-            LiveOsdOption("delay_later_500", "Later", "+500 ms", onClick = { onSetSubtitleDelay((subtitleDelayMs + 500).coerceAtMost(10_000)) }),
-            backOption(::closePanelOrOsd),
-        )
+        LiveOsdPanel.SUBTITLE_DELAY -> emptyList()
 
         LiveOsdPanel.ASPECT_RATIO -> buildList {
             pictureFormats.forEach { format ->
@@ -586,18 +587,24 @@ internal fun LivePlaybackMenuOverlay(
         runCatching { panelFocusRequesters["${panel.name}:$target"]?.requestFocus() }
     }
 
+    if (openPanel == LiveOsdPanel.SUBTITLE_DELAY) {
+        com.torve.android.ui.player.TvSubtitleDelayOverlay(
+            currentDelayMs = subtitleDelayMs,
+            onPreviewDelay = onSetSubtitleDelay,
+            onSave = { onSetSubtitleDelay(it); onDismiss() },
+            onReset = { onSetSubtitleDelay(0) },
+            onDismiss = ::closePanelOrOsd,
+        )
+        return
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .testTag("live-playback-osd")
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) registerInteraction()
-                if (event.key == Key.Back && event.type == KeyEventType.KeyDown) {
-                    closePanelOrOsd()
-                    true
-                } else {
-                    false
-                }
+                false
             },
     ) {
         val railHeight = LivePlaybackOsdPolicy.railHeightDp(maxHeight.value).dp
@@ -801,7 +808,7 @@ private fun LiveOsdChannelHeader(
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(
-                        text = currentChannel?.name ?: "Live TV",
+                        text = localizedUiText(currentChannel?.name ?: "Live TV"),
                         color = Snow,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -842,7 +849,7 @@ private fun LiveOsdChannelHeader(
 @Composable
 private fun LiveOsdInfoLabel(label: String) {
     Text(
-        text = label,
+        text = localizedUiText(label),
         color = Snow.copy(alpha = 0.9f),
         fontSize = 10.sp,
         fontWeight = FontWeight.Medium,
@@ -861,6 +868,7 @@ private fun LiveOsdControlButton(
     onMove: (LivePlaybackOsdDirection) -> Unit,
     onClick: () -> Unit,
 ) {
+    var focused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick,
         enabled = control.enabled,
@@ -868,7 +876,8 @@ private fun LiveOsdControlButton(
             .width(width)
             .fillMaxHeight()
             .focusRequester(focusRequester)
-            .onFocusChanged { if (it.isFocused) onFocused() }
+            .tvGlassControl(focused, enabled = control.enabled)
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .onPreviewKeyEvent { event ->
                 val direction = when (event.key) {
                     Key.DirectionLeft -> LivePlaybackOsdDirection.PREVIOUS
@@ -889,7 +898,7 @@ private fun LiveOsdControlButton(
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = Color.Transparent,
-            focusedContainerColor = Amber.copy(alpha = 0.17f),
+            focusedContainerColor = Color.Transparent,
             disabledContainerColor = Color.Transparent,
         ),
         border = ClickableSurfaceDefaults.border(
@@ -914,7 +923,7 @@ private fun LiveOsdControlButton(
             )
             Spacer(Modifier.height(5.dp))
             Text(
-                text = control.label,
+                text = localizedUiText(control.label),
                 color = if (control.enabled) Snow else Silver.copy(alpha = 0.45f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1006,7 +1015,7 @@ private fun LiveOsdContextPanel(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = option.label,
+                                text = localizedUiText(option.label),
                                 color = if (option.enabled) Snow else Silver,
                                 fontSize = 12.sp,
                                 fontWeight = if (option.selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -1026,7 +1035,7 @@ private fun LiveOsdContextPanel(
                         if (option.selected) {
                             Icon(
                                 imageVector = Icons.Filled.Check,
-                                contentDescription = "Selected",
+                                contentDescription = localizedUiText("Selected"),
                                 tint = Amber,
                                 modifier = Modifier.size(14.dp),
                             )

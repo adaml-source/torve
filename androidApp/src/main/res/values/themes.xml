@@ -4,13 +4,13 @@
         <!-- Transparent bars keep the app visually edge-to-edge while app code handles insets. -->
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowBackground">#0A0A0F</item>
     </style>
 
     <style name="Theme.Torve.Splash" parent="Theme.Torve">
-        <item name="windowSplashScreenBackground">#050507</item>
+        <item name="windowSplashScreenBackground">#0A0A0F</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
-        <item name="windowSplashScreenIconBackgroundColor">#050507</item>
+        <item name="windowSplashScreenIconBackgroundColor">#0A0A0F</item>
         <item name="postSplashScreenTheme">@style/Theme.Torve</item>
     </style>
 </resources>

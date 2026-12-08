@@ -87,8 +87,8 @@ class AutomationSettingsViewModel(
         if (_state.value.isBusy) return
         val draft = _state.value
         val normalizedUrl = normalizeAutomationServerUrl(draft.serverUrl)
-        if (draft.name.isBlank() || normalizedUrl == null) {
-            _state.update { it.copy(error = "Enter a name and an http(s) server URL") }
+        if (normalizedUrl == null) {
+            _state.update { it.copy(error = "Enter the server URL for ${draft.serviceType.name.lowercase().replaceFirstChar { it.uppercase() }}, starting with http:// or https://") }
             return
         }
         scope.launch {
@@ -97,7 +97,7 @@ class AutomationSettingsViewModel(
             val instance = AutomationInstance(
                 id = id,
                 serviceType = draft.serviceType,
-                name = draft.name,
+                name = draft.name.trim().ifBlank { draft.serviceType.name.lowercase().replaceFirstChar { it.uppercase() } },
                 serverUrl = normalizedUrl,
                 role = draft.role,
                 isDefault = draft.isDefault,
@@ -162,8 +162,15 @@ class AutomationSettingsViewModel(
         scope.launch {
             _state.update { it.copy(isBusy = true, error = null, message = null) }
             runCatching {
+                val priorKey = repository.apiKey(instance)
                 repository.remove(instance.id)
-                val syncResult = accountSyncService.push()
+                val syncResult = if (instance.storageMode == IntegrationStorageMode.ACCOUNT) {
+                    accountSyncService.push()
+                } else AutomationSyncResult.Synced
+                if (syncResult != AutomationSyncResult.Synced) {
+                    repository.save(instance, priorKey)
+                    error("Could not remove the account connection")
+                }
                 PersistResult(
                     instances = repository.list(),
                     syncWarning = syncWarning(syncResult, instance.storageMode),
@@ -242,8 +249,16 @@ class AutomationSettingsViewModel(
 
     private suspend fun persist(instance: AutomationInstance, newApiKey: String?): PersistResult? =
         runCatching {
+            val previous = repository.list().firstOrNull { it.id == instance.id }
             repository.save(instance, newApiKey)
-            val syncResult = accountSyncService.push()
+            val needsSync = instance.storageMode == IntegrationStorageMode.ACCOUNT ||
+                previous?.storageMode == IntegrationStorageMode.ACCOUNT
+            val syncResult = if (needsSync) accountSyncService.push() else AutomationSyncResult.Synced
+            if (syncResult != AutomationSyncResult.Synced &&
+                instance.storageMode == IntegrationStorageMode.ACCOUNT && previous?.storageMode != IntegrationStorageMode.ACCOUNT
+            ) {
+                repository.save(instance.copy(storageMode = IntegrationStorageMode.DEVICE_ONLY))
+            }
             PersistResult(
                 instances = repository.list(),
                 syncWarning = syncWarning(syncResult, instance.storageMode),

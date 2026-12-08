@@ -1,4 +1,6 @@
 package com.torve.data.integrations
+import com.torve.presentation.settings.OptionalAppFeature
+import com.torve.presentation.settings.isAppFeatureEnabled
 
 import com.torve.domain.integrations.AutomationInstance
 import com.torve.domain.integrations.AutomationAddMediaRequest
@@ -91,13 +93,15 @@ internal data class AutomationProbeSpec(
  * are service-specific: Prowlarr does not share Sonarr/Radarr's v3 prefix,
  * while Bazarr and Tdarr use independent status contracts.
  */
-class ServarrAdminClient(private val httpClient: HttpClient) : AutomationAdminClient {
-    private val administration = ServarrAdministrationApi(httpClient)
+class ServarrAdminClient(private val httpClient: HttpClient,
+    private val featurePreferences: com.torve.domain.repository.PreferencesRepository? = null) : AutomationAdminClient {
+    private val administration = ServarrAdministrationApi(httpClient, featurePreferences)
 
     override suspend fun testConnection(
         instance: AutomationInstance,
         apiKey: String,
     ): AutomationConnectionResult {
+        if (featurePreferences?.isAppFeatureEnabled(OptionalAppFeature.ARR_STACK) == false) return AutomationConnectionResult.Unsupported
         val probe = automationProbeSpec(instance.serviceType)
         if (probe.apiKeyHeader != null && apiKey.isBlank()) return AutomationConnectionResult.Unauthorized
         return runCatching {

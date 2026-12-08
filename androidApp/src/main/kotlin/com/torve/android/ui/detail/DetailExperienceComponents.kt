@@ -1,17 +1,30 @@
 ﻿package com.torve.android.ui.detail
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.Composable
 import androidx.annotation.StringRes
 import androidx.compose.ui.Modifier
@@ -22,27 +35,23 @@ import androidx.compose.ui.unit.dp
 import com.torve.android.R
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.Ash
-import com.torve.android.ui.theme.Charcoal
 import com.torve.android.ui.theme.Emerald
 import com.torve.android.ui.theme.Graphite
 import com.torve.android.ui.theme.Gunmetal
 import com.torve.android.ui.theme.Snow
+import com.torve.android.ui.theme.Torve
 import com.torve.data.addon.ParsedStream
-import com.torve.domain.model.CandidateProvenanceKind
 import com.torve.domain.model.MediaRatings
 import com.torve.domain.model.RatingDisplayPrefs
 import com.torve.domain.model.RatingSource
-import com.torve.domain.model.ReadinessState
 import com.torve.domain.model.hasValueFor
 import com.torve.domain.model.StartupCandidate
-import com.torve.domain.model.StartupConfidenceReasonCode
 import com.torve.domain.player.StartupPlaybackPolicy
 import com.torve.presentation.detail.PlaybackStartupPhase
 import com.torve.presentation.detail.PlaybackStartupStatus
 
 internal data class DetailPlaybackOptionGroup(
     @StringRes val titleRes: Int,
-    @StringRes val subtitleRes: Int? = null,
     val items: List<ParsedStream>,
 )
 
@@ -54,20 +63,6 @@ private data class DetailPlaybackSummary(
     val direct: Int,
     val recommended: Int,
     val more: Int,
-)
-
-private data class StreamBadge(
-    val label: String,
-    val tone: Color,
-)
-
-private data class StreamBadgeLabels(
-    val fastStart: String,
-    val recentSuccess: String,
-    val inYourCloud: String,
-    val cached: String,
-    val direct: String,
-    val bestFit: String,
 )
 
 internal fun groupPlaybackOptionStreams(
@@ -96,7 +91,6 @@ internal fun groupPlaybackOptionStreams(
             add(
                 DetailPlaybackOptionGroup(
                     titleRes = R.string.stream_group_fast_start,
-                    subtitleRes = R.string.stream_group_fast_start_subtitle,
                     items = fastStart,
                 ),
             )
@@ -105,7 +99,6 @@ internal fun groupPlaybackOptionStreams(
             add(
                 DetailPlaybackOptionGroup(
                     titleRes = if (fastStart.isEmpty()) R.string.stream_group_best_fit else R.string.stream_group_more_great_matches,
-                    subtitleRes = R.string.stream_group_ranked_for_device,
                     items = bestFit,
                 ),
             )
@@ -114,7 +107,6 @@ internal fun groupPlaybackOptionStreams(
             add(
                 DetailPlaybackOptionGroup(
                     titleRes = R.string.stream_group_more_options,
-                    subtitleRes = R.string.stream_group_more_options_subtitle,
                     items = more,
                 ),
             )
@@ -214,13 +206,14 @@ internal fun DetailRatingsAttribution(
         .filter { hasRatingValue(it, ratings) }
     if (activeProviders.isEmpty() && (!prefs.showTorveScoreOnDetailPage || torveInputs.isEmpty())) return
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(Charcoal.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
+    var expanded by remember { mutableStateOf(false) }
+    IconButton(onClick = { expanded = true }, modifier = modifier.size(48.dp).testTag("ratings_about")) {
+        Icon(Icons.Rounded.Info, stringResource(R.string.flow_about_ratings), Modifier.size(18.dp),
+            tint = Torve.colors.textTertiary)
+    }
+    if (expanded) AlertDialog(onDismissRequest = { expanded = false },
+        title = { Text(stringResource(R.string.flow_about_ratings)) }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (activeProviders.isNotEmpty()) {
             Text(
                 text = stringResource(
@@ -242,67 +235,8 @@ internal fun DetailRatingsAttribution(
                 fontWeight = FontWeight.Medium,
             )
         }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun StreamExperienceBadges(
-    stream: ParsedStream,
-    startupCandidate: StartupCandidate? = null,
-    modifier: Modifier = Modifier,
-) {
-    val labels = StreamBadgeLabels(
-        fastStart = stringResource(R.string.detail_fast_start),
-        recentSuccess = stringResource(R.string.detail_recent_success),
-        inYourCloud = stringResource(R.string.detail_in_your_cloud),
-        cached = stringResource(R.string.detail_cached),
-        direct = stringResource(R.string.detail_direct),
-        bestFit = stringResource(R.string.detail_best_fit),
-    )
-    val badges = badgesForStream(stream, startupCandidate, labels).take(3)
-    if (badges.isEmpty()) return
-
-    FlowRow(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        badges.forEach { badge ->
-            DetailExperienceBadge(
-                label = badge.label,
-                tone = badge.tone,
-            )
         }
-    }
-}
-
-@Composable
-internal fun StreamReadinessLabel(
-    stream: ParsedStream,
-    startupCandidate: StartupCandidate? = null,
-    modifier: Modifier = Modifier,
-) {
-    val isFastStart = startupCandidate != null && StartupPlaybackPolicy.isHighConfidenceAutoplayCandidate(startupCandidate)
-    val isReadyNow = stream.isReadyNow()
-    val text = when {
-        isFastStart -> stringResource(R.string.detail_fast_start)
-        isReadyNow -> stringResource(R.string.detail_ready_now)
-        startupCandidate?.readinessState == ReadinessState.READY_WITH_RESOLVE -> stringResource(R.string.detail_ready_when_picked)
-        startupCandidate?.readinessState == ReadinessState.LOOKUP_ONLY -> stringResource(R.string.detail_additional_option)
-        else -> null
-    } ?: return
-
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = when {
-            isFastStart -> Amber
-            isReadyNow -> Emerald
-            else -> Ash
-        },
-        modifier = modifier,
-    )
+    }, confirmButton = { TextButton(onClick = { expanded = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.common_close)) } })
 }
 
 @Composable
@@ -311,46 +245,13 @@ private fun DetailExperienceBadge(
     tone: Color,
 ) {
     Text(
-        text = label,
+        text = localizedUiText(label),
         style = MaterialTheme.typography.labelSmall,
         color = tone,
         modifier = Modifier
             .background(tone.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
             .padding(horizontal = 8.dp, vertical = 4.dp),
     )
-}
-
-private fun badgesForStream(
-    stream: ParsedStream,
-    startupCandidate: StartupCandidate?,
-    labels: StreamBadgeLabels,
-): List<StreamBadge> {
-    val badges = linkedMapOf<String, StreamBadge>()
-    val reasons = startupCandidate?.confidenceReasons.orEmpty().toSet()
-
-    if (startupCandidate != null && StartupPlaybackPolicy.isHighConfidenceAutoplayCandidate(startupCandidate)) {
-        badges[labels.fastStart] = StreamBadge(labels.fastStart, Amber)
-    }
-    if (reasons.contains(StartupConfidenceReasonCode.RECENT_SUCCESS)) {
-        badges[labels.recentSuccess] = StreamBadge(labels.recentSuccess, Emerald)
-    }
-    if (
-        reasons.contains(StartupConfidenceReasonCode.CONNECTED_SERVICE_MATCH) ||
-        startupCandidate?.provenance?.kind == CandidateProvenanceKind.INVENTORY_MATCH
-    ) {
-        badges[labels.inYourCloud] = StreamBadge(labels.inYourCloud, Emerald)
-    }
-    if (stream.isCached || reasons.contains(StartupConfidenceReasonCode.HASH_CACHED)) {
-        badges[labels.cached] = StreamBadge(labels.cached, Emerald)
-    }
-    if (stream.isDirectCandidate() || reasons.contains(StartupConfidenceReasonCode.DIRECT_PLAYABLE_URL)) {
-        badges[labels.direct] = StreamBadge(labels.direct, Amber)
-    }
-    if (stream.score >= 85) {
-        badges[labels.bestFit] = StreamBadge(labels.bestFit, Snow)
-    }
-
-    return badges.values.toList()
 }
 
 private fun summarizePlaybackOptions(

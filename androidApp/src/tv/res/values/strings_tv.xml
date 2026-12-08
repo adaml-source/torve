@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="tv_nav_iptv">Channels</string>
     <string name="tv_nav_search">Search</string>
@@ -60,6 +60,13 @@
     <string name="tv_episodes_title">Episodes</string>
     <string name="tv_no_episodes">No episodes available</string>
     <string name="tv_watched">Watched</string>
+    <string name="tv_plex_available">On Plex</string>
+    <string name="tv_plex_unavailable">Unavailable on Plex</string>
+    <string name="tv_plex_series_available">Series on Plex</string>
+    <string name="tv_plex_episode_available">S%1$02dE%2$02d on Plex</string>
+    <string name="tv_plex_audio_languages">Audio: %1$s</string>
+    <string name="tv_plex_audio_unknown">Audio languages unavailable</string>
+    <string name="tv_seerr_request_defaults">Audio depends on the request site’s server settings. Seerr may require approval.</string>
     <string name="tv_season_mark_watched">Mark S%1$d watched</string>
     <string name="tv_season_watched">S%1$d watched</string>
 
@@ -188,6 +195,11 @@
     <string name="tv_settings_playlist_name">Playlist Name</string>
     <string name="tv_settings_playlist_url">Playlist URL</string>
     <string name="tv_settings_playlist_save">Save Playlist</string>
+    <string name="tv_settings_playlist_edit">Edit playlist</string>
+    <string name="tv_settings_playlist_saving">Saving…</string>
+    <string name="tv_settings_playlist_saved">Playlist updated</string>
+    <string name="tv_settings_playlist_new_password">New password</string>
+    <string name="tv_settings_playlist_keep_password">Leave blank to keep the saved password.</string>
     <string name="tv_settings_custom_epg_url">Custom EPG URL (optional)</string>
     <string name="tv_settings_playlist_type_m3u">M3U Playlist</string>
     <string name="tv_settings_playlist_type_xtream">Provider Login</string>
@@ -338,6 +350,7 @@
     <string name="tv_app_control_title">Torve controls</string>
     <string name="tv_app_control_message">Exit Torve or restart the app?</string>
     <string name="tv_app_control_exit">Exit Torve</string>
+    <string name="tv_exit_confirmation">Exit Torve?</string>
     <string name="tv_app_control_restart">Restart Torve</string>
     <string name="tv_settings_channels_visible">%1$d / %2$d visible</string>
     <string name="tv_settings_no_categories">No channel groups loaded &#8212; select a playlist first</string>
@@ -438,7 +451,7 @@
     <string name="tv_settings_panda_configured_enabled">Configured and enabled. Reconfigure streaming providers and automation.</string>
     <string name="tv_settings_panda_configured_disabled">Configured but disabled. Open streaming setup to enable or reconfigure it.</string>
     <string name="tv_settings_panda_setup_desc">Set up Torve for streaming with debrid, Usenet, and download clients.</string>
-    <string name="tv_settings_import_refresh_subtitle">Refresh account setup, playlists, provider credentials, favorites, and Panda health. If channels or guide data are still missing, open Channels and run Refresh EPG.</string>
+    <string name="tv_settings_import_refresh_subtitle">Refresh account setup, playlists, provider credentials, favorites and connection status. If channels or guide data are missing, open Channels and refresh the guide.</string>
     <string name="tv_settings_open_panda_setup">Open streaming setup</string>
     <string name="tv_settings_realdebrid_connect">Connect Real-Debrid</string>
     <string name="tv_settings_realdebrid_connect_panda">Connect Real-Debrid</string>
@@ -522,8 +535,8 @@
     <string name="tv_purchase_verification_pending">Account access refresh is already pending.</string>
     <string name="tv_purchase_billing_managed_by">No billing is required.</string>
     <string name="tv_purchase_choose_billing_store">Torve is free software. No billing is required.</string>
-    <string name="tv_settings_receive_credentials_import_desc">Show a one-time pairing code to import debrid, Plex, and Panda secrets without typing.</string>
-    <string name="tv_settings_receive_credentials_tv_desc">Show a one-time pairing code so a desktop or phone can send debrid, Plex, and Panda credentials without typing on the remote.</string>
+    <string name="tv_settings_receive_credentials_import_desc">Show a one-time pairing code to import provider credentials without typing.</string>
+    <string name="tv_settings_receive_credentials_tv_desc">Show a one-time pairing code so a desktop or phone can send provider credentials to this TV.</string>
     <string name="tv_settings_open_transfer_arrow">Open Transfer &gt;</string>
     <string name="tv_settings_open_diagnostics_arrow">Open Diagnostics &gt;</string>
     <string name="tv_settings_debrid_connecting_to">Connecting to %1$s...</string>
@@ -559,4 +572,7 @@
     <string name="tv_segment_action_off">Off</string>
     <string name="tv_segment_action_button">Show Button</string>
     <string name="tv_segment_action_automatic">Automatic</string>
+    <string name="tv_settings_iptv_auto_reload">Auto-reload live streams</string>
+    <string name="tv_settings_iptv_auto_reload_on">On · Reloads interrupted or ended IPTV streams</string>
+    <string name="tv_settings_iptv_auto_reload_off">Off · Use Reload stream to restart playback</string>
 </resources>

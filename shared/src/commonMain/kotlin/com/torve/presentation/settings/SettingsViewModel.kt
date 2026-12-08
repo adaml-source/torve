@@ -1,7 +1,10 @@
 package com.torve.presentation.settings
+import com.torve.data.metadata.tmdbExtensionSelection
 
 import com.torve.presentation.error.defaultMessage
 import com.torve.data.auth.UserIdProvider
+import com.torve.data.auth.checkPersonalScope
+import com.torve.data.auth.withPersonalDataScope
 import com.torve.data.ai.AiProvider
 import com.torve.data.ai.AiSuggestClient
 import com.torve.data.debrid.DebridClient
@@ -18,6 +21,15 @@ import com.torve.data.trakt.api.TraktAuthorizedApi
 import com.torve.data.trakt.auth.TraktTokenStore
 import com.torve.data.trakt.repo.TraktSyncRepository
 import com.torve.db.TorveDatabase
+import com.torve.data.integrations.normalizeSeerrRequestSite
+import com.torve.data.integrations.readSeerrRequestSites
+import com.torve.data.integrations.SEERR_REQUEST_SITE_URLS_KEY
+import com.torve.data.integrations.SEERR_REQUEST_SITE_NAMES_KEY
+import com.torve.data.integrations.readLegacySeerrRequestSiteLinks
+import com.torve.data.integrations.SyncedSeerrServerLink
+import com.torve.data.integrations.SeerrServerLink
+import com.torve.data.integrations.readSeerrRequestSiteLinks
+import com.torve.data.integrations.readSeerrRequestSiteNames
 import com.torve.domain.integrations.IntegrationSecretKey
 import com.torve.domain.integrations.IntegrationSecretStore
 import com.torve.domain.integrations.IntegrationStorageMode
@@ -69,7 +81,10 @@ import com.torve.presentation.settings.SettingsRefreshNotifier
 import com.torve.util.ioDispatcher
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -80,6 +95,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
@@ -97,6 +114,8 @@ private data class SmartPlaybackSavedSettings(
     val unknownLanguagePolicy: UnknownSourceMetadataPolicy,
     val fallbackPolicy: SourceFallbackPolicy,
 )
+
+enum class OpenSubtitlesKeySaveResult { DEVICE_ONLY, SYNCED, SYNC_FAILED, REMOVED, REMOVE_SYNC_FAILED }
 
 class SettingsViewModel(
     private val debridClient: DebridClient,
@@ -121,14 +140,33 @@ class SettingsViewModel(
     private val addonRepo: AddonRepository,
     private val userIdProvider: UserIdProvider,
     private val mediaLifecycleService: MediaLifecycleService? = null,
+    private val simklSyncService: com.torve.data.simkl.SimklSyncService? = null,
+    private val configuredUsenet: com.torve.data.usenet.ConfiguredUsenetSources? = null,
+    private val embyLibrary: com.torve.data.integrations.EmbyLibrary? = null,
+    private val householdSync: com.torve.data.profile.HouseholdSyncService? = null,
+    private val plexAccount: com.torve.data.integrations.PlexAccountConnection? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val _state = MutableStateFlow(SettingsUiState())
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
 
     private var debridPollJob: Job? = null
+    private var plexAccountJob: Job? = null
+    private var plexAccountGeneration = 0
+    private var plexDiscoveryJob: Job? = null
     private var traktAuthRequestJob: Job? = null
     private var traktPollJob: Job? = null
+    private val traktSyncCoordinator = TraktSyncCoordinator(
+        scope = scope,
+        prepareSession = { ensureTraktSessionReady() },
+        importTrakt = { initialTraktImport() },
+        onStarted = { _state.update { it.copy(traktSyncing = true, traktSyncSuccess = false, traktError = null) } },
+        onFinished = { success ->
+            _state.update { it.copy(traktSyncing = false, traktSyncSuccess = success) }
+            scope.launch { refreshTraktPendingWrites() }
+        },
+        onFailure = { _state.update { it.copy(traktError = com.torve.presentation.error.UserFacingError.INTEGRATION_CONNECT_FAILED.defaultMessage()) } },
+    )
     private var rdStartupRefreshDone = false
     private var simklValidationRunning = false
     private var simklLastValidatedAt = 0L
@@ -150,6 +188,33 @@ class SettingsViewModel(
 
     /** Notifies the TMDB client when the user changes the app language. Set by DI. */
     var onLanguageChanged: ((AppLanguage) -> Unit)? = null
+    var onOptionalFeaturesChanged: (suspend () -> Unit)? = null
+
+    fun setOptionalAppFeature(feature: OptionalAppFeature, enabled: Boolean) {
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            prefsRepo.setString(feature.preferenceKey, enabled.toString())
+            _state.update { it.copy(optionalAppFeatures = it.optionalAppFeatures.withEnabled(feature, enabled)) }
+            onOptionalFeaturesChanged?.invoke()
+            settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
+        }
+    }
+
+    fun setTmdbCatalogueEnabled(enabled: Boolean) = setTmdbExtensionChoice(true, enabled)
+    fun setTmdbEnrichmentEnabled(enabled: Boolean) = setTmdbExtensionChoice(false, enabled)
+
+    private fun setTmdbExtensionChoice(catalogue: Boolean, enabled: Boolean) {
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return
+        val owner = userIdProvider.currentDataUserId()
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            val key = if (catalogue) com.torve.data.metadata.KEY_TMDB_CATALOGUE_ENABLED
+                else com.torve.data.metadata.KEY_TMDB_ENRICHMENT_ENABLED
+            prefsRepo.setString(key, enabled.toString())
+            if (owner != userIdProvider.currentDataUserId()) return@launch
+            _state.update { if (catalogue) it.copy(tmdbCatalogueEnabled = enabled)
+                else it.copy(tmdbEnrichmentEnabled = enabled) }
+            settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
+        }
+    }
 
     companion object {
         const val KEY_DEBRID_PROVIDER = "debrid_provider"
@@ -169,6 +234,10 @@ class SettingsViewModel(
         const val KEY_MIN_QUALITY = "stream_min_quality"
         const val KEY_MAX_FILE_SIZE_MB = "stream_max_file_size_mb"
         const val KEY_MIN_SOURCE_SIZE_PER_HOUR_MB = "stream_min_source_size_per_hour_mb"
+        const val KEY_HIDE_WATCHED = "browse_hide_watched"
+        const val KEY_EXCLUDE_SEASON_PACKS = "stream_exclude_season_packs"
+        const val KEY_MATCH_FRAME_RATE = "playback_match_frame_rate"
+        const val KEY_KEEP_SUBTITLES_ABOVE_CONTROLS = "playback_keep_subtitles_above_controls"
         const val KEY_CACHED_ONLY = "stream_cached_only"
         const val KEY_HDR_ENABLED = "stream_hdr_enabled"
         const val KEY_TRAKT_SCROBBLE = "trakt_scrobble_enabled"
@@ -176,6 +245,8 @@ class SettingsViewModel(
         const val KEY_SIMKL_ACCESS_TOKEN = "simkl_access_token"
         const val KEY_KODI_HOSTS = "kodi_hosts_json"
         const val KEY_THEME_MODE = "theme_mode"
+        const val KEY_SHOW_REMAINING_EPISODES = "show_remaining_episodes"
+        const val KEY_RAIL_SPACING_DP = "rail_spacing_dp"
         const val KEY_APP_LANGUAGE = "app_language"
         const val KEY_AUTO_PLAY_ENABLED = "auto_play_enabled"
         const val KEY_CODEC_PREFERENCE = "codec_preference"
@@ -206,6 +277,7 @@ class SettingsViewModel(
         const val KEY_SUBTITLES_ENABLED_DEFAULT = "subtitles_enabled_default"
         const val KEY_PREFERRED_SUBTITLE_LANGUAGE = "preferred_subtitle_language"
         const val KEY_PREFERRED_AUDIO_LANGUAGE = "preferred_audio_language"
+        const val KEY_ALLOW_SUBTITLE_LANGUAGE_FALLBACK = "allow_subtitle_language_fallback"
         const val KEY_REMEMBER_VOLUME = "remember_volume"
         const val KEY_LAST_VOLUME = "last_volume"
         const val KEY_DESKTOP_PLAYBACK_HOTKEYS = "desktop_playback_hotkeys"
@@ -242,12 +314,15 @@ class SettingsViewModel(
         const val KEY_JELLYFIN_SERVER_URL = "jellyfin_server_url"
         const val KEY_PLEX_SERVER_URL = "plex_server_url"
         const val KEY_SEERR_SERVER_URL = "seerr_server_url"
+        internal const val KEY_SEERR_REQUEST_SITE_URLS = SEERR_REQUEST_SITE_URLS_KEY
         const val KEY_REGION_CODE = "content_region_code"
         const val KEY_RATING_PREFS = "rating_display_prefs"
         const val KEY_CARD_PREFS = "card_prefs"
         const val KEY_CARD_STYLE_PRESETS = "card_style_presets"
         const val KEY_CARD_DEFAULT_PRESET_ID = "card_style_default_preset_id"
         const val KEY_HOME_LAYOUT_SOURCE = "home_layout_source"
+        const val KEY_MOVIES_HERO = "movies_hero_enabled"
+        const val KEY_SHOWS_HERO = "shows_hero_enabled"
         const val KEY_LAN_SERVING_ENABLED = "lan_serving_enabled"
         /**
          * Prompt 9 — desktop-only. Controls bind interface when
@@ -276,6 +351,7 @@ class SettingsViewModel(
     }
 
     private val jsonParser = Json { ignoreUnknownKeys = true }
+    private val seerrRequestSitesLock = Mutex()
 
     private fun debridSecretKey(provider: DebridServiceType): IntegrationSecretKey = when (provider) {
         DebridServiceType.REAL_DEBRID -> IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID
@@ -305,6 +381,10 @@ class SettingsViewModel(
         }
         return credentials
     }
+
+    private var savedSettingsJob: Job? = null
+    private var savedSettingsOwner: Pair<String?, String?>? = null
+    private var savedSettingsRefreshPending = false
 
     init {
         loadSavedSettings()
@@ -343,13 +423,62 @@ class SettingsViewModel(
     }
 
     private fun loadSavedSettings() {
-        scope.launch {
+        val owner = userIdProvider.currentUserId() to userIdProvider.currentProfileId()
+        if (savedSettingsJob?.isActive == true && savedSettingsOwner == owner) {
+            savedSettingsRefreshPending = true
+            return
+        }
+        savedSettingsJob?.cancel()
+        savedSettingsOwner = owner
+        savedSettingsJob = scope.launch(com.torve.data.auth.PersonalDataScope(owner.first, owner.second)) {
+            do {
+                savedSettingsRefreshPending = false
+                loadSavedSettingsSnapshot()
+            } while (savedSettingsRefreshPending)
+        }
+    }
+
+    suspend fun awaitPlaybackSettings() {
+        check(withTimeoutOrNull(10_000L) {
+            state.first { it.playbackSettingsLoaded && it.personalDataUserId == userIdProvider.currentDataUserIdOrNull() }
+        } != null) { "Playback settings have not finished loading" }
+    }
+
+    private suspend fun loadSavedSettingsSnapshot() {
+            val showRemainingEpisodes = prefsRepo.getString(KEY_SHOW_REMAINING_EPISODES) != "false"
+            val railSpacingDp = prefsRepo.getString(KEY_RAIL_SPACING_DP)?.toIntOrNull()?.coerceIn(0, 64)
             if (!userIdProvider.isSignedIn()) {
                 rdStartupRefreshDone = false
-                _state.value = SettingsUiState()
-                return@launch
+                traktSyncCoordinator.cancel()
+                // Guest consent is device-local and separate from account/profile choices.
+                val selection = prefsRepo.tmdbExtensionSelection()
+                val guestTheme = ThemeMode.entries.firstOrNull { it.name == prefsRepo.getString(KEY_THEME_MODE) } ?: ThemeMode.SYSTEM
+                val guestLanguage = AppLanguage.entries.firstOrNull { it.name == prefsRepo.getString(KEY_APP_LANGUAGE) } ?: AppLanguage.ENGLISH
+                onLanguageChanged?.invoke(guestLanguage)
+                _state.value = SettingsUiState(hasStreamAddon = runCatching { addonRepo.getEnabledAddons().any { it.canResolveStreams() } }.getOrDefault(false), themeMode = guestTheme, appLanguage = guestLanguage, railSpacingDp = railSpacingDp, showRemainingEpisodes = showRemainingEpisodes, tmdbCatalogueEnabled = selection.catalogue,
+                    tmdbEnrichmentEnabled = selection.enrichment,
+                    tmdbExtensionsLoaded = true, optionalAppFeaturesLoaded = true, playbackSettingsLoaded = true,
+                    themePreferenceLoaded = true)
+                return
             }
 
+            val person = userIdProvider.currentDataUserId()
+            if (_state.value.personalDataUserId != person) {
+                traktSyncCoordinator.cancel()
+                traktPollJob?.cancel()
+                simklValidationRunning = false
+                simklLastValidatedAt = 0L
+                rdStartupRefreshDone = false
+                _state.value = SettingsUiState(personalDataUserId = person)
+            }
+            val savedThemeName = prefsRepo.getString(KEY_THEME_MODE)
+            val savedTheme = ThemeMode.entries.firstOrNull { it.name == savedThemeName } ?: ThemeMode.SYSTEM
+            _state.update { it.copy(themeMode = savedTheme, themePreferenceLoaded = true) }
+            val optionalFeatures = prefsRepo.readOptionalAppFeatures()
+            _state.update { it.copy(optionalAppFeatures = optionalFeatures, optionalAppFeaturesLoaded = true) }
+            val tmdbSelection = prefsRepo.tmdbExtensionSelection()
+            _state.update { it.copy(tmdbCatalogueEnabled = tmdbSelection.catalogue,
+                tmdbEnrichmentEnabled = tmdbSelection.enrichment, tmdbExtensionsLoaded = true) }
             val provider = prefsRepo.getString(KEY_DEBRID_PROVIDER)?.let {
                 try { DebridServiceType.valueOf(it) } catch (_: Exception) { null }
             } ?: DebridServiceType.REAL_DEBRID
@@ -377,38 +506,6 @@ class SettingsViewModel(
                     it.pandaProviderId() == providerId
                 }
                 if (disconnectedProvider != null) allDebridKeys.remove(disconnectedProvider)
-            }
-            // One-shot startup refresh: if we have RD OAuth credentials and haven't
-            // refreshed yet this session, get a fresh access token now so the first
-            // play attempt never hits a bad_token 401.
-            if (
-                !rdStartupRefreshDone &&
-                provider == DebridServiceType.REAL_DEBRID &&
-                provider.pandaProviderId() !in activation.disconnectedProviderIds
-            ) {
-                rdStartupRefreshDone = true
-                val refreshToken = integrationSecretStore.get(IntegrationSecretKey.DEBRID_RD_REFRESH_TOKEN)
-                val clientId = integrationSecretStore.get(IntegrationSecretKey.DEBRID_RD_CLIENT_ID)
-                val clientSecret = integrationSecretStore.get(IntegrationSecretKey.DEBRID_RD_CLIENT_SECRET)
-                torveVerboseLog { "TORVE_RD: startup refresh check hasRefreshCredential=${refreshToken != null} hasClientId=${clientId != null} hasClientSecret=${clientSecret != null}" }
-                if (refreshToken != null && clientId != null && clientSecret != null) {
-                    try {
-                        val tokens = debridClient.rdRefreshAccessToken(refreshToken, clientId, clientSecret)
-                        if (
-                            DebridServiceType.REAL_DEBRID.pandaProviderId() in
-                            prefsRepo.readPandaDebridActivationSnapshot().disconnectedProviderIds
-                        ) {
-                            return@launch
-                        }
-                        integrationSecretStore.put(IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID, tokens.accessToken)
-                        integrationSecretStore.put(IntegrationSecretKey.DEBRID_RD_REFRESH_TOKEN, tokens.refreshToken)
-                        prefsRepo.setString(KEY_DEBRID_RD_EXPIRES_AT, tokens.expiresAt.toString())
-                        allDebridKeys[provider] = tokens.accessToken
-                        torveVerboseLog { "TORVE_RD: startup refresh OK" }
-                    } catch (e: Exception) {
-                        torveVerboseLog { "TORVE_RD: startup refresh failed ${e::class.simpleName} ${DiagnosticsRedactor.redact(e.message)}" }
-                    }
-                }
             }
 
             val apiKey = allDebridKeys[provider] ?: ""
@@ -445,23 +542,28 @@ class SettingsViewModel(
                 )
             }
 
-            val maxQuality = prefsRepo.getString(KEY_MAX_QUALITY)?.let {
+            val savedPlaybackPreferences = readSavedPlaybackPreferences()
+            val maxQuality = savedPlaybackPreferences[KEY_MAX_QUALITY]?.let {
                 try { StreamQuality.valueOf(it) } catch (_: Exception) { null }
             } ?: StreamQuality.REMUX_4K
-            val minQuality = prefsRepo.getString(KEY_MIN_QUALITY)?.let {
+            val minQuality = savedPlaybackPreferences[KEY_MIN_QUALITY]?.let {
                 try { StreamQuality.valueOf(it) } catch (_: Exception) { null }
             } ?: StreamQuality.SD_480P
-            val maxFileSizeMb = prefsRepo.getString(KEY_MAX_FILE_SIZE_MB)?.toIntOrNull()
-            val cachedOnly = prefsRepo.getString(KEY_CACHED_ONLY)?.toBooleanStrictOrNull() ?: true
-            val hdrEnabled = prefsRepo.getString(KEY_HDR_ENABLED)?.toBooleanStrictOrNull() ?: false
-            val scrobbleEnabled = prefsRepo.getString(KEY_TRAKT_SCROBBLE)?.toBooleanStrictOrNull() ?: true
-            val simklClientId = prefsRepo.getString(KEY_SIMKL_CLIENT_ID) ?: ""
+            val maxFileSizeMb = savedPlaybackPreferences[KEY_MAX_FILE_SIZE_MB]?.toIntOrNull()
+            val hideWatched = savedPlaybackPreferences[KEY_HIDE_WATCHED]?.toBooleanStrictOrNull() ?: false
+            val excludeSeasonPacks = savedPlaybackPreferences[KEY_EXCLUDE_SEASON_PACKS]?.toBooleanStrictOrNull() ?: false
+            val matchFrameRate = savedPlaybackPreferences[KEY_MATCH_FRAME_RATE]?.toBooleanStrictOrNull() ?: false
+            val keepSubtitlesAboveControls = savedPlaybackPreferences[KEY_KEEP_SUBTITLES_ABOVE_CONTROLS]?.toBooleanStrictOrNull() ?: true
+            val cachedOnly = savedPlaybackPreferences[KEY_CACHED_ONLY]?.toBooleanStrictOrNull() ?: true
+            val hdrEnabled = savedPlaybackPreferences[KEY_HDR_ENABLED]?.toBooleanStrictOrNull() ?: false
+            val scrobbleEnabled = savedPlaybackPreferences[KEY_TRAKT_SCROBBLE]?.toBooleanStrictOrNull() ?: true
+            val simklClientId = savedPlaybackPreferences[KEY_SIMKL_CLIENT_ID] ?: ""
             // Simkl: secure store is authoritative. Migrate legacy pref key once.
             migrateSecretPref(KEY_SIMKL_ACCESS_TOKEN, IntegrationSecretKey.SIMKL_ACCESS_TOKEN)
             val simklAccessToken = integrationSecretStore.get(IntegrationSecretKey.SIMKL_ACCESS_TOKEN) ?: ""
             if (simklClientId.isNotBlank()) simklClient.setClientId(simklClientId)
 
-            val kodiHosts = prefsRepo.getString(KEY_KODI_HOSTS)?.let { json ->
+            val kodiHosts = savedPlaybackPreferences[KEY_KODI_HOSTS]?.let { json ->
                 try {
                     Json.decodeFromString<List<KodiHostJson>>(json).map {
                         KodiHost(name = it.name, ip = it.ip, port = it.port)
@@ -469,115 +571,114 @@ class SettingsViewModel(
                 } catch (_: Exception) { emptyList() }
             } ?: emptyList()
 
-            val themeMode = prefsRepo.getString(KEY_THEME_MODE)?.let {
-                try { ThemeMode.valueOf(it) } catch (_: Exception) { null }
-            } ?: ThemeMode.SYSTEM
-            val appLanguage = prefsRepo.getString(KEY_APP_LANGUAGE)?.let {
+            val appLanguage = savedPlaybackPreferences[KEY_APP_LANGUAGE]?.let {
                 try { AppLanguage.valueOf(it) } catch (_: Exception) { null }
             } ?: AppLanguage.ENGLISH
             onLanguageChanged?.invoke(appLanguage)
-            val homeLayoutSource = prefsRepo.getString(KEY_HOME_LAYOUT_SOURCE)
+            val moviesHeroEnabled = savedPlaybackPreferences[KEY_MOVIES_HERO] != "false"
+            val showsHeroEnabled = savedPlaybackPreferences[KEY_SHOWS_HERO] != "false"
+            val homeLayoutSource = savedPlaybackPreferences[KEY_HOME_LAYOUT_SOURCE]
                 ?.takeIf { it == "DESKTOP_OWN" || it == "SHARED_WITH_MOBILE" }
                 ?: "SHARED_WITH_MOBILE"
-            val lanServingEnabled = prefsRepo.getString(KEY_LAN_SERVING_ENABLED)?.toBooleanStrictOrNull() ?: false
-            val lanServingBindToLan = prefsRepo.getString(KEY_LAN_SERVING_BIND)?.equals("lan", ignoreCase = true) == true
-            val lanPlaybackWifiOnly = prefsRepo.getString(KEY_LAN_PLAYBACK_WIFI_ONLY)?.toBooleanStrictOrNull() ?: true
+            val lanServingEnabled = savedPlaybackPreferences[KEY_LAN_SERVING_ENABLED]?.toBooleanStrictOrNull() ?: false
+            val lanServingBindToLan = savedPlaybackPreferences[KEY_LAN_SERVING_BIND]?.equals("lan", ignoreCase = true) == true
+            val lanPlaybackWifiOnly = savedPlaybackPreferences[KEY_LAN_PLAYBACK_WIFI_ONLY]?.toBooleanStrictOrNull() ?: true
 
-            val autoPlayEnabled = prefsRepo.getString(KEY_AUTO_PLAY_ENABLED)?.toBooleanStrictOrNull() ?: true
-            val autoPlayNextEpisodeEnabled = prefsRepo.getString(KEY_AUTO_PLAY_NEXT_EPISODE)?.toBooleanStrictOrNull() ?: true
+            val autoPlayEnabled = savedPlaybackPreferences[KEY_AUTO_PLAY_ENABLED]?.toBooleanStrictOrNull() ?: true
+            val autoPlayNextEpisodeEnabled = savedPlaybackPreferences[KEY_AUTO_PLAY_NEXT_EPISODE]?.toBooleanStrictOrNull() ?: true
             val smartPlayback = loadSmartPlaybackSettings(autoPlayNextEpisodeEnabled)
             val skipIntroMode = readSegmentActionMode(KEY_SKIP_INTRO_MODE, SegmentActionMode.SHOW_BUTTON)
             val skipRecapMode = readSegmentActionMode(KEY_SKIP_RECAP_MODE, SegmentActionMode.SHOW_BUTTON)
             val playNextCreditsMode = readSegmentActionMode(KEY_PLAY_NEXT_CREDITS_MODE, SegmentActionMode.SHOW_BUTTON)
-            val protectPostCredit = prefsRepo.getString(KEY_PROTECT_POST_CREDIT)?.toBooleanStrictOrNull() ?: true
-            val smartSegmentDetection = prefsRepo.getString(KEY_SMART_SEGMENT_DETECTION)?.toBooleanStrictOrNull() ?: true
-            val autoSourceMode = prefsRepo.getString(KEY_AUTO_SOURCE_MODE)?.let {
+            val protectPostCredit = savedPlaybackPreferences[KEY_PROTECT_POST_CREDIT]?.toBooleanStrictOrNull() ?: true
+            val smartSegmentDetection = savedPlaybackPreferences[KEY_SMART_SEGMENT_DETECTION]?.toBooleanStrictOrNull() ?: true
+            val autoSourceMode = savedPlaybackPreferences[KEY_AUTO_SOURCE_MODE]?.let {
                 try { AutoSourceMode.valueOf(it) } catch (_: Exception) { null }
             } ?: AutoSourceMode.BALANCED
-            val allow4kAuto = prefsRepo.getString(KEY_ALLOW_4K_AUTO)?.toBooleanStrictOrNull() ?: false
-            val preferCompatibleCodecs = prefsRepo.getString(KEY_PREFER_COMPATIBLE_CODECS)?.toBooleanStrictOrNull() ?: true
+            val allow4kAuto = savedPlaybackPreferences[KEY_ALLOW_4K_AUTO]?.toBooleanStrictOrNull() ?: false
+            val preferCompatibleCodecs = savedPlaybackPreferences[KEY_PREFER_COMPATIBLE_CODECS]?.toBooleanStrictOrNull() ?: true
             val tvTransportSkipEnabled =
-                prefsRepo.getString(KEY_TV_TRANSPORT_SKIP_ENABLED)?.toBooleanStrictOrNull() ?: true
+                savedPlaybackPreferences[KEY_TV_TRANSPORT_SKIP_ENABLED]?.toBooleanStrictOrNull() ?: true
             val tvProgressiveSkipEnabled =
-                prefsRepo.getString(KEY_TV_PROGRESSIVE_SKIP_ENABLED)?.toBooleanStrictOrNull() ?: true
-            val tvSkipResetWindowMs = prefsRepo.getString(KEY_TV_SKIP_RESET_WINDOW_MS)
+                savedPlaybackPreferences[KEY_TV_PROGRESSIVE_SKIP_ENABLED]?.toBooleanStrictOrNull() ?: true
+            val tvSkipResetWindowMs = savedPlaybackPreferences[KEY_TV_SKIP_RESET_WINDOW_MS]
                 ?.toIntOrNull()
                 ?.coerceIn(600, 4_000)
                 ?: 1_500
             val tvExplicitTimelineScrubEnabled =
-                prefsRepo.getString(KEY_TV_EXPLICIT_TIMELINE_SCRUB_ENABLED)?.toBooleanStrictOrNull() ?: true
-            val seekStepSeconds = prefsRepo.getString(KEY_SEEK_STEP_SECONDS)
+                savedPlaybackPreferences[KEY_TV_EXPLICIT_TIMELINE_SCRUB_ENABLED]?.toBooleanStrictOrNull() ?: true
+            val seekStepSeconds = savedPlaybackPreferences[KEY_SEEK_STEP_SECONDS]
                 ?.toIntOrNull()?.coerceIn(5, 60) ?: 10
             val subtitlesEnabledByDefault =
-                prefsRepo.getString(KEY_SUBTITLES_ENABLED_DEFAULT)?.toBooleanStrictOrNull() ?: false
+                savedPlaybackPreferences[KEY_SUBTITLES_ENABLED_DEFAULT]?.toBooleanStrictOrNull() ?: false
             val preferredSubtitleLanguage =
-                prefsRepo.getString(KEY_PREFERRED_SUBTITLE_LANGUAGE) ?: ""
+                savedPlaybackPreferences[KEY_PREFERRED_SUBTITLE_LANGUAGE] ?: ""
             val preferredAudioLanguage =
-                prefsRepo.getString(KEY_PREFERRED_AUDIO_LANGUAGE) ?: ""
+                savedPlaybackPreferences[KEY_PREFERRED_AUDIO_LANGUAGE] ?: ""
+            val allowSubtitleLanguageFallback =
+                savedPlaybackPreferences[KEY_ALLOW_SUBTITLE_LANGUAGE_FALLBACK]?.toBooleanStrictOrNull() ?: false
             val rememberVolume =
-                prefsRepo.getString(KEY_REMEMBER_VOLUME)?.toBooleanStrictOrNull() ?: true
-            val lastVolume = prefsRepo.getString(KEY_LAST_VOLUME)
+                savedPlaybackPreferences[KEY_REMEMBER_VOLUME]?.toBooleanStrictOrNull() ?: true
+            val lastVolume = savedPlaybackPreferences[KEY_LAST_VOLUME]
                 ?.toIntOrNull()?.coerceIn(0, 100) ?: 100
-            val desktopPlaybackHotkeys = prefsRepo.getString(KEY_DESKTOP_PLAYBACK_HOTKEYS)?.let {
+            val desktopPlaybackHotkeys = savedPlaybackPreferences[KEY_DESKTOP_PLAYBACK_HOTKEYS]?.let {
                 try { jsonParser.decodeFromString<DesktopPlaybackHotkeys>(it).sanitized() } catch (_: Exception) { null }
             } ?: DesktopPlaybackHotkeys()
-            val movieDownloadPath = prefsRepo.getString(KEY_MOVIE_DOWNLOAD_PATH) ?: ""
-            val showDownloadPath = prefsRepo.getString(KEY_SHOW_DOWNLOAD_PATH) ?: ""
-            val adultDownloadPath = prefsRepo.getString(KEY_ADULT_DOWNLOAD_PATH) ?: ""
-            val sportsDownloadPath = prefsRepo.getString(KEY_SPORTS_DOWNLOAD_PATH) ?: ""
-            val recordingDownloadPath = prefsRepo.getString(KEY_RECORDING_DOWNLOAD_PATH) ?: ""
-            val downloadScanFolders = prefsRepo.getString(KEY_DOWNLOAD_SCAN_FOLDERS)?.let {
+            val movieDownloadPath = savedPlaybackPreferences[KEY_MOVIE_DOWNLOAD_PATH] ?: ""
+            val showDownloadPath = savedPlaybackPreferences[KEY_SHOW_DOWNLOAD_PATH] ?: ""
+            val adultDownloadPath = savedPlaybackPreferences[KEY_ADULT_DOWNLOAD_PATH] ?: ""
+            val sportsDownloadPath = savedPlaybackPreferences[KEY_SPORTS_DOWNLOAD_PATH] ?: ""
+            val recordingDownloadPath = savedPlaybackPreferences[KEY_RECORDING_DOWNLOAD_PATH] ?: ""
+            val downloadScanFolders = savedPlaybackPreferences[KEY_DOWNLOAD_SCAN_FOLDERS]?.let {
                 try { jsonParser.decodeFromString<List<String>>(it) } catch (_: Exception) { emptyList() }
             } ?: emptyList()
-            val lastSyncTime = prefsRepo.getString(KEY_LAST_SYNC_TIME)?.toLongOrNull()
-            val traktLastSyncTime = prefsRepo.getString(KEY_TRAKT_LAST_SYNC_TIME)?.toLongOrNull()
-            val availabilityLastSyncTime = prefsRepo.getString(KEY_AVAILABILITY_LAST_SYNC_TIME)?.toLongOrNull()
-            val libraryOverlayLastSyncTime = prefsRepo.getString(KEY_LIBRARY_OVERLAY_LAST_SYNC_TIME)?.toLongOrNull()
-            val codecPreference = prefsRepo.getString(KEY_CODEC_PREFERENCE)?.let {
+            val lastSyncTime = savedPlaybackPreferences[KEY_LAST_SYNC_TIME]?.toLongOrNull()
+            val traktLastSyncTime = savedPlaybackPreferences[KEY_TRAKT_LAST_SYNC_TIME]?.toLongOrNull()
+            val traktPendingWrites = withContext(ioDispatcher) { traktSyncRepo.pendingWriteCount() }
+            val availabilityLastSyncTime = savedPlaybackPreferences[KEY_AVAILABILITY_LAST_SYNC_TIME]?.toLongOrNull()
+            val libraryOverlayLastSyncTime = savedPlaybackPreferences[KEY_LIBRARY_OVERLAY_LAST_SYNC_TIME]?.toLongOrNull()
+            val codecPreference = savedPlaybackPreferences[KEY_CODEC_PREFERENCE]?.let {
                 try { CodecPreference.valueOf(it) } catch (_: Exception) { null }
             } ?: CodecPreference.HEVC_PREFERRED
-            val hdrMode = prefsRepo.getString(KEY_HDR_MODE)?.let {
+            val hdrMode = savedPlaybackPreferences[KEY_HDR_MODE]?.let {
                 try { HdrMode.valueOf(it) } catch (_: Exception) { null }
             } ?: HdrMode.AUTO
 
-            val loadedRegexPatterns = prefsRepo.getString(KEY_REGEX_PATTERNS)?.let {
+            val loadedRegexPatterns = savedPlaybackPreferences[KEY_REGEX_PATTERNS]?.let {
                 try { jsonParser.decodeFromString<List<RegexPattern>>(it) } catch (_: Exception) { emptyList() }
             } ?: emptyList()
             val regexPatterns = loadedRegexPatterns.map(StreamRulePatternValidator::sanitize)
             if (regexPatterns != loadedRegexPatterns) {
                 prefsRepo.setString(KEY_REGEX_PATTERNS, jsonParser.encodeToString(regexPatterns))
             }
-            val loadedStreamGroups = prefsRepo.getString(KEY_STREAM_GROUPS)?.let {
+            val loadedStreamGroups = savedPlaybackPreferences[KEY_STREAM_GROUPS]?.let {
                 try { jsonParser.decodeFromString<List<StreamGroup>>(it) } catch (_: Exception) { DEFAULT_STREAM_GROUPS }
             } ?: DEFAULT_STREAM_GROUPS
             val streamGroups = loadedStreamGroups.map(StreamRulePatternValidator::sanitize)
             if (streamGroups != loadedStreamGroups) {
                 prefsRepo.setString(KEY_STREAM_GROUPS, jsonParser.encodeToString(streamGroups))
             }
-            val dedupeResults = prefsRepo.getString(KEY_DEDUPE_RESULTS)?.toBooleanStrictOrNull() ?: true
-
-            // Keep integration loading separate from this already-large startup
-            // coroutine. Besides avoiding JVM method-size limits, each future
-            // provider can be added without making the core playback settings
-            // loader harder to review or test.
-            loadSavedIntegrationSettings()
+            val dedupeResults = savedPlaybackPreferences[KEY_DEDUPE_RESULTS]?.toBooleanStrictOrNull() ?: true
 
             // Derive whether any enabled addon can produce streams — the
             // "stream" resource is the Stremio-addon contract for /stream/…
             // endpoints. Empty resources list is treated as a full-service
             // addon (mirrors StreamAggregator.supportsStreamResolution).
             val hasStreamAddon = runCatching {
-                addonRepo.getEnabledAddons().any { addon -> addon.canResolveStreams() }
+                addonRepo.getEnabledAddons().any { addon -> addon.canResolveStreams() } ||
+                    configuredUsenet?.hasSources() == true
             }.getOrDefault(false)
 
             _state.update {
                 it.copy(
+                    personalDataUserId = person,
+                    playbackSettingsLoaded = true,
                     debridProvider = provider,
                     debridApiKey = apiKey,
                     debridConnected = apiKey.isNotBlank(),
                     hasStreamAddon = hasStreamAddon,
-                    configuredDebridProviders = allDebridKeys,
-                    connectedDebridProviders = enabledDebridKeys,
+                    configuredDebridProviders = allDebridKeys.toMap(),
+                    connectedDebridProviders = enabledDebridKeys.toMap(),
                     // Clear runtime-only account-linked state that isn't re-read from stores.
                     // After logout, secrets are empty → connected=false → profiles/users gone.
                     debridUser = if (apiKey.isNotBlank()) it.debridUser else null,
@@ -590,6 +691,7 @@ class SettingsViewModel(
                     traktStats = if (traktAccessToken.isNotBlank()) it.traktStats else null,
                     traktScrobbleEnabled = scrobbleEnabled,
                     traktLastSyncTime = traktLastSyncTime,
+                    traktPendingWrites = traktPendingWrites,
                     availabilityLastSyncTime = availabilityLastSyncTime,
                     libraryOverlayLastSyncTime = libraryOverlayLastSyncTime,
                     simklClientId = simklClientId,
@@ -600,12 +702,19 @@ class SettingsViewModel(
                     minQuality = minQuality,
                     maxFileSizeMb = maxFileSizeMb,
                     minSourceSizePerHourMb = smartPlayback.minSourceSizePerHourMb,
+                    hideWatched = hideWatched,
+                    excludeSeasonPacks = excludeSeasonPacks,
+                    matchFrameRate = matchFrameRate,
+                    keepSubtitlesAboveControls = keepSubtitlesAboveControls,
                     cachedOnly = cachedOnly,
                     hdrEnabled = hdrEnabled,
                     kodiHosts = kodiHosts,
-                    themeMode = themeMode,
+                    railSpacingDp = railSpacingDp,
+                    showRemainingEpisodes = showRemainingEpisodes,
                     appLanguage = appLanguage,
                     homeLayoutSource = homeLayoutSource,
+                    moviesHeroEnabled = moviesHeroEnabled,
+                    showsHeroEnabled = showsHeroEnabled,
                     lanServingEnabled = lanServingEnabled,
                     lanServingBindToLan = lanServingBindToLan,
                     lanPlaybackWifiOnly = lanPlaybackWifiOnly,
@@ -636,6 +745,7 @@ class SettingsViewModel(
                     subtitlesEnabledByDefault = subtitlesEnabledByDefault,
                     preferredSubtitleLanguage = preferredSubtitleLanguage,
                     preferredAudioLanguage = preferredAudioLanguage,
+                    allowSubtitleLanguageFallback = allowSubtitleLanguageFallback,
                     rememberVolume = rememberVolume,
                     lastVolume = lastVolume,
                     desktopPlaybackHotkeys = desktopPlaybackHotkeys,
@@ -654,6 +764,10 @@ class SettingsViewModel(
                 )
             }
 
+            refreshStartupRealDebridToken(provider, activation.disconnectedProviderIds, person)
+
+            loadSavedIntegrationSettings()
+
             // Legacy migration block removed — migrateSecretPref() handles all
             // one-time imports from plaintext prefs → secure store above.
 
@@ -662,12 +776,135 @@ class SettingsViewModel(
                 verifyDebridConnection()
             }
             if (traktAccessToken.isNotBlank()) {
-                ensureTraktSessionReady(syncOnSuccess = true)
+                if (traktAuthRequestJob?.isActive != true && !_state.value.isPollingTrakt) {
+                    traktSyncCoordinator.syncAutomatically()
+                }
+            } else {
+                traktSyncCoordinator.cancel()
             }
             if (simklAccessToken.isNotBlank()) {
                 ensureSimklSessionReady()
+                simklSyncService?.sync()
             }
-        }
+    }
+
+    // Read in one bounded coroutine loop instead of generating a giant JVM
+    // state machine that spills every previous setting at each preference read.
+    private suspend fun readSavedPlaybackPreferences(): Map<String, String?> {
+        val values = mutableMapOf<String, String?>()
+        for (key in listOf(
+            KEY_MAX_QUALITY,
+            KEY_MIN_QUALITY,
+            KEY_MAX_FILE_SIZE_MB,
+            KEY_HIDE_WATCHED,
+            KEY_EXCLUDE_SEASON_PACKS,
+            KEY_MATCH_FRAME_RATE,
+            KEY_KEEP_SUBTITLES_ABOVE_CONTROLS,
+            KEY_CACHED_ONLY,
+            KEY_HDR_ENABLED,
+            KEY_TRAKT_SCROBBLE,
+            KEY_SIMKL_CLIENT_ID,
+            KEY_KODI_HOSTS,
+            KEY_APP_LANGUAGE,
+            KEY_MOVIES_HERO,
+            KEY_SHOWS_HERO,
+            KEY_HOME_LAYOUT_SOURCE,
+            KEY_LAN_SERVING_ENABLED,
+            KEY_LAN_SERVING_BIND,
+            KEY_LAN_PLAYBACK_WIFI_ONLY,
+            KEY_AUTO_PLAY_ENABLED,
+            KEY_AUTO_PLAY_NEXT_EPISODE,
+            KEY_PROTECT_POST_CREDIT,
+            KEY_SMART_SEGMENT_DETECTION,
+            KEY_AUTO_SOURCE_MODE,
+            KEY_ALLOW_4K_AUTO,
+            KEY_PREFER_COMPATIBLE_CODECS,
+            KEY_TV_TRANSPORT_SKIP_ENABLED,
+            KEY_TV_PROGRESSIVE_SKIP_ENABLED,
+            KEY_TV_SKIP_RESET_WINDOW_MS,
+            KEY_TV_EXPLICIT_TIMELINE_SCRUB_ENABLED,
+            KEY_SEEK_STEP_SECONDS,
+            KEY_SUBTITLES_ENABLED_DEFAULT,
+            KEY_PREFERRED_SUBTITLE_LANGUAGE,
+            KEY_PREFERRED_AUDIO_LANGUAGE,
+            KEY_ALLOW_SUBTITLE_LANGUAGE_FALLBACK,
+            KEY_REMEMBER_VOLUME,
+            KEY_LAST_VOLUME,
+            KEY_DESKTOP_PLAYBACK_HOTKEYS,
+            KEY_MOVIE_DOWNLOAD_PATH,
+            KEY_SHOW_DOWNLOAD_PATH,
+            KEY_ADULT_DOWNLOAD_PATH,
+            KEY_SPORTS_DOWNLOAD_PATH,
+            KEY_RECORDING_DOWNLOAD_PATH,
+            KEY_DOWNLOAD_SCAN_FOLDERS,
+            KEY_LAST_SYNC_TIME,
+            KEY_TRAKT_LAST_SYNC_TIME,
+            KEY_AVAILABILITY_LAST_SYNC_TIME,
+            KEY_LIBRARY_OVERLAY_LAST_SYNC_TIME,
+            KEY_CODEC_PREFERENCE,
+            KEY_HDR_MODE,
+            KEY_REGEX_PATTERNS,
+            KEY_STREAM_GROUPS,
+            KEY_DEDUPE_RESULTS,
+        )) values[key] = prefsRepo.getString(key)
+        return values
+    }
+
+    private suspend fun refreshStartupRealDebridToken(provider: DebridServiceType,
+        disconnectedProviderIds: Set<String>, person: String) {
+            // One-shot startup refresh: if we have RD OAuth credentials and haven't
+            // refreshed yet this session, get a fresh access token now so the first
+            // play attempt never hits a bad_token 401.
+            if (
+                !rdStartupRefreshDone &&
+                provider == DebridServiceType.REAL_DEBRID &&
+                provider.pandaProviderId() !in disconnectedProviderIds
+            ) {
+                rdStartupRefreshDone = true
+                val refreshToken = integrationSecretStore.get(IntegrationSecretKey.DEBRID_RD_REFRESH_TOKEN)
+                val clientId = integrationSecretStore.get(IntegrationSecretKey.DEBRID_RD_CLIENT_ID)
+                val clientSecret = integrationSecretStore.get(IntegrationSecretKey.DEBRID_RD_CLIENT_SECRET)
+                torveVerboseLog { "TORVE_RD: startup refresh check hasRefreshCredential=${refreshToken != null} hasClientId=${clientId != null} hasClientSecret=${clientSecret != null}" }
+                if (refreshToken != null && clientId != null && clientSecret != null) {
+                    try {
+                        val tokens = debridClient.rdRefreshAccessToken(refreshToken, clientId, clientSecret)
+                        val activation = prefsRepo.readPandaDebridActivationSnapshot()
+                        if (userIdProvider.currentDataUserId() != person ||
+                            DebridServiceType.REAL_DEBRID.pandaProviderId() in activation.disconnectedProviderIds
+                        ) {
+                            return
+                        }
+                        integrationSecretStore.put(IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID, tokens.accessToken)
+                        integrationSecretStore.put(IntegrationSecretKey.DEBRID_RD_REFRESH_TOKEN, tokens.refreshToken)
+                        prefsRepo.setString(KEY_DEBRID_RD_EXPIRES_AT, tokens.expiresAt.toString())
+                        _state.update { current -> current.copy(
+                            debridApiKey = if (current.debridProvider == provider) tokens.accessToken else current.debridApiKey,
+                            configuredDebridProviders = current.configuredDebridProviders + (provider to tokens.accessToken),
+                            connectedDebridProviders = if (activation.isEnabled(provider.pandaProviderId()))
+                                current.connectedDebridProviders + (provider to tokens.accessToken) else current.connectedDebridProviders,
+                        ) }
+                        torveVerboseLog { "TORVE_RD: startup refresh OK" }
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (e: Exception) {
+                        torveVerboseLog { "TORVE_RD: startup refresh failed ${e::class.simpleName} ${DiagnosticsRedactor.redact(e.message)}" }
+                    }
+                }
+            }
+
+
+    }
+
+    fun refreshForProfile() {
+        cancelPlexSignIn()
+        plexDiscoveryJob?.cancel(); plexDiscoveryJob = null
+        savedSettingsJob?.cancel()
+        savedSettingsJob = null
+        savedSettingsOwner = null
+        savedSettingsRefreshPending = false
+        traktSyncCoordinator.cancel()
+        rdStartupRefreshDone = false
+        _state.value = SettingsUiState()
+        refreshSettings()
     }
 
     private suspend fun loadSavedIntegrationSettings() {
@@ -691,13 +928,22 @@ class SettingsViewModel(
         val perplexityApiKey = integrationSecretStore.get(IntegrationSecretKey.PERPLEXITY_API_KEY).orEmpty()
         val deepSeekApiKey = integrationSecretStore.get(IntegrationSecretKey.DEEPSEEK_API_KEY).orEmpty()
         val opensubtitlesApiKey = integrationSecretStore.get(IntegrationSecretKey.OPENSUBTITLES_API_KEY).orEmpty()
+        val opensubtitlesAccountSynced = opensubtitlesApiKey.isNotBlank() &&
+            integrationSecretStore.getStorageMode(IntegrationSecretKey.OPENSUBTITLES_API_KEY) == IntegrationStorageMode.ACCOUNT
         val omdbApiKey = integrationSecretStore.get(IntegrationSecretKey.OMDB_API_KEY).orEmpty()
         val mdblistApiKey = integrationSecretStore.get(IntegrationSecretKey.MDBLIST_API_KEY).orEmpty()
         val jellyfinServerUrl = prefsRepo.getString(KEY_JELLYFIN_SERVER_URL).orEmpty()
+        val embyServers = embyLibrary?.servers().orEmpty()
+        val jellyfinServers = jellyfinService?.servers().orEmpty()
         val jellyfinApiKey = integrationSecretStore.get(IntegrationSecretKey.JELLYFIN_API_KEY).orEmpty()
         val plexServerUrl = prefsRepo.getString(KEY_PLEX_SERVER_URL).orEmpty()
+        val plexServers = plexService?.servers().orEmpty()
+        val plexAccountConnected = plexAccount?.connected() == true
         val plexAccessToken = integrationSecretStore.get(IntegrationSecretKey.PLEX_ACCESS_TOKEN).orEmpty()
         val seerrServerUrl = prefsRepo.getString(KEY_SEERR_SERVER_URL).orEmpty()
+        val seerrRequestSiteUrls = prefsRepo.readSeerrRequestSites()
+        val seerrRequestSiteNames = prefsRepo.readSeerrRequestSiteNames()
+        val seerrRequestSiteLinks = prefsRepo.readSeerrRequestSiteLinks()
         val seerrApiKey = integrationSecretStore.get(IntegrationSecretKey.SEERR_API_KEY).orEmpty()
         val regionCode = prefsRepo.getString(KEY_REGION_CODE)?.uppercase()?.takeIf { it.length == 2 } ?: "US"
         val ratingPrefs = prefsRepo.getString(KEY_RATING_PREFS)?.let {
@@ -717,24 +963,37 @@ class SettingsViewModel(
                 perplexityApiKey = perplexityApiKey,
                 deepSeekApiKey = deepSeekApiKey,
                 opensubtitlesApiKey = opensubtitlesApiKey,
+                opensubtitlesAccountSynced = opensubtitlesAccountSynced,
                 omdbApiKey = omdbApiKey,
                 omdbValidationResult = null,
                 aiKeyValidationResult = null,
                 mdblistApiKey = mdblistApiKey,
                 jellyfinServerUrl = jellyfinServerUrl,
+                savedJellyfinServerUrl = jellyfinServerUrl.takeIf { it.isNotBlank() && jellyfinApiKey.isNotBlank() },
+                embyServers = embyServers,
+                jellyfinServers = jellyfinServers,
+                jellyfinServerError = null,
+                embyBusy = it.embyBusy && it.personalDataUserId == userIdProvider.currentDataUserIdOrNull(),
+                embyStatusMessage = it.embyStatusMessage.takeIf { _ -> it.personalDataUserId == userIdProvider.currentDataUserIdOrNull() },
                 jellyfinApiKey = jellyfinApiKey,
                 // Account-backed Jellyfin payloads are stored atomically only after
                 // validation. A complete restored payload is therefore configured,
                 // even though transient presentation messages do not survive restart.
                 jellyfinConnected = jellyfinServerUrl.isNotBlank() && jellyfinApiKey.isNotBlank(),
+                jellyfinSaved = jellyfinServerUrl.isNotBlank() || jellyfinApiKey.isNotBlank(),
                 jellyfinProfiles = if (jellyfinApiKey.isNotBlank()) it.jellyfinProfiles else emptyList(),
                 selectedJellyfinUserId = if (jellyfinApiKey.isNotBlank()) it.selectedJellyfinUserId else null,
                 jellyfinStatusMessage = null,
                 plexServerUrl = plexServerUrl,
                 plexAccessToken = plexAccessToken,
-                plexConnected = plexAccessToken.isNotBlank(),
+                plexConnected = plexServers.isNotEmpty(),
+                plexServers = plexServers,
+                plexAccountConnected = plexAccountConnected,
                 plexError = null,
                 seerrServerUrl = seerrServerUrl,
+                seerrRequestSiteUrls = seerrRequestSiteUrls,
+                seerrRequestSiteNames = seerrRequestSiteNames,
+                seerrRequestSiteLinks = seerrRequestSiteLinks,
                 seerrApiKey = seerrApiKey,
                 seerrConnected = seerrServerUrl.isNotBlank() && seerrApiKey.isNotBlank(),
                 seerrStatusMessage = null,
@@ -743,6 +1002,23 @@ class SettingsViewModel(
                 cardStylePresets = cardStylePresets,
                 globalDefaultPresetId = globalDefaultPresetId,
             )
+        }
+        val legacyLinks = prefsRepo.readLegacySeerrRequestSiteLinks()
+        // Refresh discovery on every client, including desktop and Apple TV,
+        // without delaying the initial settings snapshot or requiring a library visit.
+        if (plexAccountConnected && plexDiscoveryJob?.isActive != true) {
+            plexDiscoveryJob = scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+                withTimeoutOrNull(30_000L) { plexAccount?.refreshIfNeeded() }
+            }
+        }
+        if (legacyLinks.isNotEmpty() && householdSync != null) {
+            val choices = _state.value.seerrServerChoices.associateBy { it.link }
+            householdSync.migrateSeerrSiteLinks(legacyLinks.filterKeys { it in seerrRequestSiteUrls }.mapValues { (site, link) ->
+                val fallback = seerrRequestSiteNames[site] ?: "${link.provider.displayName} server"
+                choices[link]?.synced(fallback) ?: SyncedSeerrServerLink(link.provider, fallback, link.serverId)
+            })
+            val migrated = prefsRepo.readSeerrRequestSiteLinks()
+            _state.update { it.copy(seerrRequestSiteLinks = migrated) }
         }
         torveVerboseLog {
             "[SettingsLoad] ratingPrefs.enabled=${ratingPrefs.enabledProviders} " +
@@ -790,22 +1066,31 @@ class SettingsViewModel(
     fun setDebridProvider(provider: DebridServiceType) {
         debridPollJob?.cancel()
         scope.launch {
-            prefsRepo.setString(KEY_DEBRID_PROVIDER, provider.name)
-            // Load the target provider's stored key
-            val storedKey = integrationSecretStore.get(debridSecretKey(provider)) ?: ""
-            _state.update {
-                it.copy(
-                    debridProvider = provider,
-                    debridApiKey = storedKey,
-                    debridConnected = storedKey.isNotBlank(),
-                    debridUser = null,
-                    debridDeviceCode = null,
-                    isPollingDebrid = false,
-                    debridError = null,
-                )
-            }
-            if (storedKey.isNotBlank()) verifyDebridConnection()
+            selectDebridProvider(provider, verifyStoredKey = true)
         }
+    }
+
+    /** Select and apply a newly entered key in order, including when the provider is unchanged. */
+    fun connectDebridProviderWithApiKey(provider: DebridServiceType, apiKey: String) {
+        if (apiKey.isBlank()) return
+        debridPollJob?.cancel()
+        val person = userIdProvider.currentDataUserId()
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            selectDebridProvider(provider, verifyStoredKey = false)
+            if (person != userIdProvider.currentDataUserId()) return@launch
+            setDebridApiKey(apiKey)
+            connectDebridWithApiKey()
+        }
+    }
+
+    private suspend fun selectDebridProvider(provider: DebridServiceType, verifyStoredKey: Boolean) {
+        prefsRepo.setString(KEY_DEBRID_PROVIDER, provider.name)
+        val storedKey = integrationSecretStore.get(debridSecretKey(provider)) ?: ""
+        _state.update {
+            it.copy(debridProvider = provider, debridApiKey = storedKey, debridConnected = storedKey.isNotBlank(),
+                debridUser = null, debridDeviceCode = null, isPollingDebrid = false, debridError = null)
+        }
+        if (verifyStoredKey && storedKey.isNotBlank()) verifyDebridConnection()
     }
 
     fun setDebridApiKey(apiKey: String) {
@@ -816,10 +1101,12 @@ class SettingsViewModel(
         val apiKey = _state.value.debridApiKey
         if (apiKey.isBlank()) return
         val provider = _state.value.debridProvider
+        val person = userIdProvider.currentDataUserId()
 
-        scope.launch {
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
             _state.update { it.copy(debridLoading = true, debridError = null) }
             val result = debridClient.verifyApiKey(provider, apiKey)
+            if (person != userIdProvider.currentDataUserId() || provider != _state.value.debridProvider) return@launch
             if (result.success) {
                 val providerId = provider.pandaProviderId()
                 prefsRepo.writePandaDebridActivationSnapshot(
@@ -839,6 +1126,7 @@ class SettingsViewModel(
                 }
                 val configured = _state.value.configuredDebridProviders.toMutableMap()
                 configured[provider] = apiKey
+                if (person != userIdProvider.currentDataUserId()) return@launch
                 _state.update {
                     it.copy(
                         debridConnected = true,
@@ -1042,10 +1330,13 @@ class SettingsViewModel(
 
         traktAuthRequestJob?.cancel()
         traktPollJob?.cancel()
+        traktSyncCoordinator.cancel()
         val requestJob = scope.launch {
             _state.update {
                 it.copy(
                     traktLoading = true,
+                    traktSyncing = false,
+                    traktSyncSuccess = false,
                     traktError = null,
                     traktDeviceCode = null,
                     isPollingTrakt = false,
@@ -1080,8 +1371,10 @@ class SettingsViewModel(
                 delay(interval * 1000L)
                 when (val result = traktClient.pollDeviceToken(code.deviceCode)) {
                     is com.torve.data.trakt.TraktPollResult.Success -> {
+                        traktSyncCoordinator.cancel()
                         traktAuthorizedApi.resetForAccountChange()
                         traktTokenStore.write(result.tokens)
+                        traktLastValidatedAt = 0L
                         prefsRepo.remove(KEY_TRAKT_ACCESS_TOKEN)
                         prefsRepo.remove(KEY_TRAKT_REFRESH_TOKEN)
                         _state.update {
@@ -1089,24 +1382,34 @@ class SettingsViewModel(
                                 traktAccessToken = result.tokens.accessToken,
                                 traktRefreshToken = result.tokens.refreshToken,
                                 traktConnected = true,
+                                traktUser = null,
+                                traktStats = null,
+                                traktError = null,
+                                traktApiStatus = null,
+                                traktSyncSuccess = false,
                                 traktDeviceCode = null,
                                 isPollingTrakt = false,
                             )
                         }
-                        // Sync to backend — Trakt requires both tokens for restore
-                        runCatching {
-                            onIntegrationSaved?.invoke(
-                                "TRAKT_TOKENS",
-                                mapOf(
-                                    "access_token" to result.tokens.accessToken,
-                                    "refresh_token" to result.tokens.refreshToken,
-                                ),
-                                "Trakt",
-                                emptyMap(),
-                            )
+                        // Start Trakt imports immediately; account backup runs independently.
+                        syncTraktNow()
+                        scope.launch {
+                            runCatching {
+                                onIntegrationSaved?.invoke(
+                                    "TRAKT_TOKENS",
+                                    mapOf(
+                                        "access_token" to result.tokens.accessToken,
+                                        "refresh_token" to result.tokens.refreshToken,
+                                        "expires_in" to result.tokens.expiresIn.toString(),
+                                        "created_at" to result.tokens.createdAt.toString(),
+                                        "client_id" to traktClient.clientId,
+                                        "client_secret" to traktClient.clientSecret,
+                                    ),
+                                    "Trakt",
+                                    emptyMap(),
+                                )
+                            }
                         }
-                        verifyTraktConnection()
-                        initialTraktImport()
                         return@launch
                     }
                     is com.torve.data.trakt.TraktPollResult.Pending -> { /* Keep polling */ }
@@ -1164,11 +1467,7 @@ class SettingsViewModel(
     private val TRAKT_VALIDATION_COOLDOWN_MS = 30_000L
     private val SIMKL_VALIDATION_COOLDOWN_MS = 30_000L
 
-    private suspend fun verifyTraktConnection() {
-        ensureTraktSessionReady(syncOnSuccess = false)
-    }
-
-    private suspend fun ensureTraktSessionReady(syncOnSuccess: Boolean): Boolean {
+    private suspend fun ensureTraktSessionReady(): Boolean {
         val now = Clock.System.now().toEpochMilliseconds()
         if (traktValidationRunning) {
             torveVerboseLog { "[TraktInit] Validation skipped (already running)" }
@@ -1181,22 +1480,13 @@ class SettingsViewModel(
         traktValidationRunning = true
         torveVerboseLog { "[TraktInit] Validation started" }
         try {
-            val activeAccessToken = resolveUsableTraktAccessToken()
-            if (activeAccessToken.isBlank()) {
-                _state.update {
-                    it.copy(
-                        traktConnected = false,
-                        traktUser = null,
-                        traktApiStatus = "Not connected",
-                    )
-                }
-                return false
-            }
-
-            val user = traktClient.getUser(activeAccessToken)
+            val user = traktAuthorizedApi.getUser()
+            val currentTokens = traktTokenStore.read()
+            val activeAccessToken = currentTokens?.accessToken.orEmpty()
             _state.update {
                 it.copy(
                     traktAccessToken = activeAccessToken,
+                    traktRefreshToken = currentTokens?.refreshToken.orEmpty(),
                     traktConnected = true,
                     traktUser = user,
                     traktError = null,
@@ -1206,10 +1496,9 @@ class SettingsViewModel(
             traktLastValidatedAt = now
             torveVerboseLog { "[TraktInit] Validation success" }
             loadTraktStats()
-            if (syncOnSuccess) {
-                initialTraktImport()
-            }
             return true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             val is429 = isRateLimitedTraktError(e)
             if (is429) {
@@ -1223,51 +1512,9 @@ class SettingsViewModel(
                     )
                 }
                 torveVerboseLog { "[TraktInit] Rate limited, cooldown until ${now + TRAKT_VALIDATION_COOLDOWN_MS}" }
-                if (syncOnSuccess) {
-                    initialTraktImport()
-                }
                 return true
             } else {
                 val authFailure = isUnauthorizedTraktError(e)
-                if (authFailure) {
-                    val refreshedUser = try {
-                        refreshTraktSessionAndLoadUser()
-                    } catch (refreshError: Exception) {
-                        if (isRateLimitedTraktError(refreshError)) {
-                            traktLastValidatedAt = now
-                            _state.update {
-                                it.copy(
-                                    traktConnected = true,
-                                    traktError = null,
-                                    traktApiStatus = com.torve.presentation.error.UserFacingError.INTEGRATION_RATE_LIMITED.defaultMessage(),
-                                )
-                            }
-                            torveVerboseLog { "[TraktInit] Refresh rate limited, keeping existing connection state" }
-                            if (syncOnSuccess) {
-                                initialTraktImport()
-                            }
-                            return true
-                        }
-                        null
-                    }
-                    if (refreshedUser != null) {
-                        traktLastValidatedAt = now
-                        _state.update {
-                            it.copy(
-                                traktConnected = true,
-                                traktUser = refreshedUser,
-                                traktError = null,
-                                traktApiStatus = "Online",
-                            )
-                        }
-                        torveVerboseLog { "[TraktInit] Validation recovered by refresh" }
-                        loadTraktStats()
-                        if (syncOnSuccess) {
-                            initialTraktImport()
-                        }
-                        return true
-                    }
-                }
                 _state.update {
                     it.copy(
                         traktConnected = !authFailure && _state.value.traktAccessToken.isNotBlank(),
@@ -1283,81 +1530,9 @@ class SettingsViewModel(
         }
     }
 
-    private suspend fun refreshTraktSessionAndLoadUser(): com.torve.data.trakt.TraktUser? {
-        val refreshToken = traktTokenStore.read()?.refreshToken
-            ?.takeIf { it.isNotBlank() }
-            ?: _state.value.traktRefreshToken.takeIf { it.isNotBlank() }
-            ?: integrationSecretStore.get(IntegrationSecretKey.TRAKT_REFRESH_TOKEN)
-                ?.takeIf { it.isNotBlank() }
-            ?: return null
-        return runCatching {
-            val refreshed = traktClient.refreshToken(refreshToken)
-            traktTokenStore.write(refreshed)
-            integrationSecretStore.put(IntegrationSecretKey.TRAKT_ACCESS_TOKEN, refreshed.accessToken)
-            integrationSecretStore.put(IntegrationSecretKey.TRAKT_REFRESH_TOKEN, refreshed.refreshToken)
-            prefsRepo.remove(KEY_TRAKT_ACCESS_TOKEN)
-            prefsRepo.remove(KEY_TRAKT_REFRESH_TOKEN)
-            _state.update {
-                it.copy(
-                    traktAccessToken = refreshed.accessToken,
-                    traktRefreshToken = refreshed.refreshToken,
-                    traktConnected = true,
-                    traktError = null,
-                )
-            }
-            traktClient.getUser(refreshed.accessToken)
-        }.getOrElse { error ->
-            torveVerboseLog { "[TraktInit] Refresh failed: ${DiagnosticsRedactor.redact(error.message)}" }
-            if (isRateLimitedTraktError(error)) {
-                throw error
-            }
-            null
-        }
-    }
-
-    private suspend fun resolveUsableTraktAccessToken(): String {
-        val storedTokens = traktTokenStore.read()
-        if (storedTokens?.accessToken?.isNotBlank() == true) {
-            return storedTokens.accessToken
-        }
-
-        val stateAccessToken = _state.value.traktAccessToken
-        if (stateAccessToken.isBlank()) return ""
-
-        val refreshToken = listOfNotNull(
-            storedTokens?.refreshToken,
-            _state.value.traktRefreshToken,
-            integrationSecretStore.get(IntegrationSecretKey.TRAKT_REFRESH_TOKEN),
-        ).firstOrNull { it.isNotBlank() }.orEmpty()
-        if (refreshToken.isBlank()) {
-            return stateAccessToken
-        }
-
-        return runCatching {
-            val refreshed = traktClient.refreshToken(refreshToken)
-            traktTokenStore.write(refreshed)
-            prefsRepo.remove(KEY_TRAKT_ACCESS_TOKEN)
-            prefsRepo.remove(KEY_TRAKT_REFRESH_TOKEN)
-            _state.update {
-                it.copy(
-                    traktAccessToken = refreshed.accessToken,
-                    traktRefreshToken = refreshed.refreshToken,
-                    traktConnected = true,
-                    traktError = null,
-                )
-            }
-            refreshed.accessToken
-        }.getOrElse { error ->
-            if (isRateLimitedTraktError(error)) {
-                throw error
-            }
-            stateAccessToken
-        }
-    }
-
     private fun isUnauthorizedTraktError(error: Throwable): Boolean {
         val message = error.message.orEmpty()
-        return "401" in message || "Unauthorized" in message
+        return error is com.torve.data.trakt.api.TraktAuthorizationRequiredException || "401" in message || "Unauthorized" in message
     }
 
     private fun isRateLimitedTraktError(error: Throwable): Boolean {
@@ -1380,7 +1555,7 @@ class SettingsViewModel(
                     _state.update { it.copy(traktApiStatus = "Not connected") }
                     return@launch
                 }
-                traktClient.getUser(token)
+                traktAuthorizedApi.getUser()
                 _state.update { it.copy(traktApiStatus = "Online") }
             } catch (e: Exception) {
                 _state.update { it.copy(traktApiStatus = "Error: ${e.message}") }
@@ -1393,7 +1568,7 @@ class SettingsViewModel(
             try {
                 val token = _state.value.traktAccessToken
                 if (token.isBlank()) return@launch
-                val stats = traktClient.getStats(token)
+                val stats = traktAuthorizedApi.getStats()
                 _state.update { it.copy(traktStats = stats) }
             } catch (_: Exception) {
                 // Stats are optional
@@ -1404,6 +1579,7 @@ class SettingsViewModel(
     fun disconnectTrakt() {
         traktAuthRequestJob?.cancel()
         traktPollJob?.cancel()
+        traktSyncCoordinator.cancel()
         val token = _state.value.traktAccessToken
         scope.launch {
             if (token.isNotBlank()) runCatching { traktClient.revokeToken(token) }
@@ -1422,59 +1598,45 @@ class SettingsViewModel(
                 traktUser = null,
                 traktDeviceCode = null,
                 traktLoading = false,
+                traktSyncing = false,
+                traktSyncSuccess = false,
                 isPollingTrakt = false,
                 traktError = null,
                 traktApiStatus = "Not connected",
+                traktPendingWrites = 0,
             )
         }
     }
 
     fun syncTraktNow() {
-        scope.launch {
-            _state.update { it.copy(traktSyncing = true, traktSyncSuccess = false) }
-            try {
-                val tokenSnapshot = traktTokenStore.read()
-                torveVerboseLog {
-                    "[TraktInit] Manual sync requested " +
-                        "hasAccess=${tokenSnapshot?.accessToken?.isNotBlank() == true || _state.value.traktAccessToken.isNotBlank()} " +
-                        "hasRefresh=${tokenSnapshot?.refreshToken?.isNotBlank() == true || _state.value.traktRefreshToken.isNotBlank()}"
-                }
-                if (!ensureTraktSessionReady(syncOnSuccess = false)) {
-                    torveVerboseLog { "[TraktInit] Manual sync aborted: session not ready" }
-                    _state.update {
-                        it.copy(
-                            traktSyncing = false,
-                            traktSyncSuccess = false,
-                            traktConnected = false,
-                            traktApiStatus = "Not connected",
-                        )
-                    }
-                    return@launch
-                }
-                torveVerboseLog { "[TraktInit] Manual sync session ready" }
-                initialTraktImport()
-                _state.update { it.copy(traktSyncing = false, traktSyncSuccess = true) }
-                delay(3000)
-                _state.update { it.copy(traktSyncSuccess = false) }
-            } catch (_: Exception) {
-                _state.update { it.copy(traktSyncing = false) }
-            }
-        }
+        traktSyncCoordinator.sync()
     }
 
-    private suspend fun initialTraktImport() {
-        withContext(ioDispatcher) {
-            retryTraktStartupSync("watchlist") { watchlistRepo.syncFromTrakt() }
-            retryTraktStartupSync("progress") { watchProgressRepo.syncFromTrakt() }
-            retryTraktStartupSync("history") { watchHistoryRepo.syncFromTrakt() }
-            retryTraktStartupSync("ratings") { traktSyncRepo.syncRatingsFromTrakt() }
-            retryTraktStartupSync("queue_flush") { traktSyncRepo.flushPendingWrites() }
+    private suspend fun refreshTraktPendingWrites() {
+        val userId = userIdProvider.currentUserId()
+        val pending = withContext(ioDispatcher) { traktSyncRepo.pendingWriteCount() }
+        if (userIdProvider.currentUserId() != userId) return
+        _state.update { it.copy(traktPendingWrites = pending) }
+    }
+
+    private suspend fun initialTraktImport(): Boolean {
+        val complete = withContext(ioDispatcher) {
+            // Import every category, but do not report a partial sync as complete.
+            listOf(
+                retryTraktStartupSync("watchlist") { watchlistRepo.syncFromTrakt(); true },
+                retryTraktStartupSync("progress") { watchProgressRepo.syncFromTrakt(); true },
+                retryTraktStartupSync("history") { watchHistoryRepo.syncFromTrakt(); true },
+                retryTraktStartupSync("ratings") { traktSyncRepo.syncRatingsFromTrakt(); true },
+                retryTraktStartupSync("queue_flush") { traktSyncRepo.flushPendingWrites(); true },
+            ).all { it == true }
         }
         syncTraktTokensFromStore()
+        if (!complete) return false
         val now = Clock.System.now().toEpochMilliseconds()
         prefsRepo.setString(KEY_TRAKT_LAST_SYNC_TIME, now.toString())
         _state.update { it.copy(traktLastSyncTime = now) }
         settingsRefreshNotifier.notifyRefresh(now)
+        return true
     }
 
     private suspend fun syncTraktTokensFromStore() {
@@ -1497,6 +1659,8 @@ class SettingsViewModel(
         repeat(attempts) { attempt ->
             try {
                 return block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Throwable) {
                 lastError = error
                 val finalAttempt = attempt == attempts - 1
@@ -1528,7 +1692,7 @@ class SettingsViewModel(
         }
         runCatching { traktSyncRepo.clearLocalData() }
         prefsRepo.remove(KEY_TRAKT_LAST_SYNC_TIME)
-        _state.update { it.copy(traktLastSyncTime = null) }
+        _state.update { it.copy(traktLastSyncTime = null, traktPendingWrites = 0) }
     }
 
     // -------------------------------------------------------------------------
@@ -1640,6 +1804,7 @@ class SettingsViewModel(
     fun saveAndTestJellyfinConnection(
         storageMode: IntegrationStorageMode = IntegrationStorageMode.ACCOUNT,
     ) {
+        if (_state.value.jellyfinBusy) return
         val service = jellyfinService
         if (service == null) {
             _state.update { it.copy(jellyfinStatusMessage = "Jellyfin service is unavailable") }
@@ -1659,67 +1824,116 @@ class SettingsViewModel(
             return
         }
 
-        _state.update { it.copy(jellyfinStatusMessage = "Testing connection...") }
-        scope.launch {
-            val hadWorkingConfiguration = _state.value.jellyfinConnected
-            val connected = service.testConnection(
-                serverUrl = payload.config.getValue("server_url"),
-                apiKey = payload.credentials.getValue("api_key"),
-            )
-            if (!connected) {
+        _state.update { it.copy(jellyfinBusy = true, jellyfinStatusMessage = "Testing connection...") }
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            try {
+                val hadWorkingConfiguration = _state.value.jellyfinConnected
+                val connected = service.testConnection(
+                    serverUrl = payload.config.getValue("server_url"),
+                    apiKey = payload.credentials.getValue("api_key"),
+                )
+                if (!connected) {
+                    _state.update {
+                        it.copy(
+                            jellyfinConnected = hadWorkingConfiguration,
+                            jellyfinStatusMessage = if (hadWorkingConfiguration) {
+                                "New details failed. Your existing Jellyfin connection was kept."
+                            } else {
+                                "Connection failed"
+                            },
+                        )
+                    }
+                    return@launch
+                }
+
+                val normalizedUrl = payload.config.getValue("server_url")
+                val normalizedApiKey = payload.credentials.getValue("api_key")
+                prefsRepo.setString(KEY_JELLYFIN_SERVER_URL, normalizedUrl)
+                integrationSecretStore.put(IntegrationSecretKey.JELLYFIN_API_KEY, normalizedApiKey)
+
+                val accountSynced = if (storageMode == IntegrationStorageMode.ACCOUNT) {
+                    runCatching {
+                        onIntegrationSaved?.invoke(
+                            "JELLYFIN_API_KEY",
+                            payload.credentials,
+                            "Jellyfin",
+                            payload.config,
+                        ) ?: false
+                    }.getOrDefault(false)
+                } else {
+                    true
+                }
+
+                integrationSecretStore.setStorageMode(
+                    IntegrationSecretKey.JELLYFIN_API_KEY,
+                    if (accountSynced) storageMode else IntegrationStorageMode.DEVICE_ONLY,
+                )
+                val profiles = service.getUserProfiles()
+                val selectedUserId = service.getSelectedUserId()
+                val syncedAt = Clock.System.now().toEpochMilliseconds()
+                prefsRepo.setString(KEY_LIBRARY_OVERLAY_LAST_SYNC_TIME, syncedAt.toString())
                 _state.update {
                     it.copy(
-                        jellyfinConnected = hadWorkingConfiguration,
-                        jellyfinStatusMessage = if (hadWorkingConfiguration) {
-                            "New details failed. Your existing Jellyfin connection was kept."
-                        } else {
-                            "Connection failed"
+                        jellyfinServerUrl = normalizedUrl,
+                        savedJellyfinServerUrl = normalizedUrl,
+                        jellyfinApiKey = normalizedApiKey,
+                        jellyfinConnected = true,
+                        jellyfinSaved = true,
+                        jellyfinProfiles = profiles,
+                        selectedJellyfinUserId = selectedUserId,
+                        libraryOverlayLastSyncTime = syncedAt,
+                        jellyfinStatusMessage = when {
+                            storageMode == IntegrationStorageMode.DEVICE_ONLY ->
+                                "Connection successful - saved on this device"
+                            accountSynced ->
+                                "Connection successful - saved to your Torve account"
+                            else ->
+                                "Connection successful on this device, but Torve account sync failed. Select Test connection to retry."
                         },
                     )
                 }
-                return@launch
+            } finally {
+                _state.update { it.copy(jellyfinBusy = false) }
             }
+        }
+    }
 
-            val normalizedUrl = payload.config.getValue("server_url")
-            val normalizedApiKey = payload.credentials.getValue("api_key")
-            prefsRepo.setString(KEY_JELLYFIN_SERVER_URL, normalizedUrl)
-            integrationSecretStore.put(IntegrationSecretKey.JELLYFIN_API_KEY, normalizedApiKey)
-            integrationSecretStore.setStorageMode(IntegrationSecretKey.JELLYFIN_API_KEY, storageMode)
-
-            val accountSynced = if (storageMode == IntegrationStorageMode.ACCOUNT) {
-                runCatching {
-                    onIntegrationSaved?.invoke(
-                        "JELLYFIN_API_KEY",
-                        payload.credentials,
-                        "Jellyfin",
-                        payload.config,
-                    ) ?: false
-                }.getOrDefault(false)
-            } else {
-                true
-            }
-
-            val profiles = service.getUserProfiles()
-            val selectedUserId = service.getSelectedUserId()
-            val syncedAt = Clock.System.now().toEpochMilliseconds()
-            prefsRepo.setString(KEY_LIBRARY_OVERLAY_LAST_SYNC_TIME, syncedAt.toString())
-            _state.update {
-                it.copy(
-                    jellyfinServerUrl = normalizedUrl,
-                    jellyfinApiKey = normalizedApiKey,
-                    jellyfinConnected = true,
-                    jellyfinProfiles = profiles,
-                    selectedJellyfinUserId = selectedUserId,
-                    libraryOverlayLastSyncTime = syncedAt,
-                    jellyfinStatusMessage = when {
-                        storageMode == IntegrationStorageMode.DEVICE_ONLY ->
-                            "Connection successful - saved on this device"
-                        accountSynced ->
-                            "Connection successful - saved to your Torve account"
-                        else ->
-                            "Connection successful on this device, but Torve account sync failed. Select Test connection to retry."
-                    },
-                )
+    fun disconnectJellyfin(onCompleted: () -> Unit = {}) {
+        if (_state.value.jellyfinBusy || !_state.value.jellyfinSaved) return
+        val owner = com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())
+        _state.update { it.copy(jellyfinBusy = true) }
+        scope.launch(owner) {
+            try {
+                if (integrationSecretStore.getStorageMode(IntegrationSecretKey.JELLYFIN_API_KEY) == IntegrationStorageMode.ACCOUNT) {
+                    val deleted = onIntegrationDeleted?.invoke("JELLYFIN_API_KEY") == true &&
+                        onIntegrationDeleted?.invoke("JELLYFIN") == true
+                    if (!deleted) {
+                        _state.update { it.copy(jellyfinStatusMessage = "Could not disconnect Jellyfin from your Torve account. Try again.") }
+                        return@launch
+                    }
+                }
+                com.torve.data.integrations.clearStoredJellyfinConnection(prefsRepo, integrationSecretStore)
+                owner.check(userIdProvider)
+                _state.update {
+                    it.copy(
+                        jellyfinServerUrl = "",
+                        savedJellyfinServerUrl = null,
+                        jellyfinApiKey = "",
+                        jellyfinConnected = false,
+                        jellyfinSaved = false,
+                        jellyfinProfiles = emptyList(),
+                        selectedJellyfinUserId = null,
+                        jellyfinStatusMessage = "Jellyfin disconnected",
+                    )
+                }
+                settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
+                onCompleted()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _state.update { it.copy(jellyfinStatusMessage = "Could not disconnect Jellyfin. Try again.") }
+            } finally {
+                _state.update { it.copy(jellyfinBusy = false) }
             }
         }
     }
@@ -1759,11 +1973,55 @@ class SettingsViewModel(
     // -------------------------------------------------------------------------
 
     fun setOpenSubtitlesApiKey(key: String) {
-        _state.update { it.copy(opensubtitlesApiKey = key) }
         scope.launch {
-            integrationSecretStore.put(IntegrationSecretKey.OPENSUBTITLES_API_KEY, key)
+            try {
+                saveOpenSubtitlesApiKey(key)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The TV settings form uses the suspending API to show storage failures.
+            }
         }
     }
+
+    suspend fun saveOpenSubtitlesApiKey(key: String): OpenSubtitlesKeySaveResult =
+        userIdProvider.withPersonalDataScope {
+            val secret = IntegrationSecretKey.OPENSUBTITLES_API_KEY
+            val value = key.trim()
+            if (value.isEmpty()) {
+                val synced = userIdProvider.isSignedIn() && integrationSecretStore.getStorageMode(secret) == IntegrationStorageMode.ACCOUNT
+                if (synced && onIntegrationDeleted?.invoke(secret.name) != true) {
+                    return@withPersonalDataScope OpenSubtitlesKeySaveResult.REMOVE_SYNC_FAILED
+                }
+                integrationSecretStore.remove(secret)
+                check(integrationSecretStore.get(secret).isNullOrEmpty()) { "Couldn’t remove the OpenSubtitles API key." }
+                integrationSecretStore.setStorageMode(secret, IntegrationStorageMode.DEVICE_ONLY)
+                userIdProvider.checkPersonalScope()
+                _state.update { it.copy(opensubtitlesApiKey = "", opensubtitlesAccountSynced = false) }
+                return@withPersonalDataScope OpenSubtitlesKeySaveResult.REMOVED
+            }
+
+            integrationSecretStore.put(secret, value)
+            check(integrationSecretStore.get(secret) == value) { "Couldn’t save the OpenSubtitles API key." }
+            userIdProvider.checkPersonalScope()
+            _state.update { it.copy(opensubtitlesApiKey = value, opensubtitlesAccountSynced = false) }
+            if (!userIdProvider.isSignedIn()) return@withPersonalDataScope OpenSubtitlesKeySaveResult.DEVICE_ONLY
+
+            val synced = try {
+                onIntegrationSaved?.invoke(secret.name, mapOf("api_key" to value), "OpenSubtitles", emptyMap()) == true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            userIdProvider.checkPersonalScope()
+            if (synced) {
+                integrationSecretStore.setStorageMode(secret, IntegrationStorageMode.ACCOUNT)
+                userIdProvider.checkPersonalScope()
+                _state.update { it.copy(opensubtitlesAccountSynced = true) }
+                OpenSubtitlesKeySaveResult.SYNCED
+            } else OpenSubtitlesKeySaveResult.SYNC_FAILED
+        }
 
     // -------------------------------------------------------------------------
     // OMDB
@@ -1774,7 +2032,8 @@ class SettingsViewModel(
         scope.launch {
             integrationSecretStore.put(IntegrationSecretKey.OMDB_API_KEY, key)
             prefsRepo.remove(KEY_OMDB_API_KEY)
-            prefsRepo.setString(OmdbClient.KEY_OMDB_API_KEY, key)
+            onIntegrationSaved?.invoke("OMDB_API_KEY", mapOf("api_key" to key.trim()), "OMDb",
+                buildMap { prefsRepo.getString(KEY_RATING_PREFS)?.let { put(KEY_RATING_PREFS, it) } })
         }
     }
 
@@ -1891,6 +2150,58 @@ class SettingsViewModel(
     // Plex
     // -------------------------------------------------------------------------
 
+    fun signInWithPlex() = changePlexAccount { account ->
+        val attempt = account.startSignIn()
+        _state.update { it.copy(plexSignIn = attempt) }
+        val count = account.finishSignIn(attempt)
+        if (count == 0) "Plex connected. No accessible media servers were found."
+        else "Plex connected. Found $count ${if (count == 1) "server" else "servers"}."
+    }
+
+    fun refreshPlexServers() = changePlexAccount { account ->
+        val count = account.refresh()
+        "Found $count ${if (count == 1) "server" else "servers"} on your Plex account."
+    }
+
+    fun disconnectPlexAccount() = changePlexAccount { account -> account.disconnect(); "Plex account disconnected." }
+
+    fun cancelPlexSignIn() {
+        if (_state.value.plexSignIn == null && plexAccountJob == null) return
+        plexAccountGeneration++
+        _state.value.plexSignIn?.cancel()
+        plexAccountJob?.cancel(); plexAccountJob = null
+        _state.update { it.copy(plexSignIn = null, plexLoading = false) }
+    }
+
+    private fun changePlexAccount(change: suspend (com.torve.data.integrations.PlexAccountConnection) -> String) {
+        val owner = userIdProvider.currentDataUserIdOrNull() ?: return
+        val account = plexAccount ?: return
+        if (_state.value.plexLoading || _state.value.personalDataUserId != owner) return
+        val request = ++plexAccountGeneration
+        _state.update { it.copy(plexLoading = true, plexError = null, plexAccountMessage = null) }
+        plexAccountJob = scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            try {
+                val message = change(account)
+                userIdProvider.checkPersonalScope()
+                val servers = plexService?.servers().orEmpty()
+                val connected = account.connected()
+                _state.update { it.copy(plexServers = servers, plexConnected = servers.isNotEmpty(),
+                    plexAccountConnected = connected, plexAccountMessage = message, plexServerRevision = it.plexServerRevision + 1) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                if (request == plexAccountGeneration && owner == userIdProvider.currentDataUserIdOrNull()) _state.update {
+                    it.copy(plexError = failure.message?.takeIf { message -> message.startsWith("Plex ") || message.startsWith("Couldn’t ") || message.startsWith("The Plex ") }
+                        ?: "Couldn’t connect your Plex account. Try again.")
+                }
+            } finally {
+                if (request == plexAccountGeneration && owner == userIdProvider.currentDataUserIdOrNull()) {
+                    _state.update { it.copy(plexLoading = false, plexSignIn = null) }
+                    plexAccountJob = null
+                }
+            }
+        }
+    }
+
     fun setPlexServerUrl(url: String) {
         _state.update { it.copy(plexServerUrl = url) }
         scope.launch { prefsRepo.setString(KEY_PLEX_SERVER_URL, url) }
@@ -1909,6 +2220,48 @@ class SettingsViewModel(
 
     private val plexService: com.torve.data.integrations.PlexLibraryOverlayService?
         get() = (libraryOverlayService as? com.torve.data.integrations.CompositeLibraryOverlayService)?.plex
+
+    fun savePlexServer(serverUrl: String, name: String, accessToken: String) {
+        val url = com.torve.data.integrations.normalizePlexServerUrl(serverUrl)
+        val token = accessToken.trim()
+        if (url == null || token.isEmpty()) {
+            _state.update { it.copy(plexError = "Enter a Plex server URL and access token.") }
+            return
+        }
+        changePlexServers("Couldn’t connect to this Plex server. Check the URL and token.") { service ->
+            val connected = withTimeoutOrNull(8_000L) { service.testConnection(url, token) } == true
+            check(connected)
+            userIdProvider.checkPersonalScope()
+            service.saveServer(url, name, token)
+        }
+    }
+
+    fun removePlexServer(serverUrl: String) {
+        val url = com.torve.data.integrations.normalizePlexServerUrl(serverUrl) ?: return
+        changePlexServers("Couldn’t remove this Plex server.") { it.removeServer(url) }
+    }
+
+    private fun changePlexServers(errorMessage: String, change: suspend (com.torve.data.integrations.PlexLibraryOverlayService) -> Unit) {
+        val owner = userIdProvider.currentDataUserIdOrNull() ?: return
+        val service = plexService ?: return
+        if (_state.value.plexLoading || _state.value.personalDataUserId != owner) return
+        _state.update { it.copy(plexLoading = true, plexError = null) }
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            try {
+                change(service)
+                val servers = service.servers()
+                if (owner == userIdProvider.currentDataUserIdOrNull()) _state.update {
+                    it.copy(plexServers = servers, plexConnected = servers.isNotEmpty(), plexServerRevision = it.plexServerRevision + 1)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (owner == userIdProvider.currentDataUserIdOrNull()) _state.update { it.copy(plexError = errorMessage) }
+            } finally {
+                if (owner == userIdProvider.currentDataUserIdOrNull()) _state.update { it.copy(plexLoading = false) }
+            }
+        }
+    }
 
     fun testPlexConnection() {
         val url = _state.value.plexServerUrl
@@ -2121,6 +2474,7 @@ class SettingsViewModel(
                     }
                     // Verify by fetching user
                     ensureSimklSessionReady()
+                    simklSyncService?.sync(force = true)
                     return@launch
                 }
             }
@@ -2134,6 +2488,136 @@ class SettingsViewModel(
 
     fun setSeerrServerUrl(url: String) {
         _state.update { it.copy(seerrServerUrl = url, seerrStatusMessage = null) }
+    }
+
+    fun saveJellyfinServer(serverUrl: String, name: String, apiKey: String) {
+        val url = com.torve.data.integrations.normalizeLibraryServerUrl(serverUrl)
+        val token = apiKey.trim()
+        if (url == null || token.isEmpty()) {
+            _state.update { it.copy(jellyfinServerError = "Enter a Jellyfin server URL and API key.") }
+            return
+        }
+        updateJellyfinServers("Couldn’t connect to this Jellyfin server. Check the URL and API key.") {
+            check(withTimeoutOrNull(12_000L) { it.saveServer(url, name, token) } != null)
+        }
+    }
+
+    fun removeJellyfinServer(serverUrl: String) {
+        updateJellyfinServers("Couldn’t remove this Jellyfin server.") { it.removeServer(serverUrl) }
+    }
+
+    private fun updateJellyfinServers(
+        errorMessage: String,
+        change: suspend (com.torve.data.integrations.JellyfinLibraryOverlayService) -> Unit,
+    ) {
+        val owner = userIdProvider.currentDataUserIdOrNull() ?: return
+        val service = jellyfinService ?: return
+        if (_state.value.jellyfinBusy || _state.value.personalDataUserId != owner) return
+        _state.update { it.copy(jellyfinBusy = true, jellyfinServerError = null) }
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            try {
+                change(service)
+                val servers = service.servers()
+                userIdProvider.checkPersonalScope()
+                _state.update { it.copy(jellyfinServers = servers, jellyfinServerRevision = it.jellyfinServerRevision + 1) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (owner == userIdProvider.currentDataUserIdOrNull()) _state.update { it.copy(jellyfinServerError = errorMessage) }
+            } finally {
+                if (owner == userIdProvider.currentDataUserIdOrNull()) _state.update { it.copy(jellyfinBusy = false) }
+            }
+        }
+    }
+
+    fun connectEmby(serverUrl: String, username: String, password: String, name: String) {
+        val library = embyLibrary ?: return
+        updateEmbyConnection(library, "Connected to Emby.") {
+            check(withTimeoutOrNull(12_000L) { library.connect(serverUrl, username, password, name) } != null)
+        }
+    }
+
+    fun disconnectEmby(serverUrl: String) {
+        val library = embyLibrary ?: return
+        updateEmbyConnection(library, "Emby server removed.") { library.disconnect(serverUrl) }
+    }
+
+    private fun updateEmbyConnection(
+        library: com.torve.data.integrations.EmbyLibrary,
+        message: String,
+        change: suspend () -> Unit,
+    ) {
+        val owner = userIdProvider.currentDataUserIdOrNull() ?: return
+        if (_state.value.embyBusy || _state.value.personalDataUserId != owner) return
+        _state.update { it.copy(embyBusy = true, embyStatusMessage = null) }
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            try {
+                change()
+                val servers = library.servers()
+                userIdProvider.checkPersonalScope()
+                _state.update {
+                    it.copy(embyServers = servers, embyStatusMessage = message, embyConnectionRevision = it.embyConnectionRevision + 1)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (owner == userIdProvider.currentDataUserIdOrNull()) _state.update {
+                    it.copy(embyStatusMessage = "Couldn’t update Emby. Check the server URL and your account access.")
+                }
+            } finally {
+                if (owner == userIdProvider.currentDataUserIdOrNull()) _state.update { it.copy(embyBusy = false) }
+            }
+        }
+    }
+
+    fun updateSeerrRequestSite(url: String, add: Boolean) {
+        changeSeerrRequestSite(url, add, null)
+    }
+
+    fun saveSeerrRequestSite(url: String, name: String) {
+        changeSeerrRequestSite(url, true, name.trim().take(80))
+    }
+
+    fun setSeerrRequestSiteLink(url: String, link: SeerrServerLink?) {
+        val site = normalizeSeerrRequestSite(url) ?: return
+        val owner = userIdProvider.currentDataUserIdOrNull() ?: return
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            seerrRequestSitesLock.withLock {
+                userIdProvider.checkPersonalScope()
+                if (_state.value.personalDataUserId != owner || site !in prefsRepo.readSeerrRequestSites()) return@withLock
+                val settings = _state.value
+                val choice = link?.let { requested -> settings.seerrServerChoices.find { it.link == requested } ?: return@withLock }
+                householdSync?.setSeerrSiteLink(site, choice?.synced(settings.seerrRequestSiteNames[site]))
+                userIdProvider.checkPersonalScope()
+                val updated = prefsRepo.readSeerrRequestSiteLinks()
+                _state.update { it.copy(seerrRequestSiteLinks = updated) }
+            }
+        }
+    }
+
+    private fun changeSeerrRequestSite(url: String, add: Boolean, name: String?) {
+        val site = normalizeSeerrRequestSite(url) ?: return
+        val owner = userIdProvider.currentDataUserId()
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            seerrRequestSitesLock.withLock {
+                val existing = prefsRepo.readSeerrRequestSites()
+                val updated = if (add) (existing + site).distinct() else existing - site
+                val names = prefsRepo.readSeerrRequestSiteNames()
+                val updatedNames = when {
+                    !add || name == "" -> names - site
+                    name != null -> names + (site to name)
+                    else -> names
+                }
+                if (updated != existing) prefsRepo.setString(KEY_SEERR_REQUEST_SITE_URLS, jsonParser.encodeToString(updated))
+                if (updatedNames != names) prefsRepo.setString(SEERR_REQUEST_SITE_NAMES_KEY, jsonParser.encodeToString(updatedNames))
+                if (!add) householdSync?.setSeerrSiteLink(site, null)
+                val updatedLinks = prefsRepo.readSeerrRequestSiteLinks()
+                if (owner == userIdProvider.currentDataUserId()) {
+                    _state.update { it.copy(seerrRequestSiteUrls = updated, seerrRequestSiteNames = updatedNames, seerrRequestSiteLinks = updatedLinks) }
+                    settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
+                }
+            }
+        }
     }
 
     /** UI input only. The key is persisted only when Save and test is pressed. */
@@ -2206,6 +2690,7 @@ class SettingsViewModel(
         scope.launch {
             integrationSecretStore.remove(IntegrationSecretKey.SEERR_API_KEY)
             prefsRepo.remove(KEY_SEERR_SERVER_URL)
+            settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
         }
         _state.update {
             it.copy(
@@ -2271,10 +2756,15 @@ class SettingsViewModel(
     }
 
     fun checkSimklConnection() {
-        scope.launch {
-            _state.update { it.copy(simklLoading = true, simklError = null) }
-            ensureSimklSessionReady()
-            _state.update { it.copy(simklLoading = false) }
+        if (_state.value.simklLoading) return
+        val person = userIdProvider.currentDataUserId()
+        _state.update { it.copy(simklLoading = true, simklError = null) }
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            try {
+                if (ensureSimklSessionReady() && person == userIdProvider.currentDataUserId()) simklSyncService?.sync(force = true)
+            } finally {
+                if (person == userIdProvider.currentDataUserId()) _state.update { it.copy(simklLoading = false) }
+            }
         }
     }
 
@@ -2282,6 +2772,8 @@ class SettingsViewModel(
         scope.launch {
             integrationSecretStore.remove(IntegrationSecretKey.SIMKL_ACCESS_TOKEN)
             prefsRepo.remove(KEY_SIMKL_ACCESS_TOKEN)
+            prefsRepo.remove(com.torve.data.simkl.SimklSyncService.CACHE_KEY)
+            integrationSecretStore.remove(IntegrationSecretKey.SIMKL_ACCESS_TOKEN, "library_sync_owner")
             settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
         }
         _state.update {
@@ -2299,6 +2791,40 @@ class SettingsViewModel(
     // -------------------------------------------------------------------------
     // Stream Quality & Size Restrictions
     // -------------------------------------------------------------------------
+
+    fun applyPlaybackPreset(preset: com.torve.domain.model.PlaybackPreset) {
+        val current = buildStreamPreferences()
+        if (preset == com.torve.domain.model.PlaybackPreset.CUSTOM || !preset.isAvailable(current)) return
+        val selected = preset.apply(current)
+        _state.update { it.copy(
+            maxQuality = selected.maxQuality, minQuality = selected.minQuality,
+            maxFileSizeMb = selected.maxFileSizeBytes?.div(1024L * 1024L)?.toInt(),
+            minSourceSizePerHourMb = (selected.minSourceSizePerHourBytes / (1024L * 1024L)).toInt(),
+            cachedOnly = selected.cachedOnly, codecPreference = selected.codecPreference,
+            hdrMode = selected.hdrMode, autoSourceMode = selected.autoSourceMode,
+            allow4kAuto = selected.allow4kAuto, preferCompatibleCodecs = selected.preferCompatibleCodecs,
+            sourceLanguageMatchMode = selected.sourceLanguageMatchMode,
+            unknownSourceSizePolicy = selected.unknownSourceSizePolicy,
+            unknownSourceLanguagePolicy = selected.unknownSourceLanguagePolicy,
+            sourceFallbackPolicy = selected.sourceFallbackPolicy,
+        ) }
+        scope.launch {
+            val values = mapOf(
+                KEY_MAX_QUALITY to selected.maxQuality.name, KEY_MIN_QUALITY to selected.minQuality.name,
+                KEY_MIN_SOURCE_SIZE_PER_HOUR_MB to (selected.minSourceSizePerHourBytes / (1024L * 1024L)).toString(),
+                KEY_CACHED_ONLY to selected.cachedOnly.toString(), KEY_CODEC_PREFERENCE to selected.codecPreference.name,
+                KEY_HDR_MODE to selected.hdrMode.name, KEY_AUTO_SOURCE_MODE to selected.autoSourceMode.name,
+                KEY_ALLOW_4K_AUTO to selected.allow4kAuto.toString(),
+                KEY_PREFER_COMPATIBLE_CODECS to selected.preferCompatibleCodecs.toString(),
+                KEY_SOURCE_LANGUAGE_MATCH_MODE to selected.sourceLanguageMatchMode.name,
+                KEY_UNKNOWN_SOURCE_SIZE_POLICY to selected.unknownSourceSizePolicy.name,
+                KEY_UNKNOWN_SOURCE_LANGUAGE_POLICY to selected.unknownSourceLanguagePolicy.name,
+                KEY_SOURCE_FALLBACK_POLICY to selected.sourceFallbackPolicy.name,
+            )
+            values.forEach { (key, value) -> prefsRepo.setString(key, value) }
+            prefsRepo.remove(KEY_MAX_FILE_SIZE_MB)
+        }
+    }
 
     fun setMaxQuality(quality: StreamQuality) {
         _state.update { it.copy(maxQuality = quality) }
@@ -2318,6 +2844,38 @@ class SettingsViewModel(
             } else {
                 prefsRepo.remove(KEY_MAX_FILE_SIZE_MB)
             }
+        }
+    }
+
+    fun setHideWatched(enabled: Boolean) {
+        _state.update { it.copy(hideWatched = enabled) }
+        scope.launch {
+            prefsRepo.setString(KEY_HIDE_WATCHED, enabled.toString())
+            settingsRefreshNotifier.notifyRefresh(kotlinx.datetime.Clock.System.now().toEpochMilliseconds())
+        }
+    }
+
+    fun setExcludeSeasonPacks(enabled: Boolean) {
+        _state.update { it.copy(excludeSeasonPacks = enabled) }
+        scope.launch {
+            prefsRepo.setString(KEY_EXCLUDE_SEASON_PACKS, enabled.toString())
+            settingsRefreshNotifier.notifyRefresh(kotlinx.datetime.Clock.System.now().toEpochMilliseconds())
+        }
+    }
+
+    fun setMatchFrameRate(enabled: Boolean) {
+        _state.update { it.copy(matchFrameRate = enabled) }
+        scope.launch {
+            prefsRepo.setString(KEY_MATCH_FRAME_RATE, enabled.toString())
+            settingsRefreshNotifier.notifyRefresh(kotlinx.datetime.Clock.System.now().toEpochMilliseconds())
+        }
+    }
+
+    fun setKeepSubtitlesAboveControls(enabled: Boolean) {
+        _state.update { it.copy(keepSubtitlesAboveControls = enabled) }
+        scope.launch {
+            prefsRepo.setString(KEY_KEEP_SUBTITLES_ABOVE_CONTROLS, enabled.toString())
+            settingsRefreshNotifier.notifyRefresh(kotlinx.datetime.Clock.System.now().toEpochMilliseconds())
         }
     }
 
@@ -2484,6 +3042,11 @@ class SettingsViewModel(
         scope.launch { prefsRepo.setString(KEY_PREFERRED_AUDIO_LANGUAGE, language) }
     }
 
+    fun setAllowSubtitleLanguageFallback(enabled: Boolean) {
+        _state.update { it.copy(allowSubtitleLanguageFallback = enabled) }
+        scope.launch { prefsRepo.setString(KEY_ALLOW_SUBTITLE_LANGUAGE_FALLBACK, enabled.toString()) }
+    }
+
     fun setRememberVolume(enabled: Boolean) {
         _state.update { it.copy(rememberVolume = enabled) }
         scope.launch { prefsRepo.setString(KEY_REMEMBER_VOLUME, enabled.toString()) }
@@ -2563,11 +3126,12 @@ class SettingsViewModel(
         val s = _state.value
         // Network-aware: cap quality on cellular
         val effectiveMaxQuality = networkMonitor.recommendedMaxQuality(s.maxQuality)
-        return StreamPreferences(
+        val preferences = StreamPreferences(
             preferredQuality = effectiveMaxQuality,
             maxQuality = effectiveMaxQuality,
             minQuality = s.minQuality,
             hdrEnabled = s.hdrEnabled,
+            excludeSeasonPacks = s.excludeSeasonPacks,
             cachedOnly = s.cachedOnly,
             maxFileSizeBytes = s.maxFileSizeMb?.let { it.toLong() * 1024 * 1024 },
             minSourceSizePerHourBytes = s.minSourceSizePerHourMb.toLong() * 1024L * 1024L,
@@ -2592,6 +3156,8 @@ class SettingsViewModel(
             allow4kAuto = s.allow4kAuto,
             preferCompatibleCodecs = s.preferCompatibleCodecs,
         )
+        return com.torve.domain.player.PlaybackLanguagePolicy.sourcePreferences(preferences,
+            s.preferredAudioLanguage, s.appLanguage.code, s.allowSubtitleLanguageFallback)
     }
 
     fun getCurrentNetworkType(): com.torve.platform.NetworkType {
@@ -2658,7 +3224,35 @@ class SettingsViewModel(
 
     fun setThemeMode(mode: ThemeMode) {
         _state.update { it.copy(themeMode = mode) }
-        scope.launch { prefsRepo.setString(KEY_THEME_MODE, mode.name) }
+        val owner = userIdProvider.currentDataUserId()
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            prefsRepo.setString(KEY_THEME_MODE, mode.name)
+            if (owner == userIdProvider.currentDataUserId()) settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
+        }
+    }
+
+    fun setShowRemainingEpisodes(enabled: Boolean) {
+        _state.update { it.copy(showRemainingEpisodes = enabled) }
+        val owner = userIdProvider.currentDataUserId()
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            prefsRepo.setString(KEY_SHOW_REMAINING_EPISODES, enabled.toString())
+            if (owner == userIdProvider.currentDataUserId()) settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
+        }
+    }
+
+    fun setRailSpacingDp(points: Int) {
+        val value = points.coerceIn(0, 64)
+        _state.update { it.copy(railSpacingDp = value) }
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            prefsRepo.setString(KEY_RAIL_SPACING_DP, value.toString())
+        }
+    }
+
+    fun resetRailSpacing() {
+        _state.update { it.copy(railSpacingDp = null) }
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            prefsRepo.remove(KEY_RAIL_SPACING_DP)
+        }
     }
 
     fun setAppLanguage(language: AppLanguage) {
@@ -2712,6 +3306,16 @@ class SettingsViewModel(
         scope.launch {
             prefsRepo.setString(KEY_LAN_PLAYBACK_WIFI_ONLY, wifiOnly.toString())
             settingsRefreshNotifier.notifyRefresh(kotlinx.datetime.Clock.System.now().toEpochMilliseconds())
+        }
+    }
+
+    fun setCatalogueHeroEnabled(mediaType: String, enabled: Boolean) {
+        require(mediaType == "movie" || mediaType == "tv")
+        val owner = userIdProvider.currentDataUserId()
+        _state.update { if (mediaType == "movie") it.copy(moviesHeroEnabled = enabled) else it.copy(showsHeroEnabled = enabled) }
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            prefsRepo.setString(if (mediaType == "movie") KEY_MOVIES_HERO else KEY_SHOWS_HERO, enabled.toString())
+            if (owner == userIdProvider.currentDataUserId()) settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
         }
     }
 

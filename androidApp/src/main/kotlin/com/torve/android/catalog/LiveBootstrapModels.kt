@@ -5,7 +5,7 @@ import com.torve.domain.model.EpgProgramme
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-internal const val LIVE_BOOTSTRAP_DISPLAY_PREFIX = "live_bootstrap_display_v1_"
+internal const val LIVE_BOOTSTRAP_DISPLAY_PREFIX = "live_bootstrap_display_v2_"
 
 internal val LiveBootstrapJson = Json {
     ignoreUnknownKeys = true

@@ -1,6 +1,7 @@
 package com.torve.presentation.channels
 
 import com.torve.domain.model.EnrichedChannel
+import com.torve.domain.model.Channel
 import com.torve.domain.model.ChannelCategory
 
 /**
@@ -23,12 +24,13 @@ import com.torve.domain.model.ChannelCategory
  *    "AL| SPORT HD" and "AL| SPORT FHD" both become "ALBANIA SPORT")
  */
 object CategoryNameCleaner {
+    const val otherCountryFilter = "OTHER"
 
     // Markers to strip from category names (case-insensitive)
     private val STRIP_MARKERS = listOf(
         "GOLD RAW", "HD RAW", "SD RAW", "FHD RAW", "UHD RAW", "PREMIUM RAW",
         "RAW", "GOLD", "PREMIUM", "BACKUP", "MULTI",
-    )
+    ).map { Regex("""(?i)\b$it\b""") }
 
     // Quality patterns to extract AND strip
     private val QUALITY_PATTERNS = listOf(
@@ -44,7 +46,56 @@ object CategoryNameCleaner {
     )
 
     // Country/provider prefix pattern: "XX|" or "XX |"
-    private val PREFIX_PATTERN = Regex("""^[A-Z0-9]{1,4}\s*\|\s*""")
+    private val PREFIX_PATTERN = Regex("""(?i)^[A-Z0-9]{1,4}\s*[|:]\s*""")
+    private val categorySeparators = " |:/._–—-"
+    private val adultMarker = Regex("""(?i)(?:\b(?:xxx|adult|adults|porn|erotic)\b|\b18\+)""")
+    private val countryNames = mapOf(
+        "albania" to "AL", "germany" to "DE", "deutschland" to "DE", "austria" to "AT", "switzerland" to "CH",
+        "france" to "FR", "italy" to "IT", "spain" to "ES", "portugal" to "PT", "netherlands" to "NL",
+        "belgium" to "BE", "poland" to "PL", "romania" to "RO", "bulgaria" to "BG", "greece" to "GR",
+        "turkey" to "TR", "croatia" to "HR", "serbia" to "RS", "bosnia" to "BA", "kosovo" to "XK",
+        "hungary" to "HU", "czech" to "CZ", "slovakia" to "SK", "slovenia" to "SI", "ukraine" to "UA",
+        "russia" to "RU", "denmark" to "DK", "norway" to "NO", "sweden" to "SE", "finland" to "FI",
+        "ireland" to "IE", "united kingdom" to "GB", "united states" to "US", "canada" to "CA",
+        "australia" to "AU", "india" to "IN", "pakistan" to "PK", "brazil" to "BR", "mexico" to "MX",
+        "argentina" to "AR", "japan" to "JP", "china" to "CN", "south korea" to "KR", "south africa" to "ZA",
+        "suriname" to "SR", "surinam" to "SR", "srbija" to "RS",
+    )
+    fun normalizeCountryCode(code: String): String = when (val value = code.trim().uppercase()) {
+        "UK", "GBR" -> "GB"; "USA" -> "US"; "GER", "DEU" -> "DE"; "ALB" -> "AL"; "FRA" -> "FR"
+        "SRB" -> "RS"; "SUR" -> "SR"
+        else -> countryNames[value.lowercase()] ?: value
+    }
+
+    private fun startsWithCategoryWord(name: String, word: String): Boolean =
+        name.startsWith(word, ignoreCase = true) &&
+            (name.length == word.length || name[word.length] in categorySeparators)
+
+    private fun namedCountry(name: String): String? = countryNames.entries.firstOrNull { (country, _) ->
+        startsWithCategoryWord(name.trim { it in categorySeparators }, country)
+    }?.value
+
+    fun countryCodes(channel: Channel, categoryCountry: String? = null): List<String> {
+        val group = channel.groupTitle.orEmpty().trim()
+        val prefix = PREFIX_PATTERN.find(group)
+        val named = namedCountry(prefix?.let { group.drop(it.value.length) } ?: group)
+        if (named != null) return listOf(named)
+
+        val declared = channel.tvgCountry.orEmpty().split(',', ';')
+            .filter(String::isNotBlank).map(::normalizeCountryCode)
+        return declared.ifEmpty {
+            listOfNotNull(clean(group).countryCode ?: categoryCountry?.let(::normalizeCountryCode))
+        }
+    }
+
+    fun categoryCountryCode(category: ChannelCategory): String? =
+        (clean(category.name).countryCode ?: category.countryCode)
+            ?.let(::normalizeCountryCode)?.takeIf(String::isNotBlank)
+
+    fun isAdultCategory(name: String): Boolean = adultMarker.containsMatchIn(name.replace('_', ' '))
+
+    fun isAdultChannel(channel: Channel): Boolean =
+        isAdultCategory(channel.groupTitle.orEmpty()) || isAdultCategory(channel.name)
 
     // Junk patterns often seen in group titles
     private val JUNK_PATTERNS = listOf(
@@ -77,16 +128,18 @@ object CategoryNameCleaner {
 
         // 2. Strip known markers
         for (marker in STRIP_MARKERS) {
-            name = name.replace(marker, " ", ignoreCase = true)
+            name = marker.replace(name, " ")
         }
 
         // 3. Extract country code prefix before stripping it
         val prefixMatch = PREFIX_PATTERN.find(name)
-        val countryCode = prefixMatch?.value?.replace(Regex("""[\s|]+"""), "")?.uppercase()?.takeIf {
-            // Only treat as country code if it's 2-3 letters (ISO country codes)
-            it.length in 2..3 && it.all { c -> c.isLetter() }
-        }
-        name = PREFIX_PATTERN.replace(name, "")
+        val prefixCode = prefixMatch?.value?.trim { it in categorySeparators }?.takeIf {
+            it.length in 2..3 && it.all(Char::isLetter) && !isAdultCategory(it) &&
+                !it.equals("VIP", ignoreCase = true) && !it.equals("VOD", ignoreCase = true)
+        }?.let(::normalizeCountryCode)
+        val withoutPrefix = prefixMatch?.let { name.drop(it.value.length) } ?: name
+        val countryCode = namedCountry(withoutPrefix) ?: prefixCode
+        if (countryCode != null) name = withoutPrefix
 
         // 4. Strip junk patterns
         for (pattern in JUNK_PATTERNS) {
@@ -108,6 +161,13 @@ object CategoryNameCleaner {
             name = rawName.trim()
         }
 
+        // A generic "SPORT" in two countries must never become one visibility switch.
+        val countryAliases = countryNames.entries.filter { it.value == countryCode }.map { it.key }
+        if (countryCode != null && !startsWithCategoryWord(name, countryCode) &&
+            countryAliases.none { startsWithCategoryWord(name, it) }) {
+            val label = countryAliases.firstOrNull()?.split(" ")?.joinToString(" ") { it.replaceFirstChar(Char::uppercase) } ?: countryCode
+            name = "$label $name"
+        }
         return CleanResult(name, extractedQualities, countryCode)
     }
 
@@ -132,6 +192,7 @@ object CategoryNameCleaner {
      */
     fun processCategoryCountsOnly(rawCounts: List<Pair<String, Long>>): List<ChannelCategory> {
         data class MergedCategory(
+            val displayName: String,
             var totalCount: Long = 0,
             val qualityTags: MutableSet<String> = mutableSetOf(),
             var countryCode: String? = null,
@@ -141,20 +202,14 @@ object CategoryNameCleaner {
         for ((rawName, count) in rawCounts) {
             val cleaned = clean(rawName)
             val key = cleaned.name.lowercase()
-            val entry = merged.getOrPut(key) { MergedCategory(countryCode = cleaned.countryCode) }
+            val entry = merged.getOrPut(key) { MergedCategory(displayName = cleaned.name, countryCode = cleaned.countryCode) }
             entry.totalCount += count
             entry.qualityTags.addAll(cleaned.qualityTags)
         }
 
-        return merged.entries.map { (key, data) ->
-            // Recover display-cased name from the first raw entry that maps to this key
-            val displayName = rawCounts.firstNotNullOfOrNull { (rawName, _) ->
-                val cleaned = clean(rawName)
-                if (cleaned.name.lowercase() == key) cleaned.name else null
-            } ?: key
-
+        return merged.values.map { data ->
             ChannelCategory(
-                name = displayName,
+                name = data.displayName,
                 channelCount = data.totalCount.toInt(),
                 channels = emptyList(),
                 qualityTags = data.qualityTags,
@@ -201,7 +256,7 @@ object CategoryNameCleaner {
                 allQualities.addAll(extractChannelQualityTags(allChannels))
                 // Use first non-null country code, or derive from channel tvgCountry
                 val country = groups.firstNotNullOfOrNull { it.countryCode }
-                    ?: allChannels.firstNotNullOfOrNull { it.channel.tvgCountry?.take(2)?.uppercase() }
+                    ?: allChannels.firstNotNullOfOrNull { countryCodes(it.channel).firstOrNull() }
 
                 ChannelCategory(
                     name = displayName,

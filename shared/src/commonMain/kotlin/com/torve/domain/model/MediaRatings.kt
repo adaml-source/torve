@@ -11,10 +11,10 @@ enum class RatingSource(
     val defaultOrder: Int,
 ) {
     TORVE("Torve Score", "T+", false, 0),
-    IMDB("IMDb", "I", true, 1),
+    IMDB("IMDb", "I", true, 0),
     ROTTEN_TOMATOES("Rotten Tomatoes", "R", true, 2),
     RT_AUDIENCE("RT Audience", "A", false, 3),
-    TMDB("TMDB", "T", true, 0),
+    TMDB("TMDB", "T", true, 1),
     METACRITIC("Metacritic", "M", false, 4),
     LETTERBOXD("Letterboxd", "L", false, 5),
     TRAKT("Trakt", "K", false, 6),
@@ -35,6 +35,22 @@ data class MediaRatings(
     val mdblistScore: Float? = null,
     val malScore: Float? = null,
 )
+
+/** The score and vote count must come from the same IMDb rating. */
+fun MediaItem.withSelectedImdbRating(selection: MediaItem?): MediaItem {
+    val selectedRatings = selection?.ratings ?: return this
+    val score = selectedRatings.imdbScore ?: return this
+    if (!score.isFinite() || score <= 0f || score > 10f || selection.type != type) return this
+    val currentImdb = imdbId?.extractImdbIdOrNull() ?: id.extractImdbIdOrNull()
+    val selectedImdb = selection.imdbId?.extractImdbIdOrNull() ?: selection.id.extractImdbIdOrNull()
+    if (currentImdb != null && selectedImdb != null && currentImdb != selectedImdb) return this
+    val currentTmdb = tmdbId ?: id.extractTmdbIdOrNull()
+    val selectedTmdb = selection.tmdbId ?: selection.id.extractTmdbIdOrNull()
+    if (currentTmdb != null && selectedTmdb != null && currentTmdb != selectedTmdb) return this
+    if (id != selection.id && !(currentTmdb != null && currentTmdb == selectedTmdb) &&
+        !(currentImdb != null && currentImdb == selectedImdb)) return this
+    return copy(ratings = (ratings ?: MediaRatings()).copy(imdbScore = score, imdbVotes = selectedRatings.imdbVotes))
+}
 
 @Serializable
 enum class RatingConfidence {
@@ -168,9 +184,10 @@ private fun mergeRatingsPreservingExisting(
     )
 }
 
+private val ratingLookupPunctuation = Regex("[^a-z0-9]+")
 private fun String.normalizedRatingLookupTitle(): String =
     lowercase()
-        .replace(Regex("[^a-z0-9]+"), "")
+        .replace(ratingLookupPunctuation, "")
         .trim()
 
 @Serializable
@@ -230,6 +247,17 @@ fun RatingPillPosition.isOutside(): Boolean = this == RatingPillPosition.OUTSIDE
 
 fun RatingDisplayPrefs.allowsTmdbRatingProvider(): Boolean =
     enabledProviders.isEmpty() || RatingSource.TMDB in enabledProviders
+
+/** Card ranking uses available external scores first, with TMDB only as a real fallback. */
+fun RatingDisplayPrefs.forAvailableCardRatings(ratings: MediaRatings): RatingDisplayPrefs {
+    val enabled = if (enabledProviders.isEmpty()) listOf(RatingSource.TMDB) else enabledProviders
+    val available = (providerOrder + RatingSource.entries).distinct().filter { it in enabled && ratings.hasValueFor(it) }
+    val external = available.any { it != RatingSource.TMDB && it != RatingSource.TORVE }
+    val ordered = available.filter { !external || it != RatingSource.TMDB }.sortedBy {
+        when (it) { RatingSource.IMDB -> 0; RatingSource.ROTTEN_TOMATOES -> 1; else -> 2 }
+    }
+    return copy(enabledProviders = ordered, providerOrder = ordered, maxRatingsOnCard = maxRatingsOnCard.coerceAtMost(ordered.size))
+}
 
 fun defaultTorveWeights(): Map<RatingSource, Int> = mapOf(
     RatingSource.IMDB to 35,

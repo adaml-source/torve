@@ -2,6 +2,9 @@ package com.torve.presentation.settings
 
 import com.torve.domain.integrations.AutomationInstance
 import com.torve.domain.integrations.AutomationServiceType
+import com.torve.domain.providerhealth.ProviderHealthCategory
+import com.torve.domain.providerhealth.ProviderHealthEntry
+import com.torve.domain.providerhealth.ProviderHealthStatus
 
 /**
  * A credential-free view of the user's media setup.
@@ -21,7 +24,9 @@ data class IntegrationReadinessSummary(
             val watch = item(IntegrationWorkflow.WATCH_NOW).shortLabel
             val save = item(IntegrationWorkflow.SAVE_TO_LIBRARY).shortLabel
             val automationCount = item(IntegrationWorkflow.AUTOMATION).configuredCount
-            val automation = if (automationCount == 0) {
+            val automation = if (!item(IntegrationWorkflow.AUTOMATION).enabled) {
+                "Automation off"
+            } else if (automationCount == 0) {
                 "Automation not set up"
             } else {
                 "$automationCount automation service${if (automationCount == 1) "" else "s"}"
@@ -36,9 +41,10 @@ data class IntegrationReadinessItem(
     val detail: String,
     val status: IntegrationReadinessStatus,
     val configuredCount: Int = 0,
+    val enabled: Boolean = true,
 ) {
     val statusLabel: String
-        get() = when (status) {
+        get() = if (!enabled) "Off" else when (status) {
             IntegrationReadinessStatus.READY -> when (workflow) {
                 IntegrationWorkflow.AUTOMATION -> "Configured"
                 else -> "Ready"
@@ -48,7 +54,7 @@ data class IntegrationReadinessItem(
         }
 
     val shortLabel: String
-        get() = when (workflow) {
+        get() = if (!enabled) "$title off" else when (workflow) {
             IntegrationWorkflow.WATCH_NOW -> when (status) {
                 IntegrationReadinessStatus.READY -> "Watch now ready"
                 IntegrationReadinessStatus.NEEDS_ATTENTION -> "Watch now needs attention"
@@ -80,6 +86,7 @@ enum class IntegrationReadinessStatus {
 fun buildIntegrationReadinessSummary(
     settings: SettingsUiState,
     automationInstances: List<AutomationInstance>,
+    providerHealth: List<ProviderHealthEntry> = emptyList(),
 ): IntegrationReadinessSummary {
     val hasEnabledDebrid = settings.connectedDebridProviders.isNotEmpty()
     val watchNow = when {
@@ -171,11 +178,29 @@ fun buildIntegrationReadinessSummary(
     }
 
     val trackerNames = buildList {
-        if (settings.traktConnected) add("Trakt")
-        if (settings.simklConnected) add("SIMKL")
+        if (settings.traktConnected && settings.traktError.isNullOrBlank()) add("Trakt")
+        if (settings.simklConnected && settings.simklError.isNullOrBlank()) add("SIMKL")
+    }
+    val trackingProblems = buildList {
+        if (!settings.traktError.isNullOrBlank() ||
+            (settings.traktAccessToken.isNotBlank() && !settings.traktConnected && !settings.traktLoading)
+        ) add("Trakt")
+        if (!settings.simklError.isNullOrBlank() ||
+            (settings.simklAccessToken.isNotBlank() && !settings.simklConnected && !settings.simklLoading)
+        ) add("SIMKL")
     }
     val trackingPartial = settings.traktAccessToken.isNotBlank() || settings.simklAccessToken.isNotBlank()
     val tracking = when {
+        trackingProblems.isNotEmpty() -> readiness(
+            IntegrationWorkflow.TRACKING,
+            "Tracking and sync",
+            buildString {
+                append("${trackingProblems.joinToString(" and ")} ${if (trackingProblems.size == 1) "needs" else "need"} attention.")
+                if (trackerNames.isNotEmpty()) append(" ${trackerNames.joinToString(" and ")} connected.")
+            },
+            IntegrationReadinessStatus.NEEDS_ATTENTION,
+            (trackerNames + trackingProblems).distinct().size,
+        )
         trackerNames.isNotEmpty() -> readiness(
             IntegrationWorkflow.TRACKING,
             "Tracking and sync",
@@ -221,9 +246,62 @@ fun buildIntegrationReadinessSummary(
         )
     }
 
-    return IntegrationReadinessSummary(
-        listOf(watchNow, personalLibrary, saveToLibrary, tracking, automation),
-    )
+    val problems = currentConnectionHealthProblems(settings, providerHealth).groupBy(::healthWorkflow)
+    return IntegrationReadinessSummary(listOf(watchNow, personalLibrary, saveToLibrary, tracking, automation).map { item ->
+        val enabled = when (item.workflow) {
+            IntegrationWorkflow.SAVE_TO_LIBRARY, IntegrationWorkflow.AUTOMATION -> settings.optionalAppFeatures.arrStack
+            IntegrationWorkflow.PERSONAL_LIBRARY -> settings.optionalAppFeatures.jellyfin || settings.plexConnected ||
+                settings.plexServerUrl.isNotBlank() || settings.plexAccessToken.isNotBlank()
+            else -> true
+        }
+        if (!enabled) return@map item.copy(enabled = false, status = IntegrationReadinessStatus.NOT_CONFIGURED,
+            configuredCount = 0, detail = "Turned off in App features. Saved connections are kept.")
+        val failed = problems[item.workflow].orEmpty()
+        if (failed.isEmpty() || item.status == IntegrationReadinessStatus.NOT_CONFIGURED) item
+        else item.copy(status = IntegrationReadinessStatus.NEEDS_ATTENTION, detail = when (item.workflow) {
+            IntegrationWorkflow.WATCH_NOW -> "A streaming connection failed its latest check. Review your configured sources and credentials."
+            IntegrationWorkflow.PERSONAL_LIBRARY -> "Your media server failed its latest connection check. Review the server and credentials."
+            IntegrationWorkflow.SAVE_TO_LIBRARY -> "Seerr is unreachable or needs its credentials checked. Open library request settings and select Save and test."
+            IntegrationWorkflow.TRACKING -> trackingHealthProblemDetail(failed)
+            IntegrationWorkflow.AUTOMATION -> "One or more automation services failed their latest check. Review their connections and credentials."
+        })
+    })
+}
+
+/** A newer successful check supersedes an older error; health messages may contain endpoint details, so use fixed presentation copy. */
+internal fun currentConnectionHealthProblems(settings: SettingsUiState, entries: List<ProviderHealthEntry>): List<ProviderHealthEntry> =
+    entries.groupBy { it.providerKey }.values.map { records -> records.maxBy { it.lastCheckedAt ?: 0L } }
+        .filter { it.status == ProviderHealthStatus.RED || it.status == ProviderHealthStatus.YELLOW }
+        .filter { when (it.category) {
+            ProviderHealthCategory.TRAKT -> settings.traktConnected || settings.traktAccessToken.isNotBlank()
+            ProviderHealthCategory.SIMKL -> settings.simklConnected || settings.simklAccessToken.isNotBlank()
+            ProviderHealthCategory.IPTV, ProviderHealthCategory.EPG -> settings.optionalAppFeatures.channels
+            ProviderHealthCategory.REQUEST_MANAGER -> settings.optionalAppFeatures.arrStack
+            ProviderHealthCategory.PLEX_JELLYFIN -> settings.optionalAppFeatures.jellyfin || settings.plexConnected ||
+                settings.plexServerUrl.isNotBlank() || settings.plexAccessToken.isNotBlank()
+            ProviderHealthCategory.ADDON -> settings.hasStreamAddon
+            ProviderHealthCategory.DEBRID -> (settings.configuredDebridProviders.keys + settings.connectedDebridProviders.keys +
+                if (settings.debridApiKey.isNotBlank()) setOf(settings.debridProvider) else emptySet())
+                .any { provider -> it.providerKey == "debrid:${provider.name.lowercase()}" }
+            else -> true
+        } }
+
+private fun trackingHealthProblemDetail(failed: List<ProviderHealthEntry>): String {
+    val names = failed.mapNotNull { when (it.category) {
+        ProviderHealthCategory.TRAKT -> "Trakt"
+        ProviderHealthCategory.SIMKL -> "SIMKL"
+        else -> null
+    } }.distinct()
+    return "${names.joinToString(" and ")} ${if (names.size == 1) "needs" else "need"} attention. Review the tracking connection."
+}
+
+private fun healthWorkflow(entry: ProviderHealthEntry): IntegrationWorkflow? = when {
+    entry.providerKey == "automation:admin" -> IntegrationWorkflow.AUTOMATION
+    entry.category == ProviderHealthCategory.REQUEST_MANAGER && entry.providerKey.startsWith("seerr:") -> IntegrationWorkflow.SAVE_TO_LIBRARY
+    entry.category == ProviderHealthCategory.PLEX_JELLYFIN -> IntegrationWorkflow.PERSONAL_LIBRARY
+    entry.category == ProviderHealthCategory.DEBRID || entry.category == ProviderHealthCategory.ADDON -> IntegrationWorkflow.WATCH_NOW
+    entry.category == ProviderHealthCategory.TRAKT || entry.category == ProviderHealthCategory.SIMKL -> IntegrationWorkflow.TRACKING
+    else -> null
 }
 
 private fun readiness(

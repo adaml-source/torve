@@ -10,6 +10,7 @@ data class CustomSection(
     val filters: CustomSectionFilters = CustomSectionFilters(),
     val order: Int = 0,
     val enabled: Boolean = true,
+    val presetId: String? = null,
 )
 
 @Serializable
@@ -33,6 +34,22 @@ data class CustomSectionFilters(
     val watchRegion: String? = null,
     val withKeywords: List<Int> = emptyList(),
     val specificTmdbIds: List<SpecificTmdbItem> = emptyList(),
+    val traktListId: Int? = null,
+    val traktListOwned: Boolean = false,
+    val excludedGenreIds: List<Int> = emptyList(),
+    val moodId: String? = null,
+    val requireAllKeywords: Boolean = false,
+    val catalogueTitles: List<SavedCatalogueTitle> = emptyList(),
+)
+
+@Serializable
+data class SavedCatalogueTitle(
+    val id: String,
+    val title: String,
+    val mediaType: MediaType,
+    val tmdbId: Int? = null,
+    val imdbId: String? = null,
+    val sourceKey: String? = null,
 )
 
 @Serializable

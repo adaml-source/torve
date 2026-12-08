@@ -19,6 +19,9 @@ enum class StreamRejectionReason {
     LANGUAGE_MISMATCH,
     UNKNOWN_LANGUAGE,
     NOT_CACHED,
+    SEASON_PACK,
+    CODEC_PREFERENCE,
+    HDR_PREFERENCE,
 }
 
 data class StreamPolicyDecision(
@@ -38,6 +41,9 @@ object StreamAutoSelectionPolicy {
         preferences: StreamPreferences,
         context: StreamSelectionContext = StreamSelectionContext(),
     ): StreamPolicyDecision {
+        if (preferences.excludeSeasonPacks && stream.isSeasonPack()) {
+            return rejected(StreamRejectionReason.SEASON_PACK, "Season packs are excluded")
+        }
         val quality = StreamQuality.fromString(stream.quality)
         if (quality != StreamQuality.UNKNOWN) {
             if (quality.rank < preferences.maxQuality.rank) {
@@ -51,6 +57,15 @@ object StreamAutoSelectionPolicy {
         if (preferences.cachedOnly && stream.requiresDebridVerification() && !stream.isCached) {
             return rejected(StreamRejectionReason.NOT_CACHED, "Not cached")
         }
+
+        val format = "${stream.codec.orEmpty()} ${stream.title}".uppercase()
+        if (preferences.codecPreference == com.torve.domain.model.CodecPreference.H264_ONLY &&
+            Regex("HEVC|H[.]?265|X265|AV1|VP9|DOLBY[ ._-]*VISION|\\bDV\\b").containsMatchIn(format))
+            return rejected(StreamRejectionReason.CODEC_PREFERENCE, "Outside H.264-only preference")
+        val dynamicRange = "${stream.hdr.orEmpty()} ${stream.title}".uppercase()
+        if (preferences.hdrMode == com.torve.domain.model.HdrMode.SDR_ONLY &&
+            Regex("\\bHDR(?:10\\+?)?\\b|DOLBY[ ._-]*VISION|\\bDV\\b").containsMatchIn(dynamicRange))
+            return rejected(StreamRejectionReason.HDR_PREFERENCE, "Outside SDR-only preference")
 
         var adjustment = 0
         val minimumPerHour = preferences.minSourceSizePerHourBytes.coerceAtLeast(0L)
@@ -74,12 +89,16 @@ object StreamAutoSelectionPolicy {
         }
 
         val preferredLanguages = buildList {
-            context.activeAudioLanguage?.let(::normalizeLanguageCode)?.let(::add)
+            if (preferences.sourceLanguageMatchMode != SourceLanguageMatchMode.REQUIRE || preferences.preferredAudioLanguages.isEmpty()) {
+                context.activeAudioLanguage?.let(::normalizeLanguageCode)?.let(::add)
+            }
             preferences.preferredAudioLanguages.mapNotNullTo(this, ::normalizeLanguageCode)
         }.distinct()
         if (preferredLanguages.isNotEmpty()) {
-            val sourceLanguages = stream.languages.mapNotNull(::normalizeLanguageCode).toSet()
-            if (sourceLanguages.isEmpty()) {
+            val sourceLanguages = SourceLanguages.codes(stream).mapNotNull(::normalizeLanguageCode).toSet()
+            val matchingSubtitles = preferences.allowSubtitleLanguageFallback &&
+                SourceLanguages.subtitleCodes(stream).mapNotNull(::normalizeLanguageCode).any { it in preferredLanguages }
+            if (sourceLanguages.isEmpty() && !matchingSubtitles) {
                 if (
                     context.automatic &&
                     (preferences.sourceLanguageMatchMode == SourceLanguageMatchMode.REQUIRE ||
@@ -91,10 +110,13 @@ object StreamAutoSelectionPolicy {
             } else {
                 val preferredIndex = preferredLanguages.indexOfFirst(sourceLanguages::contains)
                 if (preferredIndex < 0) {
-                    if (context.automatic && preferences.sourceLanguageMatchMode == SourceLanguageMatchMode.REQUIRE) {
+                    if (matchingSubtitles) {
+                        adjustment += 3 // Prefer matching audio over a subtitle fallback.
+                    } else if (context.automatic && preferences.sourceLanguageMatchMode == SourceLanguageMatchMode.REQUIRE) {
                         return rejected(StreamRejectionReason.LANGUAGE_MISMATCH, "Preferred audio language unavailable")
+                    } else {
+                        adjustment -= 10
                     }
-                    adjustment -= 10
                 } else {
                     adjustment += (12 - preferredIndex * 3).coerceAtLeast(3)
                 }

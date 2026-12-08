@@ -4,6 +4,7 @@ import com.torve.domain.integrations.IntegrationSecretKey
 import com.torve.domain.integrations.IntegrationSecretStore
 import com.torve.domain.integrations.MediaLifecycleRequest
 import com.torve.domain.integrations.MediaLifecycleService
+import com.torve.domain.integrations.ConnectionProbeResult
 import com.torve.domain.integrations.MediaLifecycleState
 import com.torve.domain.integrations.MediaLifecycleStatus
 import com.torve.domain.integrations.MediaLifecycleEntry
@@ -22,11 +23,18 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import io.ktor.util.hex
+import io.ktor.util.sha1
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import com.torve.presentation.settings.OptionalAppFeature
+import com.torve.presentation.settings.isAppFeatureEnabled
 
 /** Household-safe request gateway to Sonarr/Radarr through Seerr. */
 class SeerrMediaLifecycleService(
@@ -34,19 +42,72 @@ class SeerrMediaLifecycleService(
     private val prefs: PreferencesRepository,
     private val secretStore: IntegrationSecretStore,
 ) : MediaLifecycleService {
+    private data class VerifiedRoutes(val connection: Connection, val mediaTypes: Set<MediaType>)
+    private val verifiedRoutes = MutableStateFlow<VerifiedRoutes?>(null)
+    private val readinessJson = Json { ignoreUnknownKeys = true }
+
     override suspend fun isConfigured(): Boolean = configuredConnection() != null
 
-    override suspend fun testConnection(serverUrl: String, apiKey: String): Boolean {
-        val base = normalizeBaseUrl(serverUrl) ?: return false
-        if (apiKey.isBlank()) return false
-        return runCatching {
+    override suspend fun canAutomaticallyCheckStatus(mediaType: MediaType): Boolean {
+        val connection = configuredConnection() ?: return false
+        val verified = verifiedRoutes.value ?: run {
+            val saved = prefs.getString(KEY_VERIFIED_REQUEST_ROUTES)?.let { raw ->
+                runCatching { readinessJson.decodeFromString<SeerrVerifiedRoutesDto>(raw) }.getOrNull()
+            } ?: return false
+            if (saved.connectionFingerprint != connection.fingerprint()) return false
+            VerifiedRoutes(connection, MediaType.entries.filter { it.name in saved.mediaTypes }.toSet())
+                .also { verifiedRoutes.value = it }
+        }
+        return verified.connection == connection && mediaType in verified.mediaTypes
+    }
+
+    override suspend fun testConnection(serverUrl: String, apiKey: String): Boolean =
+        probeConnection(serverUrl, apiKey) == ConnectionProbeResult.CONNECTED
+
+    override suspend fun probeConnection(serverUrl: String, apiKey: String): ConnectionProbeResult {
+        if (!prefs.isAppFeatureEnabled(OptionalAppFeature.ARR_STACK)) return ConnectionProbeResult.SETUP_INCOMPLETE
+        verifiedRoutes.value = null
+        prefs.remove(KEY_VERIFIED_REQUEST_ROUTES)
+        val base = normalizeBaseUrl(serverUrl) ?: return ConnectionProbeResult.SETUP_INCOMPLETE
+        if (apiKey.isBlank()) return ConnectionProbeResult.SETUP_INCOMPLETE
+        val connection = Connection(base, apiKey.trim())
+        val authenticated = authenticatedProbe {
             // /status is public and would accept any key. /auth/me proves the
             // supplied API key can actually perform authenticated requests.
             httpClient.get("$base/api/v1/auth/me") {
                 header(API_KEY_HEADER, apiKey.trim())
                 header(HttpHeaders.Accept, ContentType.Application.Json)
-            }.status.isSuccess()
-        }.getOrDefault(false)
+            }.status
+        }
+        if (authenticated != ConnectionProbeResult.CONNECTED) return authenticated
+        // Seerr owns these ARR connections. A Radarr route does not make TV
+        // requests ready, and a Sonarr route does not make movie requests ready.
+        // Inspect them during setup/health checks, never on detail-page entry.
+        val ready = coroutineScope {
+            listOf(MediaType.MOVIE to "radarr", MediaType.SERIES to "sonarr").map { (type, route) ->
+                async {
+                    val response = runCatching {
+                        val servers = httpClient.get("$base/api/v1/settings/$route") {
+                            authorized(connection.apiKey)
+                        }
+                        if (!servers.status.isSuccess()) return@runCatching false
+                        servers.body<List<SeerrRequestServerDto>>().any {
+                            it.isDefault && !it.is4k && it.activeProfileId > 0 && it.activeDirectory.isNotBlank()
+                        }
+                    }.getOrElse {
+                        if (it is CancellationException) throw it
+                        false
+                    }
+                    type.takeIf { response }
+                }
+            }.awaitAll().filterNotNull().toSet()
+        }
+        verifiedRoutes.value = VerifiedRoutes(connection, ready)
+        prefs.setString(KEY_VERIFIED_REQUEST_ROUTES, readinessJson.encodeToString(
+            SeerrVerifiedRoutesDto.serializer(),
+            SeerrVerifiedRoutesDto(connection.fingerprint(), ready.map { it.name }.sorted()),
+        ))
+        return ConnectionProbeResult.CONNECTED
     }
 
     override suspend fun getStatus(
@@ -58,15 +119,23 @@ class SeerrMediaLifecycleService(
         val connection = configuredConnection()
             ?: return MediaLifecycleStatus(tmdbId, mediaType, MediaLifecycleState.UNCONFIGURED)
         val route = if (mediaType == MediaType.MOVIE) "movie" else "tv"
-        val response = httpClient.get("${connection.baseUrl}/api/v1/$route/$tmdbId") {
-            authorized(connection.apiKey)
+        try {
+            val response = httpClient.get("${connection.baseUrl}/api/v1/$route/$tmdbId") {
+                authorized(connection.apiKey)
+            }
+            if (response.status == HttpStatusCode.NotFound) {
+                return MediaLifecycleStatus(tmdbId, mediaType, MediaLifecycleState.NOT_REQUESTED)
+            }
+            check(response.status.isSuccess()) { "Seerr status request failed" }
+            val details: SeerrDetailsDto = response.body()
+            return deriveSeerrLifecycleStatus(tmdbId, mediaType, details.mediaInfo, seasons = seasons, is4k = is4k)
+        } catch (error: Exception) {
+            if (error !is CancellationException) {
+                verifiedRoutes.value = null
+                prefs.remove(KEY_VERIFIED_REQUEST_ROUTES)
+            }
+            throw error
         }
-        if (response.status == HttpStatusCode.NotFound) {
-            return MediaLifecycleStatus(tmdbId, mediaType, MediaLifecycleState.NOT_REQUESTED)
-        }
-        check(response.status.isSuccess()) { "Seerr status request failed" }
-        val details: SeerrDetailsDto = response.body()
-        return deriveSeerrLifecycleStatus(tmdbId, mediaType, details.mediaInfo, seasons = seasons, is4k = is4k)
     }
 
     override suspend fun request(request: MediaLifecycleRequest): MediaLifecycleStatus {
@@ -153,7 +222,7 @@ class SeerrMediaLifecycleService(
                         status = deriveSeerrLifecycleStatus(
                             tmdbId = tmdbId,
                             mediaType = mediaType,
-                            media = media,
+                            media = details?.mediaInfo ?: media,
                             fallbackRequest = request,
                             is4k = request.is4k,
                         ),
@@ -172,6 +241,7 @@ class SeerrMediaLifecycleService(
     }
 
     private suspend fun configuredConnection(): Connection? {
+        if (!prefs.isAppFeatureEnabled(OptionalAppFeature.ARR_STACK)) return null
         val base = normalizeBaseUrl(prefs.getString(KEY_SERVER_URL)) ?: return null
         val apiKey = secretStore.get(IntegrationSecretKey.SEERR_API_KEY)
             ?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -183,10 +253,15 @@ class SeerrMediaLifecycleService(
         header(HttpHeaders.Accept, ContentType.Application.Json)
     }
 
-    private data class Connection(val baseUrl: String, val apiKey: String)
+    private data class Connection(val baseUrl: String, val apiKey: String) {
+        // Change detection for a local UI/network gate, not authentication.
+        // Persist no credentials in the readiness record.
+        fun fingerprint(): String = hex(sha1("$baseUrl\n$apiKey".encodeToByteArray()))
+    }
 
     companion object {
         const val KEY_SERVER_URL = "seerr_server_url"
+        private const val KEY_VERIFIED_REQUEST_ROUTES = "seerr_verified_request_routes_v1"
         private const val API_KEY_HEADER = "X-Api-Key"
 
         fun normalizeBaseUrl(value: String?): String? {
@@ -248,6 +323,21 @@ internal fun deriveSeerrLifecycleStatus(
 @Serializable
 internal data class SeerrDetailsDto(val mediaInfo: SeerrMediaInfoDto? = null)
 
+/** Ignore server credentials in the response; only request-route defaults are needed. */
+@Serializable
+internal data class SeerrRequestServerDto(
+    val isDefault: Boolean = false,
+    val is4k: Boolean = false,
+    val activeProfileId: Int = 0,
+    val activeDirectory: String = "",
+)
+
+@Serializable
+private data class SeerrVerifiedRoutesDto(
+    val connectionFingerprint: String,
+    val mediaTypes: List<String>,
+)
+
 @Serializable
 internal data class SeerrMediaInfoDto(
     val id: Int = 0,
@@ -257,6 +347,7 @@ internal data class SeerrMediaInfoDto(
     val status: Int = 1,
     val status4k: Int? = null,
     val requests: List<SeerrRequestDto> = emptyList(),
+    val seasons: List<SeerrRequestSeasonDto> = emptyList(),
     val updatedAt: String? = null,
 )
 
@@ -278,6 +369,7 @@ private data class SeerrRequestPageDto(
 
 @Serializable
 private data class SeerrMediaDetailsDto(
+    val mediaInfo: SeerrMediaInfoDto? = null,
     val title: String? = null,
     val name: String? = null,
     val overview: String? = null,
@@ -309,7 +401,7 @@ internal data class SeerrRequestSeasonDto(
 )
 
 @Serializable
-private data class SeerrCreateRequestDto(
+internal data class SeerrCreateRequestDto(
     val mediaType: String,
     val mediaId: Int,
     val seasons: List<Int>? = null,

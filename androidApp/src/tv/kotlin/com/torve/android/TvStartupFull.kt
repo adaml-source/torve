@@ -1,5 +1,7 @@
 package com.torve.android
 
+import com.torve.android.ui.community.parityLabel
+
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -49,7 +51,7 @@ object TvStartupFull {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "TORVE",
+                        text = parityLabel("TORVE"),
                         color = Color.White,
                         fontSize = 42.sp,
                         fontWeight = FontWeight.Bold,

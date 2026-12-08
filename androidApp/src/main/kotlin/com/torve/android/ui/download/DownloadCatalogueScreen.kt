@@ -1,5 +1,7 @@
 package com.torve.android.ui.download
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import android.os.Environment
 import android.os.StatFs
 import androidx.compose.animation.animateColorAsState
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -51,7 +54,9 @@ import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,7 +67,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.torve.android.ui.system.TorveModalBottomSheet as ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -71,6 +76,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -95,6 +101,8 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.torve.android.R
 import com.torve.android.download.DownloadWorker
+import com.torve.data.auth.UserIdProvider
+import com.torve.data.auth.withPersonalDataScope
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.AmberSubtle
 import com.torve.android.ui.theme.Amethyst
@@ -135,6 +143,8 @@ import com.torve.presentation.download.DownloadViewModel
 import com.torve.presentation.settings.SettingsViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import java.io.File
@@ -149,17 +159,23 @@ fun DownloadCatalogueScreen(
     onBack: () -> Unit,
     onPlayOffline: (DownloadedItem) -> Unit,
     onShowDetail: (String) -> Unit,
+    mobile: Boolean = true,
     catalogueVM: DownloadCatalogueViewModel = koinInject(),
     downloadVM: DownloadViewModel = koinInject(),
     settingsViewModel: SettingsViewModel = koinInject(),
     ratingsEnricher: RatingsEnricher = koinInject(),
 ) {
+    DisposableEffect(catalogueVM) { onDispose { catalogueVM.clear() } }
     val catalogueState by catalogueVM.state.collectAsState()
     val downloadState by downloadVM.state.collectAsState()
     val settingsState by settingsViewModel.state.collectAsState()
     val context = LocalContext.current
     val state = catalogueState.catalogue
     val prefs = catalogueState.prefs
+    val visibleTransfers = if (mobile) catalogueState.activeDownloads else catalogueState.activeDownloads.filter { it.status != DownloadStatus.FAILED }
+    val users: UserIdProvider = koinInject()
+    var transfersToDelete by remember(settingsState.personalDataUserId) { mutableStateOf<List<Download>>(emptyList()) }
+    var deletingTransfers by remember(settingsState.personalDataUserId) { mutableStateOf(false) }
     var ratingsByMediaId by remember { mutableStateOf<Map<String, MediaRatings>>(emptyMap()) }
 
     LaunchedEffect(state.sections, state.specialSections, settingsState.mdblistApiKey) {
@@ -205,7 +221,7 @@ fun DownloadCatalogueScreen(
             while (true) {
                 delay(2000)
                 downloadVM.loadDownloads()
-                catalogueVM.loadCatalogue()
+                if (!catalogueState.isLoading && catalogueState.error == null) catalogueVM.loadCatalogue()
             }
         }
     }
@@ -240,14 +256,24 @@ fun DownloadCatalogueScreen(
             onSettingsClick = { showSettingsSheet = true },
         )
 
-        if (state.isEmpty && catalogueState.activeDownloads.isEmpty()) {
-            EmptyDownloadsState()
+        catalogueState.error?.let { error ->
+            Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(localizedUiText(error), color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { catalogueVM.loadCatalogue() }) { Text(localizedUiText("Retry")) }
+            }
+        }
+        if (catalogueState.isLoading && state.isEmpty && visibleTransfers.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        } else if (state.isEmpty && visibleTransfers.isEmpty()) {
+            if (catalogueState.error == null) EmptyDownloadsState()
         } else {
             // Active downloads strip
-            if (catalogueState.activeDownloads.isNotEmpty()) {
+            if (visibleTransfers.isNotEmpty()) {
                 ActiveDownloadsStrip(
-                    downloads = catalogueState.activeDownloads,
+                    downloads = visibleTransfers,
                     downloadVM = downloadVM,
+                    consolidate = mobile,
+                    onDelete = if (mobile) ({ transfersToDelete = it }) else null,
                 )
             }
 
@@ -287,6 +313,31 @@ fun DownloadCatalogueScreen(
     if (showSettingsSheet) {
         CatalogueSettingsSheet(prefs, { catalogueVM.updatePrefs { _ -> it } }, catalogueVM) { showSettingsSheet = false }
     }
+    if (transfersToDelete.isNotEmpty()) {
+        DeleteUnfinishedDownloadsDialog(transfersToDelete, deletingTransfers,
+            onDismiss = { if (!deletingTransfers) transfersToDelete = emptyList() },
+            onConfirm = { ids ->
+                deletingTransfers = true
+                val application = context.applicationContext as com.torve.android.TorveApp
+                application.appScope.launch(Dispatchers.Main.immediate) {
+                    try {
+                        users.withPersonalDataScope {
+                            for (id in ids) DownloadWorker.deleteTransfer(application, id)
+                        }
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) {
+                        android.widget.Toast.makeText(application, R.string.error_download_failed, android.widget.Toast.LENGTH_LONG).show()
+                    } finally {
+                        deletingTransfers = false
+                        transfersToDelete = emptyList()
+                        downloadVM.loadDownloads()
+                        catalogueVM.loadCatalogue()
+                    }
+                }
+            },
+        )
+    }
+
     contextMenuGroup?.let { group ->
         DownloadContextMenu(
             group = group,
@@ -322,25 +373,23 @@ private fun CatalogueTopBar(
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Graphite, Obsidian)))
+                .background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.background)))
                 .statusBarsPadding()
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back), tint = Snow)
-            }
+            com.torve.android.ui.components.BackButton(onClick = onBack)
             Text(
                 stringResource(R.string.download_title),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-                color = Snow,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
             if (!state.isEmpty) {
                 Text(
                     stringResource(R.string.download_items_count, state.totalItemCount),
-                    color = Silver,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(end = 8.dp),
                 )
@@ -351,7 +400,7 @@ private fun CatalogueTopBar(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(Obsidian)
+                    .background(MaterialTheme.colorScheme.background)
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -390,7 +439,7 @@ private fun CatalogueTopBar(
                 CompactActionChip(Icons.Default.FolderOpen, prefs.groupingMode.label.take(10), onGroupClick)
 
                 IconButton(onClick = onSettingsClick, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.Tune, stringResource(R.string.settings_title), tint = Silver, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Tune, stringResource(R.string.settings_title), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -422,7 +471,7 @@ private fun StorageSummaryBar(state: CatalogueState) {
             ) {
                 Text(
                     stringResource(R.string.download_storage_counts, state.movieCount, state.showCount, state.episodeCount),
-                    color = Silver, fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp,
                 )
                 Text(totalSize, color = Amber, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -453,6 +502,8 @@ private fun StorageSummaryBar(state: CatalogueState) {
 private fun ActiveDownloadsStrip(
     downloads: List<Download>,
     downloadVM: DownloadViewModel,
+    consolidate: Boolean,
+    onDelete: ((List<Download>) -> Unit)?,
 ) {
     Column(
         Modifier
@@ -471,22 +522,34 @@ private fun ActiveDownloadsStrip(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(downloads, key = { it.id }) { download ->
+            val groups = if (consolidate) downloads.groupBy { it.mediaType to it.mediaId }.values.toList() else downloads.map { listOf(it) }
+            items(groups, key = { if (consolidate) "${it.first().mediaType}:${it.first().mediaId}" else it.first().id }) { grouped ->
+                val download = grouped.firstOrNull { it.status == DownloadStatus.FAILED }
+                    ?: grouped.firstOrNull { it.status == DownloadStatus.DOWNLOADING } ?: grouped.first()
+                val progress = grouped.map { it.progressPercent }.average().toFloat().coerceIn(0f, 1f)
                 Card(
                     modifier = Modifier.width(160.dp),
                     colors = CardDefaults.cardColors(containerColor = Charcoal),
                     shape = RoundedCornerShape(8.dp),
                 ) {
                     Column(Modifier.padding(8.dp)) {
+                        if (consolidate) {
+                            AsyncImage(model = download.posterUrl, contentDescription = null,
+                                modifier = Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
+                            Spacer(Modifier.height(6.dp))
+                        }
                         Text(
                             download.title,
-                            color = Snow,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.height(4.dp))
+                        if (consolidate && download.mediaType == com.torve.domain.model.MediaType.SERIES) Text(
+                            localizedUiText("${grouped.size} episodes · ${grouped.mapNotNull { it.seasonNumber }.distinct().size} seasons"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
                         val statusColor = when (download.status) {
                             DownloadStatus.DOWNLOADING -> Amber
                             DownloadStatus.PAUSED -> Silver
@@ -494,7 +557,7 @@ private fun ActiveDownloadsStrip(
                         }
                         Text(
                             when (download.status) {
-                                DownloadStatus.DOWNLOADING -> "${(download.progressPercent * 100).toInt()}%"
+                                DownloadStatus.DOWNLOADING -> "${(progress * 100).toInt()}%"
                                 DownloadStatus.PAUSED -> stringResource(R.string.download_paused)
                                 DownloadStatus.PENDING -> stringResource(R.string.download_queued)
                                 else -> download.status.name
@@ -504,7 +567,7 @@ private fun ActiveDownloadsStrip(
                         )
                         Spacer(Modifier.height(4.dp))
                         LinearProgressIndicator(
-                            progress = { download.progressPercent },
+                            progress = { progress },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(3.dp)
@@ -515,12 +578,17 @@ private fun ActiveDownloadsStrip(
                         Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                             if (download.status == DownloadStatus.DOWNLOADING) {
-                                IconButton(onClick = { downloadVM.pauseDownload(download.id) }, Modifier.size(24.dp)) {
-                                    Icon(Icons.Default.Close, stringResource(R.string.common_pause), tint = Silver, modifier = Modifier.size(14.dp))
+                                IconButton(onClick = { grouped.forEach { downloadVM.pauseDownload(it.id) } }, Modifier.size(24.dp)) {
+                                    Icon(Icons.Default.Close, stringResource(R.string.common_pause), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
                                 }
-                            } else if (download.status == DownloadStatus.PAUSED || download.status == DownloadStatus.PENDING) {
-                                IconButton(onClick = { downloadVM.resumeDownload(download.id) }, Modifier.size(24.dp)) {
+                            } else if (download.status == DownloadStatus.PAUSED || download.status == DownloadStatus.PENDING || download.status == DownloadStatus.FAILED) {
+                                IconButton(onClick = { grouped.forEach { downloadVM.resumeDownload(it.id) } }, Modifier.size(24.dp)) {
                                     Icon(Icons.Default.PlayArrow, stringResource(R.string.download_resume), tint = Amber, modifier = Modifier.size(14.dp))
+                                }
+                            }
+                            onDelete?.let { delete ->
+                                IconButton(onClick = { delete(grouped) }, modifier = Modifier.size(44.dp)) {
+                                    Icon(Icons.Default.Delete, stringResource(R.string.common_delete), tint = Ruby, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -534,6 +602,48 @@ private fun ActiveDownloadsStrip(
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Filter Chips Row
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+@Composable
+private fun DeleteUnfinishedDownloadsDialog(
+    transfers: List<Download>, busy: Boolean, onDismiss: () -> Unit, onConfirm: (Set<String>) -> Unit,
+) {
+    var selected by remember(transfers) { mutableStateOf(transfers.singleOrNull()?.let { setOf(it.id) }.orEmpty()) }
+    val single = transfers.singleOrNull()
+    AlertDialog(onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.download_delete_active_title)) },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.download_delete_active_desc))
+            if (single != null) {
+                Text(single.title)
+            } else {
+                val allSelected = selected.size == transfers.size
+                TextButton(enabled = !busy, onClick = {
+                    selected = if (allSelected) emptySet() else transfers.mapTo(mutableSetOf()) { it.id }
+                }) { Text(stringResource(if (allSelected) R.string.categories_deselect_all else R.string.categories_select_all)) }
+                LazyColumn(Modifier.heightIn(max = 260.dp)) {
+                    items(transfers, key = { it.id }) { transfer ->
+                        val season = transfer.seasonNumber
+                        val episode = transfer.episodeNumber
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = transfer.id in selected, enabled = !busy, onCheckedChange = { checked ->
+                                selected = if (checked) selected + transfer.id else selected - transfer.id
+                            })
+                            Text(if (season != null && episode != null) {
+                                stringResource(R.string.download_active_episode_label, season, episode)
+                            } else transfer.title)
+                        }
+                    }
+                }
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        } },
+        confirmButton = { TextButton(enabled = !busy && selected.isNotEmpty(), onClick = { onConfirm(selected) }) {
+            Text(if (single != null) stringResource(R.string.common_delete)
+                else stringResource(R.string.download_delete_active_action, selected.size))
+        } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.common_cancel)) } },
+    )
+}
 
 @Composable
 private fun FilterChipsRow(
@@ -557,7 +667,7 @@ private fun FilterChipsRow(
                     FilterChip(
                         selected = prefs.filterType == type,
                         onClick = { onUpdate(prefs.copy(filterType = type)) },
-                        label = { Text(type.label, fontSize = 11.sp) },
+                        label = { Text(localizedUiText(type.label), fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AmberSubtle,
                             selectedLabelColor = Amber,
@@ -574,7 +684,7 @@ private fun FilterChipsRow(
                     FilterChip(
                         selected = prefs.filterWatchState == filter,
                         onClick = { onUpdate(prefs.copy(filterWatchState = filter)) },
-                        label = { Text(filter.label, fontSize = 11.sp) },
+                        label = { Text(localizedUiText(filter.label), fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AmberSubtle,
                             selectedLabelColor = Amber,
@@ -694,7 +804,7 @@ private fun GridCatalogue(
         state.sections.forEach { section ->
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
-                    section.title, color = Snow, fontWeight = FontWeight.Bold,
+                    section.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
                 )
@@ -773,14 +883,14 @@ private fun DownloadGroupListRow(
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(group.title, color = Snow, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(group.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    group.year?.let { Text("$it", color = Silver, fontSize = 11.sp) }
+                    group.year?.let { Text("$it", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp) }
                     if (group.type == DownloadGroupType.SHOW) {
-                        Text(stringResource(R.string.download_episodes_short, group.itemCount), color = Silver, fontSize = 11.sp)
+                        Text(stringResource(R.string.download_episodes_short, group.itemCount), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                     }
                     if (prefs.showFileSize) {
-                        Text(formatFileSize(group.totalSizeBytes), color = Silver, fontSize = 11.sp)
+                        Text(formatFileSize(group.totalSizeBytes), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                     }
                 }
                 if (prefs.showQualityBadges) {
@@ -804,7 +914,7 @@ private fun DownloadGroupListRow(
             }
             Icon(
                 if (group.type == DownloadGroupType.MOVIE) Icons.Default.Movie else Icons.Default.Tv,
-                null, tint = Silver, modifier = Modifier.size(16.dp),
+                null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp),
             )
         }
     }
@@ -849,8 +959,8 @@ private fun ShelfSection(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(section.title, color = Snow, fontWeight = FontWeight.Bold)
-            Text("${section.items.size}", color = Silver, fontSize = 12.sp)
+            Text(section.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
+            Text("${section.items.size}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
@@ -884,7 +994,7 @@ private fun CoverCatalogue(
         state.sections.forEach { section ->
             item {
                 Text(
-                    section.title, color = Snow, fontWeight = FontWeight.Bold,
+                    section.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleMedium,
                 )
             }
@@ -943,15 +1053,15 @@ private fun CoverCard(
                     .fillMaxWidth(0.6f),
             ) {
                 Text(
-                    group.title, color = Snow, fontWeight = FontWeight.Bold,
+                    group.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleLarge, maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    group.year?.let { Text("$it", color = Silver, fontSize = 13.sp) }
+                    group.year?.let { Text("$it", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) }
                     if (group.type == DownloadGroupType.SHOW) {
-                        Text(stringResource(R.string.download_episodes_count, group.itemCount), color = Silver, fontSize = 13.sp)
+                        Text(stringResource(R.string.download_episodes_count, group.itemCount), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     }
                     Text(formatFileSize(group.totalSizeBytes), color = Amber, fontSize = 13.sp)
                 }
@@ -1038,6 +1148,13 @@ private fun DownloadGroupCard(
                 contentScale = ContentScale.Crop,
             )
 
+            if (!com.torve.android.device.DeviceFormFactor.isTv(LocalContext.current)) Row(Modifier.align(Alignment.BottomStart).padding(6.dp)
+                .background(Color.Black.copy(alpha = .8f), RoundedCornerShape(4.dp)).padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.CheckCircle, null, tint = Emerald, modifier = Modifier.size(12.dp))
+                Text(localizedUiText("Downloaded"), color = Color.White, fontSize = 9.sp)
+            }
+
             // Episode count badge (shows)
             if (group.type == DownloadGroupType.SHOW && prefs.showEpisodeCount) {
                 Box(
@@ -1060,7 +1177,7 @@ private fun DownloadGroupCard(
                         .background(Color(0xFF0D0D1A).copy(alpha = 0.85f), RoundedCornerShape(4.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Text(formatFileSize(group.totalSizeBytes), color = Silver, fontSize = 9.sp)
+                    Text(formatFileSize(group.totalSizeBytes), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 9.sp)
                 }
             }
 
@@ -1141,11 +1258,11 @@ private fun DownloadGroupCard(
         // Title and info below
         Spacer(Modifier.height(6.dp))
         Text(
-            group.title, color = Snow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            group.title, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
         if (group.year != null) {
-            Text("${group.year}", color = Silver, fontSize = 10.sp)
+            Text("${group.year}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
         }
         if (group.type == DownloadGroupType.SHOW) {
             Text(
@@ -1184,10 +1301,10 @@ private fun DownloadContextMenu(
                 )
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text(group.title, color = Snow, fontWeight = FontWeight.Bold)
+                    Text(group.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
                     Text(
                         "${if (group.type == DownloadGroupType.MOVIE) stringResource(R.string.download_movie) else stringResource(R.string.download_episodes_count, group.itemCount)} \u2022 ${formatFileSize(group.totalSizeBytes)}",
-                        color = Silver, fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp,
                     )
                 }
             }
@@ -1242,7 +1359,7 @@ private fun SortBottomSheet(
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(16.dp)) {
-            Text(stringResource(R.string.common_sort_by), color = Snow, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.common_sort_by), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(12.dp))
             CatalogueSortBy.entries.forEach { sort ->
                 val selected = prefs.sortBy == sort
@@ -1257,7 +1374,7 @@ private fun SortBottomSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        sort.label, color = if (selected) Amber else Snow,
+                        localizedUiText(sort.label), color = if (selected) Amber else Snow,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                         modifier = Modifier.weight(1f),
                     )
@@ -1280,7 +1397,7 @@ private fun GroupBottomSheet(
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(16.dp)) {
-            Text(stringResource(R.string.download_group_by), color = Snow, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.download_group_by), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(12.dp))
             CatalogueGrouping.entries.forEach { grouping ->
                 val selected = prefs.groupingMode == grouping
@@ -1323,7 +1440,7 @@ private fun CatalogueSettingsSheet(
         LazyColumn(Modifier.padding(16.dp)) {
             item {
                 Text(
-                    stringResource(R.string.download_catalogue_settings), color = Snow, fontWeight = FontWeight.Bold,
+                    stringResource(R.string.download_catalogue_settings), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Spacer(Modifier.height(16.dp))
@@ -1331,7 +1448,7 @@ private fun CatalogueSettingsSheet(
 
             // Grid columns
             item {
-                Text(stringResource(R.string.download_grid_columns), color = Silver, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.download_grid_columns), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
@@ -1360,7 +1477,7 @@ private fun CatalogueSettingsSheet(
 
             // Card info toggles
             item {
-                Text(stringResource(R.string.download_card_info), color = Silver, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.download_card_info), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
             }
             item { ToggleRow(stringResource(R.string.download_storage_info_bar), prefs.showStorageInfo) { onUpdate(prefs.copy(showStorageInfo = it)) } }
@@ -1373,7 +1490,7 @@ private fun CatalogueSettingsSheet(
             // Special sections
             item {
                 Spacer(Modifier.height(16.dp))
-                Text(stringResource(R.string.download_special_sections), color = Silver, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.download_special_sections), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
             }
             item { ToggleRow(stringResource(R.string.download_continue_watching), prefs.showContinueWatchingSection) { onUpdate(prefs.copy(showContinueWatchingSection = it)) } }
@@ -1382,13 +1499,13 @@ private fun CatalogueSettingsSheet(
             // Auto-cleanup
             item {
                 Spacer(Modifier.height(16.dp))
-                Text(stringResource(R.string.download_auto_cleanup), color = Silver, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.download_auto_cleanup), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
             }
             item { ToggleRow(stringResource(R.string.download_auto_delete_watched), prefs.autoDeleteWatched) { onUpdate(prefs.copy(autoDeleteWatched = it)) } }
             if (prefs.autoDeleteWatched) {
                 item {
-                    Text(stringResource(R.string.download_delete_after, prefs.autoDeleteAfterDays), color = Silver, fontSize = 12.sp)
+                    Text(stringResource(R.string.download_delete_after, prefs.autoDeleteAfterDays), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     Slider(
                         value = prefs.autoDeleteAfterDays.toFloat(),
                         onValueChange = { onUpdate(prefs.copy(autoDeleteAfterDays = it.toInt())) },
@@ -1401,7 +1518,7 @@ private fun CatalogueSettingsSheet(
             // Bulk actions
             item {
                 Spacer(Modifier.height(16.dp))
-                Text(stringResource(R.string.download_bulk_actions), color = Silver, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.download_bulk_actions), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
                 Row(
                     Modifier
@@ -1455,11 +1572,11 @@ private fun EmptyDownloadsState() {
                 modifier = Modifier.size(64.dp), tint = Smoke,
             )
             Spacer(Modifier.height(16.dp))
-            Text(stringResource(R.string.download_no_downloads), style = MaterialTheme.typography.titleMedium, color = Snow)
+            Text(stringResource(R.string.download_no_downloads), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(8.dp))
             Text(
                 stringResource(R.string.download_empty_desc),
-                style = MaterialTheme.typography.bodyMedium, color = Silver, textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
             )
         }
     }
@@ -1479,8 +1596,8 @@ private fun CompactActionChip(icon: ImageVector, label: String, onClick: () -> U
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(icon, null, tint = Silver, modifier = Modifier.size(14.dp))
-        Text(label, color = Silver, fontSize = 11.sp)
+        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+        Text(localizedUiText(label), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
     }
 }
 
@@ -1495,7 +1612,7 @@ private fun ContextMenuItem(icon: ImageVector, label: String, tint: Color, onCli
     ) {
         Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
-        Text(label, color = Snow, fontSize = 15.sp)
+        Text(localizedUiText(label), color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp)
     }
 }
 
@@ -1507,7 +1624,7 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, color = Snow, modifier = Modifier.weight(1f), fontSize = 14.sp)
+        Text(localizedUiText(label), color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f), fontSize = 14.sp)
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,

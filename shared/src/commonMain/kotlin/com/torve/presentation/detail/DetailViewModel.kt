@@ -3,6 +3,8 @@ package com.torve.presentation.detail
 import com.torve.data.addon.ParsedStream
 import com.torve.data.addon.ContinuationSelectionOrigin
 import com.torve.data.addon.SourceContinuationSessionStore
+import com.torve.data.addon.SourceProfile
+import com.torve.data.addon.StreamContinuationSelector
 import com.torve.data.addon.StreamSelector
 import com.torve.data.addon.isAddonHostedUrl
 import com.torve.data.acceleration.StreamHandoffApiException
@@ -45,6 +47,7 @@ import com.torve.domain.model.SourceAccelerationRequest
 import com.torve.domain.model.StreamFetchPolicy
 import com.torve.domain.model.StreamPreferences
 import com.torve.domain.model.StreamQuality
+import com.torve.domain.model.countsAsWatchedEpisode
 import com.torve.domain.model.WatchHistoryEntry
 import com.torve.domain.model.WatchProgress
 import com.torve.domain.integrations.LibraryOverlayService
@@ -54,14 +57,17 @@ import com.torve.domain.repository.MetadataRepository
 import com.torve.domain.repository.PreferencesRepository
 import com.torve.domain.repository.ProfileRepository
 import com.torve.domain.repository.StreamRepository
+import com.torve.domain.repository.StreamFetchResult
 import com.torve.domain.repository.WatchHistoryRepository
 import com.torve.domain.repository.WatchProgressRepository
 import com.torve.data.mdblist.MdbListApi
 import com.torve.data.mdblist.RatingsEnricher
+import com.torve.domain.model.withSelectedImdbRating
 import com.torve.domain.integrations.IntegrationSecretKey
 import com.torve.domain.integrations.IntegrationSecretStore
 import com.torve.domain.integrations.MediaLifecycleRequest
 import com.torve.domain.integrations.MediaLifecycleService
+import com.torve.domain.integrations.MediaLifecycleStatus
 import com.torve.domain.integrations.MediaLifecycleState
 import com.torve.data.usenet.UsenetMapper
 import com.torve.data.usenet.model.UsenetAvailability
@@ -87,6 +93,7 @@ import com.torve.domain.telemetry.timeBucket
 import com.torve.platform.torveVerboseLog
 import com.torve.presentation.contentpolicy.ContentPolicyFilter
 import com.torve.presentation.settings.SettingsViewModel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.Clock
@@ -144,6 +151,8 @@ class DetailViewModel(
     private val watchSessionRecorder: WatchSessionRecorder? = null,
     private val mediaLifecycleService: MediaLifecycleService? = null,
     private val profileRepository: ProfileRepository? = null,
+    private val sourceTrackInspector: com.torve.data.addon.SourceTrackInspector? = null,
+    private val libraryRequestMonitor: com.torve.presentation.library.LibraryRequestMonitor? = null,
 ) {
     private data class StreamPresentationResult(
         val ordered: List<ParsedStream>,
@@ -169,7 +178,7 @@ class DetailViewModel(
         // alternate source than by watching a spinner indefinitely.
         const val PREPARING_PROBE_INTERVAL_MS = 15_000L
         const val PREPARING_MAX_ATTEMPTS = 20
-        const val MARKED_WATCHED_PROGRESS_RATIO = 0.9f
+        const val MARKED_WATCHED_PROGRESS_RATIO = 0.85f
         const val MARKED_WATCHED_DURATION_MS = 1_000_000L
         val STREAM_HANDOFF_BLOCKING_ERROR_CODES = setOf(
             "device_required",
@@ -179,14 +188,23 @@ class DetailViewModel(
             "rate_limited",
         )
     }
-    private val _state = MutableStateFlow(DetailUiState())
+    private val _state = contentPolicyFilter.profileState(DetailUiState())
     val state: StateFlow<DetailUiState> = _state.asStateFlow()
+    private var hasExplicitSeasonSelection = false
+    private var pinnedPlaybackEpisode: Pair<Int, Int>? = null
     private var detailLoadJob: Job? = null
+    private var ratingsJob: Job? = null
+    private var watchedEpisodesJob: Job? = null
+    private var seriesWatchRefreshJob: Job? = null
     private var seasonDetailJob: Job? = null
+    private var mediaLifecycleLookupJob: Job? = null
     private var warmupJob: Job? = null
     private var streamFetchJob: Job? = null
+    private val sourceResultsCache = DetailSourceResultsCache()
+    private var activeSourceResultsKey: DetailSourceResultsCache.Key? = null
     private var currentType: String? = null
     private var currentId: Int? = null
+    private var extensionPreviewOwner: String? = null
     /**
      * Tracks the in-flight Usenet resolve chain so a fresh user tap can
      * pre-empt a stale one. Cancelled on content switch / VM clear.
@@ -281,12 +299,37 @@ class DetailViewModel(
      * not clear and fetch the same title again before focus can be restored.
      */
     fun ensureDetailLoaded(type: String, id: Int) {
-        if (currentType == type && currentId == id && _state.value.mediaItem != null) return
-        loadDetail(type, id)
+        ensureDetailLoadedFromSelection(type, id, null)
+    }
+
+    fun ensureDetailLoadedFromSelection(type: String, id: Int, seed: MediaItem?) {
+        if (currentType == type && currentId == id && _state.value.mediaItem != null) {
+            loadWatchedEpisodes(preserveSelectedSeason = true)
+            return
+        }
+        loadDetailInternal(type, id, seed)
     }
 
     fun loadDetail(type: String, id: Int) {
+        loadDetailInternal(type, id, null)
+    }
+
+    /** Apple passes the card already selected by the user; no broad detail prefetch. */
+    fun loadDetailWithSeed(type: String, id: Int, seedJSON: String) {
+        val seed = runCatching { com.torve.presentation.apple.AppleCatalogueDetail.decode(seedJSON) }.getOrNull()
+        loadDetailInternal(type, id, seed)
+    }
+
+    private fun loadDetailInternal(type: String, id: Int, seed: MediaItem?) {
+        sourceResultsCache.clear()
+        activeSourceResultsKey = null
+        streamFetchJob?.cancel()
+        mediaLifecycleLookupJob?.cancel()
         detailLoadJob?.cancel()
+        seasonDetailJob?.cancel()
+        ratingsJob?.cancel()
+        watchedEpisodesJob?.cancel()
+        seriesWatchRefreshJob?.cancel()
         warmupJob?.cancel()
         // Content-switch cleanup: drop any Usenet prewarm state for the
         // outgoing content so a later revisit can re-warm, and ask the
@@ -309,19 +352,28 @@ class DetailViewModel(
         }
         currentType = type
         currentId = id
+        val openingOwner = contentPolicyFilter.profileOwnerKey()
         detailLoadJob = scope.launch {
             detailDiagLog("loadDetail enter type=$type id=$id")
+            if (contentChanged) {
+                hasExplicitSeasonSelection = false
+                pinnedPlaybackEpisode = null
+            }
+            val opening = DetailOpeningSeed.accept(type, id, seed, currentPolicy(), contentPolicyFilter)
+                ?.takeIf { applyActiveProfileLimit(listOf(it)).isNotEmpty() }
+            val openingProgress = opening?.let { runCatching { watchProgressRepo.getProgress(it.id) }.getOrNull() }
+            if (openingOwner != contentPolicyFilter.profileOwnerKey()) return@launch
             _state.update { current ->
                 if (contentChanged) {
                     // Never render the previous title while the requested one
                     // is loading. Besides showing incorrect details, the stale
                     // Watch-now action allowed a fast click to open a picker
                     // just before the real title replaced the whole surface.
-                    DetailUiState(isLoading = true)
+                    DetailUiState(isLoading = true, mediaItem = opening, watchProgress = openingProgress)
                 } else current.copy(
                     isLoading = true,
                     error = null,
-                    streams = emptyList(),
+                    streams = emptyList(), sourceStatistics = emptyList(),
                     startupCandidates = emptyList(),
                     isLoadingStreams = false,
                     isLoadingMoreSources = false,
@@ -336,12 +388,16 @@ class DetailViewModel(
                     isInLibrary = false,
                     mediaLifecycleStatus = null,
                     isLoadingMediaLifecycle = false,
+                    mediaLifecycleOperation = MediaLifecycleOperation.CHECK_AVAILABILITY,
                     mediaLifecycleError = null,
                     mediaLifecycleMessage = null,
                 )
             }
             try {
-                val rawItem = ratingsEnricher.hydrateFromCache(metadataRepo.getDetail(type, id))
+                val rawItem = contentPolicyFilter.certifiedDetail(
+                    ratingsEnricher.hydrateFromCache(metadataRepo.getDetail(type, id)).withSelectedImdbRating(opening))
+                val hideSpoilers = prefsRepo.getString(com.torve.presentation.watching.KEY_HIDE_UNWATCHED_SPOILERS) == "true"
+                _state.update { it.copy(hideUnwatchedSpoilers = hideSpoilers) }
                 val policy = currentPolicy()
                 val blockedByProfile = applyActiveProfileLimit(listOf(rawItem)).isEmpty()
                 val item = if (blockedByProfile) {
@@ -373,6 +429,9 @@ class DetailViewModel(
                 if (item.isStubDetail) {
                     return@launch
                 }
+                // Refresh the visible title immediately; recommendations and account
+                // progress must not delay its ratings.
+                enrichRatings(item, opening)
 
                 // TV pages should expose seasons/episodes immediately. Similar
                 // titles and other enrichment can be slower; they must not block
@@ -380,7 +439,7 @@ class DetailViewModel(
                 if (type == "tv" && item.seasons.isNotEmpty()) {
                     val firstReal = item.seasons.firstOrNull { it.seasonNumber > 0 }
                     if (firstReal != null) {
-                        loadSeasonDetail(id, firstReal.seasonNumber)
+                        loadSeasonDetail(id, if (hasExplicitSeasonSelection) _state.value.selectedSeason else firstReal.seasonNumber)
                     }
                     loadWatchedEpisodes()
                 }
@@ -455,6 +514,10 @@ class DetailViewModel(
                     }
                 }
 
+                // Optional metadata failures may have caught cancellation. Do not
+                // start account or playback work for a detail that was closed.
+                ensureActive()
+
                 // Load watch progress — merge local SQLDelight row with the
                 // backend's latest report (cross-device resume). Whichever has
                 // the newer timestamp wins. Remote fetch is best-effort; if
@@ -467,7 +530,7 @@ class DetailViewModel(
                 // If remote wins, persist to local DB so the next cold
                 // start shows the right Resume position even offline.
                 if (merged != null && merged !== local) {
-                    runCatching { watchProgressRepo.saveProgress(merged) }
+                    runCatching { watchProgressRepo.saveBookmark(merged) }
                 }
                 val rating = item.tmdbId?.let { tmdbId ->
                     runCatching { traktSyncRepo.getUserRating(tmdbId, item.type) }.getOrNull()
@@ -477,7 +540,7 @@ class DetailViewModel(
                         history.seasonNumber == null && history.episodeNumber == null
                     }
                 }.getOrDefault(false)
-                val progressWatched = (merged?.progressPercent ?: 0f) >= MARKED_WATCHED_PROGRESS_RATIO
+                val progressWatched = merged?.isWatched(MARKED_WATCHED_PROGRESS_RATIO) == true
                 _state.update {
                     it.copy(
                         watchProgress = merged,
@@ -490,8 +553,8 @@ class DetailViewModel(
                 loadAvailability(item)
                 loadLibraryStatus(item)
                 loadMediaLifecycleStatus(item)
-                detailDiagLog("loadDetail about to call enrichRatings id=${item.id}")
-                enrichRatings(item)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 detailDiagLog("loadDetail FAILED id=$id error=${e.message}")
                 _state.update { current ->
@@ -537,17 +600,18 @@ class DetailViewModel(
         }
     }
 
-    private fun enrichRatings(item: com.torve.domain.model.MediaItem) {
+    private fun enrichRatings(item: com.torve.domain.model.MediaItem, selection: MediaItem? = null) {
         if (item.isStubDetail) return
-        scope.launch {
+        ratingsJob?.cancel()
+        ratingsJob = scope.launch {
             val apiKey = try {
                 integrationSecretStore.get(IntegrationSecretKey.MDBLIST_API_KEY)
                     ?: prefsRepo.getString(SettingsViewModel.KEY_MDBLIST_API_KEY)
                     ?: MdbListApi.DEFAULT_API_KEY
             } catch (_: Exception) { MdbListApi.DEFAULT_API_KEY }
-            if (apiKey.isBlank()) return@launch
             try {
-                val enriched = ratingsEnricher.enrichSingle(item, apiKey)
+                fun publish(enriched: com.torve.domain.model.MediaItem) {
+                ensureActive()
                 val filtered = when (contentPolicyFilter.decide(
                     policy = currentPolicy(),
                     context = ContentAccessContext.DETAIL_PAGE,
@@ -569,11 +633,18 @@ class DetailViewModel(
                 _state.update { current ->
                     val currentItem = current.mediaItem
                     if (currentItem != null && currentItem.id == item.id && currentItem.type == item.type) {
-                        current.copy(mediaItem = filtered)
+                        current.copy(mediaItem = if (filtered.isStubDetail) filtered else currentItem.copy(
+                            ratings = filtered.ratings, rating = filtered.rating,
+                            voteCount = filtered.voteCount, imdbId = currentItem.imdbId ?: filtered.imdbId))
                     } else {
                         current
                     }
                 }
+                }
+                val enriched = ratingsEnricher.enrichDetail(item, apiKey, onUpdate = ::publish, selection = selection)
+                publish(enriched)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 val msg = "enrichRatings FAILED id=${item.id} error=${e.message}"
                 println("TORVE_DETAIL: $msg")
@@ -649,31 +720,62 @@ class DetailViewModel(
     private suspend fun applyActiveProfileLimit(items: List<MediaItem>): List<MediaItem> {
         val repository = profileRepository ?: return items
         val maxRating = runCatching { repository.getActiveProfile()?.maxContentRating }.getOrNull()
-        return ParentalFilter.filter(items, maxRating)
+        return contentPolicyFilter.filterProfileLimit(items, maxRating)
     }
 
-    private fun loadMediaLifecycleStatus(item: MediaItem) {
+    private fun loadMediaLifecycleStatus(item: MediaItem, force: Boolean = false) {
         val service = mediaLifecycleService ?: return
         val tmdbId = item.tmdbId ?: return
-        scope.launch {
+        // A resume/season refresh must not overwrite progress for a request
+        // explicitly submitted by the user. New checks replace old checks.
+        if (_state.value.isLoadingMediaLifecycle &&
+            _state.value.mediaLifecycleOperation != MediaLifecycleOperation.CHECK_AVAILABILITY
+        ) return
+        mediaLifecycleLookupJob?.cancel()
+        mediaLifecycleLookupJob = scope.launch {
+            // These are local checks of configuration and prior validation.
+            // No loading UI or title lookup until the request route is ready.
+            val configured = service.isConfigured()
+            if (!configured || (!force && !service.canAutomaticallyCheckStatus(item.type))) {
+                _state.update { current ->
+                    if (current.mediaItem?.tmdbId == tmdbId) {
+                        current.copy(
+                            isLoadingMediaLifecycle = false,
+                            // A configured route must remain discoverable even before its
+                            // automatic-check readiness has been verified. The user can
+                            // explicitly check it from Add to library without an entry-time probe.
+                            mediaLifecycleStatus = MediaLifecycleStatus(tmdbId, item.type,
+                                if (configured) MediaLifecycleState.UNKNOWN else MediaLifecycleState.UNCONFIGURED),
+                        )
+                    } else current
+                }
+                return@launch
+            }
             _state.update { current ->
                 if (current.mediaItem?.tmdbId == tmdbId) {
-                    current.copy(isLoadingMediaLifecycle = true, mediaLifecycleError = null)
+                    current.copy(
+                        isLoadingMediaLifecycle = true,
+                        mediaLifecycleOperation = MediaLifecycleOperation.CHECK_AVAILABILITY,
+                        mediaLifecycleError = null,
+                        mediaLifecycleMessage = null,
+                    )
                 } else current
             }
             val seasons = if (item.type == MediaType.SERIES) listOf(_state.value.selectedSeason) else emptyList()
             val status = runCatching { service.getStatus(tmdbId, item.type, seasons = seasons) }
                 .getOrElse {
+                    if (it is CancellationException) throw it
                     _state.update { current ->
                         if (current.mediaItem?.tmdbId == tmdbId) {
                             current.copy(
                                 isLoadingMediaLifecycle = false,
-                                mediaLifecycleError = "Could not reach the library request service.",
+                                mediaLifecycleError = "Library availability could not be checked. No request was sent.",
                             )
                         } else current
                     }
                     return@launch
                 }
+            libraryRequestMonitor?.track(status, item.title, seasons)
             _state.update { current ->
                 if (current.mediaItem?.tmdbId == tmdbId) {
                     current.copy(
@@ -686,8 +788,8 @@ class DetailViewModel(
         }
     }
 
-    fun refreshMediaLifecycleStatus() {
-        _state.value.mediaItem?.let(::loadMediaLifecycleStatus)
+    fun refreshMediaLifecycleStatus(force: Boolean = false) {
+        _state.value.mediaItem?.let { loadMediaLifecycleStatus(it, force = force) }
     }
 
     /**
@@ -711,6 +813,7 @@ class DetailViewModel(
             _state.update {
                 it.copy(
                     isLoadingMediaLifecycle = true,
+                    mediaLifecycleOperation = MediaLifecycleOperation.REQUEST,
                     mediaLifecycleError = null,
                     mediaLifecycleMessage = null,
                 )
@@ -746,6 +849,7 @@ class DetailViewModel(
                 )
             }
             if (status.state == MediaLifecycleState.AVAILABLE) loadLibraryStatus(item)
+            libraryRequestMonitor?.track(status, item.title, requestedSeasons)
         }
     }
 
@@ -757,6 +861,7 @@ class DetailViewModel(
             _state.update {
                 it.copy(
                     isLoadingMediaLifecycle = true,
+                    mediaLifecycleOperation = MediaLifecycleOperation.RETRY,
                     mediaLifecycleError = null,
                     mediaLifecycleMessage = null,
                 )
@@ -793,6 +898,7 @@ class DetailViewModel(
             _state.update {
                 it.copy(
                     isLoadingMediaLifecycle = true,
+                    mediaLifecycleOperation = MediaLifecycleOperation.REMOVE,
                     mediaLifecycleError = null,
                     mediaLifecycleMessage = null,
                 )
@@ -807,6 +913,7 @@ class DetailViewModel(
                 }
                 return@launch
             }
+            libraryRequestMonitor?.forget(status.tmdbId, status.mediaType)
             _state.update {
                 it.copy(
                     mediaLifecycleStatus = status.copy(
@@ -821,33 +928,65 @@ class DetailViewModel(
         }
     }
 
+    /** An explicit browse choice must survive next-episode and watch-state refreshes. */
+    fun selectSeason(seasonNumber: Int) {
+        val item = _state.value.mediaItem ?: return
+        val id = item.tmdbId ?: return
+        if (item.type != MediaType.SERIES || seasonNumber <= 0) return
+        hasExplicitSeasonSelection = true
+        loadSeasonDetail(id, seasonNumber)
+    }
+
     fun loadSeasonDetail(tvId: Int, seasonNumber: Int) {
         seasonDetailJob?.cancel()
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) {
+            // Stremio metadata already includes the selected extension's episodes.
+            // A second generic lookup can select another language/provider.
+            val season = _state.value.mediaItem?.seasons?.firstOrNull { it.seasonNumber == seasonNumber }
+            _state.update { it.copy(selectedSeason = seasonNumber, seasonDetail = season,
+                isLoadingSeasonDetail = false, seasonDetailError = null) }
+            return
+        }
+        val requestedItem = _state.value.mediaItem?.id
+        val requestedOwner = contentPolicyFilter.profileOwnerKey()
         seasonDetailJob = scope.launch {
             _state.update {
                 it.copy(
                     selectedSeason = seasonNumber,
-                    seasonDetail = null,
+                    seasonDetail = it.seasonDetail?.takeIf { season -> season.seasonNumber == seasonNumber },
                     seasonDetailError = null,
                     isLoadingSeasonDetail = true,
                 )
             }
             try {
-                val season = metadataRepo.getSeasonDetail(tvId, seasonNumber)
-                _state.update {
-                    it.copy(
-                        seasonDetail = season,
-                        seasonDetailError = null,
-                        isLoadingSeasonDetail = false,
-                    )
+                kotlinx.coroutines.withTimeout(30_000L) {
+                    var updates = 0
+                    do {
+                        val season = metadataRepo.getSeasonDetail(tvId, seasonNumber)
+                        ensureActive()
+                        if (_state.value.mediaItem?.id != requestedItem ||
+                            contentPolicyFilter.profileOwnerKey() != requestedOwner) return@withTimeout
+                        _state.update { it.copy(seasonDetail = season,
+                            seasonDetailError = null, isLoadingSeasonDetail = false) }
+                        if (!season.metadataPending || ++updates >= 15) break
+                        // Keep real episodes visible while optional translations
+                        // arrive. Never require navigation to republish them.
+                        kotlinx.coroutines.delay(1_500)
+                    } while (true)
                 }
             } catch (e: Exception) {
+                if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
                 detailDiagLog("loadSeasonDetail FAILED tvId=$tvId season=$seasonNumber error=${e::class.simpleName}")
-                val fallbackSeason = fallbackSeasonFromShowMetadata(seasonNumber)
+                if (_state.value.mediaItem?.id != requestedItem ||
+                    contentPolicyFilter.profileOwnerKey() != requestedOwner) return@launch
+                val fallbackSeason = _state.value.seasonDetail?.takeIf { it.seasonNumber == seasonNumber }
+                    ?: fallbackSeasonFromShowMetadata(seasonNumber)
                 _state.update {
                     it.copy(
                         seasonDetail = fallbackSeason,
-                        seasonDetailError = if (fallbackSeason == null) "season_metadata_failed" else null,
+                        // Numbered playback fallbacks are useful, but do not
+                        // claim their episode names/synopses finished loading.
+                        seasonDetailError = "season_metadata_failed",
                         isLoadingSeasonDetail = false,
                     )
                 }
@@ -914,13 +1053,34 @@ class DetailViewModel(
             return
         }
 
-        // 1. Check for a partially-watched episode (2%–90% progress)
-        val allProgress = try { watchProgressRepo.getAllProgress() } catch (_: Exception) { emptyList() }
-        val inProgress = allProgress
-            .filter { it.seasonNumber != null && it.episodeNumber != null }
-            .filter { it.showTitle == item.title || it.mediaId == item.id.toString() }
-            .filter { it.progressPercent > 0.02f && it.progressPercent < 0.9f }
-            .maxByOrNull { it.updatedAt }
+        val allProgress = runCatching { watchProgressRepo.getAllProgress() }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrDefault(emptyList())
+        if (_state.value.mediaItem?.id != item.id) return
+        val watched = _state.value.watchedEpisodes
+        val lastWatched = if (watched.isNotEmpty()) {
+            runCatching { watchHistoryRepo.getForMedia(item.id) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(emptyList())
+                .filter { it.countsAsWatchedEpisode() && episodeKey(it.seasonNumber!!, it.episodeNumber!!) in watched }
+                .maxByOrNull { it.watchedAt }
+        } else null
+        if (_state.value.mediaItem?.id != item.id || _state.value.watchedEpisodes != watched) return
+        val loadedSeason = _state.value.seasonDetail
+        val seasons = item.seasons
+            .filter { it.seasonNumber > 0 }
+            .map { if (loadedSeason?.seasonNumber == it.seasonNumber && loadedSeason.episodes.isNotEmpty()) loadedSeason else it }
+            .sortedBy { it.seasonNumber }
+        val nextUnwatched = firstUnwatchedEpisode(
+            seasons = seasons,
+            watchedEpisodes = watched,
+            after = lastWatched?.let { it.seasonNumber!! to it.episodeNumber!! },
+        )
+        val eligibleProgress = if (lastWatched == null) allProgress else allProgress.filter {
+            it.updatedAt > lastWatched.watchedAt ||
+                it.seasonNumber == nextUnwatched?.first && it.episodeNumber == nextUnwatched?.second
+        }
+        val inProgress = preferredInProgressEpisode(item, eligibleProgress, watched)
 
         if (inProgress != null) {
             applyPreferredEpisode(
@@ -935,13 +1095,7 @@ class DetailViewModel(
             return
         }
 
-        // 2. Find next unwatched episode across all seasons
-        val watched = _state.value.watchedEpisodes
-        val seasons = item.seasons
-            .filter { it.seasonNumber > 0 }
-            .sortedBy { it.seasonNumber }
-
-        firstUnwatchedEpisode(seasons, watched)?.let { (season, episode) ->
+        nextUnwatched?.let { (season, episode) ->
             applyPreferredEpisode(
                 NextEpisodeInfo(
                     season = season,
@@ -959,7 +1113,7 @@ class DetailViewModel(
             applyPreferredEpisode(
                 NextEpisodeInfo(
                     season = firstSeason.seasonNumber,
-                    episode = 1,
+                    episode = firstSeason.episodes.minOfOrNull { it.episodeNumber } ?: 1,
                     mode = NextEpisodeMode.PLAY_FROM_START,
                 ),
                 preserveSelectedSeason = preserveSelectedSeason,
@@ -973,16 +1127,18 @@ class DetailViewModel(
         preserveSelectedSeason: Boolean = false,
     ) {
         val item = _state.value.mediaItem ?: return
-        val seasonNeedsLoading = !preserveSelectedSeason && (
+        val keepSelectedSeason = preserveSelectedSeason || hasExplicitSeasonSelection
+        val seasonNeedsLoading = !keepSelectedSeason && (
             _state.value.selectedSeason != next.season ||
                 _state.value.seasonDetail?.seasonNumber != next.season
             )
         _state.update {
+            val sourceEpisode = it.sourceEpisodeAfterPreferredRefresh(next, pinnedPlaybackEpisode)
             it.copy(
                 nextEpisode = next,
-                selectedSeason = if (preserveSelectedSeason) it.selectedSeason else next.season,
-                streamContextSeason = next.season,
-                streamContextEpisode = next.episode,
+                selectedSeason = if (keepSelectedSeason) it.selectedSeason else next.season,
+                streamContextSeason = sourceEpisode.first,
+                streamContextEpisode = sourceEpisode.second,
             )
         }
         if (seasonNeedsLoading) {
@@ -995,8 +1151,13 @@ class DetailViewModel(
      * For TV shows: play the resolved next episode.
      * For movies: delegates straight to fetchStreams().
      */
-    fun selectEpisodeForPlayback(season: Int, episode: Int) {
+    fun selectEpisodeForPlayback(season: Int, episode: Int) =
+        selectEpisodeForPlayback(season, episode, pinPlaybackTarget = false)
+
+    fun selectEpisodeForPlayback(season: Int, episode: Int, pinPlaybackTarget: Boolean) {
         if (season < 0 || episode <= 0) return
+        hasExplicitSeasonSelection = true
+        pinnedPlaybackEpisode = (season to episode).takeIf { pinPlaybackTarget }
         _state.update {
             it.copy(
                 streamContextSeason = season,
@@ -1026,9 +1187,97 @@ class DetailViewModel(
         }
     }
 
+    /** Same selection, current family policy; does not make an upstream request. */
+    @Throws(Exception::class)
+    suspend fun showExtensionDetailPreview(json: String) {
+        val owner = contentPolicyFilter.profileOwnerKey()
+        val seed = com.torve.presentation.apple.AppleCatalogueDetail.decode(json)
+        val allowed = DetailOpeningSeed.extension(seed, currentPolicy(), contentPolicyFilter)
+            ?.takeIf { applyActiveProfileLimit(listOf(it)).isNotEmpty() } ?: return
+        if (owner == contentPolicyFilter.profileOwnerKey()) {
+            // A cancelled/restarted language task can finish its preview after
+            // the newer full detail. Never replace that detail with the old
+            // source card, or reset its selected season back to season one.
+            val current = _state.value.mediaItem
+            if (extensionPreviewOwner == owner && current != null && current.id == allowed.id && current.type == allowed.type) return
+            loadExtensionDetailFromSelection(com.torve.presentation.apple.AppleCatalogueDetail.encode(allowed), allowed)
+        }
+    }
+
+    /** Fill the visible selection without cancelling playback or resetting its season. */
+    @Throws(Exception::class)
+    suspend fun completeExtensionDetail(json: String) {
+        val owner = contentPolicyFilter.profileOwnerKey()
+        val enriched = com.torve.presentation.apple.AppleCatalogueDetail.decode(json)
+        val current = _state.value.mediaItem
+        if (current == null) { loadExtensionDetail(json); return }
+        if (current.id != enriched.id || current.type != enriched.type) return
+        val allowed = DetailOpeningSeed.extension(enriched, currentPolicy(), contentPolicyFilter)
+            ?.takeIf { applyActiveProfileLimit(listOf(it)).isNotEmpty() }
+        if (owner != contentPolicyFilter.profileOwnerKey()) return
+        val selection = extensionOpeningSelection
+        val item = allowed?.withSelectedImdbRating(selection) ?: contentPolicyFilter.run { enriched.asStubDetail() }
+        currentId = item.tmdbId
+        _state.update { state ->
+            if (state.mediaItem?.id != enriched.id) state else state.copy(mediaItem = item,
+                seasonDetail = item.seasons.firstOrNull { it.seasonNumber == state.selectedSeason }
+                    ?.takeIf { it.episodes.isNotEmpty() } ?: state.seasonDetail)
+        }
+        if (item.isStubDetail) { cancelSourceLookup(); return }
+        enrichRatings(item, selection)
+        if (item.type == MediaType.SERIES && item.tmdbId != null) {
+            // The locale may have changed while this page stayed open. Keep
+            // the selected season visible, then refresh its text in place.
+            loadSeasonDetail(item.tmdbId, _state.value.selectedSeason)
+        }
+    }
+
+    /** Use an extension's supplied metadata without enabling or querying the built-in catalogue. */
+    fun loadExtensionDetail(json: String) = loadExtensionDetailFromSelection(json, null)
+
+    private var extensionOpeningSelection: MediaItem? = null
+
+    fun loadExtensionDetailFromSelection(json: String, selection: MediaItem?) {
+        val item = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+            .decodeFromString<MediaItem>(json)
+            .withSelectedImdbRating(selection)
+        require(item.id.isNotBlank())
+        extensionOpeningSelection = selection
+        extensionPreviewOwner = contentPolicyFilter.profileOwnerKey()
+        detailLoadJob?.cancel()
+        seasonDetailJob?.cancel()
+        ratingsJob?.cancel()
+        cancelSourceLookup()
+        watchedEpisodesJob?.cancel()
+        seriesWatchRefreshJob?.cancel()
+        sourceResultsCache.clear()
+        currentType = if (item.type == MediaType.SERIES) "tv" else "movie"
+        currentId = item.tmdbId
+        hasExplicitSeasonSelection = false
+        pinnedPlaybackEpisode = null
+        val season = item.seasons.firstOrNull { it.seasonNumber > 0 }
+        _state.value = DetailUiState(isLoading = false, mediaItem = item,
+            selectedSeason = season?.seasonNumber ?: 1, seasonDetail = season)
+        // Catalogue, Search and Library destinations enter here after resolving
+        // supplied metadata, rather than through loadDetail.
+        enrichRatings(item, selection)
+        if (item.type == MediaType.SERIES) loadWatchedEpisodes()
+        else scope.launch {
+            val progress = watchProgressRepo.getProgress(item.id)
+            if (_state.value.mediaItem?.id == item.id) _state.update { it.copy(watchProgress = progress) }
+        }
+    }
+
+    fun selectExtensionSeason(number: Int) {
+        val season = _state.value.mediaItem?.seasons?.firstOrNull { it.seasonNumber == number } ?: return
+        hasExplicitSeasonSelection = true
+        _state.update { it.copy(selectedSeason = number, seasonDetail = season) }
+    }
+
     fun warmupLikelyPlaybackTarget(
         trigger: ContentWarmupTrigger = ContentWarmupTrigger.DETAIL_OPEN,
     ) {
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userManagedOnly) return
         warmupJob?.cancel()
         warmupJob = scope.launch {
             val uiState = _state.value
@@ -1057,6 +1306,55 @@ class DetailViewModel(
     }
 
     fun fetchStreams(season: Int? = null, episode: Int? = null, forceManualPick: Boolean = false) {
+        if (_state.value.mediaItem?.catalogueNotice != null) return
+        fetchSourceResults(season, episode, forceManualPick, refreshSources = false)
+    }
+
+    /** An explicit next-episode handoff carries only the source that actually started playing. */
+    fun fetchStreamsForContinuation(season: Int, episode: Int, reference: SourceProfile?) {
+        fetchSourceResults(season, episode, forceManualPick = false, refreshSources = false,
+            continuationReference = reference, continuingEpisode = true)
+    }
+
+    fun refreshStreams(season: Int? = null, episode: Int? = null) {
+        fetchSourceResults(season, episode, forceManualPick = true, refreshSources = true)
+    }
+
+    fun onPlaybackLaunched(season: Int?, episode: Int?) {
+        val key = activeSourceResultsKey ?: return
+        if (key.season == season && key.episode == episode) {
+            sourceResultsCache.playbackLaunched(key, _state.value)
+        }
+    }
+
+    fun restoreSourcesAfterPlayback() {
+        sourceResultsCache.restoreAfterPlayback(_state.value) {
+            sourceTrackInspector?.cached(it) ?: it
+        } ?: return
+        resumeDetail()
+        _state.update { it.copy(returnToPrimaryRequestId = it.returnToPrimaryRequestId + 1) }
+    }
+
+    /** Keep reusable results in their identity-bound cache, never an open presentation on return. */
+    fun leaveDetail() {
+        cancelSourceLookup()
+        _state.update { it.withSourcePresentationClosed() }
+    }
+
+    /** Re-evaluate Watch now after playback; an explicit old episode is no longer pinned. */
+    fun resumeDetail() {
+        leaveDetail()
+        pinnedPlaybackEpisode = null
+        refreshWatchState()
+    }
+
+    private fun fetchSourceResults(season: Int?, episode: Int?, forceManualPick: Boolean,
+        refreshSources: Boolean, continuationReference: SourceProfile? = null, continuingEpisode: Boolean = false) {
+        if (_state.value.mediaItem?.catalogueNotice != null) return
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userManagedOnly) {
+            fetchUserManagedSources(season, episode, refreshSources, forceManualPick, continuationReference, continuingEpisode)
+            return
+        }
         val item = _state.value.mediaItem ?: return
         val imdbId = item.imdbId
         if (imdbId == null) {
@@ -1075,8 +1373,33 @@ class DetailViewModel(
             return
         }
 
+        activeSourceResultsKey?.let { sourceResultsCache.retain(it, _state.value) }
         streamFetchJob?.cancel()
+        cancelPreparingLoop()
+        cancelUsenetResolveAndPoll()
         streamFetchJob = scope.launch {
+            val settings = settingsProvider?.invoke()
+            val preferences = settings?.buildStreamPreferences() ?: StreamPreferences()
+            val addons = try { addonRepo.getInstalledAddons() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { emptyList() }
+            val debridAccounts = settings?.getDebridAccounts() ?: emptyMap()
+            // Account sync updates timestamps without changing the source configuration.
+            val sourceAddons = addons.map { it.copy(installedAt = 0L, syncedAt = null) }
+            val resultsKey = DetailSourceResultsCache.Key(item.type, imdbId, season, episode,
+                preferences, sourceAddons, debridAccounts)
+            if (refreshSources) sourceResultsCache.invalidate(resultsKey)
+            if (!refreshSources && !continuingEpisode) {
+                val retained = sourceResultsCache.restore(resultsKey, _state.value) {
+                    sourceTrackInspector?.cached(it) ?: it
+                }
+                if (retained != null) {
+                    activeSourceResultsKey = resultsKey
+                    _state.value = retained
+                    return@launch
+                }
+            }
+            activeSourceResultsKey = resultsKey
             _state.update {
                 it.copy(
                     isLoadingStreams = true,
@@ -1086,7 +1409,7 @@ class DetailViewModel(
                     resolveError = null,
                     resolvedStream = null,
                     streamFilterHiddenCount = 0,
-                    streams = emptyList(),
+                    streams = emptyList(), sourceStatistics = emptyList(),
                     startupCandidates = emptyList(),
                     streamContextSeason = season,
                     streamContextEpisode = episode,
@@ -1101,11 +1424,7 @@ class DetailViewModel(
                 )
             }
             try {
-                val settings = settingsProvider?.invoke()
-                val preferences = settings?.buildStreamPreferences() ?: StreamPreferences()
-                val addons = try { addonRepo.getInstalledAddons() } catch (_: Exception) { emptyList() }
                 println("TORVE_STREAMS: ${addons.size} addons installed: ${addons.map { "${it.manifest.name}(${it.isEnabled},res=${it.manifest.resources})" }}")
-                val debridAccounts = settings?.getDebridAccounts() ?: emptyMap()
                 val request = buildStartupRequest(
                     item = item,
                     season = season,
@@ -1145,11 +1464,13 @@ class DetailViewModel(
                 } catch (_: Exception) {
                     null
                 }
+                _state.update { it.copy(sourceStatistics = startupResult?.providerStats.orEmpty()) }
                 val startupStreams = startupResult?.streams.orEmpty()
                 val startupFilterHiddenCount = startupResult?.filterFeedback?.hiddenCount ?: 0
                 val startupPresentation = prioritizeStreamsForPresentation(
                     streams = startupStreams,
                     preferences = preferences,
+                    continuationReference = continuationReference,
                 )
 
                 if (startupPresentation.ordered.isNotEmpty()) {
@@ -1159,19 +1480,21 @@ class DetailViewModel(
                             startupCandidates = startupSnapshot.candidates,
                             isLoadingStreams = false,
                             streamFilterHiddenCount = startupFilterHiddenCount,
-                            showStreamPicker = forceManualPick || !preferences.autoPlayEnabled,
+                            showStreamPicker = forceManualPick || (!preferences.autoPlayEnabled && !continuingEpisode),
                             playbackStartupStatus = DetailPlaybackStartupOrchestrator.reduce(
                                 it.playbackStartupStatus,
                                 PlaybackStartupEvent.StartupCandidatesAvailable(startupPresentation.ordered.size),
                             ),
                         )
                     }
+                    sourceResultsCache.retain(resultsKey, _state.value, fresh = true)
                 }
 
-                val shouldAutoPlay = preferences.autoPlayEnabled && !forceManualPick
+                val shouldAutoPlay = (preferences.autoPlayEnabled || continuingEpisode) && !forceManualPick
                 var startupResolveResult = AutoResolveResult(resolved = false)
 
-                if (shouldAutoPlay && startupPresentation.rankedPlayable.isNotEmpty()) {
+                if (shouldAutoPlay && startupPresentation.rankedPlayable.isNotEmpty() &&
+                    StreamContinuationSelector().canStartFromPartialResults(startupPresentation.rankedPlayable, continuationReference)) {
                     val bestStartup = startupPresentation.rankedPlayable.first()
                     _state.update {
                         it.copy(
@@ -1226,16 +1549,19 @@ class DetailViewModel(
                     preferences = preferences,
                     fetchPolicy = StreamFetchPolicy.FULL,
                 )
-                val fullStreams = fullFetch.streams
+                _state.update { it.copy(sourceStatistics = fullFetch.providerStats) }
+                val fullStreams = inspectAutoPlayLanguages(fullFetch.streams, preferences, shouldAutoPlay)
                 val fullFilterHiddenCount = fullFetch.filterFeedback.hiddenCount
                 val fullPresentation = prioritizeStreamsForPresentation(
                     streams = fullStreams,
                     preferences = preferences,
+                    continuationReference = continuationReference,
                 )
                 val mergedPresentation = mergePresentations(
                     startupPresentation = startupPresentation,
                     fullPresentation = fullPresentation,
                     preferences = preferences,
+                    continuationReference = continuationReference,
                 )
 
                 _state.update {
@@ -1253,6 +1579,7 @@ class DetailViewModel(
                         ),
                     )
                 }
+                sourceResultsCache.retain(resultsKey, _state.value, fresh = true)
 
                 if (mergedPresentation.ordered.isEmpty()) {
                     val filteredMessage = StreamFilterUiText.allHiddenMessage(
@@ -1261,7 +1588,7 @@ class DetailViewModel(
                     )
                     _state.update {
                         it.copy(
-                            streamsError = filteredMessage ?: "No streams found",
+                            streamsError = fullFetch.sourceErrors.firstOrNull() ?: filteredMessage ?: "No streams found",
                             streamsErrorHint = StreamFilterUiText.allHiddenHint(
                                 visibleCount = mergedPresentation.ordered.size,
                                 hiddenCount = fullFilterHiddenCount,
@@ -1388,6 +1715,102 @@ class DetailViewModel(
                 // the startup snapshot surfaced. No-op when no Usenet
                 // candidates are present.
                 maybePrewarmUsenetCandidates(season = season, episode = episode)
+            }
+        }
+    }
+
+    /** Watch and Choose source share one bounded search; only Watch may resolve a result. */
+    private fun fetchUserManagedSources(season: Int?, episode: Int?, refresh: Boolean,
+        manual: Boolean, continuationReference: SourceProfile?, continuingEpisode: Boolean) {
+        val item = _state.value.mediaItem ?: return
+        val lookupOwner = contentPolicyFilter.profileOwnerKey()
+        cancelSourceLookup()
+        warmupJob?.cancel()
+        _state.update { it.copy(streams = emptyList(), sourceStatistics = emptyList(), startupCandidates = emptyList(),
+            isLoadingStreams = true, isLoadingMoreSources = false, showStreamPicker = manual,
+            streamsError = null, streamsErrorHint = null, streamContextSeason = season,
+            streamContextEpisode = episode, resolvedStream = null, autoPlayStream = null,
+            autoPlayMessage = if (manual) null else "Finding the best source…", resolveError = null,
+            autoPlayFailed = false, streamFilterHiddenCount = 0) }
+        streamFetchJob = scope.launch {
+            try {
+                val settings = settingsProvider?.invoke()
+                settings?.awaitPlaybackSettings()
+                val preferences = settings?.buildStreamPreferences() ?: StreamPreferences()
+                val debridAccounts = settings?.getDebridAccounts().orEmpty()
+                var latestPartial: StreamFetchResult? = null
+                val completedResult = withTimeoutOrNull(35_000L) {
+                    val imdb = item.imdbId ?: item.id
+                    val addons = addonRepo.getInstalledAddons()
+                    val key = DetailSourceResultsCache.Key(item.type, imdb, season, episode, preferences,
+                        addons.map { it.copy(installedAt = 0L, syncedAt = null) }, debridAccounts)
+                    activeSourceResultsKey = key
+                    if (refresh) sourceResultsCache.invalidate(key)
+                    // Keep manifest URLs unchanged. Connected accounts still verify raw
+                    // torrent results before the cached-only filter and resolve playback.
+                    streamRepo.fetchStreamsProgressively(type = item.type, imdbId = imdb,
+                        contentId = item.tmdbId?.let { "tmdb:$it" }, title = item.title,
+                        season = season, episode = episode, addons = addons, debridAccounts = debridAccounts,
+                        preferences = preferences, fetchPolicy = StreamFetchPolicy.FULL,
+                        onPartialResults = { partial ->
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            if (lookupOwner == contentPolicyFilter.profileOwnerKey() && _state.value.mediaItem?.id == item.id) {
+                                latestPartial = partial
+                                _state.update { it.copy(streams = partial.streams, isLoadingStreams = partial.streams.isEmpty(),
+                                    isLoadingMoreSources = true, streamFilterHiddenCount = partial.filterFeedback.hiddenCount,
+                                    showStreamPicker = it.showStreamPicker || (partial.streams.isNotEmpty() &&
+                                        !preferences.autoPlayEnabled && !continuingEpisode)) }
+                            }
+                        })
+                }
+                if (lookupOwner != contentPolicyFilter.profileOwnerKey() || _state.value.mediaItem?.id != item.id) return@launch
+                // A slow provider must not erase usable, already-filtered rows
+                // from another provider when the overall search budget expires.
+                val result = completedResult ?: latestPartial?.takeIf { it.streams.isNotEmpty() }
+                val streams = result?.streams.orEmpty()
+                _state.update { it.copy(sourceStatistics = result?.providerStats.orEmpty()) }
+                _state.update { it.copy(streams = streams, isLoadingStreams = false, isLoadingMoreSources = false,
+                    isResolving = false, streamFilterHiddenCount = result?.filterFeedback?.hiddenCount ?: 0,
+                    streamsError = when {
+                        streams.isEmpty() && !result?.sourceErrors.isNullOrEmpty() -> result?.sourceErrors?.firstOrNull()
+                        result == null -> com.torve.presentation.error.UserFacingError.STREAMS_SEARCH_TIMEOUT.messageKey
+                        streams.isEmpty() && result.filterFeedback.hiddenCount > 0 ->
+                            com.torve.presentation.error.UserFacingError.STREAMS_FILTERED_OUT.messageKey
+                        streams.isEmpty() -> com.torve.presentation.error.UserFacingError.STREAMS_NONE_FOUND.messageKey
+                        else -> null
+                    }, autoPlayMessage = null, showStreamPicker = manual || streams.isEmpty()) }
+                if (streams.isNotEmpty()) activeSourceResultsKey?.let { sourceResultsCache.retain(it, _state.value, fresh = completedResult != null) }
+                if (streams.isEmpty()) return@launch
+                if (manual || (!preferences.autoPlayEnabled && !continuingEpisode)) {
+                    _state.update { it.copy(showStreamPicker = true) }
+                    return@launch
+                }
+                // Track verification and resolver fallback have explicit budgets as well as provider search.
+                // Unverified language preferences are never silently relaxed to force autoplay.
+                withTimeoutOrNull(25_000L) { inspectAutoPlayLanguages(streams, preferences, true) }
+                val presentation = prioritizeStreamsForPresentation(streams, preferences, continuationReference)
+                _state.update { it.copy(streams = presentation.ordered, isInspectingSourceLanguages = false) }
+                if (presentation.rankedPlayable.isEmpty()) {
+                    _state.update { it.copy(showStreamPicker = true, autoPlayMessage = null,
+                        streamsError = com.torve.presentation.error.UserFacingError.STREAMS_NO_PREFERENCE_MATCH.messageKey) }
+                    return@launch
+                }
+                // Personal providers can wait two minutes for an existing cloud
+                // download before returning a video or an explicit pending state.
+                val resolved = withTimeoutOrNull(180_000L) {
+                    autoResolveStreamProgressive(presentation.rankedPlayable, 0, preferences,
+                        failureBehavior = AutoResolveFailureBehavior.DEFER_TO_FULL_FETCH).resolved
+                } == true
+                if (!resolved && _state.value.preparing == null) {
+                    _state.update { it.copy(isResolving = false, preparing = null, autoPlayMessage = null,
+                        showStreamPicker = true, autoPlayFailed = true,
+                        streamsError = it.streamsError ?: com.torve.presentation.error.UserFacingError.STREAMS_PROVIDER_OPEN_FAILED.messageKey) }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                _state.update { it.copy(isLoadingStreams = false, isLoadingMoreSources = false,
+                    isResolving = false, showStreamPicker = true,
+                    streamsError = com.torve.presentation.error.UserFacingError.STREAMS_LOAD_FAILED.messageKey) }
             }
         }
     }
@@ -1561,6 +1984,20 @@ class DetailViewModel(
                         // updated by every iteration of this loop and
                         // also by fresh taps; if it's drifted, drop.
                         if (activeUsenetCandidateId == tryingThis.candidateId) {
+                            val selected = _state.value.streams.firstOrNull {
+                                it.usenetCandidateIdOrNull() == tryingThis.candidateId
+                            } ?: return@launch
+                            try {
+                                streamRepo.authorizePreparedStream(selected,
+                                    com.torve.domain.model.ResolvedStream(url = terminal.stream.url))
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                _state.update { it.copy(isResolving = false, autoPlayMessage = null,
+                                    resolveError = streamResolveErrorKey(error)) }
+                                return@launch
+                            }
+                            sourceTrackInspector?.associate(selected, terminal.stream.url)
                             _state.update {
                                 it.copy(
                                     isResolving = false,
@@ -1767,6 +2204,13 @@ class DetailViewModel(
      * times.
      */
     fun clear() {
+        detailLoadJob?.cancel()
+        ratingsJob?.cancel()
+        sourceResultsCache.clear()
+        activeSourceResultsKey = null
+        streamFetchJob?.cancel()
+        watchedEpisodesJob?.cancel()
+        seriesWatchRefreshJob?.cancel()
         cancelUsenetResolveAndPoll()
     }
 
@@ -1834,19 +2278,49 @@ class DetailViewModel(
         }
     }
 
+    private suspend fun inspectAutoPlayLanguages(
+        streams: List<ParsedStream>, preferences: StreamPreferences, autoPlay: Boolean,
+    ): List<ParsedStream> {
+        val inspector = sourceTrackInspector ?: return streams
+        if (autoPlay && preferences.preferredAudioLanguages.isNotEmpty()) {
+            _state.update { it.copy(streams = streams,
+                showStreamPicker = it.showStreamPicker || !com.torve.data.addon.ExtensionRuntimePolicy.userManagedOnly, isLoadingStreams = false,
+                isInspectingSourceLanguages = true, autoPlayMessage = "Checking audio and subtitle languages…") }
+            try {
+                for (stream in streams.filter { inspector.canInspect(it) && !inspector.cached(it).trackLanguagesVerified }
+                    .take(if (com.torve.data.addon.ExtensionRuntimePolicy.userManagedOnly) 3 else 12)) {
+                    inspector.inspect(stream)
+                    _state.update { it.copy(streams = streams.map(inspector::cached)) }
+                }
+            } finally { _state.update { it.copy(isInspectingSourceLanguages = false, autoPlayMessage = null) } }
+        }
+        return streams.map(inspector::cached)
+    }
+
     private fun prioritizeStreamsForPresentation(
         streams: List<ParsedStream>,
         preferences: StreamPreferences,
+        continuationReference: SourceProfile? = null,
     ): StreamPresentationResult {
         if (streams.isEmpty()) return StreamPresentationResult(emptyList(), emptyList())
 
-        val rankedPlayable = streamSelector.rankPlayableVariants(
-            streams = streams,
+        val enriched = streams.map { sourceTrackInspector?.cached(it) ?: it }
+        val playable = streamSelector.rankWithPresetFallback(
+            streams = enriched.filter { stream ->
+                preferences.preferredAudioLanguages.isEmpty() || sourceTrackInspector == null ||
+                    stream.trackLanguagesVerified || !sourceTrackInspector.canInspect(stream)
+            },
             preferences = preferences,
             deviceCaps = deviceCodecCaps,
+            context = com.torve.data.addon.StreamSelectionContext(durationMs = (
+                _state.value.seasonDetail?.episodes?.firstOrNull { it.episodeNumber == _state.value.streamContextEpisode }?.runtime
+                    ?: _state.value.mediaItem?.runtime)?.takeIf { it > 0 }?.times(60_000L)),
         )
+        // Compatibility and the user's filters remain authoritative before continuity ranking.
+        val rankedPlayable = if (continuationReference == null) playable else
+            StreamContinuationSelector().rankSourcesForContinuation(playable, continuationReference).map { it.stream }
         val rankedKeys = rankedPlayable.mapTo(linkedSetOf()) { it.presentationKey() }
-        val remaining = streams
+        val remaining = enriched
             .filterNot { it.presentationKey() in rankedKeys }
             .sortedWith(
                 compareByDescending<ParsedStream> { it.isInstantPlaybackCandidate() }
@@ -1866,6 +2340,7 @@ class DetailViewModel(
         startupPresentation: StreamPresentationResult,
         fullPresentation: StreamPresentationResult,
         preferences: StreamPreferences,
+        continuationReference: SourceProfile? = null,
     ): StreamPresentationResult {
         val mergedOrdered = DetailPlaybackStartupOrchestrator.mergeStreams(
             startupStreams = startupPresentation.ordered,
@@ -1882,7 +2357,10 @@ class DetailViewModel(
 
         return StreamPresentationResult(
             ordered = mergedOrdered,
-            rankedPlayable = if (mergedRankedPlayable.isNotEmpty()) {
+            rankedPlayable = if (continuationReference != null) {
+                // Merge can prepend a cached fallback ahead of a newly fetched group match.
+                prioritizeStreamsForPresentation(mergedOrdered, preferences, continuationReference).rankedPlayable
+            } else if (mergedRankedPlayable.isNotEmpty()) {
                 mergedRankedPlayable
             } else {
                 prioritizeStreamsForPresentation(mergedOrdered, preferences).rankedPlayable
@@ -1899,7 +2377,7 @@ class DetailViewModel(
     }
 
     private fun ParsedStream.isInstantPlaybackCandidate(): Boolean {
-        return isCached || directUrl != null
+        return isCached || (directUrl != null && configuredNzb == null)
     }
 
     private fun removeFailedStreamCandidate(stream: ParsedStream) {
@@ -2287,7 +2765,10 @@ class DetailViewModel(
         if (!stream.codec.isNullOrBlank()) parts.add(stream.codec)
         if (stream.hdr != null) parts.add(stream.hdr)
         if (stream.size != null) parts.add(stream.size)
-        return "Playing: ${parts.joinToString(" · ")}"
+        val preset = settingsProvider?.invoke()?.buildStreamPreferences()?.let(com.torve.domain.model.PlaybackPreset::recognize)
+        if (stream.isCached) parts.add("cached")
+        if (stream.recentSuccessCount > 0) parts.add("played successfully before")
+        return "${preset?.label ?: "Selected source"}: ${parts.joinToString(" · ")}"
     }
 
     private fun Exception.shouldStopAutoResolveAndShowUser(): Boolean {
@@ -2303,12 +2784,13 @@ class DetailViewModel(
 
     private fun resolvingStatusMessage(stream: ParsedStream, provider: DebridServiceType?): String {
         return when {
+            stream.configuredNzb != null -> "Preparing Usenet video with TorBox..."
             stream.accelerationProvenanceKind == com.torve.domain.model.CandidateProvenanceKind.USENET_NZBDAV ->
                 "Preparing Usenet stream..."
             stream.isAddonHostedUrl() -> "Checking cloud stream readiness..."
             provider == DebridServiceType.REAL_DEBRID -> "Resolving with Real-Debrid..."
             provider != null -> "Resolving with ${provider.label}..."
-            stream.infoHash != null -> "Connect Real-Debrid in Panda to resolve this torrent stream."
+            stream.infoHash != null -> "Configure a playback provider in your extension to resolve this torrent stream."
             else -> "Resolving stream..."
         }
     }
@@ -2371,9 +2853,9 @@ class DetailViewModel(
     private fun streamResolveErrorMessage(error: Exception): String {
         return when (streamResolveErrorKey(error)) {
             com.torve.presentation.error.UserFacingError.STREAM_REAL_DEBRID_MISSING.messageKey ->
-                "Connect Real-Debrid in Panda to use this stream."
+                "Configure a playback provider in your extension to use this stream."
             com.torve.presentation.error.UserFacingError.STREAM_REAL_DEBRID_RECONNECT.messageKey ->
-                "Real-Debrid needs reconnecting. Open Settings > Advanced > Panda."
+                "Real-Debrid needs reconnecting. Open Extensions and update the provider configuration."
             com.torve.presentation.error.UserFacingError.STREAM_REAL_DEBRID_SOURCE_BLOCKED.messageKey ->
                 "Real-Debrid blocked this source. Try another source."
             com.torve.presentation.error.UserFacingError.STREAM_NO_CACHED_SOURCE.messageKey ->
@@ -2410,11 +2892,13 @@ class DetailViewModel(
             }
             println("TORVE_RESOLVE: Starting resolve hasHash=${stream.infoHash != null} hasUrl=${stream.directUrl != null} provider=$provider keyLen=${apiKey.length}")
             try {
-                val resolved = withTimeoutOrNull(90_000L) {
+                // A selected NZB may need a fresh cloud download before a video is ready.
+                val timeoutMs = if (stream.configuredNzb != null) 330_000L else 90_000L
+                val resolved = withTimeoutOrNull(timeoutMs) {
                     streamRepo.resolveStream(stream, provider, apiKey)
                 }
                 if (resolved == null) {
-                    println("TORVE_RESOLVE: Timed out after 90s")
+                    println("TORVE_RESOLVE: Timed out after ${timeoutMs / 1000}s")
                     streamRepo.reportPlaybackOutcome(stream, provider, success = false)
                     _state.update {
                         it.copy(
@@ -2445,12 +2929,38 @@ class DetailViewModel(
         }
     }
 
+    /** Recover the selected extension source using an already-prepared TorBox
+     * file. The native caller binds the file to its exact existing job and keeps
+     * account/source generation checks around the provider request.
+     */
+    fun resolvePreparedTorBoxStream(stream: ParsedStream, url: String, fileName: String, fileSize: Long): Boolean {
+        val resolved = DetailPlaybackStartupOrchestrator.preparedTorBoxStream(stream, url, fileName, fileSize)
+            ?: return false
+        streamFetchJob?.cancel()
+        streamFetchJob = scope.launch {
+            cancelPreparingLoop()
+            _state.update { it.copy(isResolving = true, resolveError = null, resolvedStream = null,
+                streamsError = null, autoPlayMessage = null, preparing = null) }
+            try {
+                val approved = streamRepo.authorizePreparedStream(stream, resolved)
+                dispatchResolved(stream, DebridServiceType.TORBOX, approved)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _state.update { it.copy(isResolving = false, autoPlayMessage = null,
+                    resolveError = streamResolveErrorKey(error)) }
+            }
+        }
+        return true
+    }
+
     private fun stageContinuationSelection(
         stream: ParsedStream,
         resolved: com.torve.domain.model.ResolvedStream,
         playbackUrl: String = resolved.url,
         origin: ContinuationSelectionOrigin,
     ) {
+        sourceTrackInspector?.associate(stream, playbackUrl)
         SourceContinuationSessionStore.session.stageResolvedSource(
             stream = stream,
             playbackUrl = playbackUrl,
@@ -2594,50 +3104,48 @@ class DetailViewModel(
             )
         }
         preparingJob = scope.launch {
-            repeat(PREPARING_MAX_ATTEMPTS) { attemptIdx ->
-                delay(PREPARING_PROBE_INTERVAL_MS)
-                // Re-read latest PreparingStreamState each tick so the attempt
-                // counter can advance independently of the loop's local idx.
-                val result = try {
-                    streamRepo.probeStreamReadiness(url)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (e: Exception) {
-                    com.torve.domain.repository.StreamReadiness.Failed(
-                        com.torve.presentation.error.UserFacingError.STREAM_RESOLVE_FAILED.messageKey,
-                    )
-                }
-                when (result) {
-                    is com.torve.domain.repository.StreamReadiness.Ready -> {
-                        stageContinuationSelection(stream, resolved, result.finalUrl, origin)
-                        _state.update {
-                            it.copy(
-                                preparing = null,
-                                isResolving = false,
-                                resolvedStream = resolved.copy(url = result.finalUrl),
-                                showStreamPicker = false,
-                                autoPlayMessage = readyMessage,
-                                resolveError = null,
-                            )
-                        }
-                        return@launch
+            // The budget includes resolver requests, which can themselves take
+            // minutes while a user's cloud service prepares its existing job.
+            val terminal = withTimeoutOrNull(PREPARING_PROBE_INTERVAL_MS * PREPARING_MAX_ATTEMPTS) {
+                repeat(PREPARING_MAX_ATTEMPTS) { attemptIdx ->
+                    delay(PREPARING_PROBE_INTERVAL_MS)
+                    val result = try {
+                        streamRepo.probeStreamReadiness(url)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        com.torve.domain.repository.StreamReadiness.Failed(
+                            com.torve.presentation.error.UserFacingError.STREAM_RESOLVE_FAILED.messageKey,
+                        )
                     }
-                    com.torve.domain.repository.StreamReadiness.Preparing -> {
-                        _state.update { s ->
-                            val current = s.preparing ?: return@update s
-                            s.copy(preparing = current.copy(attempt = attemptIdx + 2))
-                        }
+                    if (result != com.torve.domain.repository.StreamReadiness.Preparing) {
+                        return@withTimeoutOrNull result
                     }
-                    is com.torve.domain.repository.StreamReadiness.Failed -> {
-                        _state.update { it.withPreparingFailure(result.reason) }
-                        return@launch
+                    _state.update { s ->
+                        val current = s.preparing ?: return@update s
+                        s.copy(preparing = current.copy(attempt = attemptIdx + 2))
                     }
                 }
+                null
             }
-            // Budget exhausted — the cloud client hasn't produced a URL in
-            // 5 min. Clear preparing, surface a specific timeout message so
-            // the user can pick an alternate source.
-            _state.update { it.withPreparingFailure("error_stream_preparing_timeout") }
+            when (terminal) {
+                is com.torve.domain.repository.StreamReadiness.Ready -> {
+                    stageContinuationSelection(stream, resolved, terminal.finalUrl, origin)
+                    _state.update {
+                        it.copy(
+                            preparing = null,
+                            isResolving = false,
+                            resolvedStream = resolved.copy(url = terminal.finalUrl),
+                            showStreamPicker = false,
+                            autoPlayMessage = readyMessage,
+                            resolveError = null,
+                        )
+                    }
+                }
+                is com.torve.domain.repository.StreamReadiness.Failed ->
+                    _state.update { it.withPreparingFailure(terminal.reason) }
+                else -> _state.update { it.withPreparingFailure("error_stream_preparing_timeout") }
+            }
         }
     }
 
@@ -2660,19 +3168,7 @@ class DetailViewModel(
         streamFetchJob = null
         cancelPreparingLoop()
         cancelUsenetResolveAndPoll()
-        _state.update { state ->
-            state.copy(
-                preparing = null,
-                isLoadingStreams = false,
-                isLoadingMoreSources = false,
-                isResolving = false,
-                autoPlayMessage = null,
-                streamsError = null,
-                streamsErrorHint = null,
-                resolveError = null,
-                showStreamPicker = state.streams.isNotEmpty(),
-            )
-        }
+        _state.update { it.withSourceLookupCancelled() }
     }
 
     private fun cancelPreparingLoop() {
@@ -2856,7 +3352,13 @@ class DetailViewModel(
             } catch (_: Exception) {
                 traktSyncRepo.enqueueHistoryRemove(tmdbId, item.type, item.imdbId)
             }
-            // Simkl — no remove API available; SIMKL is push-only for history
+            runCatching {
+                integrationSecretStore.get(IntegrationSecretKey.SIMKL_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }?.let { token ->
+                    val value = SimklSyncItem(SimklIds(tmdb = tmdbId, imdb = item.imdbId))
+                    simklClient.removeFromHistory(token, if (item.type == MediaType.MOVIE)
+                        SimklSyncBody(movies = listOf(value)) else SimklSyncBody(shows = listOf(value)))
+                }
+            }.onFailure { if (it is CancellationException) throw it }
         }
     }
 
@@ -2886,55 +3388,88 @@ class DetailViewModel(
 
     fun markSeasonWatched(seasonNumber: Int) {
         val item = _state.value.mediaItem ?: return
-        val seasonDetail = _state.value.seasonDetail?.takeIf { it.seasonNumber == seasonNumber }
-        val episodeCount = seasonDetail?.episodes?.size
-            ?: item.seasons.find { it.seasonNumber == seasonNumber }?.episodeCount
-            ?: return
+        val season = _state.value.seasonDetail?.takeIf { it.seasonNumber == seasonNumber }
+            ?: item.seasons.find { it.seasonNumber == seasonNumber } ?: return
+        val numbers = if (season.episodes.isNotEmpty()) season.episodes.map { it.episodeNumber }.distinct()
+            else (1..season.episodeCount).toList()
+        updateEpisodeHistory(item) {
+            for (number in numbers) {
+                saveEpisodeWatched(item, seasonNumber, number, season.episodes.find { it.episodeNumber == number })
+            }
+            if (_state.value.mediaItem?.id == item.id) {
+                _state.update { it.copy(watchedEpisodes = it.watchedEpisodes + numbers.map { episodeKey(seasonNumber, it) }) }
+                resolveNextEpisode(preserveSelectedSeason = true)
+            }
+        }
+    }
 
+    fun markSeasonUnwatched(seasonNumber: Int) {
+        val item = _state.value.mediaItem ?: return
+        updateEpisodeHistory(item) {
+            // Include imported or no-longer-listed episodes as well as the visible season.
+            val season = _state.value.seasonDetail?.takeIf { it.seasonNumber == seasonNumber }
+                ?: item.seasons.find { it.seasonNumber == seasonNumber }
+            val numbers = buildSet {
+                if (season != null) {
+                    if (season.episodes.isNotEmpty()) addAll(season.episodes.map { it.episodeNumber })
+                    else addAll(1..season.episodeCount)
+                }
+                addAll(watchHistoryRepo.getForMedia(item.id).filter { it.seasonNumber == seasonNumber }
+                    .mapNotNull { it.episodeNumber })
+                watchProgressRepo.getProgress(item.id)?.takeIf { it.seasonNumber == seasonNumber }
+                    ?.episodeNumber?.let { add(it) }
+            }
+            for (number in numbers) clearEpisodeWatchedState(item, seasonNumber, number)
+            if (_state.value.mediaItem?.id == item.id) resolveNextEpisode(preserveSelectedSeason = true)
+            runCatching { traktSyncRepo.flushPendingWrites() }.onFailure { if (it is CancellationException) throw it }
+        }
+    }
+
+    private fun updateEpisodeHistory(item: MediaItem, action: suspend () -> Unit) {
+        if (item.type != MediaType.SERIES || _state.value.isUpdatingEpisodeHistory) return
+        _state.update { it.copy(isUpdatingEpisodeHistory = true, episodeHistoryError = null) }
         scope.launch {
             try {
-                val now = Clock.System.now().toEpochMilliseconds()
-                for (ep in 1..episodeCount) {
-                    val episode = seasonDetail?.episodes?.getOrNull(ep - 1)
-                    val entry = WatchHistoryEntry(
-                        id = "${item.id}_${episodeKey(seasonNumber, ep)}",
-                        mediaId = item.id,
-                        mediaType = MediaType.SERIES.name,
-                        title = episode?.name ?: "Episode $ep",
-                        posterUrl = item.posterUrl,
-                        backdropUrl = item.backdropUrl,
-                        watchedAt = now,
-                        durationWatchedMs = 0,
-                        seasonNumber = seasonNumber,
-                        episodeNumber = ep,
-                        showTitle = item.title,
-                    )
-                    watchHistoryRepo.record(entry)
-                    recordManualWatchedSession(
-                        item = item,
-                        eventAt = now,
-                        seasonNumber = seasonNumber,
-                        episodeNumber = ep,
-                        title = episode?.name ?: "Episode $ep",
-                        runtimeMinutes = episode?.runtime,
-                    )
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (_state.value.mediaItem?.id == item.id) {
+                    _state.update { it.copy(episodeHistoryError = "Couldn’t update watch status. Try again.") }
+                    // Reconcile a partially completed season before accepting another tap.
+                    runCatching {
+                        val watched = watchHistoryRepo.getForMedia(item.id).filter { it.countsAsWatchedEpisode() }
+                            .map { episodeKey(it.seasonNumber!!, it.episodeNumber!!) }.toSet()
+                        val progress = watchProgressRepo.getProgress(item.id)
+                        if (_state.value.mediaItem?.id == item.id) {
+                            _state.update { it.copy(watchedEpisodes = watched, watchProgress = progress) }
+                            resolveNextEpisode(preserveSelectedSeason = true)
+                        }
+                    }.onFailure { if (it is CancellationException) throw it }
                 }
-                val newWatched = _state.value.watchedEpisodes.toMutableSet()
-                for (ep in 1..episodeCount) {
-                    newWatched.add(episodeKey(seasonNumber, ep))
-                }
-                _state.update { it.copy(watchedEpisodes = newWatched) }
-                // Keep the season action that initiated this mutation attached
-                // and focused. The primary Play target still advances through
-                // streamContextSeason/streamContextEpisode.
-                resolveNextEpisode(preserveSelectedSeason = true)
-            } catch (_: Exception) { }
+            } finally {
+                if (_state.value.mediaItem?.id == item.id) _state.update { it.copy(isUpdatingEpisodeHistory = false) }
+            }
         }
+    }
+
+    private suspend fun saveEpisodeWatched(item: MediaItem, season: Int, number: Int, episode: Episode?) {
+        val now = Clock.System.now().toEpochMilliseconds()
+        val title = episode?.name ?: "Episode $number"
+        watchHistoryRepo.record(WatchHistoryEntry(
+            id = "${item.id}_${episodeKey(season, number)}", mediaId = item.id,
+            mediaType = MediaType.SERIES.name, title = title,
+            posterUrl = item.posterUrl, backdropUrl = item.backdropUrl, watchedAt = now,
+            durationWatchedMs = 0, seasonNumber = season, episodeNumber = number, showTitle = item.title,
+        ))
+        recordManualWatchedSession(item, now, season, number, title, episode?.runtime)
+        val progress = watchProgressRepo.getProgress(item.id)
+        if (_state.value.mediaItem?.id == item.id) _state.update { it.copy(watchProgress = progress) }
     }
 
     private suspend fun saveWholeItemWatchedProgress(item: com.torve.domain.model.MediaItem): Boolean {
         return try {
-            watchProgressRepo.saveProgress(
+            watchProgressRepo.markWatchedManually(
                 WatchProgress(
                     mediaId = item.id,
                     mediaType = item.type,
@@ -2991,7 +3526,7 @@ class DetailViewModel(
 
     /**
      * Toggle watched state for a single episode.
-     * Unwatching also clears any partial playback progress for that episode.
+     * Unwatching clears completed progress for that episode and retains partial resumes.
      */
     fun toggleEpisodeWatched(seasonNumber: Int, episodeNumber: Int) {
         val key = episodeKey(seasonNumber, episodeNumber)
@@ -3004,75 +3539,43 @@ class DetailViewModel(
 
     private fun markEpisodeWatched(seasonNumber: Int, episodeNumber: Int) {
         val item = _state.value.mediaItem ?: return
-        scope.launch {
-            try {
-                val epTitle = _state.value.seasonDetail?.episodes
-                    ?.getOrNull(episodeNumber - 1)?.name ?: "Episode $episodeNumber"
-                val episodeRuntime = _state.value.seasonDetail?.episodes
-                    ?.getOrNull(episodeNumber - 1)?.runtime
-                val now = Clock.System.now().toEpochMilliseconds()
-                val entry = WatchHistoryEntry(
-                    id = "${item.id}_${episodeKey(seasonNumber, episodeNumber)}",
-                    mediaId = item.id,
-                    mediaType = MediaType.SERIES.name,
-                    title = epTitle,
-                    posterUrl = item.posterUrl,
-                    backdropUrl = item.backdropUrl,
-                    watchedAt = now,
-                    durationWatchedMs = 0,
-                    seasonNumber = seasonNumber,
-                    episodeNumber = episodeNumber,
-                    showTitle = item.title,
-                )
-                watchHistoryRepo.record(entry)
-                recordManualWatchedSession(
-                    item = item,
-                    eventAt = now,
-                    seasonNumber = seasonNumber,
-                    episodeNumber = episodeNumber,
-                    title = epTitle,
-                    runtimeMinutes = episodeRuntime,
-                )
-                val newWatched = _state.value.watchedEpisodes + episodeKey(seasonNumber, episodeNumber)
-                _state.update { it.copy(watchedEpisodes = newWatched) }
-                resolveNextEpisode()
-            } catch (_: Exception) { }
+        val episode = _state.value.seasonDetail?.takeIf { it.seasonNumber == seasonNumber }
+            ?.episodes?.find { it.episodeNumber == episodeNumber }
+        updateEpisodeHistory(item) {
+            saveEpisodeWatched(item, seasonNumber, episodeNumber, episode)
+            if (_state.value.mediaItem?.id == item.id) {
+                _state.update { it.copy(watchedEpisodes = it.watchedEpisodes + episodeKey(seasonNumber, episodeNumber)) }
+                resolveNextEpisode(preserveSelectedSeason = true)
+            }
         }
     }
 
     private fun unmarkEpisodeWatched(seasonNumber: Int, episodeNumber: Int) {
         val item = _state.value.mediaItem ?: return
-        scope.launch {
-            try {
-                // Remove watch history entry
-                val historyId = "${item.id}_${episodeKey(seasonNumber, episodeNumber)}"
-                watchHistoryRepo.delete(historyId)
-                // Clear partial playback progress for this episode so the resolver
-                // does not immediately surface it as "Resume".
-                watchProgressRepo.deleteProgress(item.id)
-                // Update UI state immediately so it doesn't flicker back on reload
-                val newWatched = _state.value.watchedEpisodes - episodeKey(seasonNumber, episodeNumber)
-                _state.update { it.copy(watchedEpisodes = newWatched, watchProgress = null) }
-                resolveNextEpisode()
-            } catch (_: Exception) { }
-            // Remove from Trakt so syncFromTrakt cannot re-import this episode.
-            val tmdbId = item.tmdbId ?: return@launch
-            val ids = com.torve.data.trakt.TraktIds(tmdb = tmdbId)
-            val season = com.torve.data.trakt.TraktHistorySeasonEntry(
-                number = seasonNumber,
-                episodes = listOf(com.torve.data.trakt.TraktHistoryEpisodeEntry(number = episodeNumber)),
-            )
-            val show = com.torve.data.trakt.TraktHistoryShow(ids = ids, seasons = listOf(season))
-            try {
-                traktApi.removeFromHistory(com.torve.data.trakt.TraktRemoveHistoryBody(shows = listOf(show)))
-            } catch (_: Exception) {
-                traktSyncRepo.enqueueEpisodeHistoryRemove(
-                    tmdbId = tmdbId,
-                    imdbId = item.imdbId,
-                    season = seasonNumber,
-                    episode = episodeNumber,
-                )
-            }
+        updateEpisodeHistory(item) {
+            clearEpisodeWatchedState(item, seasonNumber, episodeNumber)
+            if (_state.value.mediaItem?.id == item.id) resolveNextEpisode(preserveSelectedSeason = true)
+            runCatching { traktSyncRepo.flushPendingWrites() }.onFailure { if (it is CancellationException) throw it }
+        }
+    }
+
+    private suspend fun clearEpisodeWatchedState(item: MediaItem, season: Int, episode: Int) {
+        // Queue the removal before clearing local and imported history representations.
+        item.tmdbId?.let { tmdbId ->
+            traktSyncRepo.enqueueEpisodeHistoryRemove(tmdbId = tmdbId, imdbId = item.imdbId,
+                season = season, episode = episode)
+        }
+        watchHistoryRepo.deleteEpisode(item.id, season, episode)
+        val progress = watchProgressRepo.getProgress(item.id)
+        val clearProgress = shouldClearEpisodeProgressOnUnwatch(progress, season, episode)
+        if (clearProgress) watchProgressRepo.deleteProgress(item.id)
+        val recovered = if (progress == null || clearProgress) {
+            watchSessionRecorder?.getUnfinishedEpisodeBookmark(item.id, season, episode)
+        } else null
+        if (recovered != null) watchProgressRepo.saveProgress(recovered)
+        if (_state.value.mediaItem?.id == item.id) {
+            _state.update { it.copy(watchedEpisodes = it.watchedEpisodes - episodeKey(season, episode),
+                watchProgress = recovered ?: progress.takeUnless { clearProgress }) }
         }
     }
 
@@ -3080,38 +3583,69 @@ class DetailViewModel(
      * Refresh watch state from repositories (media-scoped, not full-table).
      * Call after returning from player, after toggling watched, or after sync.
      */
-    fun refreshWatchState() {
+    fun refreshWatchState(preserveSelectedSeason: Boolean = false) {
         val item = _state.value.mediaItem ?: return
         scope.launch {
             try {
                 // Refresh watched episodes (media-scoped)
                 val history = watchHistoryRepo.getForMedia(item.id)
                 val watched = history
-                    .filter { it.seasonNumber != null && it.episodeNumber != null }
+                    .filter { it.countsAsWatchedEpisode() }
                     .map { episodeKey(it.seasonNumber!!, it.episodeNumber!!) }
                     .toSet()
                 // Refresh playback progress
                 val progress = watchProgressRepo.getProgress(item.id)
+                if (_state.value.mediaItem?.id != item.id) return@launch
                 _state.update { it.copy(watchedEpisodes = watched, watchProgress = progress) }
-                resolveNextEpisode()
+                resolveNextEpisode(preserveSelectedSeason = preserveSelectedSeason)
             } catch (_: Exception) { }
         }
     }
 
-    fun loadWatchedEpisodes() {
+    /** Quiet, series-scoped cloud refresh; callers control its visible lifetime. */
+    suspend fun refreshSeriesWatchState() {
         val item = _state.value.mediaItem ?: return
-        scope.launch {
-            try {
-                val history = watchHistoryRepo.getForMedia(item.id)
-                val watched = history
-                    .filter { it.seasonNumber != null && it.episodeNumber != null }
-                    .map { episodeKey(it.seasonNumber!!, it.episodeNumber!!) }
-                    .toSet()
-                _state.update { it.copy(watchedEpisodes = watched) }
-                resolveNextEpisode()
-                warmupLikelyPlaybackTarget(ContentWarmupTrigger.DETAIL_OPEN)
-            } catch (_: Exception) { }
+        if (item.type != MediaType.SERIES) return
+        try {
+            watchHistoryRepo.refreshSeries(item)
+            if (_state.value.mediaItem?.id == item.id) refreshWatchState(preserveSelectedSeason = true)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            // Keep the cached watched set available while offline or unauthorized.
+            val status = when (e) {
+                is com.torve.data.trakt.TraktServerException -> e.status
+                is com.torve.data.trakt.TraktUnknownException -> e.status
+                is com.torve.data.trakt.TraktRateLimitedException -> e.status
+                is com.torve.data.trakt.api.TraktAuthorizationRequiredException -> 401
+                else -> 0
+            }
+            println("EpisodeWatchSync media=${item.tmdbId ?: 0} result=failed kind=${e::class.simpleName} status=$status cause=${e.cause?.let { it::class.simpleName } ?: "none"}")
         }
+    }
+
+    fun loadWatchedEpisodes(preserveSelectedSeason: Boolean = false) {
+        val item = _state.value.mediaItem ?: return
+        watchedEpisodesJob?.cancel()
+        watchedEpisodesJob = scope.launch {
+            var initial = true
+            try {
+                watchHistoryRepo.observeForMedia(item.id).collectLatest { history ->
+                    if (_state.value.mediaItem?.id != item.id) return@collectLatest
+                    val watched = history
+                        .filter { it.countsAsWatchedEpisode() }
+                        .map { episodeKey(it.seasonNumber!!, it.episodeNumber!!) }
+                        .toSet()
+                    _state.update { it.copy(watchedEpisodes = watched) }
+                    resolveNextEpisode(preserveSelectedSeason = preserveSelectedSeason || !initial)
+                    if (initial) warmupLikelyPlaybackTarget(ContentWarmupTrigger.DETAIL_OPEN)
+                    initial = false
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+            }
+        }
+        seriesWatchRefreshJob?.cancel()
+        seriesWatchRefreshJob = scope.launch { refreshSeriesWatchState() }
     }
 
     private suspend fun buildStartupRequest(

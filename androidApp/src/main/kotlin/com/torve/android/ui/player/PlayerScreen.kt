@@ -1,5 +1,10 @@
 package com.torve.android.ui.player
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
+import com.torve.domain.model.extractTmdbIdOrNull
+import com.torve.domain.model.extractImdbIdOrNull
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import android.app.Activity
 import android.util.Log
 import android.content.pm.ActivityInfo
@@ -80,6 +85,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -105,6 +111,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.torve.android.R
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -142,21 +149,8 @@ import com.torve.data.addon.StreamRuntimeTelemetry
 import com.torve.data.addon.StreamSelector
 import com.torve.data.addon.StreamSelectionContext
 import com.torve.data.addon.isAddonHostedUrl
-import com.torve.data.simkl.SimklClient
-import com.torve.data.simkl.SimklIds
-import com.torve.data.simkl.SimklSyncBody
-import com.torve.data.simkl.SimklSyncItem
 import com.torve.data.stats.WatchSessionMediaIdentity
 import com.torve.data.stats.WatchSessionRecorder
-import com.torve.data.trakt.TraktClient
-import com.torve.domain.integrations.IntegrationSecretKey
-import com.torve.domain.integrations.IntegrationSecretStore
-import com.torve.data.trakt.TraktHistoryBody
-import com.torve.data.trakt.TraktHistoryEpisodeEntry
-import com.torve.data.trakt.TraktHistoryMovie
-import com.torve.data.trakt.TraktHistorySeasonEntry
-import com.torve.data.trakt.TraktHistoryShow
-import com.torve.data.trakt.TraktIds
 import com.torve.domain.model.DebridServiceType
 import com.torve.domain.model.MediaType
 import com.torve.domain.model.NextEpisodeMode
@@ -165,7 +159,6 @@ import com.torve.domain.model.SourceAccelerationContext
 import com.torve.domain.model.SourceAccelerationRequest
 import com.torve.domain.model.StartupCandidatesSnapshot
 import com.torve.domain.model.StreamFetchPolicy
-import com.torve.domain.model.WatchHistoryEntry
 import com.torve.domain.model.WatchProgress
 import com.torve.domain.model.extractImdbIdOrNull
 import com.torve.domain.model.extractTmdbIdOrNull
@@ -174,7 +167,6 @@ import com.torve.data.subtitles.RankedSubtitle
 import com.torve.data.subtitles.SubtitleDiscoveryRequest
 import com.torve.data.subtitles.SubtitleDiscoveryService
 import com.torve.data.subtitles.SubtitleDownloadValidator
-import com.torve.data.subtitles.SubtitleValidationResult
 import com.torve.data.subtitles.INITIAL_PAGE_LIMIT
 import com.torve.data.subtitles.MAX_PAGE_LIMIT
 import com.torve.data.subtitles.languageInfo
@@ -192,7 +184,6 @@ import com.torve.domain.repository.AddonRepository
 import com.torve.domain.repository.MetadataRepository
 import com.torve.domain.repository.StreamRepository
 import com.torve.domain.repository.PreferencesRepository
-import com.torve.domain.repository.WatchHistoryRepository
 import com.torve.domain.repository.WatchProgressRepository
 import com.torve.domain.telemetry.StreamPathDiagnostics
 import com.torve.domain.telemetry.StreamPathTelemetryContext
@@ -203,9 +194,14 @@ import com.torve.presentation.player.TraktScrobbler
 import com.torve.presentation.settings.SettingsViewModel
 import com.torve.presentation.streampicker.StreamFallbackOrdering
 import com.torve.platform.NetworkMonitor
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
 import kotlin.math.absoluteValue
@@ -231,7 +227,6 @@ fun PlayerScreen(
     onBack: () -> Unit,
     onStop: (() -> Unit)? = null,
     watchProgressRepo: WatchProgressRepository = koinInject(),
-    watchHistoryRepo: WatchHistoryRepository = koinInject(),
     metadataRepo: MetadataRepository = koinInject(),
     streamRepo: StreamRepository = koinInject(),
     streamSelector: StreamSelector = koinInject(),
@@ -240,15 +235,21 @@ fun PlayerScreen(
     settingsViewModel: SettingsViewModel = koinInject(),
     syncCoordinator: SyncCoordinator = koinInject(),
     traktScrobbler: TraktScrobbler = koinInject(),
-    traktClient: TraktClient = koinInject(),
-    simklClient: SimklClient = koinInject(),
-    integrationSecretStore: IntegrationSecretStore = koinInject(),
     prefsRepo: PreferencesRepository = koinInject(),
     openSubtitlesClient: OpenSubtitlesClient = koinInject(),
     telemetry: TelemetryEmitter = koinInject(),
     watchSessionRecorder: WatchSessionRecorder = koinInject(),
     networkMonitor: NetworkMonitor = koinInject(),
 ) {
+    // Titles/channels are restricted before source selection. FamilyAppGate
+    // stops the active player when the profile or its restrictions change.
+
+    val isReplayPlayback = mediaId.startsWith("web-replay:")
+    val replayStore: com.torve.data.replays.ReplayPlaybackStore = koinInject()
+    val replayIds: com.torve.data.auth.UserIdProvider = koinInject()
+    val replayOwner = remember(url, mediaId) { replayIds.currentDataUserId() }
+    val replayRequestHeaders = remember(url, replayOwner) { if (isReplayPlayback) replayStore.consumeHeaders(url) else null }
+    var replayOutputObserved by remember(url, mediaId) { mutableStateOf(false) }
     val context = LocalContext.current
     val playbackSegmentEngine: PlaybackSegmentEngine = koinInject()
     val voiceInputUnavailableFallback = context.getString(R.string.voice_input_unavailable)
@@ -318,6 +319,10 @@ fun PlayerScreen(
     }
     var sliderPosition by remember { mutableFloatStateOf(0f) }
     var isSeeking by remember { mutableStateOf(false) }
+    var showSynopsis by remember { mutableStateOf(false) }
+    var synopsis by remember { mutableStateOf<com.torve.presentation.apple.ApplePlaybackSynopsis?>(null) }
+    var synopsisLoading by remember { mutableStateOf(false) }
+    var synopsisSpoilersHidden by remember { mutableStateOf(false) }
     var showTrackDialog by remember { mutableStateOf(false) }
     var trackDialogSubtitlesOnly by remember { mutableStateOf(true) }
     var subtitleFetchState by remember { mutableStateOf<SubtitleFetchState>(SubtitleFetchState.Idle) }
@@ -471,6 +476,25 @@ fun PlayerScreen(
     // Trakt scrobble state
     val channelsState by channelsViewModel.state.collectAsState()
     val settingsState by settingsViewModel.state.collectAsState()
+    LaunchedEffect(showSynopsis, mediaId, currentSeasonNumber, currentEpisodeNumber, settingsState.personalDataUserId, settingsState.appLanguage) {
+        synopsis = null
+        if (showSynopsis) {
+            synopsisLoading = true
+            try {
+                synopsisSpoilersHidden = prefsRepo.getString(com.torve.presentation.watching.KEY_HIDE_UNWATCHED_SPOILERS) == "true"
+                val dataOwner = org.koin.java.KoinJavaComponent.getKoin().get<com.torve.data.auth.UserIdProvider>().currentDataUserId()
+                val kind = if (mediaType == "tv" || mediaType == "series") com.torve.domain.model.MediaType.SERIES else com.torve.domain.model.MediaType.MOVIE
+                val cached = PlaybackMetadataStore.snapshot(dataOwner, mediaId, kind)
+                val seed = cached?.mediaItem ?: com.torve.domain.model.MediaItem(id = mediaId, title = if (kind == com.torve.domain.model.MediaType.SERIES) title else currentTitle,
+                    type = kind, tmdbId = showTmdbId ?: mediaId.extractTmdbIdOrNull(), imdbId = showImdbId ?: mediaId.extractImdbIdOrNull())
+                val fallback = PlaybackMetadataStore.synopsis(dataOwner, mediaId, kind, currentSeasonNumber, currentEpisodeNumber)
+                synopsis = fallback
+                synopsis = com.torve.presentation.apple.AppleNativeFeatures(org.koin.java.KoinJavaComponent.getKoin())
+                    .fullSynopsis(seed, currentSeasonNumber, currentEpisodeNumber, fallback?.overview.orEmpty())
+            } finally { synopsisLoading = false }
+        }
+    }
+
     val traktAccessToken = settingsState.traktAccessToken
     val traktScrobbleEnabled = settingsState.traktScrobbleEnabled
     // Resolve the TMDB id for this play session. For IMDB-only addons the
@@ -495,6 +519,7 @@ fun PlayerScreen(
     val tmdbId = resolvedTmdbId
     val parsedMediaType = MediaType.fromString(mediaType)
     fun currentWatchSessionIdentity(): WatchSessionMediaIdentity? {
+        if (isReplayPlayback) return null
         val isSeries = parsedMediaType == MediaType.SERIES
         val resolvedMediaId = if (isSeries) {
             showTmdbId?.takeIf { it > 0 }?.toString()
@@ -520,7 +545,6 @@ fun PlayerScreen(
             imdbId = showImdbId?.takeIf { it.isNotBlank() } ?: mediaId.extractImdbIdOrNull(),
         )
     }
-    var hasMarkedWatched by remember { mutableStateOf(false) }
     val voiceCommandNotRecognizedLabel = "Voice command not recognized"
     val voiceCommandPlayLabel = "Play"
     val voiceCommandPauseLabel = "Pause"
@@ -545,14 +569,22 @@ fun PlayerScreen(
     var preferredAudioTrackTag by remember(trackPrefsKey) { mutableStateOf<String?>(null) }
     var preferredSubtitleTrackTag by remember(trackPrefsKey) { mutableStateOf<String?>(null) }
     var subtitlesPreferredEnabled by remember(trackPrefsKey) { mutableStateOf(true) }
-    var trackPrefsAppliedForUrl by remember { mutableStateOf(false) }
+    var audioChosenManually by remember(currentUrl) { mutableStateOf(false) }
+    var subtitleChosenManually by remember(currentUrl) { mutableStateOf(false) }
+    var serverInitialTracks by remember { mutableStateOf<com.torve.android.files.ServerInitialTracks?>(null) }
+    var serverInitialUrl by remember { mutableStateOf<String?>(null) }
+    var serverAudioApplied by remember { mutableStateOf(false) }
+    var serverSubtitleApplied by remember { mutableStateOf(false) }
+    val sourceTrackInspector = org.koin.compose.koinInject<com.torve.android.player.AndroidSourceTrackInspector>()
+    val playbackTrackOwner = remember(currentUrl) { sourceTrackInspector.owner() }
+    val selectedSourceLanguage = remember(currentUrl) { sourceTrackInspector.languageFor(currentUrl) }
 
     // Helper to check if scrobbling should fire
-    val canScrobble = traktScrobbleEnabled && traktAccessToken.isNotBlank() && tmdbId > 0
+    val canScrobble = !isReplayPlayback && traktScrobbleEnabled && traktAccessToken.isNotBlank() && tmdbId > 0
 
     val visibleTopMenuTargets = buildList {
         add(TopMenuFocusTarget.BACK)
-        if (isTv) add(TopMenuFocusTarget.STOP)
+        if (!isLiveChannelPlayback) add(TopMenuFocusTarget.SYNOPSIS)
         if (castAvailable) add(TopMenuFocusTarget.CAST)
         if (!isTv) add(TopMenuFocusTarget.HANDOFF)
         if (!isTv) add(TopMenuFocusTarget.VOICE)
@@ -580,7 +612,7 @@ fun PlayerScreen(
     val engine = remember(forceExoPlayerOnMobile, retainedEngine) {
         if (retainedEngine != null) {
             retainedEngine as PlayerEngine
-        } else if (isTv || forceExoPlayerOnMobile) {
+        } else if (isTv || forceExoPlayerOnMobile || mediaId.startsWith("webdav:")) {
             val exoEngine = ExoPlayerEngine(context)
             exoEngine.initialize()
             exoEngine as PlayerEngine
@@ -604,14 +636,65 @@ fun PlayerScreen(
         }
     }
 
+    val playbackAuthentication = remember(engine) {
+        (engine as? ExoPlayerEngine)?.playbackRequestAuthentication
+            ?: com.torve.android.files.PlaybackRequestAuthentication()
+    }
+
     // The source-aware browser attaches only a validated candidate. The list
     // is cleared whenever the active source fingerprint or episode changes.
     var externalSubtitles by remember { mutableStateOf<List<ExternalSubtitle>>(emptyList()) }
+    var downloadedSubtitleFile by remember { mutableStateOf<File?>(null) }
+    var subtitleDownloadJob by remember { mutableStateOf<Job?>(null) }
+    DisposableEffect(downloadedSubtitleFile) {
+        val file = downloadedSubtitleFile
+        onDispose { file?.delete() }
+    }
 
-    fun requestPlayback(url: String) {
+    val playbackMetadata = PlaybackMetadataStore.snapshot(replayOwner, mediaId, parsedMediaType)
+    val runtimeMinutes = when (parsedMediaType) {
+        MediaType.MOVIE -> playbackMetadata?.mediaItem?.runtime
+        MediaType.SERIES -> sequenceOf(
+            playbackMetadata?.seasonDetail,
+            loadedSeasons.firstOrNull { it.seasonNumber == currentSeasonNumber },
+        ).filterNotNull().filter { it.seasonNumber == currentSeasonNumber }
+            .flatMap { it.episodes.asSequence() }
+            .firstNotNullOfOrNull { episode ->
+                episode.runtime?.takeIf { episode.episodeNumber == currentEpisodeNumber && it > 0 }
+            }
+    }
+    val expectedRuntimeMs = runtimeMinutes?.takeIf { it > 0 }?.times(60_000L)
+    val viewingSession = remember(engine, mediaId, currentSeasonNumber, currentEpisodeNumber, expectedRuntimeMs) {
+        PlayerViewingSession(expectedRuntimeMs)
+    }
+    val activeViewingSession by rememberUpdatedState(viewingSession)
+
+    fun playerProgress(positionMs: Long, durationMs: Long) = WatchProgress(
+        mediaId = mediaId,
+        mediaType = parsedMediaType,
+        title = currentTitle,
+        posterUrl = posterUrl.takeIf { it.isNotBlank() },
+        backdropUrl = backdropUrl.takeIf { it.isNotBlank() },
+        positionMs = positionMs,
+        durationMs = durationMs,
+        seasonNumber = currentSeasonNumber,
+        episodeNumber = currentEpisodeNumber,
+        showTitle = title.takeIf { parsedMediaType == MediaType.SERIES && it.isNotBlank() },
+    )
+
+    suspend fun savePlayerProgress(progress: WatchProgress) {
+        val coverage = activeViewingSession.coverage(progress.durationMs) ?: return
+        watchProgressRepo.savePlaybackProgress(progress, coverage)
+    }
+    fun attachReplayHeaders(target: String) {
+        if (target == url) replayRequestHeaders?.let { engine.setNextRequestHeaders(it) }
+    }
+    fun requestPlayback(url: String, reloadingSubtitles: Boolean = false) {
         if (url.isBlank()) return
+        activeViewingSession.discontinuity()
         if (currentUrl != url) {
             externalSubtitles = emptyList()
+            downloadedSubtitleFile = null
             pendingSubtitleAutoSelect = false
             subtitleFetchState = SubtitleFetchState.Idle
             showSubtitleSearch = false
@@ -633,21 +716,22 @@ fun PlayerScreen(
         // reset can run after the engine already reported its first frame and
         // would make the cinematic loading layer visible forever.
         resetPlaybackHealthWindow()
-        // Consume any LAN handoff staged before navigation. The route
-        // schema can't carry HTTP headers, so the LAN-from-Home /
-        // LAN-from-Details flows stage them in
-        // PendingLanPlaybackHandoff. setNextRequestHeaders is
-        // single-shot so it MUST be called before play() on the same
-        // engine.
-        com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff
-            .consumeFor(url)
-            ?.let { headers -> engine.setNextRequestHeaders(headers) }
-        if (useMpv) {
-            if (mpvSurfaceReady) {
-                engine.play(url, externalSubtitles)
-            }
-        } else {
-            engine.play(url, externalSubtitles)
+        // Initial playback and retries use the same profile-scoped handoff.
+        val owner = replayIds.currentDataUserId()
+        val authenticatedHeaders = playbackAuthentication.headersFor(url, owner)
+        serverInitialTracks = playbackAuthentication.initialTracksFor(url, owner)
+        serverInitialUrl = url
+        if (!reloadingSubtitles) serverAudioApplied = false
+        serverSubtitleApplied = externalSubtitles.isNotEmpty()
+        val lanHeaders = com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff.consumeFor(url)
+        when {
+            authenticatedHeaders != null -> engine.setNextRequestHeaders(authenticatedHeaders + ("Torve-Internal-Origin-Scope" to url))
+            lanHeaders != null -> engine.setNextRequestHeaders(lanHeaders)
+            else -> attachReplayHeaders(url)
+        }
+        when {
+            reloadingSubtitles && engine is ExoPlayerEngine -> engine.reloadWithSubtitles(url, externalSubtitles)
+            !useMpv || mpvSurfaceReady -> engine.play(url, externalSubtitles)
         }
     }
 
@@ -666,6 +750,7 @@ fun PlayerScreen(
                 showNextEpisodeOverlay = false
             }
         }
+        activeViewingSession.discontinuity()
         engine.seekTo(clampedTarget)
         if (showTvFeedback && isTv) {
             val currentSnapshot = currentPosition.coerceAtLeast(0L)
@@ -829,8 +914,9 @@ fun PlayerScreen(
         errorMessage = null
         attemptedAutoStreamKeys = emptySet()
         scope.launch {
-            val switched = trySwitchToStableSource(reason = "user_retry", force = true)
-            if (switched) return@launch
+            if (!playbackAuthentication.isPlex(failedUrl, replayIds.currentDataUserId()) &&
+                trySwitchToStableSource(reason = "user_retry", force = true)
+            ) return@launch
             if (failedUrl.isBlank()) {
                 errorMessage = "No playback URL available"
                 return@launch
@@ -1013,6 +1099,7 @@ fun PlayerScreen(
 
     val handleBackAction: () -> Boolean = {
         when {
+            showSynopsis -> { showSynopsis = false; showControls = true; topMenuFocusTick++; true }
             showResumePrompt -> {
                 showResumePrompt = false
                 initialStartPositionConsumed = true
@@ -1081,9 +1168,10 @@ fun PlayerScreen(
     fun requestExitPlayer() {
         if (playerExitInFlight) return
         playerExitInFlight = true
-        exitSnapshotPositionMs = maxOf(engine.state.positionMs, currentPosition).coerceAtLeast(0L)
+        exitSnapshotPositionMs = ((engine as? ExoPlayerEngine)?.getExoPlayer()?.currentPosition
+            ?: engine.state.positionMs).coerceAtLeast(0L)
         exitSnapshotDurationMs = duration.coerceAtLeast(0L)
-        if (!useMpv) {
+        if (!useMpv && !isReplayPlayback) {
             (engine as? ExoPlayerEngine)?.let { exoEngine ->
                 retainPlaybackOnExit = true
                 ActivePlaybackState.retain(
@@ -1124,10 +1212,17 @@ fun PlayerScreen(
         if (playerExitInFlight) return
         playerExitInFlight = true
         retainPlaybackOnExit = false
+        exitSnapshotPositionMs = ((engine as? ExoPlayerEngine)?.getExoPlayer()?.currentPosition
+            ?: engine.state.positionMs).coerceAtLeast(0L)
+        exitSnapshotDurationMs = duration.coerceAtLeast(0L)
         ActivePlaybackState.stopAndClear()
         runCatching { engine.stop() }
         (onStop ?: onBack)()
     }
+
+    com.torve.android.remote.TorveRemoteTransportSurface(com.torve.android.remote.TorveRemoteTransport(
+        playPause = togglePlayback, stop = ::stopAndExitPlayer, seek = { delta -> seekBy(delta) },
+    ))
 
     fun recoverFromPlaybackFailure(reason: String, errorCode: Int) {
         if (codecFallbackInProgress || playerExitInFlight) return
@@ -1235,12 +1330,12 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(currentUrl, currentSeasonNumber, currentEpisodeNumber) {
-        trackPrefsAppliedForUrl = false
         currentStreamHostKey = StreamRuntimeTelemetry.keyForUrl(currentUrl)
         currentStreamHostKey?.let { StreamRuntimeTelemetry.recordPlayAttempt(it) }
         resetSeekAcceleration()
         tvSeekFeedbackVisible = false
         externalSubtitles = emptyList()
+        downloadedSubtitleFile = null
         pendingSubtitleAutoSelect = false
         subtitleFetchState = SubtitleFetchState.Idle
         showSubtitleSearch = false
@@ -1248,74 +1343,57 @@ fun PlayerScreen(
         engine.setSubtitleDelay(0)
     }
 
-    LaunchedEffect(trackPrefsLoaded, trackPrefsAppliedForUrl, audioTracks, subtitleTracks, currentUrl) {
-        if (!trackPrefsLoaded || trackPrefsAppliedForUrl) return@LaunchedEffect
-        if (audioTracks.isEmpty() && subtitleTracks.isEmpty()) return@LaunchedEffect
-
-        // Step 1: audio. Prefer the per-content remembered tag; if none,
-        // try matching the global preferredAudioLanguage from Settings.
-        // Track whether the user's preferred audio language is actually
-        // present — drives the audio→sub fallback below.
-        val preferredAudioLanguage = settingsState.preferredAudioLanguage
-            .trim()
-            .takeIf { it.isNotBlank() }
-            ?.lowercase()
-        var preferredAudioLanguageMatched = preferredAudioLanguage == null
-        preferredAudioTrackTag?.let { preferredTag ->
-            audioTracks.firstOrNull { trackPreferenceTag(it) == preferredTag }?.let { track ->
+    LaunchedEffect(currentUrl, serverInitialTracks, audioTracks, subtitleTracks) {
+        val choice = serverInitialTracks?.takeIf { serverInitialUrl == currentUrl } ?: return@LaunchedEffect
+        if (!serverAudioApplied && choice.audioIndex != null) {
+            audioTracks.getOrNull(choice.audioIndex)?.let { track ->
+                audioChosenManually = true; serverAudioApplied = true
                 if (!track.isSelected) engine.selectAudioTrack(track.id)
-                if (preferredAudioLanguage != null && languageMatches(track.language, preferredAudioLanguage)) {
-                    preferredAudioLanguageMatched = true
+            }
+        }
+        if (!serverSubtitleApplied && choice.subtitlesEnabled != null) {
+            if (choice.subtitlesEnabled == false) {
+                if (subtitleTracks.isNotEmpty()) {
+                    subtitleChosenManually = true; serverSubtitleApplied = true; engine.disableSubtitles()
                 }
-            }
+            } else choice.subtitleIndex?.let { index -> subtitleTracks.getOrNull(index)?.let { track ->
+                subtitleChosenManually = true; serverSubtitleApplied = true
+                if (!track.isSelected) engine.selectSubtitleTrack(track.id)
+            } }
         }
-        if (preferredAudioTrackTag == null && preferredAudioLanguage != null) {
-            val langTrack = audioTracks.firstOrNull { languageMatches(it.language, preferredAudioLanguage) }
-            if (langTrack != null) {
-                if (!langTrack.isSelected) engine.selectAudioTrack(langTrack.id)
-                preferredAudioLanguageMatched = true
-            }
-        }
-        // If preferredAudioLanguage is set but no track matches, the
-        // currently-selected audio is in a different language — the
-        // audio→sub fallback below will try to compensate.
+    }
 
-        // Step 2: subtitles. Priority order when subtitles are allowed:
-        //   1. Per-content remembered track tag (user's explicit last pick).
-        //   2. Global preferredSubtitleLanguage from Settings.
-        //   3. Audio-unavailable fallback: if preferredAudioLanguage is set
-        //      and no matching audio was found, enable a subtitle in that
-        //      language so the user at least has text in their preferred
-        //      language. Never forces subs on when the user has explicitly
-        //      disabled them — subtitlesPreferredEnabled is authoritative.
-        if (subtitlesPreferredEnabled) {
-            val applied = applyPreferredSubtitle(
-                subtitleTracks = subtitleTracks,
-                perContentTag = preferredSubtitleTrackTag,
-                preferredSubtitleLanguage = settingsState.preferredSubtitleLanguage
-                    .trim()
-                    .takeIf { it.isNotBlank() }
-                    ?.lowercase(),
-                audioFallbackLanguage = preferredAudioLanguage?.takeIf { !preferredAudioLanguageMatched },
-                selectTrack = { engine.selectSubtitleTrack(it) },
-            )
-            if (!applied && subtitleTracks.any { it.isSelected } && preferredSubtitleTrackTag == null) {
-                // No explicit preference matched; leave ExoPlayer's default
-                // selection alone so embedded "forced" tracks still work.
-            }
-        } else if (subtitleTracks.any { it.isSelected }) {
-            engine.disableSubtitles()
-        }
+    LaunchedEffect(trackPrefsLoaded, serverInitialTracks, audioTracks, subtitleTracks, currentUrl,
+        settingsState.preferredAudioLanguage, settingsState.appLanguage, settingsState.allowSubtitleLanguageFallback,
+        settingsState.preferredSubtitleLanguage) {
+        if (!trackPrefsLoaded || audioTracks.isEmpty()) return@LaunchedEffect
+        val language = selectedSourceLanguage?.language ?: com.torve.domain.player.PlaybackLanguagePolicy.preferredLanguage(
+            settingsState.preferredAudioLanguage, settingsState.appLanguage.code)
+        val selection = com.torve.android.player.playbackLanguageSelection(
+            audio = audioTracks, subtitles = subtitleTracks, language = language,
+            allowSubtitleFallback = selectedSourceLanguage?.allowSubtitles ?: settingsState.allowSubtitleLanguageFallback,
+            rememberedAudio = preferredAudioTrackTag, rememberedSubtitle = preferredSubtitleTrackTag,
+            preferredSubtitle = settingsState.preferredSubtitleLanguage.trim().takeIf { it.isNotBlank() },
+            subtitlesEnabled = subtitlesPreferredEnabled, audioChosenManually = audioChosenManually || (serverInitialUrl == currentUrl && serverInitialTracks?.audioIndex != null),
+            subtitleChosenManually = subtitleChosenManually || (serverInitialUrl == currentUrl && serverInitialTracks?.subtitlesEnabled != null))
+        selection.audioId?.let { id -> if (audioTracks.none { it.id == id && it.isSelected }) engine.selectAudioTrack(id) }
+        selection.subtitleId?.let { id -> if (subtitleTracks.none { it.id == id && it.isSelected }) engine.selectSubtitleTrack(id) }
+        if (selection.disableSubtitles && subtitleTracks.any { it.isSelected }) engine.disableSubtitles()
+    }
 
-        trackPrefsAppliedForUrl = true
-        pendingSubtitleAutoSelect = false
+    LaunchedEffect(currentUrl, audioTracks, subtitleTracks, isPlaying, externalSubtitles, pendingSubtitleAutoSelect) {
+        if (!isPlaying || audioTracks.isEmpty() || externalSubtitles.isNotEmpty() || pendingSubtitleAutoSelect) return@LaunchedEffect
+        // Wait for initial track enumeration to settle; player metadata updates replace old hints.
+        kotlinx.coroutines.delay(750)
+        sourceTrackInspector.recordPlayback(currentUrl, playbackTrackOwner, audioTracks, subtitleTracks)
     }
 
     // After a downloaded subtitle is added, select it as soon as tracks are available.
-    LaunchedEffect(subtitleTracks, pendingSubtitleAutoSelect) {
+    LaunchedEffect(subtitleTracks, externalSubtitles, pendingSubtitleAutoSelect) {
         if (!pendingSubtitleAutoSelect) return@LaunchedEffect
-        if (subtitleTracks.isEmpty()) return@LaunchedEffect
-        subtitleTracks.firstOrNull()?.let { engine.selectSubtitleTrack(it.id) }
+        val label = externalSubtitles.singleOrNull()?.label ?: return@LaunchedEffect
+        val track = subtitleTracks.firstOrNull { it.label == label } ?: return@LaunchedEffect
+        engine.selectSubtitleTrack(track.id)
         pendingSubtitleAutoSelect = false
     }
 
@@ -1394,7 +1472,8 @@ fun PlayerScreen(
             streamSelector = streamSelector,
             addonRepo = addonRepo,
             settingsViewModel = settingsViewModel,
-            watchProgressRepo = watchProgressRepo,
+            saveProgress = ::savePlayerProgress,
+            scrobbleStopProgress = { position, length -> activeViewingSession.scrobbleStopProgress(position, length) },
             watchSessionRecorder = watchSessionRecorder,
             currentWatchSessionId = currentWatchSessionId,
             mediaId = mediaId,
@@ -1422,7 +1501,6 @@ fun PlayerScreen(
                 completionDetected = false
                 isResolvingNextEpisode = false
                 nextEpisodeInfo = null
-                hasMarkedWatched = false
             },
             onAutoplaySelection = { selected, rankedCandidates ->
                 continuationAutoplayActive = true
@@ -1474,7 +1552,8 @@ fun PlayerScreen(
                 }
 
                 val segmentPreferences = settingsViewModel.state.value
-                segmentController.onPlaybackState(
+                if (isReplayPlayback && (state.isVideoReady || state.isAudioReady)) replayOutputObserved = true
+                if (!isReplayPlayback) segmentController.onPlaybackState(
                     input = playbackSegmentRuntimeInput(
                         durationMs = state.durationMs,
                         positionMs = state.positionMs,
@@ -1493,9 +1572,11 @@ fun PlayerScreen(
                     ),
                     settings = segmentPreferences.toPlaybackSegmentSettings(),
                     engine = playbackSegmentEngine,
-                    watchProgressRepository = watchProgressRepo,
                     scope = scope,
-                    onAutomaticSeek = engine::seekTo,
+                    onAutomaticSeek = { target ->
+                        activeViewingSession.discontinuity()
+                        engine.seekTo(target)
+                    },
                 )
 
                 val nowMs = SystemClock.elapsedRealtime()
@@ -1613,7 +1694,8 @@ fun PlayerScreen(
                             streamSelector = streamSelector,
                             addonRepo = addonRepo,
                             settingsViewModel = settingsViewModel,
-                            watchProgressRepo = watchProgressRepo,
+                            saveProgress = ::savePlayerProgress,
+                            scrobbleStopProgress = { position, length -> activeViewingSession.scrobbleStopProgress(position, length) },
                             watchSessionRecorder = watchSessionRecorder,
                             currentWatchSessionId = currentWatchSessionId,
                             mediaId = mediaId,
@@ -1641,8 +1723,7 @@ fun PlayerScreen(
                                 completionDetected = false
                                 isResolvingNextEpisode = false
                                 nextEpisodeInfo = null
-                                hasMarkedWatched = false
-                            },
+                                            },
                             onAutoplaySelection = { selected, rankedCandidates ->
                                 continuationAutoplayActive = true
                                 attemptedAutoStreamKeys = setOf(playerStreamKey(selected))
@@ -1704,6 +1785,10 @@ fun PlayerScreen(
             }
         }
         engine.addListener(listener)
+        if (restoredRetainedPlayback) {
+            // Surface reattachment can leave Media3's track groups unchanged.
+            listener.onTracksChanged(engine.getAudioTracks(), engine.getSubtitleTracks())
+        }
 
         // Wire decoder and malformed-container recovery through the same
         // source-level fallback path.
@@ -1720,7 +1805,7 @@ fun PlayerScreen(
         if (currentUrl.isBlank()) {
             errorMessage = "No playback URL available"
         } else if (!useMpv && !restoredRetainedPlayback) {
-            engine.play(currentUrl, externalSubtitles)
+            requestPlayback(currentUrl)
         }
         // mpv playback is started by the LaunchedEffect(mpvSurfaceReady) below
         if (!initialStartPositionConsumed && !showResumePrompt && resumePromptInitialPositionMs > 0L) {
@@ -1750,49 +1835,6 @@ fun PlayerScreen(
             }
         }
 
-        // Record a watch_history entry so the "Recently Watched" rail captures
-        // this play. For episodes we key by the SHOW's TMDB id (never the episode
-        // id) so the rail collapses every watched episode of a series into a
-        // single show card, and so DetailScreen.refreshWatchState() sees the
-        // episode as watched (marks it ✓ and advances Play → next episode).
-        scope.launch {
-            val isSeries = parsedMediaType == MediaType.SERIES
-            val historyMediaId = if (isSeries) {
-                showTmdbId?.toString()
-                    ?: showImdbId
-                    ?: tmdbId.takeIf { it > 0 }?.toString()
-                    ?: mediaId
-            } else {
-                mediaId.ifBlank { tmdbId.takeIf { it > 0 }?.toString().orEmpty() }
-            }
-            if (historyMediaId.isBlank()) return@launch
-            val nowMs = System.currentTimeMillis()
-            val epSuffix = if (isSeries && currentSeasonNumber != null && currentEpisodeNumber != null) {
-                "_s${currentSeasonNumber}e${currentEpisodeNumber}"
-            } else ""
-            // For series, the incoming `title` param is the show name; currentTitle
-            // may have drifted to an episode name on auto-advance. Preserve the
-            // show name in show_title so the rail renders "The Boys" (not "Pilot").
-            val resolvedShowTitle = if (isSeries) title.ifBlank { currentTitle } else null
-            runCatching {
-                watchHistoryRepo.record(
-                    WatchHistoryEntry(
-                        id = "${historyMediaId}${epSuffix}_${nowMs}",
-                        mediaId = historyMediaId,
-                        mediaType = if (isSeries) MediaType.SERIES.name else "movie",
-                        title = currentTitle,
-                        posterUrl = posterUrl.takeIf { it.isNotBlank() },
-                        backdropUrl = backdropUrl.takeIf { it.isNotBlank() },
-                        watchedAt = nowMs,
-                        durationWatchedMs = 0L,
-                        seasonNumber = currentSeasonNumber,
-                        episodeNumber = currentEpisodeNumber,
-                        showTitle = resolvedShowTitle,
-                    ),
-                )
-            }
-        }
-
         onDispose {
             val finalPosition = exitSnapshotPositionMs.takeIf { it >= 0L } ?: engine.state.positionMs
             val finalDuration = exitSnapshotDurationMs.takeIf { it >= 0L } ?: duration
@@ -1808,21 +1850,16 @@ fun PlayerScreen(
             if (finalDuration > 0 && finalPosition >= (finalDuration * 0.9f).toLong()) {
                 currentStreamHostKey?.let { StreamRuntimeTelemetry.recordCompletion(it) }
             }
-            if (mediaId.isNotBlank() && finalDuration > 0) {
-                scope.launch {
-                    watchProgressRepo.saveProgress(
-                        WatchProgress(
-                            mediaId = mediaId,
-                            mediaType = MediaType.fromString(mediaType),
-                            title = currentTitle,
-                            posterUrl = posterUrl.takeIf { it.isNotBlank() },
-                            backdropUrl = backdropUrl.takeIf { it.isNotBlank() },
-                            positionMs = finalPosition,
-                            durationMs = finalDuration,
-                            seasonNumber = currentSeasonNumber,
-                            episodeNumber = currentEpisodeNumber,
-                        ),
-                    )
+            if (isReplayPlayback) replayStore.record(replayOwner, mediaId, finalPosition, finalDuration, replayOutputObserved)
+            if (!isReplayPlayback && !isLiveChannelPlayback && mediaId.isNotBlank()) {
+                activeViewingSession.coverage(finalDuration)?.let { coverage ->
+                    val progress = playerProgress(finalPosition, finalDuration)
+                    val application = context.applicationContext as com.torve.android.TorveApp
+                    application.appScope.launch {
+                        if (replayIds.currentDataUserId() == replayOwner) {
+                            watchProgressRepo.savePlaybackProgress(progress, coverage)
+                        }
+                    }
                 }
             }
             scope.launch {
@@ -1835,7 +1872,7 @@ fun PlayerScreen(
                     )
                 }
             }
-            if (finalContentId.isNotBlank() && finalPosition > 0L) {
+            if (!isReplayPlayback && finalContentId.isNotBlank() && finalPosition > 0L) {
                 scope.launch {
                     syncCoordinator.reportWatchState(
                         contentId = finalContentId,
@@ -1846,9 +1883,7 @@ fun PlayerScreen(
             }
             // Scrobble stop on dispose
             if (canScrobble) {
-                val progress = if (finalDuration > 0) {
-                    (finalPosition.toDouble() / finalDuration * 100).coerceIn(0.0, 100.0)
-                } else 0.0
+                val progress = activeViewingSession.scrobbleStopProgress(finalPosition, finalDuration)
                 scope.launch {
                     traktScrobbler.stop(
                         traktAccessToken, tmdbId, parsedMediaType, progress,
@@ -1876,7 +1911,7 @@ fun PlayerScreen(
     // Start mpv playback only after its surface is attached
     LaunchedEffect(mpvSurfaceReady) {
         if (useMpv && mpvSurfaceReady && currentUrl.isNotBlank()) {
-            engine.play(currentUrl, externalSubtitles)
+            requestPlayback(currentUrl)
         }
     }
 
@@ -1892,78 +1927,73 @@ fun PlayerScreen(
             showControls -> 500L
             else -> 2_000L
         }
-        val progressSaveTickCount = (10_000L / positionUpdateIntervalMs).toInt()
-        var saveCounter = 0
         while (isPlaying) {
             if (!isSeeking && engine is ExoPlayerEngine) {
                 engine.updatePosition()
-                val st = engine.state
-                currentPosition = st.positionMs
+                currentPosition = engine.state.positionMs
                 sliderPosition = if (duration > 0) currentPosition.toFloat() / duration else 0f
-            }
-            saveCounter++
-            if (saveCounter >= progressSaveTickCount && mediaId.isNotBlank() && duration > 0) {
-                saveCounter = 0
-                watchProgressRepo.saveProgress(
-                    WatchProgress(
-                        mediaId = mediaId,
-                        mediaType = MediaType.fromString(mediaType),
-                        title = currentTitle,
-                        posterUrl = posterUrl.takeIf { it.isNotBlank() },
-                        backdropUrl = backdropUrl.takeIf { it.isNotBlank() },
-                        positionMs = currentPosition,
-                        durationMs = duration,
-                        seasonNumber = currentSeasonNumber,
-                        episodeNumber = currentEpisodeNumber,
-                    ),
-                )
-                runCatching {
-                    watchSessionRecorder.updatePlayerSessionProgress(
-                        sessionId = currentWatchSessionId,
-                        positionMs = currentPosition,
-                        durationMs = duration.takeIf { it > 0L },
-                        updatedAt = System.currentTimeMillis(),
-                    )
-                }
             }
             delay(positionUpdateIntervalMs)
         }
     }
 
-    // Save progress for MPV engine
-    LaunchedEffect(isPlaying, useMpv) {
-        if (!useMpv) return@LaunchedEffect
-        while (isPlaying) {
-            if (mediaId.isNotBlank() && duration > 0) {
-                watchProgressRepo.saveProgress(
-                    WatchProgress(
-                        mediaId = mediaId,
-                        mediaType = MediaType.fromString(mediaType),
-                        title = currentTitle,
-                        posterUrl = posterUrl.takeIf { it.isNotBlank() },
-                        backdropUrl = backdropUrl.takeIf { it.isNotBlank() },
-                        positionMs = currentPosition,
-                        durationMs = duration,
-                        seasonNumber = currentSeasonNumber,
-                        episodeNumber = currentEpisodeNumber,
-                    ),
+    // Sample the engine clock independently of the TV controls and their slower refresh rate.
+    LaunchedEffect(engine, viewingSession, isLiveChannelPlayback, isReplayPlayback) {
+        if (mediaId.isBlank() || (isLiveChannelPlayback && !isReplayPlayback)) return@LaunchedEffect
+        var lastSavedAt = 0L
+        var restored = false
+        var savedComplete = false
+        while (isActive) {
+            val state = engine.state
+            val exo = (engine as? ExoPlayerEngine)?.getExoPlayer()
+            val position = exo?.currentPosition ?: state.positionMs
+            val length = exo?.duration ?: state.durationMs
+            val now = SystemClock.elapsedRealtime()
+            val playing = (exo?.isPlaying ?: state.isPlaying) && !isSeeking && !playerExitInFlight
+            if (isReplayPlayback) {
+                if (playing && length > 0 && now - lastSavedAt >= 10_000) {
+                    replayStore.save(replayOwner, mediaId, position, length, replayOutputObserved)
+                    lastSavedAt = now
+                }
+            } else {
+                val ready = !state.isIdle && !state.isBuffering && (
+                    if (exo != null) {
+                        exo.playbackState == Player.STATE_READY && (state.isVideoReady || state.isAudioReady)
+                    } else {
+                        useMpv
+                    }
                 )
-                runCatching {
-                    watchSessionRecorder.updatePlayerSessionProgress(
-                        sessionId = currentWatchSessionId,
-                        positionMs = currentPosition,
-                        durationMs = duration.takeIf { it > 0L },
-                        updatedAt = System.currentTimeMillis(),
-                    )
+                viewingSession.observe(position, length, now, playing, ready, playbackSpeed.toDouble())
+                val coverage = viewingSession.coverage(length)
+                if (coverage != null) {
+                    val progress = playerProgress(position, length)
+                    if (!restored) {
+                        restored = true
+                        watchProgressRepo.playbackCoverage(progress)?.let(viewingSession::restore)
+                    }
+                    val complete = viewingSession.coverage(length)?.complete == true
+                    if (playing && ready && (now - lastSavedAt >= 10_000 || complete && !savedComplete)) {
+                        savePlayerProgress(progress)
+                        savedComplete = complete
+                        lastSavedAt = now
+                        runCatching {
+                            watchSessionRecorder.updatePlayerSessionProgress(
+                                sessionId = currentWatchSessionId,
+                                positionMs = position,
+                                durationMs = length,
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                        }
+                    }
                 }
             }
-            delay(10_000)
+            delay(500)
         }
     }
 
     LaunchedEffect(mediaId, mediaType) {
         val handoffContentId = mediaId.ifBlank { showTmdbId?.toString().orEmpty() }
-        if (handoffContentId.isBlank()) return@LaunchedEffect
+        if (isReplayPlayback || handoffContentId.isBlank()) return@LaunchedEffect
         while (isActive) {
             delay(30_000)
             if (!isPlaying || currentPosition <= 0L) continue
@@ -1975,55 +2005,6 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-mark watched on Trakt + Simkl at >80% progress
-    LaunchedEffect(currentPosition, duration, hasMarkedWatched) {
-        if (hasMarkedWatched) return@LaunchedEffect
-        if (duration <= 0 || tmdbId <= 0) return@LaunchedEffect
-        val progressPercent = currentPosition.toDouble() / duration
-        if (progressPercent >= 0.85) {
-            hasMarkedWatched = true
-            // Trakt
-            if (canScrobble) {
-                try {
-                    val ids = TraktIds(tmdb = tmdbId)
-                    val body = when {
-                        parsedMediaType == MediaType.MOVIE -> {
-                            TraktHistoryBody(movies = listOf(TraktHistoryMovie(ids = ids)))
-                        }
-                        currentSeasonNumber != null && currentEpisodeNumber != null -> {
-                            TraktHistoryBody(
-                                shows = listOf(
-                                    TraktHistoryShow(
-                                        ids = ids,
-                                        seasons = listOf(
-                                            TraktHistorySeasonEntry(
-                                                number = currentSeasonNumber!!,
-                                                episodes = listOf(TraktHistoryEpisodeEntry(number = currentEpisodeNumber!!)),
-                                            ),
-                                        ),
-                                    ),
-                                ),
-                            )
-                        }
-                        else -> null
-                    }
-                    if (body != null) {
-                        traktClient.addToHistory(traktAccessToken, body)
-                    }
-                } catch (_: Exception) { }
-            }
-            // Simkl
-            try {
-                val simklToken = integrationSecretStore.get(IntegrationSecretKey.SIMKL_ACCESS_TOKEN)
-                if (!simklToken.isNullOrBlank() && parsedMediaType == MediaType.MOVIE) {
-                    val simklIds = SimklIds(tmdb = tmdbId)
-                    val simklBody = SimklSyncBody(movies = listOf(SimklSyncItem(simklIds)))
-                    simklClient.addToHistory(simklToken, simklBody)
-                }
-            } catch (_: Exception) { }
-        }
-    }
-
     LaunchedEffect(showResumePrompt) {
         if (showResumePrompt) {
             showControls = false
@@ -2032,10 +2013,12 @@ fun PlayerScreen(
 
     // Auto-hide controls after inactivity: 4s on TV, 5s on mobile.
     var controlsInteractionTick by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(showControls, controlsInteractionTick, isTv, showTrackDialog, showAudioDelayDialog, showPictureFormatPicker, showEqualizerSheet, showDevicePicker, showResumePrompt, mobileActiveSheet, showSubtitleSearch) {
-        if (!showControls) return@LaunchedEffect
+    val accessibilityManager = LocalAccessibilityManager.current
+    LaunchedEffect(showControls, controlsInteractionTick, isTv, isPlaying, showTrackDialog, showAudioDelayDialog, showPictureFormatPicker, showEqualizerSheet, showDevicePicker, showResumePrompt, mobileActiveSheet, showSubtitleSearch) {
+        if (!showControls || !isPlaying) return@LaunchedEffect
         if (showTrackDialog || showAudioDelayDialog || showPictureFormatPicker || showEqualizerSheet || showDevicePicker || showResumePrompt || mobileActiveSheet != null || showSubtitleSearch) return@LaunchedEffect
-        delay(if (isTv) 4000L else 5000L)
+        val timeout = if (isTv) 4000L else 5000L
+        delay(accessibilityManager?.calculateRecommendedTimeoutMillis(timeout, containsIcons = true, containsText = true, containsControls = true) ?: timeout)
         showControls = false
     }
 
@@ -2330,7 +2313,7 @@ fun PlayerScreen(
         showNextEpisodeOverlay ||
         showSubtitleSearch
 
-    Box(
+    PlayerSurfaceFrame(
         modifier = Modifier
             .fillMaxSize()
             .focusRequester(playerRootFocusRequester)
@@ -2590,6 +2573,10 @@ fun PlayerScreen(
             useMpv = useMpv,
             engine = engine,
             pictureFormat = pictureFormat,
+            matchFrameRate = settingsState.matchFrameRate,
+            subtitleClearancePx = with(androidx.compose.ui.platform.LocalDensity.current) {
+                if (settingsState.keepSubtitlesAboveControls && showControls) 170.dp.roundToPx() else 0
+            },
             onMpvViewCreated = { view ->
                 mpvView = view
                 view.onSurfaceAttachedStateChanged = { attached ->
@@ -2643,12 +2630,17 @@ fun PlayerScreen(
                 onSelect = { candidate ->
                     showSubtitleSearch = false
                     subtitleFetchState = SubtitleFetchState.Idle
-                    val savedPos = currentPosition.coerceAtLeast(0L)
-                    scope.launch {
+                    val sourceUrl = currentUrl
+                    val sourceSeason = currentSeasonNumber
+                    val sourceEpisode = currentEpisodeNumber
+                    val sourceOwner = replayIds.currentDataUserId()
+                    subtitleDownloadJob?.cancel()
+                    subtitleDownloadJob = scope.launch {
                         when (val prepared = preparePlayerSubtitle(
                             candidate = candidate,
                             openSubtitlesClient = openSubtitlesClient,
                             videoDurationMs = duration.takeIf { it > 0L },
+                            cacheDir = context.cacheDir,
                         )) {
                             is PlayerSubtitlePreparation.Failed -> Toast.makeText(
                                 context,
@@ -2656,17 +2648,23 @@ fun PlayerScreen(
                                 Toast.LENGTH_LONG,
                             ).show()
                             is PlayerSubtitlePreparation.Ready -> {
+                                if (playerExitInFlight || currentUrl != sourceUrl || currentSeasonNumber != sourceSeason ||
+                                    currentEpisodeNumber != sourceEpisode || replayIds.currentDataUserId() != sourceOwner
+                                ) {
+                                    prepared.file.delete()
+                                    return@launch
+                                }
                                 if (prepared.runtimeSuspicious) {
                                     Toast.makeText(context, "Subtitle timing may not cover this video's full runtime.", Toast.LENGTH_LONG).show()
                                 }
                                 externalSubtitles = listOf(prepared.subtitle)
-                                trackPrefsAppliedForUrl = false
+                                downloadedSubtitleFile = prepared.file
+                                subtitleChosenManually = true
                                 subtitlesPreferredEnabled = true
                                 pendingSubtitleAutoSelect = true
                                 subtitleDelayMs = 0
                                 engine.setSubtitleDelay(0)
-                                engine.play(currentUrl, externalSubtitles)
-                                pendingStartPositionMs = savedPos
+                                requestPlayback(sourceUrl, reloadingSubtitles = true)
                             }
                         }
                         kotlinx.coroutines.delay(100)
@@ -2729,10 +2727,12 @@ fun PlayerScreen(
                     onSelectSubtitle = { track ->
                         if (track == null) {
                             engine.disableSubtitles()
+                            subtitleChosenManually = true
                             subtitlesPreferredEnabled = false
                             preferredSubtitleTrackTag = null
                         } else {
                             engine.selectSubtitleTrack(track.id)
+                            subtitleChosenManually = true
                             subtitlesPreferredEnabled = true
                             preferredSubtitleTrackTag = trackPreferenceTag(track)
                         }
@@ -2740,6 +2740,7 @@ fun PlayerScreen(
                         topMenuFocusTick++
                     },
                     onSelectAudio = { track ->
+                        audioChosenManually = true
                         engine.selectAudioTrack(track.id)
                         preferredAudioTrackTag = trackPreferenceTag(track)
                         showTrackDialog = false
@@ -2789,22 +2790,31 @@ fun PlayerScreen(
                     onSelectSubtitle = { track ->
                         if (track == null) {
                             engine.disableSubtitles()
+                            subtitleChosenManually = true
                             subtitlesPreferredEnabled = false
                             preferredSubtitleTrackTag = null
                         } else {
                             engine.selectSubtitleTrack(track.id)
+                            subtitleChosenManually = true
                             subtitlesPreferredEnabled = true
                             preferredSubtitleTrackTag = trackPreferenceTag(track)
                         }
                         showTrackDialog = false
                     },
                     onSelectAudio = { track ->
+                        audioChosenManually = true
                         engine.selectAudioTrack(track.id)
                         preferredAudioTrackTag = trackPreferenceTag(track)
                         showTrackDialog = false
                     },
                     onDismiss = { showTrackDialog = false },
                 )
+            }
+        }
+
+        if (showSynopsis) {
+            com.torve.android.ui.community.SynopsisDialog(synopsis, synopsisLoading, synopsisSpoilersHidden) {
+                showSynopsis = false; showControls = true; topMenuFocusTick++
             }
         }
 
@@ -2965,7 +2975,8 @@ fun PlayerScreen(
                             streamSelector = streamSelector,
                             addonRepo = addonRepo,
                             settingsViewModel = settingsViewModel,
-                            watchProgressRepo = watchProgressRepo,
+                            saveProgress = ::savePlayerProgress,
+                            scrobbleStopProgress = { position, length -> activeViewingSession.scrobbleStopProgress(position, length) },
                             watchSessionRecorder = watchSessionRecorder,
                             currentWatchSessionId = currentWatchSessionId,
                             mediaId = mediaId,
@@ -2993,8 +3004,7 @@ fun PlayerScreen(
                                 completionDetected = false
                                 isResolvingNextEpisode = false
                                 nextEpisodeInfo = null
-                                hasMarkedWatched = false
-                            },
+                                            },
                             onAutoplaySelection = { selected, rankedCandidates ->
                                 continuationAutoplayActive = true
                                 attemptedAutoStreamKeys = setOf(playerStreamKey(selected))
@@ -3048,7 +3058,7 @@ fun PlayerScreen(
         }
 
         val tvModalOverlayOpen = isTv && (
-            showTrackDialog ||
+            showSynopsis || showTrackDialog ||
                 showAudioDelayDialog ||
                 showSubtitleDelayDialog ||
                 showPictureFormatPicker ||
@@ -3154,39 +3164,10 @@ fun PlayerScreen(
                         .padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FocusableIconButton(
-                        onClick = ::requestExitPlayer,
-                        modifier = topMenuItemModifier(TopMenuFocusTarget.BACK),
-                        onFocused = {
+                    com.torve.android.ui.components.BackButton(onClick = ::requestExitPlayer, modifier = topMenuItemModifier(TopMenuFocusTarget.BACK), onFocused = {
                             lastTopMenuFocusTarget = TopMenuFocusTarget.BACK
                             focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.BACK.name)
-                        },
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.common_back),
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-                    FocusableIconButton(
-                        onClick = ::stopAndExitPlayer,
-                        modifier = topMenuItemModifier(TopMenuFocusTarget.STOP),
-                        onFocused = {
-                            lastTopMenuFocusTarget = TopMenuFocusTarget.STOP
-                            focusCoordinator.reportFocusedRegion(
-                                PlaybackFocusRegion.TopActions,
-                                TopMenuFocusTarget.STOP.name,
-                            )
-                        },
-                    ) {
-                        Icon(
-                            Icons.Default.Stop,
-                            contentDescription = stringResource(R.string.player_background_stop),
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
+                        })
                     if (currentTitle.isNotBlank() || (seasonNumber != null && episodeNumber != null)) {
                         Column(modifier = Modifier.weight(1f)) {
                             if (currentTitle.isNotBlank()) {
@@ -3215,6 +3196,13 @@ fun PlayerScreen(
                         }
                     } else {
                         Spacer(Modifier.weight(1f))
+                    }
+                    if (!isLiveChannelPlayback) {
+                        FocusableIconButton(onClick = { showSynopsis = true }, modifier = topMenuItemModifier(TopMenuFocusTarget.SYNOPSIS),
+                            onFocused = {
+                                lastTopMenuFocusTarget = TopMenuFocusTarget.SYNOPSIS
+                                focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.SYNOPSIS.name)
+                            }) { Text(localizedUiText("Synopsis"), color = Color.White, style = MaterialTheme.typography.labelMedium) }
                     }
                     // Cast button
                     if (castAvailable) {
@@ -3398,7 +3386,7 @@ fun PlayerScreen(
                         ) {
                             Icon(
                                 Icons.Default.AspectRatio,
-                                contentDescription = "Picture format",
+                                contentDescription = localizedUiText("Picture format"),
                                 tint = if (pictureFormat == PlayerPictureFormat.SOURCE) Color.White else com.torve.android.ui.theme.Amber,
                                 modifier = Modifier.size(24.dp),
                             )
@@ -3449,7 +3437,7 @@ fun PlayerScreen(
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                     ) {
                         Text(
-                            text = voiceOverlayMessage,
+                            text = localizedUiText(voiceOverlayMessage),
                             color = Color.White,
                             style = MaterialTheme.typography.labelLarge,
                         )
@@ -3774,6 +3762,7 @@ fun PlayerScreen(
                 },
                 onOpenChannelList = { showMobileSheet(MobilePlaybackSheet.ChannelList) },
                 onOpenMenu = { showMobileSheet(MobilePlaybackSheet.QuickActions) },
+                onOpenSynopsis = { showSynopsis = true },
                 onToggleFavorite = {
                     livePlaybackContext.currentChannel?.let(channelsViewModel::toggleFavorite)
                 },
@@ -3826,6 +3815,14 @@ fun PlayerScreen(
                 subtitleTracks = subtitleTracks,
                 audioTracks = audioTracks,
                 audioDelayMs = audioDelayMs,
+                subtitleDelayMs = subtitleDelayMs,
+                onPreviewAudioDelay = engine::setAudioDelay,
+                onPreviewSubtitleDelay = engine::setSubtitleDelay,
+                onApplySubtitleDelay = { delayMs ->
+                    subtitleDelayMs = delayMs
+                    engine.setSubtitleDelay(delayMs)
+                    mobileSheetStack = mobileSheetStack.dropLast(1)
+                },
                 playbackSpeed = playbackSpeed,
                 pictureFormat = pictureFormat,
                 liveBufferDurationMs = liveBufferDurationMs,
@@ -3881,17 +3878,20 @@ fun PlayerScreen(
                 onSelectSubtitle = { track ->
                     if (track == null) {
                         engine.disableSubtitles()
-                        subtitlesPreferredEnabled = false
+                        subtitleChosenManually = true
+                            subtitlesPreferredEnabled = false
                         preferredSubtitleTrackTag = null
                     } else {
                         engine.selectSubtitleTrack(track.id)
+                        subtitleChosenManually = true
                         subtitlesPreferredEnabled = true
                         preferredSubtitleTrackTag = trackPreferenceTag(track)
                     }
                     mobileSheetStack = mobileSheetStack.dropLast(1)
                 },
                 onSelectAudio = { track ->
-                    engine.selectAudioTrack(track.id)
+                    audioChosenManually = true
+                        engine.selectAudioTrack(track.id)
                     preferredAudioTrackTag = trackPreferenceTag(track)
                     mobileSheetStack = mobileSheetStack.dropLast(1)
                 },
@@ -4013,6 +4013,8 @@ private fun PlayerVideoSurface(
     useMpv: Boolean,
     engine: PlayerEngine,
     pictureFormat: PlayerPictureFormat,
+    matchFrameRate: Boolean,
+    subtitleClearancePx: Int,
     onMpvViewCreated: (MPVView) -> Unit,
     onMpvViewReleased: (MPVView) -> Unit,
     onExoPlayerViewCreated: (TorvePlayerView) -> Unit,
@@ -4032,6 +4034,7 @@ private fun PlayerVideoSurface(
             },
             update = { view ->
                 view.bindSurface(mpvBindingToken, "mobile_compose_update")
+                view.configurePresentation(matchFrameRate, subtitleClearancePx, engine.state.isPlaying)
             },
             onRelease = { view ->
                 view.releaseSurface("mobile_compose_release")
@@ -4056,6 +4059,7 @@ private fun PlayerVideoSurface(
                 view.useController = false
                 view.resizeMode = pictureFormat.exoResizeMode
                 view.setPlayerSafely((engine as? ExoPlayerEngine)?.getExoPlayer(), "mobile_player_update")
+                view.configurePresentation(matchFrameRate, subtitleClearancePx)
                 onExoPlayerViewCreated(view)
             },
             onRelease = { view ->
@@ -4126,15 +4130,16 @@ private fun FocusableIconButton(
     }
 }
 
-private sealed interface PlayerSubtitlePreparation {
-    data class Ready(val subtitle: ExternalSubtitle, val runtimeSuspicious: Boolean) : PlayerSubtitlePreparation
+internal sealed interface PlayerSubtitlePreparation {
+    data class Ready(val subtitle: ExternalSubtitle, val file: File, val runtimeSuspicious: Boolean) : PlayerSubtitlePreparation
     data class Failed(val message: String) : PlayerSubtitlePreparation
 }
 
-private suspend fun preparePlayerSubtitle(
+internal suspend fun preparePlayerSubtitle(
     candidate: SubtitleCandidate,
     openSubtitlesClient: OpenSubtitlesClient,
     videoDurationMs: Long?,
+    cacheDir: File,
 ): PlayerSubtitlePreparation {
     val validator = org.koin.core.context.GlobalContext.get().get<SubtitleDownloadValidator>()
     val url = when {
@@ -4142,17 +4147,30 @@ private suspend fun preparePlayerSubtitle(
         candidate.osFileId != null -> openSubtitlesClient.getDownloadUrl(candidate.osFileId)
         else -> null
     } ?: return PlayerSubtitlePreparation.Failed("Subtitle download failed")
-    return when (val validation = validator.validate(url, videoDurationMs, candidate.forced)) {
-        is SubtitleValidationResult.Invalid -> PlayerSubtitlePreparation.Failed(validation.reason)
-        is SubtitleValidationResult.Valid -> PlayerSubtitlePreparation.Ready(
-            subtitle = ExternalSubtitle(
-                url = url,
-                languageCode = candidate.languageCode.takeIf(String::isNotBlank),
-                label = "${candidate.flagEmoji} ${candidate.languageName} - ${candidate.displayLabel}",
-                mimeType = candidate.mimeType,
-            ),
-            runtimeSuspicious = validation.runtimeSuspicious,
+    val download = when (val result = validator.download(url, videoDurationMs, candidate.forced)) {
+        is SubtitleDownloadValidator.Result.Failed -> return PlayerSubtitlePreparation.Failed(result.reason)
+        is SubtitleDownloadValidator.Result.Ready -> result
+    }
+    var temporaryFile: File? = null
+    try {
+        val file = withContext(Dispatchers.IO) {
+            File.createTempFile("player-subtitle-", ".tmp", cacheDir).also {
+                temporaryFile = it
+                it.writeBytes(download.bytes)
+            }
+        }
+        val subtitle = ExternalSubtitle(
+            url = android.net.Uri.fromFile(file).toString(),
+            languageCode = candidate.languageCode.takeIf(String::isNotBlank),
+            label = "${candidate.flagEmoji} ${candidate.languageName} - ${candidate.displayLabel}",
+            mimeType = candidate.mimeType ?: com.torve.android.player.inferExternalSubtitleMimeType(url),
         )
+        temporaryFile = null
+        return PlayerSubtitlePreparation.Ready(subtitle, file, download.runtimeSuspicious)
+    } catch (_: IOException) {
+        return PlayerSubtitlePreparation.Failed("Could not save subtitle")
+    } finally {
+        temporaryFile?.delete()
     }
 }
 
@@ -4714,7 +4732,8 @@ private suspend fun resolveAndPlayNextEpisode(
     streamSelector: StreamSelector,
     addonRepo: AddonRepository,
     settingsViewModel: SettingsViewModel,
-    watchProgressRepo: WatchProgressRepository,
+    saveProgress: suspend (WatchProgress) -> Unit,
+    scrobbleStopProgress: (Long, Long) -> Double,
     watchSessionRecorder: WatchSessionRecorder,
     currentWatchSessionId: String?,
     mediaId: String,
@@ -4914,12 +4933,12 @@ private suspend fun resolveAndPlayNextEpisode(
                 episodeNumber = currentEpisodeNumber,
                 showTitle = seriesTitle.takeIf { it.isNotBlank() },
             )
-            watchProgressRepo.saveProgress(progress)
+            saveProgress(progress)
             val showLevelId = showTmdbId?.takeIf { it > 0 }?.toString()
                 ?: imdbId.takeIf { it.isNotBlank() }
                 ?: tmdbId.takeIf { it > 0 }?.toString()
             if (!showLevelId.isNullOrBlank() && showLevelId != mediaId) {
-                watchProgressRepo.saveProgress(
+                saveProgress(
                     progress.copy(
                         mediaId = showLevelId,
                         title = seriesTitle.ifBlank { currentTitle },
@@ -4942,7 +4961,7 @@ private suspend fun resolveAndPlayNextEpisode(
         if (traktScrobbler != null && traktAccessToken.isNotBlank() && tmdbId > 0) {
             try {
                 traktScrobbler.stop(
-                    traktAccessToken, tmdbId, MediaType.SERIES, 100.0,
+                    traktAccessToken, tmdbId, MediaType.SERIES, scrobbleStopProgress(currentPosition, duration),
                     season = currentSeasonNumber, episode = currentEpisodeNumber,
                 )
             } catch (_: Exception) {}
@@ -5007,7 +5026,7 @@ private suspend fun resolveAndPlayNextEpisode(
 
 private enum class TopMenuFocusTarget {
     BACK,
-    STOP,
+    SYNOPSIS,
     CAST,
     HANDOFF,
     VOICE,
@@ -5327,13 +5346,13 @@ private fun TvPictureFormatOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = option.label,
+                        text = localizedUiText(option.label),
                         style = MaterialTheme.typography.bodyLarge,
                         color = Color.White,
                     )
                     if (selected) {
                         Text(
-                            text = "Active",
+                            text = localizedUiText("Active"),
                             style = MaterialTheme.typography.labelMedium,
                             color = com.torve.android.ui.theme.Amber,
                         )
@@ -5430,7 +5449,7 @@ private fun TrackRow(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = label,
+            text = localizedUiText(label),
             style = MaterialTheme.typography.bodyLarge,
             color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
         )
@@ -5472,15 +5491,15 @@ private fun AudioDelayDialog(
                 Slider(
                     value = localDelay.toFloat(),
                     onValueChange = {
-                        val v = it.toInt()
+                        val v = (kotlin.math.round(it / 50f).toInt() * 50).coerceIn(-2000, 2000)
                         localDelay = v
                         onDelayChange(v)
                     },
                     valueRange = -2000f..2000f,
-                    steps = 39,
+                    steps = 79,
                 )
                 Text(
-                    "Use positive values if audio is ahead, negative if audio is behind.",
+                    localizedUiText("Use positive values if audio is ahead, negative if audio is behind."),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -5557,16 +5576,7 @@ private fun PlaybackErrorOverlay(
                 ) {
                     Text(stringResource(R.string.player_retry))
                 }
-                Button(
-                    onClick = onExit,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF2E2E40),
-                        contentColor = Color.White,
-                    ),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text(stringResource(R.string.player_go_back))
-                }
+                com.torve.android.ui.components.BackButton(onClick = onExit)
             }
         }
     }
@@ -5613,7 +5623,7 @@ private fun TvPlaybackErrorBanner(
             modifier = Modifier.size(20.dp),
         )
         Text(
-            text = message,
+            text = localizedUiText(message),
             color = Color.White,
             style = MaterialTheme.typography.bodySmall,
             maxLines = 2,

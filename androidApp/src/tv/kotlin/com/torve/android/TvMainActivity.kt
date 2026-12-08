@@ -8,6 +8,7 @@ import android.os.Looper
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,8 +39,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.torve.android.remote.TorveRemoteDialog as Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.first
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.torve.android.deeplink.TorveAppLink
 import com.torve.android.deeplink.TorveAppLinkParser
@@ -73,8 +79,29 @@ class TvMainActivity : AppCompatActivity() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val usageReporter = com.torve.android.usage.AppUsageReporter()
+    private var usageStartJob: kotlinx.coroutines.Job? = null
+    override fun onStart() {
+        super.onStart()
+        usageStartJob = activityScope.launch {
+            (application as TorveApp).tvUiReady.await()
+            usageReporter.start()
+        }
+    }
+    override fun onStop() { usageStartJob?.cancel(); usageReporter.stop(); super.onStop() }
+    override fun onLocalesChanged(locales: androidx.core.os.LocaleListCompat) {
+        super.onLocalesChanged(locales)
+        if (composeStarted) {
+            // AppCompat updates resources in place on older Fire OS versions.
+            // Forward the new configuration to Compose without leaving this page.
+            window.decorView.dispatchConfigurationChanged(android.content.res.Configuration(resources.configuration))
+        }
+    }
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var composeStarted = false
+    internal var startupPreparation: com.torve.android.tv.TvStartupPreparation<
+        com.torve.presentation.settings.SettingsViewModel, com.torve.android.tv.TvRootDependencies>? = null
+        private set
     private var authEventCollectionStarted = false
     private var hasResumedBefore = false
     private var pendingAppLink by mutableStateOf<TorveAppLink?>(null)
@@ -82,15 +109,20 @@ class TvMainActivity : AppCompatActivity() {
     private var lastDirectionalRepeatAtMs = 0L
     private var appControlBackHeld = false
     private var appControlLongBackTriggered = false
-    private var showAppControlDialog by mutableStateOf(false)
+    private enum class AppControlDialog { EXIT, CONTROLS }
+    private var appControlDialog by mutableStateOf<AppControlDialog?>(null)
+    private var inputFocusRecoveryNonce by mutableIntStateOf(0)
     private val appControlLongBack = Runnable {
         if (appControlBackHeld) {
             appControlLongBackTriggered = true
-            showAppControlDialog = true
+            appControlDialog = AppControlDialog.CONTROLS
         }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if ((BuildConfig.DEBUG || BuildConfig.STARTUP_METRICS) && event.action == KeyEvent.ACTION_DOWN) {
+            com.torve.android.debug.AnrDebugLogger.log("INPUT key=${event.keyCode} queuedMs=${android.os.SystemClock.uptimeMillis() - event.eventTime}")
+        }
         if (handleFullScreenPlaybackMenu(event)) return true
         if (handleBackgroundPlaybackMenu(event)) return true
         if (handleAppControlBack(event)) return true
@@ -102,6 +134,7 @@ class TvMainActivity : AppCompatActivity() {
             // pinned row during rapid D-pad repeats. Consume the key so it cannot
             // continue through fallback dispatch and crash the process.
             android.util.Log.w("TvMainActivity", "Focus dispatch error swallowed", e)
+            if (event.action == KeyEvent.ACTION_DOWN) inputFocusRecoveryNonce += 1
             true
         }
     }
@@ -154,8 +187,8 @@ class TvMainActivity : AppCompatActivity() {
                 val dialogWasTriggered = appControlLongBackTriggered
                 cancelAppControlLongBack()
                 if (!dialogWasTriggered) {
-                    if (showAppControlDialog) {
-                        showAppControlDialog = false
+                    if (appControlDialog != null) {
+                        appControlDialog = null
                     } else {
                         // Preserve ordinary short-Back behavior while waiting long
                         // enough to distinguish the explicit app-control shortcut.
@@ -183,13 +216,13 @@ class TvMainActivity : AppCompatActivity() {
 
     private fun exitTorve() {
         ActivePlaybackState.stopAndClear()
-        showAppControlDialog = false
+        appControlDialog = null
         finishAndRemoveTask()
     }
 
     private fun restartTorve() {
         ActivePlaybackState.stopAndClear()
-        showAppControlDialog = false
+        appControlDialog = null
         startActivity(Intent.makeRestartActivityTask(componentName))
     }
 
@@ -216,13 +249,12 @@ class TvMainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.torve.android.debug.AnrDebugLogger.log("STARTUP Activity.onResume retained=$hasResumedBefore")
         if (hasResumedBefore && composeStarted) {
             activityScope.launch {
                 val authClient: AuthClient = getKoin().get()
                 val accountSessionCoordinator: AccountSessionCoordinator = getKoin().get()
-                accountSessionCoordinator.onAppForeground(
-                    promoteLegacyTvJellyfin = true,
-                )
+                accountSessionCoordinator.onAppForeground()
                 val user = authClient.getCurrentUser()
                 if (user != null && !user.isVerified) {
                     authClient.checkVerificationStatus()
@@ -235,7 +267,13 @@ class TvMainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
-        pendingAppLink = TorveAppLinkParser.parse(intent?.data)
+        if (BuildConfig.DEBUG && intent.getBooleanExtra("torveVerboseLogging", false)) {
+            com.torve.platform.TorveRuntimeDebug.verboseLoggingEnabled = true
+        }
+        if (BuildConfig.DEBUG && intent.getBooleanExtra("torveTraceStartup", false)) {
+            com.torve.android.debug.AnrDebugLogger.sampleStartup(filesDir)
+        }
+        pendingAppLink = parseSearchOrAppLink(intent)
         configureTorveEdgeToEdge()
         requestNotificationPermission()
         pollForKoinReady()
@@ -268,7 +306,7 @@ class TvMainActivity : AppCompatActivity() {
         if (authEventCollectionStarted) return
         authEventCollectionStarted = true
         activityScope.launch {
-            val authClient: AuthClient = getKoin().get()
+            val authClient = kotlinx.coroutines.withContext(Dispatchers.IO) { getKoin().get<AuthClient>() }
             authClient.authEvents.collectLatest { event ->
                 when (event) {
                     is AuthEvent.SessionExpired -> {
@@ -288,17 +326,71 @@ class TvMainActivity : AppCompatActivity() {
     private fun showComposeContent() {
         com.torve.android.debug.AnrDebugLogger.log("STARTUP setContent BEGIN")
         startAuthEventCollection()
+        val preparation = com.torve.android.tv.TvStartupPreparation(
+            scope = activityScope,
+            restoreAccount = {
+                val cachedAccount = getKoin().get<AuthClient>().restoreCachedSessionUser()
+                android.util.Log.i("TvAuthRestore", "cached_account_restored=${cachedAccount != null}")
+                com.torve.android.debug.AnrDebugLogger.log("STARTUP local account ready")
+            },
+            loadAppearance = { getKoin().get<com.torve.presentation.settings.SettingsViewModel>() },
+            loadHome = {
+                com.torve.android.tv.loadTvRootDependencies().also {
+                    activityScope.launch(Dispatchers.IO) {
+                        runCatching { com.torve.android.tv.screens.loadTvHomeServices() }
+                    }
+                }
+            },
+        )
+        startupPreparation = preparation
         setContent {
-            TorveTheme {
+            val settings by androidx.compose.runtime.produceState<com.torve.presentation.settings.SettingsViewModel?>(null) {
+                value = preparation.appearance.await()
+            }
+            val readySettings = settings
+            if (readySettings == null) {
+                androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth())
+                return@setContent
+            }
+            val appearance by readySettings.state.collectAsState()
+            var appliedLanguage by remember { mutableStateOf<com.torve.presentation.settings.AppLanguage?>(null) }
+            LaunchedEffect(appearance.playbackSettingsLoaded, appearance.appLanguage) {
+                // Wait for saved preferences before applying a locale. The default
+                // state must not replace the user's persisted language at startup.
+                if (appearance.playbackSettingsLoaded) {
+                    val previous = appliedLanguage
+                    appliedLanguage = appearance.appLanguage
+                    androidx.appcompat.app.AppCompatDelegate.setApplicationLocales(
+                        androidx.core.os.LocaleListCompat.forLanguageTags(appearance.appLanguage.code),
+                    )
+                    if (previous != null && previous != appearance.appLanguage) {
+                        val preferences = getKoin().get<com.torve.domain.repository.PreferencesRepository>()
+                        kotlinx.coroutines.withTimeoutOrNull(3_000) {
+                            while (preferences.getString(com.torve.presentation.settings.SettingsViewModel.KEY_APP_LANGUAGE) != appearance.appLanguage.name) {
+                                kotlinx.coroutines.delay(25)
+                            }
+                        }
+                        getKoin().get<com.torve.presentation.settings.SettingsRefreshNotifier>()
+                            .notifyRefresh(System.currentTimeMillis())
+                    }
+                }
+            }
+            TorveTheme(themeMode = appearance.themeMode) {
+                com.torve.android.ui.community.PersonalAppearanceProvider {
+                com.torve.android.ui.profile.FamilyAppGate {
                 TvRoot(
                     appLink = pendingAppLink,
                     onAppLinkConsumed = { pendingAppLink = null },
+                    inputFocusRecoveryNonce = inputFocusRecoveryNonce,
+                    onRequestExit = { appControlDialog = AppControlDialog.EXIT },
                 )
-                if (showAppControlDialog) {
+                }
+                }
+                appControlDialog?.let { dialog ->
                     TvAppControlDialog(
-                        onDismiss = { showAppControlDialog = false },
+                        onDismiss = { appControlDialog = null },
                         onExit = ::exitTorve,
-                        onRestart = ::restartTorve,
+                        onRestart = if (dialog == AppControlDialog.CONTROLS) ::restartTorve else null,
                     )
                 }
             }
@@ -306,10 +398,18 @@ class TvMainActivity : AppCompatActivity() {
         com.torve.android.debug.AnrDebugLogger.log("STARTUP setContent END")
     }
 
+    private fun parseSearchOrAppLink(value: Intent?): TorveAppLink? {
+        if (value?.action == Intent.ACTION_SEARCH) {
+            val query = value.getStringExtra(android.app.SearchManager.QUERY)?.trim()?.take(160).orEmpty()
+            return TorveAppLinkParser.parse(android.net.Uri.parse("https://torve.app/?search=${android.net.Uri.encode(query)}"))
+        }
+        return TorveAppLinkParser.parse(value?.data)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingAppLink = TorveAppLinkParser.parse(intent.data)
+        pendingAppLink = parseSearchOrAppLink(intent)
     }
 
     override fun onDestroy() {
@@ -323,17 +423,19 @@ class TvMainActivity : AppCompatActivity() {
 private fun TvAppControlDialog(
     onDismiss: () -> Unit,
     onExit: () -> Unit,
-    onRestart: () -> Unit,
+    onRestart: (() -> Unit)?,
 ) {
     val cancelFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(80)
-        runCatching { cancelFocusRequester.requestFocus() }
-    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        val window = LocalWindowInfo.current
+        LaunchedEffect(Unit) {
+            snapshotFlow { window.isWindowFocused }.first { it }
+            withFrameNanos { }
+            cancelFocusRequester.requestFocus()
+        }
         Surface(
             modifier = Modifier.widthIn(min = 520.dp, max = 720.dp),
             shape = RoundedCornerShape(24.dp),
@@ -342,14 +444,13 @@ private fun TvAppControlDialog(
         ) {
             Column(modifier = Modifier.padding(32.dp)) {
                 Text(
-                    text = stringResource(R.string.tv_app_control_title),
+                    text = stringResource(if (onRestart == null) R.string.tv_exit_confirmation else R.string.tv_app_control_title),
                     style = MaterialTheme.typography.headlineSmall,
                 )
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = stringResource(R.string.tv_app_control_message),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
+                if (onRestart != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(text = stringResource(R.string.tv_app_control_message), style = MaterialTheme.typography.bodyLarge)
+                }
                 Spacer(Modifier.height(28.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -360,10 +461,7 @@ private fun TvAppControlDialog(
                         text = stringResource(R.string.tv_app_control_exit),
                         onClick = onExit,
                     )
-                    TvAppControlButton(
-                        text = stringResource(R.string.tv_app_control_restart),
-                        onClick = onRestart,
-                    )
+                    if (onRestart != null) TvAppControlButton(text = stringResource(R.string.tv_app_control_restart), onClick = onRestart)
                     TvAppControlButton(
                         text = stringResource(R.string.common_cancel),
                         onClick = onDismiss,

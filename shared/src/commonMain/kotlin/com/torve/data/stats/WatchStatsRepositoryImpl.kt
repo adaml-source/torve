@@ -27,7 +27,7 @@ class WatchStatsRepositoryImpl(
     private val backfill = WatchStatsBackfill(
         database = database,
         preferencesRepository = preferencesRepository,
-        currentUserId = { userIdProvider.currentUserId() },
+        currentUserId = { userIdProvider.currentDataUserId() },
     )
 
     override suspend fun getSessions(filters: WatchStatsFilters): List<WatchSession> = withContext(ioDispatcher) {
@@ -35,6 +35,15 @@ class WatchStatsRepositoryImpl(
         bundle.sessions.filter { session ->
             filters.matches(session, bundle.metadataBySessionId[session.id])
         }
+    }
+
+    override suspend fun getLatestPlayerSession(mediaId: String): WatchSession? = withContext(ioDispatcher) {
+        val person = userIdProvider.currentDataUserId()
+        val latest = database.torveQueries.selectWatchSessionsByMedia(person, mediaId).executeAsList()
+            .asSequence().filter { it.source == com.torve.domain.stats.WatchSessionSource.TORVE_PLAYER.name }
+            .maxWithOrNull(compareBy<com.torve.db.Watch_session> { it.started_at }.thenBy { it.updated_at })
+            ?.toDomain()
+        latest.takeIf { person == userIdProvider.currentDataUserId() }
     }
 
     override suspend fun getAggregation(filters: WatchStatsFilters): WatchStatsSummary = withContext(ioDispatcher) {
@@ -47,7 +56,7 @@ class WatchStatsRepositoryImpl(
     }
 
     override suspend fun upsertSession(session: WatchSession) = withContext(ioDispatcher) {
-        database.torveQueries.insertOrReplaceWatchSession(session.copy(userId = userIdProvider.currentUserId()))
+        database.torveQueries.insertOrReplaceWatchSession(session.copy(userId = userIdProvider.currentDataUserId()))
     }
 
     override suspend fun updateSessionProgress(
@@ -62,7 +71,7 @@ class WatchStatsRepositoryImpl(
         updatedAt: Long,
     ) = withContext(ioDispatcher) {
         database.torveQueries.updateWatchSessionProgress(
-            userId = userIdProvider.currentUserId(),
+            userId = userIdProvider.currentDataUserId(),
             id = id,
             endedAt = endedAt,
             status = status.name,
@@ -80,19 +89,19 @@ class WatchStatsRepositoryImpl(
     }
 
     override suspend fun clearForCurrentUser() = withContext(ioDispatcher) {
-        database.torveQueries.clearWatchSessionsForUser(userIdProvider.currentUserId())
+        database.torveQueries.clearWatchSessionsForUser(userIdProvider.currentDataUserId())
     }
 
     override suspend fun clearForMedia(mediaId: String) = withContext(ioDispatcher) {
         database.torveQueries.clearWatchSessionsForUserAndMedia(
-            userId = userIdProvider.currentUserId(),
+            userId = userIdProvider.currentDataUserId(),
             mediaId = mediaId,
         )
     }
 
     private suspend fun loadSessionBundle(): SessionBundle {
         runBackfillIfNeeded()
-        val userId = userIdProvider.currentUserId()
+        val userId = userIdProvider.currentDataUserId()
         val sessions = database.torveQueries.selectWatchSessionsForUser(userId)
             .executeAsList()
             .map { it.toDomain() }

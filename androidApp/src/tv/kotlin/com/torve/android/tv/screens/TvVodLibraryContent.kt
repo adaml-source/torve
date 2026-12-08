@@ -1,5 +1,7 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
@@ -15,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -36,13 +39,17 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,12 +74,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import com.torve.android.catalog.VodBootstrapShelf
 import com.torve.android.catalog.VodBootstrapShelfEntry
+import com.torve.android.remote.TorveRemoteDialog
 import com.torve.android.tv.TV_PAGE_TOP_GUTTER
 import com.torve.android.tv.TvScreenCache
+import com.torve.android.tv.focus.TvFocusListSnapshot
+import com.torve.android.tv.focus.TvFocusOrigin
 import com.torve.android.tv.focus.TvScreenFocusHandle
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.AmberLight
@@ -87,12 +98,16 @@ import com.torve.domain.model.Channel
 import com.torve.domain.model.ChannelContentType
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaType
+import com.torve.domain.model.m3uVodEpisode
 import com.torve.domain.model.stableChannelId
 import com.torve.domain.model.withFallbackTmdbScore
 import com.torve.domain.repository.ChannelRepository
 import com.torve.domain.repository.DeviceLocalSettingsRepository
 import com.torve.domain.repository.PreferencesRepository
 import com.torve.domain.repository.VodCategoryTypeCount
+import com.torve.domain.repository.VodCountryFilter
+import com.torve.presentation.channels.CategoryNameCleaner
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -112,7 +127,7 @@ private const val MAX_VOD_SHELF_ITEMS = 180
 
 private val VodCategoryColumnWidth = 252.dp
 private val VodContentGap = 26.dp
-private val VodPreviewHeight = 184.dp
+private val VodPreviewHeight = 112.dp
 private val VodPosterWidth = 156.dp
 private val VodPosterRowHeight = 320.dp
 private val VodCategoryRowHeight = 44.dp
@@ -186,16 +201,18 @@ internal fun TvVodLibraryContent(
     onMediaFocused: ((MediaItem) -> Unit)?,
     shouldAutoFocus: Boolean,
     registerFocusHandle: ((TvScreenFocusHandle?) -> Unit)?,
+    isActive: Boolean = true,
+    channelRepo: ChannelRepository = koinInject(),
+    prefsRepo: PreferencesRepository = koinInject(),
+    localSettingsRepo: DeviceLocalSettingsRepository = koinInject(),
+    searchRequester: FocusRequester = remember { FocusRequester() },
 ) {
-    val channelRepo: ChannelRepository = koinInject()
-    val prefsRepo: PreferencesRepository = koinInject()
-    val localSettingsRepo: DeviceLocalSettingsRepository = koinInject()
     val firstCategoryRequester = remember { FocusRequester() }
     val selectedCategoryRequester = remember { FocusRequester() }
     val firstPosterRequester = remember { FocusRequester() }
-    val searchRequester = remember { FocusRequester() }
     val firstYearFilterRequester = remember { FocusRequester() }
     val firstSectionRequester = remember { FocusRequester() }
+    val countryRequester = remember { FocusRequester() }
     val categoryListState = rememberLazyListState()
     val posterListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -206,6 +223,11 @@ internal fun TvVodLibraryContent(
     var selectedMediaSection by remember { mutableStateOf(VodMediaSection.MOVIES) }
     var searchQuery by remember { mutableStateOf("") }
     var yearFilter by remember { mutableStateOf(VodYearFilter.ALL) }
+    var selectedCountry by rememberSaveable { mutableStateOf<String?>(null) }
+    var countryPickerOpen by remember { mutableStateOf(false) }
+    var returnToCountryFilter by remember { mutableStateOf(false) }
+    var countryHasFocus by remember { mutableStateOf(false) }
+    var catalogCounts by remember(uiState.playlistId) { mutableStateOf<List<VodCategoryTypeCount>>(emptyList()) }
     var focusedCategoryIndex by remember { mutableIntStateOf(0) }
     var selectedCategoryIndex by remember { mutableIntStateOf(0) }
     var focusZone by remember { mutableStateOf(VodFocusZone.CATEGORIES) }
@@ -213,7 +235,7 @@ internal fun TvVodLibraryContent(
         mutableStateOf<Map<String, List<TvVodEntry>>>(emptyMap())
     }
     var enrichedVodSourceIds by remember(uiState.playlistId) { mutableStateOf<Set<String>>(emptySet()) }
-    var searchEntries by remember(uiState.playlistId) { mutableStateOf<List<TvVodEntry>>(emptyList()) }
+    var searchEntries by remember(uiState.playlistId, selectedCountry) { mutableStateOf<List<TvVodEntry>>(emptyList()) }
     var searchLoading by remember { mutableStateOf(false) }
     var favoriteChannelIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var loadingCategoryKeys by remember(uiState.playlistId) { mutableStateOf<Set<String>>(emptySet()) }
@@ -222,6 +244,19 @@ internal fun TvVodLibraryContent(
         mutableStateOf<Map<String, String>>(emptyMap())
     }
     var pendingCategoryFocusRestoreId by remember { mutableStateOf<String?>(null) }
+    var launchedPosterOrigin by remember { mutableStateOf<TvFocusOrigin?>(null) }
+    var pendingPosterRestore by remember { mutableStateOf<TvFocusOrigin?>(null) }
+    var focusedPosterSourceId by remember { mutableStateOf<String?>(null) }
+    val registerHandle by rememberUpdatedState(registerFocusHandle)
+
+    DisposableEffect(Unit) {
+        registerHandle?.invoke(TvScreenFocusHandle(
+            captureFocusedOrigin = { launchedPosterOrigin },
+            requestRestore = { origin, _ -> pendingPosterRestore = origin },
+            isOriginFocused = { origin -> focusedPosterSourceId == origin.itemKey },
+        ))
+        onDispose { registerHandle?.invoke(null) }
+    }
 
     LaunchedEffect(uiState.playlistId) {
         favoriteChannelIds = withContext(Dispatchers.IO) {
@@ -287,8 +322,53 @@ internal fun TvVodLibraryContent(
         }
     }
 
-    val displayedCategories = remember(uiState.categories, selectedMediaSection) {
-        filterVodCategoriesForSection(uiState.categories, selectedMediaSection)
+    LaunchedEffect(uiState.playlistId) {
+        val playlistId = uiState.playlistId ?: return@LaunchedEffect
+        catalogCounts = withContext(Dispatchers.IO) { channelRepo.getVodCategoryTypeCounts(playlistId) }
+        // Bootstrap categories can predate the finished playlist import. Once
+        // counts arrive, they drive both filtered and unfiltered browsing.
+        val categories = buildTvVodCategories(catalogCounts)
+        if (categories.any { it.type != VodCategoryType.FAVORITES }) {
+            val favorites = uiState.categories.firstOrNull { it.type == VodCategoryType.FAVORITES }
+            val current = categories.map { category ->
+                if (category.type == VodCategoryType.FAVORITES) favorites ?: category else category
+            }
+            uiState = uiState.copy(categories = current, error = null)
+            TvScreenCache.put(VOD_CACHE_KEY, uiState)
+            withContext(Dispatchers.IO) {
+                currentBootstrapUserId(localSettingsRepo)?.let { userId ->
+                    writeVodCategoryBootstrap(localSettingsRepo, userId, playlistId, current)
+                }
+            }
+        }
+        if (selectedCountry != null && catalogCounts.none { selectedCountry in vodCountryCodes(it.groupTitle, it.countryTag) }) {
+            selectedCountry = null
+        }
+    }
+    val countries = remember(catalogCounts) {
+        catalogCounts.flatMap { vodCountryCodes(it.groupTitle, it.countryTag) }.distinct()
+            .sortedBy { resolveCountryName(it) ?: it }
+    }
+    val countryCounts = remember(catalogCounts, selectedCountry) {
+        selectedCountry?.let { country -> catalogCounts.filter { country in vodCountryCodes(it.groupTitle, it.countryTag) } }
+    }
+    val countryFilter = remember(countryCounts) {
+        countryCounts?.let { rows ->
+            VodCountryFilter(
+                countryTags = rows.mapNotNull { it.countryTag?.takeIf(String::isNotBlank) }.toSet(),
+                untaggedGroups = rows.filter { it.countryTag.isNullOrBlank() }.map { it.groupTitle }.toSet(),
+            )
+        }
+    }
+    val displayedCategories = remember(uiState.categories, selectedMediaSection, countryCounts) {
+        val categories = countryCounts?.let { rows ->
+            buildTvVodCategories(rows).map { category ->
+                if (category.type == VodCategoryType.FAVORITES) {
+                    uiState.categories.firstOrNull { it.type == VodCategoryType.FAVORITES } ?: category
+                } else category
+            }
+        } ?: uiState.categories
+        filterVodCategoriesForSection(categories, selectedMediaSection)
     }
 
     LaunchedEffect(displayedCategories, selectedCategoryIndex, focusedCategoryIndex) {
@@ -298,7 +378,7 @@ internal fun TvVodLibraryContent(
     }
 
     val selectedCategory = displayedCategories.getOrNull(selectedCategoryIndex)
-    val selectedCategoryCacheKey = selectedCategory?.cacheKey(selectedMediaSection)
+    val selectedCategoryCacheKey = selectedCategory?.cacheKey(selectedMediaSection, selectedCountry)
     val trimmedSearchQuery = searchQuery.trim()
     val isSearchActive = trimmedSearchQuery.length >= 2
     val selectedEntries = selectedCategoryCacheKey?.let { loadedEntriesByCategoryId[it] }.orEmpty()
@@ -306,7 +386,7 @@ internal fun TvVodLibraryContent(
     val visibleEntries = remember(activeEntries, yearFilter) { activeEntries.filterByYear(yearFilter).dedupeForDisplay() }
     val visibleEntryIds = remember(visibleEntries) { visibleEntries.map { it.sourceId } }
     val activeShelfKey = if (isSearchActive) {
-        "search:${selectedMediaSection.name}:${trimmedSearchQuery.lowercase()}:${yearFilter.name}"
+        "search:${selectedMediaSection.name}:${trimmedSearchQuery.lowercase()}:${yearFilter.name}:${selectedCountry.orEmpty()}"
     } else {
         selectedCategoryCacheKey
     }
@@ -322,14 +402,16 @@ internal fun TvVodLibraryContent(
         category: TvVodCategory,
         mediaSection: VodMediaSection,
     ) {
-        val cacheKey = category.cacheKey(mediaSection)
+        val cacheKey = category.cacheKey(mediaSection, selectedCountry)
         if (loadedEntriesByCategoryId.containsKey(cacheKey) || cacheKey in loadingCategoryKeys) return
         loadingCategoryKeys = loadingCategoryKeys + cacheKey
         try {
             val displayEntries = withContext(Dispatchers.IO) {
-                val bootstrapped = readVodBootstrapShelf(localSettingsRepo, playlistId, cacheKey)
+                val bootstrapped = if (selectedCountry == null) {
+                    readVodBootstrapShelf(localSettingsRepo, playlistId, cacheKey)
+                } else null
                 if (bootstrapped.isNullOrEmpty()) {
-                    loadVodShelfFromDatabase(channelRepo, playlistId, category, mediaSection)
+                    loadVodShelfFromDatabase(channelRepo, playlistId, category, mediaSection, selectedCountry, countryFilter)
                 } else {
                     bootstrapped
                 }
@@ -363,12 +445,12 @@ internal fun TvVodLibraryContent(
         }
     }
 
-    BackHandler(enabled = focusZone == VodFocusZone.POSTERS) {
+    BackHandler(enabled = isActive && focusZone == VodFocusZone.POSTERS) {
         pendingCategoryFocusRestoreId = selectedCategory?.id
         focusZone = VodFocusZone.CATEGORIES
     }
 
-    LaunchedEffect(selectedCategory?.id, selectedMediaSection, uiState.playlistId) {
+    LaunchedEffect(selectedCategoryCacheKey, countryFilter, uiState.playlistId) {
         val playlistId = uiState.playlistId ?: return@LaunchedEffect
         val category = selectedCategory ?: return@LaunchedEffect
         loadVodCategoryIntoCache(playlistId, category, selectedMediaSection)
@@ -381,7 +463,7 @@ internal fun TvVodLibraryContent(
         }
     }
 
-    LaunchedEffect(trimmedSearchQuery, selectedMediaSection, uiState.playlistId) {
+    LaunchedEffect(trimmedSearchQuery, selectedMediaSection, countryFilter, uiState.playlistId) {
         val playlistId = uiState.playlistId ?: return@LaunchedEffect
         if (trimmedSearchQuery.length < 2) {
             searchEntries = emptyList()
@@ -396,6 +478,7 @@ internal fun TvVodLibraryContent(
                     playlistId = playlistId,
                     query = trimmedSearchQuery,
                     mediaSection = selectedMediaSection,
+                    countryFilter = countryFilter,
                 )
             }
             searchEntries = entries
@@ -422,6 +505,22 @@ internal fun TvVodLibraryContent(
             onMediaFocused?.invoke(nextFocused.item)
             val index = visibleEntries.indexOfFirst { it.sourceId == nextFocused.sourceId }
             if (index >= 0) runCatching { posterListState.scrollToItem(index) }
+        } else {
+            focusedEntry = null
+        }
+    }
+
+    LaunchedEffect(countryPickerOpen, returnToCountryFilter) {
+        if (!countryPickerOpen && returnToCountryFilter) {
+            repeat(12) {
+                withFrameNanos { }
+                runCatching { countryRequester.requestFocus() }
+                if (countryHasFocus) {
+                    returnToCountryFilter = false
+                    return@LaunchedEffect
+                }
+            }
+            returnToCountryFilter = false
         }
     }
 
@@ -449,7 +548,33 @@ internal fun TvVodLibraryContent(
         pendingCategoryFocusRestoreId = null
     }
 
-    registerFocusHandle?.invoke(null)
+    LaunchedEffect(isActive, pendingPosterRestore, activeShelfKey, visibleEntryIds) {
+        if (!isActive) {
+            focusedPosterSourceId = null
+            return@LaunchedEffect
+        }
+        val origin = pendingPosterRestore ?: return@LaunchedEffect
+        if (origin.rowKey != activeShelfKey || visibleEntries.isEmpty()) return@LaunchedEffect
+        val index = visibleEntryIds.indexOf(origin.itemKey).takeIf { it >= 0 }
+            ?: origin.itemIndex.coerceIn(0, visibleEntries.lastIndex)
+        val entry = visibleEntries[index]
+        focusZone = VodFocusZone.POSTERS
+        focusedEntry = entry
+        val snapshot = origin.innerListSnapshot
+        if (snapshot != null && snapshot.firstVisibleItemIndex in 0..index) {
+            posterListState.scrollToItem(snapshot.firstVisibleItemIndex, snapshot.firstVisibleItemScrollOffset)
+        }
+        if (posterListState.layoutInfo.visibleItemsInfo.none { it.index == index }) posterListState.scrollToItem(index)
+        repeat(12) {
+            withFrameNanos { }
+            runCatching { firstPosterRequester.requestFocus() }
+            if (focusedPosterSourceId == entry.sourceId) {
+                pendingPosterRestore = null
+                return@LaunchedEffect
+            }
+        }
+        pendingPosterRestore = null
+    }
 
     when {
         uiState.loading -> {
@@ -473,7 +598,7 @@ internal fun TvVodLibraryContent(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = uiState.error ?: "No VOD items found",
+                    text = localizedUiText(uiState.error ?: "No VOD items found"),
                     style = MaterialTheme.typography.titleLarge,
                     color = Silver,
                 )
@@ -506,7 +631,7 @@ internal fun TvVodLibraryContent(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 32.dp, end = 28.dp, top = TV_PAGE_TOP_GUTTER, bottom = 24.dp),
+                        .padding(start = 32.dp, end = 28.dp, top = 12.dp, bottom = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(if (focusZone == VodFocusZone.CATEGORIES) VodContentGap else 0.dp),
                 ) {
                     if (focusZone == VodFocusZone.CATEGORIES) {
@@ -526,6 +651,11 @@ internal fun TvVodLibraryContent(
                                 searchRequester = searchRequester,
                                 firstYearFilterRequester = firstYearFilterRequester,
                                 sectionRequester = firstSectionRequester,
+                                countryRequester = countryRequester.takeIf { countries.isNotEmpty() },
+                                countryLabel = selectedCountry?.let { resolveCountryName(it) ?: it },
+                                onOpenCountries = { countryPickerOpen = true },
+                                onCountryFocusChanged = { countryHasFocus = it },
+                                onContentFocused = onContentFocused,
                                 headerFocusRequester = headerFocusRequester,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -535,7 +665,7 @@ internal fun TvVodLibraryContent(
                             TvVodSectionToggle(
                                 selected = selectedMediaSection,
                                 firstRequester = firstSectionRequester,
-                                yearFilterRequester = firstYearFilterRequester,
+                                yearFilterRequester = if (countries.isNotEmpty()) countryRequester else firstYearFilterRequester,
                                 onSelected = { section ->
                                     if (selectedMediaSection != section) {
                                         selectedMediaSection = section
@@ -627,6 +757,10 @@ internal fun TvVodLibraryContent(
                             focusedSourceId = focusedEntry?.sourceId,
                             favoriteChannelIds = favoriteChannelIds,
                             onContentFocused = onContentFocused,
+                            onPosterFocusChanged = { entry, focused ->
+                                if (focused) focusedPosterSourceId = entry.sourceId
+                                else if (focusedPosterSourceId == entry.sourceId) focusedPosterSourceId = null
+                            },
                             onFocused = { entry ->
                                 focusedEntry = entry
                                 activeShelfKey?.let { categoryId ->
@@ -658,13 +792,60 @@ internal fun TvVodLibraryContent(
                                 }
                             },
                             onClick = { entry ->
-                                if (entry.channel.contentType == ChannelContentType.VOD_SERIES) {
-                                    onVodSeriesOpen(entry.channel, entry.item)
-                                } else {
-                                    onVodItemPlay(entry.channel, entry.item)
+                                focusZone = VodFocusZone.POSTERS
+                                launchedPosterOrigin = TvFocusOrigin(
+                                    screenId = "library_vod",
+                                    rowKey = activeShelfKey.orEmpty(),
+                                    itemKey = entry.sourceId,
+                                    rowIndex = selectedCategoryIndex,
+                                    itemIndex = visibleEntryIds.indexOf(entry.sourceId),
+                                    focusTargetType = "poster",
+                                    outerListSnapshot = null,
+                                    innerListSnapshot = TvFocusListSnapshot(
+                                        posterListState.firstVisibleItemIndex,
+                                        posterListState.firstVisibleItemScrollOffset,
+                                    ),
+                                    requestedAtMillis = System.currentTimeMillis(),
+                                    restoreToken = System.nanoTime(),
+                                    reason = "vod_open",
+                                )
+                                try {
+                                    if (entry.mediaType == MediaType.SERIES) onVodSeriesOpen(entry.channel, entry.item)
+                                    else onVodItemPlay(entry.channel, entry.item)
+                                } finally {
+                                    launchedPosterOrigin = null
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                        )
+                    }
+                }
+                if (countryPickerOpen) {
+                    fun closeCountryPicker() {
+                        returnToCountryFilter = true
+                        countryPickerOpen = false
+                    }
+                    TorveRemoteDialog(
+                        onDismissRequest = ::closeCountryPicker,
+                        properties = DialogProperties(usePlatformDefaultWidth = false),
+                    ) {
+                        TvListPickerOverlay(
+                            title = "Country",
+                            items = listOf("" to localizedUiText("All countries")) +
+                                countries.map { it to (resolveCountryName(it) ?: it) },
+                            selectedKey = selectedCountry.orEmpty(),
+                            onSelect = { choice ->
+                                val country = choice.ifEmpty { null }
+                                if (country != selectedCountry) {
+                                    selectedCountry = country
+                                    selectedCategoryIndex = 0
+                                    focusedCategoryIndex = 0
+                                    focusedEntry = null
+                                }
+                                closeCountryPicker()
+                            },
+                            onDismiss = ::closeCountryPicker,
+                            keepDirectionalFocus = true,
                         )
                     }
                 }
@@ -737,13 +918,13 @@ private fun TvVodSeriesEpisodePickerOverlay(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "Choose an episode",
+                        text = localizedUiText("Choose an episode"),
                         style = MaterialTheme.typography.titleMedium,
                         color = Silver,
                     )
                 }
                 TvVodEpisodeActionChip(
-                    text = "Close",
+                    text = localizedUiText("Close"),
                     onClick = onClose,
                 )
             }
@@ -754,7 +935,7 @@ private fun TvVodSeriesEpisodePickerOverlay(
             ) {
                 itemsIndexed(seasons, key = { _, season -> "vod_season_$season" }) { _, season ->
                     TvVodEpisodeActionChip(
-                        text = "Season $season",
+                        text = localizedUiText("Season $season"),
                         selected = season == selectedSeason,
                         onClick = { selectedSeason = season },
                     )
@@ -775,7 +956,7 @@ private fun TvVodSeriesEpisodePickerOverlay(
 
                 error != null -> {
                     Text(
-                        text = error,
+                        text = localizedUiText(error),
                         style = MaterialTheme.typography.titleLarge,
                         color = Silver,
                     )
@@ -957,6 +1138,7 @@ private fun TvVodEpisodeRow(
 }
 
 @Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun TvVodSearchAndFilters(
     query: String,
     onQueryChange: (String) -> Unit,
@@ -965,6 +1147,11 @@ private fun TvVodSearchAndFilters(
     searchRequester: FocusRequester,
     firstYearFilterRequester: FocusRequester,
     sectionRequester: FocusRequester,
+    countryRequester: FocusRequester?,
+    countryLabel: String?,
+    onOpenCountries: () -> Unit,
+    onCountryFocusChanged: (Boolean) -> Unit,
+    onContentFocused: (FocusRequester) -> Unit,
     headerFocusRequester: FocusRequester?,
     modifier: Modifier = Modifier,
 ) {
@@ -1038,6 +1225,7 @@ private fun TvVodSearchAndFilters(
                 .border(1.dp, borderColor, RoundedCornerShape(10.dp))
                 .onFocusChanged {
                     focused = it.hasFocus
+                    if (it.isFocused) onContentFocused(searchRequester)
                     if (!it.hasFocus && editMode) {
                         restoreSearchFocus = false
                         editMode = false
@@ -1123,7 +1311,7 @@ private fun TvVodSearchAndFilters(
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (query.isBlank()) {
                                 Text(
-                                    text = "Type to search",
+                                    text = localizedUiText("Type to search"),
                                     color = Silver.copy(alpha = 0.58f),
                                     style = MaterialTheme.typography.bodyMedium,
                                     maxLines = 1,
@@ -1135,7 +1323,7 @@ private fun TvVodSearchAndFilters(
                 )
             } else {
                 Text(
-                    text = query.ifBlank { "Search VOD" },
+                    text = localizedUiText(query.ifBlank { "Search VOD" }),
                     color = if (query.isBlank()) Silver.copy(alpha = 0.58f) else Snow,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                     maxLines = 1,
@@ -1148,13 +1336,15 @@ private fun TvVodSearchAndFilters(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             VodYearFilter.entries.forEachIndexed { index, filter ->
+                val requester = if (index == 0) firstYearFilterRequester else remember(filter) { FocusRequester() }
                 TvVodFilterChip(
                     label = filter.label,
                     selected = yearFilter == filter,
                     onClick = { onYearFilterSelected(filter) },
+                    onFocusChanged = { if (it) onContentFocused(requester) },
                     modifier = Modifier
                         .weight(1f)
-                        .then(if (index == 0) Modifier.focusRequester(firstYearFilterRequester) else Modifier)
+                        .focusRequester(requester)
                         .onPreviewKeyEvent { event ->
                             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when (event.key) {
@@ -1163,7 +1353,7 @@ private fun TvVodSearchAndFilters(
                                     true
                                 }
                                 Key.DirectionDown -> {
-                                    runCatching { sectionRequester.requestFocus() }
+                                    runCatching { (countryRequester ?: sectionRequester).requestFocus() }
                                     true
                                 }
                                 else -> false
@@ -1171,6 +1361,23 @@ private fun TvVodSearchAndFilters(
                         },
                 )
             }
+        }
+        if (countryRequester != null) {
+            TvVodFilterChip(
+                label = countryLabel ?: "All countries",
+                selected = countryLabel != null,
+                onClick = onOpenCountries,
+                onFocusChanged = { focused ->
+                    onCountryFocusChanged(focused)
+                    if (focused) onContentFocused(countryRequester)
+                },
+                modifier = Modifier.fillMaxWidth().focusRequester(countryRequester).focusProperties {
+                    up = firstYearFilterRequester
+                    down = sectionRequester
+                    left = FocusRequester.Cancel
+                    right = FocusRequester.Cancel
+                },
+            )
         }
     }
 }
@@ -1181,6 +1388,7 @@ private fun TvVodFilterChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onFocusChanged: (Boolean) -> Unit = {},
 ) {
     var focused by remember { mutableStateOf(false) }
     val bgColor by animateColorAsState(
@@ -1202,17 +1410,19 @@ private fun TvVodFilterChip(
             .clip(RoundedCornerShape(9.dp))
             .background(bgColor)
             .border(1.dp, borderColor, RoundedCornerShape(9.dp))
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                onFocusChanged(focused)
+            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
-            )
-            .focusable(interactionSource = interactionSource),
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = label,
+            text = localizedUiText(label),
             color = if (focused || selected) Snow else Silver,
             fontSize = 10.sp,
             fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -1463,12 +1673,12 @@ private fun TvVodPreviewPanel(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (item == null) {
                 Text(
-                    text = if (loading) "Loading..." else categoryLabel,
+                    text = localizedUiText(if (loading) "Loading..." else categoryLabel),
                     color = Silver,
                     style = MaterialTheme.typography.titleLarge,
                 )
@@ -1477,29 +1687,6 @@ private fun TvVodPreviewPanel(
 
             VodHeroTitle(item = item)
             VodMetadataLine(item = item)
-            if (item.logoUrl.isNullOrBlank()) {
-                VodPeopleLine(item = item)
-            }
-            VodRatingLine(item = item)
-            item.overview?.takeIf { it.isNotBlank() }?.let { overview ->
-                Text(
-                    text = overview,
-                    color = Snow.copy(alpha = 0.82f),
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (item.overview.isNullOrBlank()) {
-                Text(
-                    text = entry.category,
-                    color = Silver,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }
@@ -1517,7 +1704,7 @@ private fun VodHeroTitle(item: MediaItem) {
             onError = { logoFailed = true },
             modifier = Modifier
                 .width(360.dp)
-                .height(52.dp),
+                .height(32.dp),
         )
     } else {
         Text(
@@ -1607,6 +1794,7 @@ private fun TvVodPosterStrip(
     focusedSourceId: String?,
     favoriteChannelIds: Set<String>,
     onContentFocused: (FocusRequester) -> Unit,
+    onPosterFocusChanged: (TvVodEntry, Boolean) -> Unit,
     onFocused: (TvVodEntry) -> Unit,
     onFavoriteToggle: (TvVodEntry) -> Unit,
     onClick: (TvVodEntry) -> Unit,
@@ -1628,7 +1816,7 @@ private fun TvVodPosterStrip(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "No items in this category",
+                    text = localizedUiText("No items in this category"),
                     color = Silver,
                     style = MaterialTheme.typography.titleMedium,
                 )
@@ -1640,10 +1828,12 @@ private fun TvVodPosterStrip(
                 ?.let { sourceId -> entries.indexOfFirst { it.sourceId == sourceId } }
                 ?.takeIf { it >= 0 }
                 ?: 0
+            BoxWithConstraints(modifier = modifier) {
+            // Include row padding and the focused card's scale in its budget.
+            val posterWidth = ((maxHeight - 46.dp) / 1.5f / 1.08f).coerceIn(72.dp, VodPosterWidth)
             LazyRow(
                 state = listState,
-                modifier = modifier
-                    .height(VodPosterRowHeight)
+                modifier = Modifier.fillMaxSize()
                     .onPreviewKeyEvent { event ->
                         if (focusZone != VodFocusZone.POSTERS || event.type != KeyEventType.KeyDown) {
                             return@onPreviewKeyEvent false
@@ -1669,9 +1859,10 @@ private fun TvVodPosterStrip(
                         entry = entry,
                         favorite = stableChannelId(entry.channel) in favoriteChannelIds,
                         modifier = Modifier
-                            .width(VodPosterWidth)
+                            .width(posterWidth)
                             .aspectRatio(2f / 3f)
                             .focusRequester(requester)
+                            .onFocusChanged { onPosterFocusChanged(entry, it.isFocused) }
                             .focusProperties {
                                 if (focusZone == VodFocusZone.CATEGORIES && index == 0) left = categoryRequester
                             }
@@ -1695,6 +1886,7 @@ private fun TvVodPosterStrip(
                         onClick = { onClick(entry) },
                     )
                 }
+            }
             }
         }
     }
@@ -1792,7 +1984,7 @@ private fun TvVodPosterCard(
                     .padding(horizontal = 7.dp, vertical = 3.dp),
             ) {
                 Text(
-                    text = "Fav",
+                    text = localizedUiText("Fav"),
                     color = AmberLight,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
@@ -1863,7 +2055,23 @@ private suspend fun writeVodCategoryBootstrap(
     }
 }
 
-private fun TvVodCategory.cacheKey(section: VodMediaSection): String = "${section.name}:$id"
+private fun TvVodCategory.cacheKey(section: VodMediaSection, country: String? = null): String =
+    "${section.name}:$id" + country?.let { ":$it" }.orEmpty()
+
+private val vodGroupCountryPrefix = Regex("""^\s*[|\[(]?\s*([A-Z]{2,3})(?=\s*[|:\])–—-]|\s)""")
+private val knownVodCountryCodes = Locale.getISOCountries().toSet() + "XK"
+
+private fun vodCountryCodes(group: String, countryTag: String?): Set<String> {
+    fun normalize(value: String) = tvNormalizeCountry(CategoryNameCleaner.normalizeCountryCode(value))
+        .takeIf { it in knownVodCountryCodes }
+    if (!countryTag.isNullOrBlank()) {
+        return countryTag.split(',', ';', '/', '|').mapNotNull(::normalize).toSet()
+    }
+    val name = cleanVodCategory(group)
+    val code = vodGroupCountryPrefix.find(name)?.groupValues?.get(1)?.let(::normalize)
+        ?: CategoryNameCleaner.clean(name).countryCode?.let(::normalize)
+    return setOfNotNull(code)
+}
 
 private data class TvVodCounts(
     val rawNames: Set<String> = emptySet(),
@@ -1954,21 +2162,28 @@ private suspend fun loadVodShelfFromDatabase(
     playlistId: String,
     category: TvVodCategory,
     section: VodMediaSection,
+    country: String?,
+    countryFilter: VodCountryFilter?,
 ): List<TvVodEntry> {
     val type = section.channelContentType
     val channels = when (category.type) {
         VodCategoryType.FAVORITES -> channelRepo.getFavorites()
             .asSequence()
             .filter { it.playlistId == playlistId && it.contentType == type }
+            .filter { country == null || country in vodCountryCodes(it.groupTitle.orEmpty(), it.tvgCountry) }
             .take(MAX_VOD_SHELF_ITEMS)
             .toList()
         VodCategoryType.ALL_MOVIES,
-        VodCategoryType.ALL_SHOWS -> channelRepo.getChannelsForContentType(
-            playlistId = playlistId,
-            type = type,
-            limit = MAX_VOD_SHELF_ITEMS,
-        )
-        VodCategoryType.PROVIDER -> {
+        VodCategoryType.ALL_SHOWS -> if (countryFilter == null) {
+            channelRepo.getChannelsForContentType(playlistId, type, limit = MAX_VOD_SHELF_ITEMS)
+        } else {
+            channelRepo.getVodChannelsForCountry(playlistId, type, countryFilter, limit = MAX_VOD_SHELF_ITEMS)
+        }
+        VodCategoryType.PROVIDER -> if (countryFilter != null) {
+            channelRepo.getVodChannelsForCountry(
+                playlistId, type, countryFilter, groups = category.rawNames, limit = MAX_VOD_SHELF_ITEMS,
+            )
+        } else {
             val loaded = mutableListOf<Channel>()
             for (rawName in category.rawNames) {
                 val remaining = MAX_VOD_SHELF_ITEMS - loaded.size
@@ -2010,6 +2225,9 @@ private suspend fun readVodBootstrapShelf(
 }
 
 private fun VodBootstrapShelfEntry.toTvVodEntry(): TvVodEntry {
+    if (item.type == MediaType.SERIES && m3uVodEpisode(channel.name, channel.tvgName) != null) {
+        return channel.toVodEntry(sourceOrder)
+    }
     return TvVodEntry(
         sourceId = sourceId,
         sourceOrder = sourceOrder,
@@ -2072,8 +2290,13 @@ private suspend fun searchVodEntries(
     playlistId: String,
     query: String,
     mediaSection: VodMediaSection,
+    countryFilter: VodCountryFilter?,
 ): List<TvVodEntry> {
-    return channelRepo.searchChannels(query)
+    val channels = if (countryFilter == null) channelRepo.searchChannels(query)
+    else channelRepo.getVodChannelsForCountry(
+        playlistId, mediaSection.channelContentType, countryFilter, query = query, limit = MAX_SEARCH_ITEMS,
+    )
+    return channels
         .asSequence()
         .filter { it.playlistId == playlistId }
         .filter(::isVodChannel)
@@ -2087,7 +2310,8 @@ private suspend fun searchVodEntries(
 private fun Channel.toVodEntry(index: Int): TvVodEntry {
     val mediaType = inferVodMediaType(this)
     val rawTitle = tvgName ?: name
-    val parsed = parseVodTitle(rawTitle, mediaType)
+    val showTitle = m3uVodEpisode(name, tvgName)?.show.takeIf { mediaType == MediaType.SERIES }
+    val parsed = parseVodTitle(showTitle ?: rawTitle, mediaType)
     val sourceId = (kodiProps["vod_stream_id"] ?: kodiProps["vod_series_id"])
         ?.let { "vod_source:$playlistId:${mediaType.name}:$it" }
         ?: "vod_source:${url.hashCode()}"
@@ -2175,7 +2399,7 @@ private fun qualityScore(name: String): Int {
 }
 
 private fun parseVodTitle(raw: String, mediaType: MediaType): ParsedVodTitle {
-    val withoutExtension = raw.substringBeforeLast('.', raw)
+    val withoutExtension = raw.replace(Regex("""(?i)\.(mkv|mp4|avi|m4v|mov|wmv|webm)$"""), "")
     val year = Regex("""(?:^|[\s._\-\[(])((?:19|20)\d{2})(?:[\s._\-\])]|\z)""")
         .find(withoutExtension)
         ?.groupValues
@@ -2222,6 +2446,12 @@ private fun inferVodMediaType(channel: Channel): MediaType {
     val lowerName = channel.name.lowercase()
     return when {
         channel.contentType == ChannelContentType.VOD_SERIES -> MediaType.SERIES
+        channel.contentType == ChannelContentType.VOD_MOVIE -> {
+            val explicitMovie = "vod_stream_id" in channel.kodiProps ||
+                lowerUrl.contains("/movie/") || lowerUrl.contains("/vod/movies")
+            if (!explicitMovie && m3uVodEpisode(channel.name, channel.tvgName) != null) MediaType.SERIES
+            else MediaType.MOVIE
+        }
         lowerUrl.contains("/series/") -> MediaType.SERIES
         lowerGroup.contains("series") ||
             lowerGroup.contains("serien") ||
@@ -2234,7 +2464,6 @@ private fun inferVodMediaType(channel: Channel): MediaType {
             Regex("""\bs\d{1,2}\b""").containsMatchIn(lowerGroup) -> MediaType.SERIES
         Regex("""\bS\d{1,2}E\d{1,3}\b""", RegexOption.IGNORE_CASE).containsMatchIn(lowerName) -> MediaType.SERIES
         Regex("""\b\d{1,2}x\d{1,3}\b""").containsMatchIn(lowerName) -> MediaType.SERIES
-        channel.contentType == ChannelContentType.VOD_MOVIE -> MediaType.MOVIE
         else -> MediaType.MOVIE
     }
 }

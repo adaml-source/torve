@@ -14,3 +14,12 @@ data class WatchHistoryEntry(
     val showTitle: String?,
     val isContentPlaceholder: Boolean = false,
 )
+
+/** Older Android builds wrote a timestamped history row as soon as the player opened. */
+fun WatchHistoryEntry.isPlaybackStart(): Boolean {
+    val suffix = if (seasonNumber != null && episodeNumber != null) "_s${seasonNumber}e${episodeNumber}" else ""
+    return durationWatchedMs == 0L && id == "${mediaId}${suffix}_${watchedAt}"
+}
+
+fun WatchHistoryEntry.countsAsWatchedEpisode(): Boolean =
+    seasonNumber != null && episodeNumber != null && !isPlaybackStart()

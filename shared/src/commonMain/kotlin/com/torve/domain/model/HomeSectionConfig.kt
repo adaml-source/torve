@@ -14,8 +14,10 @@ enum class HomeSection(
 ) {
     SEARCH_BAR("Search Bar", false, -1),
     HERO("Featured", true, 0),
+    SPORTS_REPLAYS("Sports Replays", true, 1),
     ON_NOW("On now", true, 1),
     CONTINUE_WATCHING("Continue Watching", true, 1),
+    UP_NEXT("Up Next", true, 2),
     UPCOMING_SCHEDULE("Upcoming Schedule", true, 2),
     WATCHLIST("My Watchlist", true, 2),
     WATCHLIST_MOVIES("Watchlist — Movies", false, 3),
@@ -27,7 +29,7 @@ enum class HomeSection(
     RECOMMENDED("Recommended For You", true, 9),
     NEW_RELEASES("Upcoming", true, 10),
     TOP_RATED("Top Rated", true, 11),
-    STREAMING_SERVICES("Streaming Services", false, 12),
+    STREAMING_SERVICES("Now streaming", false, 12),
     RECENTLY_WATCHED("Recently Watched", true, 13),
     ACTORS("Popular Actors", true, 14),
     DIRECTORS("Popular Directors", false, 15),
@@ -69,6 +71,15 @@ data class HomeSectionConfig(
     val order: Int,
     val customTitle: String? = null,
     val presetId: String? = null,
+    val catalogueRows: Map<String, HomeCatalogueRowConfig> = emptyMap(),
+)
+
+/** Presentation choices only: no manifest URLs or provider credentials. */
+@Serializable
+data class HomeCatalogueRowConfig(
+    val customTitle: String? = null,
+    val presetId: String? = null,
+    val enabled: Boolean? = null,
 )
 
 fun updateSectionPresetId(

@@ -83,6 +83,8 @@ internal object TvSettingsItemIds {
     const val LIBRARY_CHANNEL_MANAGER_HIDE_ALL = "settings/library/channel_manager/hide_all"
     const val CONNECTIONS_AUTOMATION = "settings/connections/automation"
     const val CONNECTIONS_PAIRING = "settings/connections/pairing"
+    const val CONNECTIONS_CENTER = "settings/connections/center"
+    const val CONNECTIONS_RECEIVE_CREDENTIALS = "settings/connections/receive_credentials"
     const val CONNECTIONS_TRAKT = "settings/connections/trakt"
     const val CONNECTIONS_TRAKT_RECONNECT = "settings/connections/trakt_reconnect"
     const val CONNECTIONS_TRAKT_DISCONNECT = "settings/connections/trakt_disconnect"

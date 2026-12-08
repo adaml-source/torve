@@ -1,10 +1,14 @@
 package com.torve.android.tv.components
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +42,9 @@ import androidx.compose.ui.unit.dp
 import com.torve.domain.lanlibrary.PlaybackRoute
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.AmberLight
+import com.torve.data.integrations.LibraryServerPlayback
+import com.torve.data.integrations.PlexMediaPlayback
+import com.torve.android.ui.detail.PlexSourceTrackInfo
 import com.torve.presentation.tvhome.TvSourcePickerOption
 import com.torve.presentation.tvhome.TvSourcePickerState
 import com.torve.presentation.tvhome.TvSourceTier
@@ -63,14 +70,21 @@ internal fun TvSourcePickerSheet(
     onSelect: (TvSourcePickerOption) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    plexSources: List<PlexMediaPlayback> = emptyList(),
+    onPlayPlex: (PlexMediaPlayback) -> Unit = {},
+    librarySources: List<LibraryServerPlayback> = emptyList(),
+    onPlayLibrary: (LibraryServerPlayback) -> Unit = {},
 ) {
     if (state == null) return
     // The overlay owns Back while visible so one key press cannot fall through.
     BackHandler(onBack = onDismiss)
-    val optionFocusRequesters = remember(state.options.size) {
-        List(state.options.size) { FocusRequester() }
+    val hasLibrary = plexSources.isNotEmpty() || librarySources.isNotEmpty()
+    val options = if (hasLibrary) state.options.filter { it.tier != TvSourceTier.RE_DOWNLOAD } else state.options
+    val optionCount = options.size + plexSources.size + librarySources.size
+    val optionFocusRequesters = remember(optionCount) {
+        List(optionCount) { FocusRequester() }
     }
-    LaunchedEffect(state) {
+    LaunchedEffect(state, optionCount) {
         val firstFocusRequester = optionFocusRequesters.firstOrNull() ?: return@LaunchedEffect
         repeat(4) {
             delay(if (it == 0) 60L else 40L)
@@ -99,13 +113,14 @@ internal fun TvSourcePickerSheet(
             modifier = Modifier
                 .focusGroup()
                 .widthIn(min = 380.dp, max = 560.dp)
+                .verticalScroll(rememberScrollState())
                 .background(Color(0xFF111820), RoundedCornerShape(14.dp))
                 .border(1.dp, Color(0xFF2A3340), RoundedCornerShape(14.dp))
                 .padding(horizontal = 24.dp, vertical = 22.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "Choose source",
+                text = localizedUiText("Choose source"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
@@ -117,18 +132,50 @@ internal fun TvSourcePickerSheet(
                     color = Color(0xFFFFB74D),
                 )
             }
-            state.options.forEachIndexed { index, opt ->
+            plexSources.forEachIndexed { index, source ->
                 SourceRow(
-                    option = opt,
+                    label = source.sourceLabel,
+                    hint = "",
+                    providerBadge = {
+                        TvPlexBadge(available = true, audioLanguages = source.audioLanguages)
+                        source.audioDescription?.let { PlexSourceTrackInfo("Audio", it) }
+                        source.subtitleDescription?.let { PlexSourceTrackInfo("Subtitles", it) }
+                    },
+                    tier = TvSourceTier.BEST,
+                    focusRequester = optionFocusRequesters[index],
+                    previousFocusRequester = optionFocusRequesters.getOrNull(index - 1),
+                    nextFocusRequester = optionFocusRequesters.getOrNull(index + 1),
+                    onClick = { onPlayPlex(source) },
+                )
+            }
+            librarySources.forEachIndexed { offset, source ->
+                val index = offset + plexSources.size
+                SourceRow(
+                    label = source.server.name,
+                    hint = "",
+                    providerBadge = { TvPlexBadge(available = true, provider = source.provider) },
+                    tier = TvSourceTier.BEST,
+                    focusRequester = optionFocusRequesters[index],
+                    previousFocusRequester = optionFocusRequesters.getOrNull(index - 1),
+                    nextFocusRequester = optionFocusRequesters.getOrNull(index + 1),
+                    onClick = { onPlayLibrary(source) },
+                )
+            }
+            options.forEachIndexed { offset, opt ->
+                val index = offset + plexSources.size + librarySources.size
+                SourceRow(
+                    label = opt.label,
+                    hint = opt.hint,
+                    tier = if (hasLibrary) TvSourceTier.FALLBACK else opt.tier,
                     focusRequester = optionFocusRequesters[index],
                     previousFocusRequester = optionFocusRequesters.getOrNull(index - 1),
                     nextFocusRequester = optionFocusRequesters.getOrNull(index + 1),
                     onClick = { onSelect(opt) },
                 )
             }
-            if (!state.canAutoPlay) {
+            if (!state.canAutoPlay && !hasLibrary) {
                 Text(
-                    text = "No source is ready right now. Add a download and try again.",
+                    text = localizedUiText("No source is ready right now. Add a download and try again."),
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.6f),
                 )
@@ -139,14 +186,17 @@ internal fun TvSourcePickerSheet(
 
 @Composable
 private fun SourceRow(
-    option: TvSourcePickerOption,
+    label: String,
+    hint: String,
+    tier: TvSourceTier,
     focusRequester: FocusRequester,
     previousFocusRequester: FocusRequester?,
     nextFocusRequester: FocusRequester?,
+    providerBadge: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val accent = when (option.tier) {
+    val accent = when (tier) {
         TvSourceTier.BEST -> Color(0xFF66BB6A)
         TvSourceTier.FALLBACK -> Color(0xFFFFB74D)
         TvSourceTier.RE_DOWNLOAD -> Color(0xFFE57373)
@@ -170,16 +220,17 @@ private fun SourceRow(
             // of selecting the source on Fire TV.
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(if (providerBadge == null) 2.dp else 6.dp),
     ) {
         Text(
-            text = "${option.label} • ${option.tier.displayLabel()}",
+            text = if (providerBadge != null) label else "${localizedUiText(label)} • ${localizedUiText(tier.displayLabel())}",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             color = accent,
         )
-        Text(
-            text = option.hint,
+        providerBadge?.invoke()
+        if (hint.isNotBlank()) Text(
+            text = localizedUiText(hint),
             style = MaterialTheme.typography.bodySmall,
             color = Color.White.copy(alpha = 0.85f),
         )

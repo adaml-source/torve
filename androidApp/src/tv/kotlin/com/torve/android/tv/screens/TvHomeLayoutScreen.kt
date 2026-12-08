@@ -6,18 +6,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,20 +49,24 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.torve.android.R
 import com.torve.android.tv.components.TvClickToEditOutlinedTextField
+import com.torve.android.tv.components.TvWorkflowAction
+import com.torve.android.tv.components.TvWorkflowDialog
 import com.torve.android.ui.theme.*
 import com.torve.data.ai.KeywordSearchService
 import com.torve.domain.model.CustomSection
 import com.torve.domain.model.CustomSectionFilters
 import com.torve.domain.model.HomeSectionConfig
-import com.torve.domain.model.SavedPerson
-import com.torve.domain.model.SpecificTmdbItem
+import com.torve.domain.model.HomeSection
 import com.torve.presentation.home.HomeViewModel
 import com.torve.presentation.settings.SettingsViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import org.koin.compose.koinInject
@@ -84,23 +88,31 @@ fun TvHomeLayoutScreen(
     BackHandler { onBack() }
     val configs by homeViewModel.sectionConfigs.collectAsState()
     val customSections by homeViewModel.customSections.collectAsState()
+    val homeLayoutOrder by homeViewModel.homeLayoutOrder.collectAsState()
     val settingsState by settingsViewModel.state.collectAsState()
-    val sortedConfigs = remember(configs) { configs.sortedBy { it.order } }
+    val rows = remember(configs, customSections, homeLayoutOrder) {
+        val positions = homeLayoutOrder.withIndex().associate { it.value to it.index }
+        (configs.map { TvHomeLayoutEntry.BuiltIn(it) } + customSections.map { TvHomeLayoutEntry.Custom(it) })
+            .sortedWith(compareBy<TvHomeLayoutEntry> { positions[it.key] ?: (10_000 + it.order) }.thenBy { it.order })
+    }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-
-    // Create custom section form state
-    var showCreateCustom by remember { mutableStateOf(false) }
-    var customTitle by remember { mutableStateOf("") }
-    var aiQuery by remember { mutableStateOf("") }
-    var isAiSearching by remember { mutableStateOf(false) }
-    var aiResultLabel by remember { mutableStateOf<String?>(null) }
-    var aiError by remember { mutableStateOf<String?>(null) }
-    var pendingFilters by remember { mutableStateOf<CustomSectionFilters?>(null) }
-    var pendingMediaType by remember { mutableStateOf("movie") }
+    var editor by remember { mutableStateOf<CustomSection?>(null) }
+    var creatingSection by remember { mutableStateOf(false) }
+    var editorOrigin by remember { mutableStateOf<FocusRequester?>(null) }
     var movingSectionKey by remember { mutableStateOf<String?>(null) }
-    // Media type cycling
-    val mediaTypes = remember { listOf("movie", "tv", "both") }
+    val windowInfo = LocalWindowInfo.current
+
+    LaunchedEffect(editor, editorOrigin) {
+        val origin = editorOrigin ?: return@LaunchedEffect
+        if (editor != null) return@LaunchedEffect
+        snapshotFlow { windowInfo.isWindowFocused }.first { it }
+        withFrameNanos { }
+        if (runCatching { origin.requestFocus() }.isFailure) {
+            runCatching { entryFocusRequester.requestFocus() }
+        }
+        editorOrigin = null
+    }
 
     LaunchedEffect(entryFocusRequester) {
         onFirstContentRequester(entryFocusRequester)
@@ -134,6 +146,28 @@ fun TvHomeLayoutScreen(
             )
         }
 
+        item(key = "create_custom") {
+            val requester = remember { FocusRequester() }
+            TvSettingCard(
+                title = stringResource(R.string.tv_home_layout_create_custom),
+                subtitle = stringResource(R.string.tv_home_layout_create_custom_subtitle),
+                modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
+                focusRequester = requester,
+                onFocused = { onContentFocused(requester) },
+                onClick = {
+                    if (editor == null) {
+                        creatingSection = true
+                        editorOrigin = requester
+                        editor = CustomSection(
+                            id = UUID.randomUUID().toString(),
+                            title = "",
+                            order = (rows.maxOfOrNull { it.order } ?: -1) + 1,
+                        )
+                    }
+                },
+            )
+        }
+
         item(key = "reorder_hint") {
             Text(
                 text = stringResource(R.string.tv_home_layout_instructions),
@@ -143,75 +177,60 @@ fun TvHomeLayoutScreen(
             )
         }
 
-        // Section rows
-        itemsIndexed(
-            sortedConfigs,
-            key = { _, config -> "section_${config.section.name}" },
-        ) { index, config ->
-            val requester = remember("hl_${config.section.name}") { FocusRequester() }
-            val rowKey = config.section.name
+        item(key = "catalogue_heroes") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Movies" to "movie", "TV Shows" to "tv").forEach { (label, type) ->
+                    val enabled = if (type == "movie") settingsState.moviesHeroEnabled else settingsState.showsHeroEnabled
+                    val requester = remember("hero_$type") { FocusRequester() }
+                    TvSettingCard(title = com.torve.android.tv.components.tvSettingsLabel("Show featured hero · $label"), subtitle = com.torve.android.tv.components.tvSettingsLabel(if (enabled) "On" else "Off"),
+                        modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
+                        focusRequester = requester, onFocused = { onContentFocused(requester) },
+                        onClick = { settingsViewModel.setCatalogueHeroEnabled(type, !enabled) })
+                }
+            }
+        }
+        itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
+            val requester = remember(row.key) { FocusRequester() }
+            val builtIn = (row as? TvHomeLayoutEntry.BuiltIn)?.config
+            val custom = (row as? TvHomeLayoutEntry.Custom)?.section
+            fun move(direction: Int) {
+                val target = index + direction
+                val currentKeys = rows.map { it.key }
+                val newKeys = moveTvHomeLayoutRow(homeLayoutOrder, currentKeys, index, target) ?: return
+                homeViewModel.updateHomeLayoutOrder(newKeys)
+                scope.launch {
+                    centerHomeLayoutRow(listState, target + HOME_LAYOUT_STATIC_ITEM_COUNT)
+                    runCatching { requester.requestFocus() }
+                }
+            }
             HomeSectionRow(
-                config = config,
+                title = when {
+                    custom != null -> custom.title
+                    builtIn?.section == HomeSection.HERO -> com.torve.android.tv.components.tvSettingsLabel("Show featured hero · Home")
+                    builtIn != null -> builtIn.customTitle
+                        ?: com.torve.android.tv.components.tvSettingsLabel(builtIn.section.defaultTitle)
+                    else -> ""
+                },
+                enabled = row.enabled,
+                isCustom = custom != null,
                 railFocusRequester = railFocusRequester,
                 focusRequester = requester,
                 onContentFocused = onContentFocused,
-                isMoveMode = movingSectionKey == rowKey,
-                onToggleMoveMode = {
-                    movingSectionKey = if (movingSectionKey == rowKey) null else rowKey
-                },
-                onExitMoveMode = {
-                    if (movingSectionKey == rowKey) movingSectionKey = null
-                },
+                isMoveMode = movingSectionKey == row.key,
+                onToggleMoveMode = { movingSectionKey = row.key },
+                onExitMoveMode = { movingSectionKey = null },
                 onToggle = {
-                    homeViewModel.toggleSection(config.section, !config.enabled)
-                },
-                onMoveUp = {
-                    if (index > 0) {
-                        val mutableList = sortedConfigs.toMutableList()
-                        val prev = mutableList[index - 1]
-                        mutableList[index - 1] = config.copy(order = prev.order)
-                        mutableList[index] = prev.copy(order = config.order)
-                        homeViewModel.updateSectionOrder(mutableList)
-                        scope.launch {
-                            val targetIndex = index - 1 + HOME_LAYOUT_STATIC_ITEM_COUNT
-                            centerHomeLayoutRow(listState, targetIndex)
-                            runCatching { requester.requestFocus() }
-                        }
+                    if (custom != null) {
+                        creatingSection = false
+                        editorOrigin = requester
+                        editor = custom
+                    } else if (builtIn != null) {
+                        homeViewModel.toggleSection(builtIn.section, !builtIn.enabled)
                     }
                 },
-                onMoveDown = {
-                    if (index < sortedConfigs.lastIndex) {
-                        val mutableList = sortedConfigs.toMutableList()
-                        val next = mutableList[index + 1]
-                        mutableList[index + 1] = config.copy(order = next.order)
-                        mutableList[index] = next.copy(order = config.order)
-                        homeViewModel.updateSectionOrder(mutableList)
-                        scope.launch {
-                            val targetIndex = index + 1 + HOME_LAYOUT_STATIC_ITEM_COUNT
-                            centerHomeLayoutRow(listState, targetIndex)
-                            runCatching { requester.requestFocus() }
-                        }
-                    }
-                },
+                onMoveUp = { move(-1) },
+                onMoveDown = { move(1) },
             )
-        }
-
-        // Custom sections (editable)
-        if (customSections.isNotEmpty()) {
-            items(customSections, key = { "custom_${it.id}" }) { section ->
-                val requester = remember("hl_custom_${section.id}") { FocusRequester() }
-                TvSettingCard(
-                    title = section.title,
-                    subtitle = if (section.enabled) stringResource(R.string.tv_home_layout_enabled)
-                               else stringResource(R.string.tv_home_layout_disabled),
-                    modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
-                    focusRequester = requester,
-                    onFocused = { onContentFocused(requester) },
-                    onClick = {
-                        homeViewModel.deleteCustomSection(section.id)
-                    },
-                )
-            }
         }
 
         // Reset to Defaults
@@ -227,210 +246,207 @@ fun TvHomeLayoutScreen(
             )
         }
 
-        // Create Custom Section
-        item(key = "create_custom") {
-            val requester = remember("hl_create") { FocusRequester() }
-            TvSettingCard(
-                title = stringResource(R.string.tv_home_layout_create_custom),
-                subtitle = stringResource(R.string.tv_home_layout_create_custom_subtitle),
-                modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
-                focusRequester = requester,
-                onFocused = { onContentFocused(requester) },
-                onClick = {
-                    showCreateCustom = !showCreateCustom
-                    if (!showCreateCustom) {
-                        // Reset form
-                        customTitle = ""
-                        aiQuery = ""
-                        aiResultLabel = null
-                        aiError = null
-                        pendingFilters = null
-                    }
-                },
-            )
+    }
+
+    editor?.let { section ->
+        TvCustomSectionDialog(
+            section = section,
+            isNew = creatingSection,
+            onDismiss = { editor = null },
+            duplicateExists = { draft ->
+                homeViewModel.customSections.value.any { existing ->
+                    existing.id != draft.id && existing.mediaType == draft.mediaType && existing.filters == draft.filters
+                }
+            },
+            onSave = { draft ->
+                if (editor?.id == draft.id) {
+                    editor = null
+                    if (creatingSection) homeViewModel.addCustomSection(draft)
+                    else homeViewModel.updateCustomSection(draft)
+                }
+            },
+            onDelete = {
+                editor = null
+                homeViewModel.deleteCustomSection(section.id)
+            },
+            keywordSearchService = keywordSearchService,
+            aiProvider = settingsState.aiProvider,
+            aiKey = settingsState.activeAiApiKey,
+        )
+    }
+}
+
+private sealed interface TvHomeLayoutEntry {
+    val key: String
+    val order: Int
+    val enabled: Boolean
+
+    data class BuiltIn(val config: HomeSectionConfig) : TvHomeLayoutEntry {
+        override val key = "section:${config.section.name}"
+        override val order = config.order
+        override val enabled = config.enabled
+    }
+
+    data class Custom(val section: CustomSection) : TvHomeLayoutEntry {
+        override val key = "custom:${section.id}"
+        override val order = section.order
+        override val enabled = section.enabled
+    }
+}
+
+internal fun moveTvHomeLayoutRow(
+    saved: List<String>,
+    visible: List<String>,
+    from: Int,
+    to: Int,
+): List<String>? {
+    if (from !in visible.indices || to !in visible.indices || from == to) return null
+    val edited = visible.toMutableList()
+    edited.add(to, edited.removeAt(from))
+    return com.torve.presentation.home.AppleHomeLayoutPolicy.reorderedKeys(saved + visible, edited)
+}
+
+private const val HOME_LAYOUT_STATIC_ITEM_COUNT = 4
+
+@Composable
+private fun TvCustomSectionDialog(
+    section: CustomSection,
+    isNew: Boolean,
+    onDismiss: () -> Unit,
+    duplicateExists: (CustomSection) -> Boolean,
+    onSave: (CustomSection) -> Unit,
+    onDelete: () -> Unit,
+    keywordSearchService: KeywordSearchService,
+    aiProvider: com.torve.data.ai.AiProvider,
+    aiKey: String,
+) {
+    var title by remember(section.id) { mutableStateOf(section.title) }
+    var mediaType by remember(section.id) { mutableStateOf(section.mediaType) }
+    var enabled by remember(section.id) { mutableStateOf(section.enabled) }
+    var aiQuery by remember(section.id) { mutableStateOf("") }
+    var submittedQuery by remember(section.id) { mutableStateOf<String?>(null) }
+    var suggestionFilters by remember(section.id) { mutableStateOf<CustomSectionFilters?>(null) }
+    var error by remember(section.id) { mutableStateOf<String?>(null) }
+    var deleteConfirmation by remember(section.id) { mutableStateOf(false) }
+    var saved by remember(section.id) { mutableStateOf(false) }
+    val mediaTypes = remember { listOf("movie", "tv", "both") }
+    val aiAvailable = aiQuery.isNotBlank() && submittedQuery == null
+    val duplicateMessage = stringResource(R.string.tv_home_layout_duplicate_custom)
+    val canSave = title.isNotBlank() && submittedQuery == null &&
+        (aiQuery.isBlank() || suggestionFilters != null) && !saved
+
+    LaunchedEffect(submittedQuery) {
+        val query = submittedQuery ?: return@LaunchedEffect
+        error = null
+        try {
+            val result = if (aiKey.isBlank()) keywordSearchService.searchCatalogueForCustomRow(query, mediaType)
+                else keywordSearchService.searchForCustomRow(aiProvider, aiKey, query)
+            suggestionFilters = result.customRowFilters()
+            if (title.isBlank()) title = result.title
+            result.mediaType?.let { mediaType = it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            error = failure.message ?: "Search failed"
+        } finally {
+            if (submittedQuery == query) submittedQuery = null
         }
+    }
 
-        if (showCreateCustom) {
-            item(key = "custom_form") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Charcoal.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                        .border(1.dp, Steel.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    // Section title
-                    TvClickToEditOutlinedTextField(
-                        value = customTitle,
-                        onValueChange = { customTitle = it },
-                        label = { Text(stringResource(R.string.tv_home_layout_section_title)) },
-                        singleLine = true,
+    if (deleteConfirmation) {
+        TvWorkflowDialog(stringResource(R.string.flow_delete_named, section.title), { deleteConfirmation = false }, null) {
+            TvWorkflowAction(stringResource(R.string.common_delete), onDelete, destructive = true)
+        }
+    } else {
+        val label = if (isNew) stringResource(R.string.tv_home_layout_create_custom) else section.title
+        TvWorkflowDialog(label, onDismiss, null) {
+            Column(
+                modifier = Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TvClickToEditOutlinedTextField(
+                    value = title,
+                    onValueChange = {
+                        title = it
+                        error = null
+                    },
+                    label = { Text(stringResource(R.string.tv_home_layout_section_title)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TvWorkflowAction(
+                    label = stringResource(R.string.tv_home_layout_media_type),
+                    subtitle = when (mediaType) {
+                        "movie" -> com.torve.android.tv.components.tvSettingsLabel("Movies")
+                        "tv" -> com.torve.android.tv.components.tvSettingsLabel("TV Shows")
+                        else -> com.torve.android.tv.components.tvSettingsLabel("Movies and TV Shows")
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        if (submittedQuery == null) {
+                            mediaType = mediaTypes[(mediaTypes.indexOf(mediaType) + 1) % mediaTypes.size]
+                        }
+                    },
+                )
+                if (!isNew) {
+                    TvWorkflowAction(
+                        label = if (enabled) stringResource(R.string.tv_home_layout_enabled)
+                            else stringResource(R.string.tv_home_layout_disabled),
                         modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    // Media type cycling card
-                    val mtRequester = remember { FocusRequester() }
-                    val mtIndex = remember(pendingMediaType) {
-                        mediaTypes.indexOf(pendingMediaType).coerceAtLeast(0)
-                    }
-                    TvSettingCard(
-                        title = stringResource(R.string.tv_home_layout_media_type),
-                        subtitle = pendingMediaType,
-                        modifier = Modifier.fillMaxWidth(),
-                        focusRequester = mtRequester,
-                        onFocused = { onContentFocused(mtRequester) },
-                        onClick = {
-                            pendingMediaType = mediaTypes[(mtIndex + 1) % mediaTypes.size]
-                        },
-                    )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    // AI search prompt
-                    TvClickToEditOutlinedTextField(
-                        value = aiQuery,
-                        onValueChange = { aiQuery = it },
-                        label = { Text(stringResource(R.string.tv_home_layout_ai_hint)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    // AI search button
-                    val aiRequester = remember { FocusRequester() }
-                    TvSettingCard(
-                        title = stringResource(R.string.tv_home_layout_ai_search),
-                        subtitle = when {
-                            isAiSearching -> stringResource(R.string.tv_home_layout_ai_searching)
-                            aiResultLabel != null -> aiResultLabel!!
-                            else -> ""
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        focusRequester = aiRequester,
-                        onFocused = { onContentFocused(aiRequester) },
-                        onClick = {
-                            if (aiQuery.isBlank() || isAiSearching) return@TvSettingCard
-                            isAiSearching = true
-                            aiError = null
-                            aiResultLabel = null
-                            scope.launch {
-                                try {
-                                    val aiKey = settingsState.activeAiApiKey
-                                    val result = if (aiKey.isNotBlank()) {
-                                        keywordSearchService.searchWithAi(
-                                            settingsState.aiProvider, aiKey, aiQuery,
-                                        )
-                                    } else {
-                                        keywordSearchService.searchWithTmdbFallback(aiQuery)
-                                    }
-
-                                    // Auto-fill title from AI if blank
-                                    if (customTitle.isBlank() && result.title.isNotBlank()) {
-                                        customTitle = result.title
-                                    }
-
-                                    // Convert AI result to CustomSectionFilters
-                                    pendingFilters = when {
-                                        result.mode == "specific" && result.specificItems.isNotEmpty() -> {
-                                            CustomSectionFilters(
-                                                specificTmdbIds = result.specificItems.map {
-                                                    SpecificTmdbItem(it.tmdbId, it.title, it.mediaType)
-                                                },
-                                            )
-                                        }
-                                        result.mode == "person_filtered" && result.specificItems.isNotEmpty() -> {
-                                            CustomSectionFilters(
-                                                specificTmdbIds = result.specificItems.map {
-                                                    SpecificTmdbItem(it.tmdbId, it.title, it.mediaType)
-                                                },
-                                            )
-                                        }
-                                        (result.mode == "person_credits" || result.mode == "person_filtered") && result.personId != null -> {
-                                            val saved = SavedPerson(result.personId!!, result.personName ?: "")
-                                            CustomSectionFilters(
-                                                genreIds = result.genreIds,
-                                                sortBy = result.sortBy.ifBlank { "popularity.desc" },
-                                                minRating = result.minRating,
-                                                yearFrom = result.yearFrom,
-                                                yearTo = result.yearTo,
-                                                withKeywords = result.keywordIds,
-                                                withCast = if (!result.isDirector) listOf(saved) else emptyList(),
-                                                withCrew = if (result.isDirector) listOf(saved) else emptyList(),
-                                            )
-                                        }
-                                        else -> {
-                                            // Discover mode
-                                            CustomSectionFilters(
-                                                genreIds = result.genreIds,
-                                                sortBy = result.sortBy.ifBlank { "popularity.desc" },
-                                                minRating = result.minRating,
-                                                yearFrom = result.yearFrom,
-                                                yearTo = result.yearTo,
-                                                withKeywords = result.keywordIds,
-                                            )
-                                        }
-                                    }
-
-                                    // Infer media type from AI result
-                                    result.mediaType?.let { pendingMediaType = it }
-
-                                    aiResultLabel = "AI: ${result.title.ifBlank { aiQuery }}"
-                                } catch (e: Throwable) {
-                                    aiError = e.message ?: "Search failed"
-                                } finally {
-                                    isAiSearching = false
-                                }
-                            }
-                        },
-                    )
-
-                    aiError?.let { err ->
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Ruby,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    // Save button
-                    val saveRequester = remember { FocusRequester() }
-                    TvSettingCard(
-                        title = stringResource(R.string.tv_home_layout_save),
-                        subtitle = "",
-                        modifier = Modifier.fillMaxWidth(),
-                        focusRequester = saveRequester,
-                        onFocused = { onContentFocused(saveRequester) },
-                        onClick = {
-                            if (customTitle.isNotBlank()) {
-                                homeViewModel.addCustomSection(
-                                    CustomSection(
-                                        id = UUID.randomUUID().toString(),
-                                        title = customTitle,
-                                        mediaType = pendingMediaType,
-                                        filters = pendingFilters ?: CustomSectionFilters(),
-                                        order = sortedConfigs.size + customSections.size,
-                                        enabled = true,
-                                    ),
-                                )
-                                customTitle = ""
-                                aiQuery = ""
-                                aiResultLabel = null
-                                aiError = null
-                                pendingFilters = null
-                                pendingMediaType = "movie"
-                                showCreateCustom = false
-                            }
-                        },
+                        onClick = { enabled = !enabled },
                     )
                 }
+                TvClickToEditOutlinedTextField(
+                    value = aiQuery,
+                    onValueChange = {
+                        aiQuery = it
+                        submittedQuery = null
+                        suggestionFilters = null
+                        error = null
+                    },
+                    label = { Text(stringResource(R.string.tv_home_layout_ai_prompt)) },
+                    placeholder = { Text(stringResource(R.string.tv_home_layout_ai_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val titleCount = suggestionFilters?.let { it.catalogueTitles.size + it.specificTmdbIds.size }
+                val subtitle = when {
+                    submittedQuery != null -> stringResource(R.string.tv_home_layout_ai_searching)
+                    titleCount != null && titleCount > 0 -> stringResource(R.string.tv_home_layout_ai_title_count, titleCount)
+                    suggestionFilters != null -> stringResource(R.string.tv_home_layout_ai_ready)
+                    else -> null
+                }
+                TvWorkflowAction(
+                    label = stringResource(R.string.tv_home_layout_ai_search),
+                    subtitle = subtitle,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { if (aiAvailable) submittedQuery = aiQuery },
+                )
+                error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Ruby) }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
+                if (!isNew) {
+                    TvWorkflowAction(stringResource(R.string.common_delete), { deleteConfirmation = true }, destructive = true)
+                }
+                TvWorkflowAction(stringResource(R.string.tv_home_layout_save), {
+                    if (!canSave || saved) return@TvWorkflowAction
+                    val draft = section.copy(
+                        title = title.trim(),
+                        mediaType = mediaType,
+                        enabled = enabled,
+                        filters = suggestionFilters ?: section.filters,
+                    )
+                    if (isNew && suggestionFilters != null && duplicateExists(draft)) {
+                        error = duplicateMessage
+                    } else {
+                        saved = true
+                        onSave(draft)
+                    }
+                })
             }
         }
     }
 }
-
-private const val HOME_LAYOUT_STATIC_ITEM_COUNT = 2
 
 private suspend fun centerHomeLayoutRow(
     listState: LazyListState,
@@ -457,7 +473,9 @@ private suspend fun centerHomeLayoutRow(
 
 @Composable
 private fun HomeSectionRow(
-    config: HomeSectionConfig,
+    title: String,
+    enabled: Boolean,
+    isCustom: Boolean,
     railFocusRequester: FocusRequester,
     focusRequester: FocusRequester,
     onContentFocused: (FocusRequester) -> Unit,
@@ -562,26 +580,28 @@ private fun HomeSectionRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = config.customTitle ?: config.section.defaultTitle,
+                text = title,
                 style = MaterialTheme.typography.titleMedium,
-                color = Snow,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = if (isMoveMode) {
+                text = com.torve.android.tv.components.tvSettingsLabel(if (isMoveMode) {
                     "UP/DOWN: reorder  •  LEFT or OK: finish"
+                } else if (isCustom) {
+                    "OK: edit  •  RIGHT: reorder"
                 } else {
                     "OK: toggle  •  RIGHT: reorder"
-                },
+                }),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (isMoveMode) Amber else Silver,
             )
         }
         Text(
-            text = if (config.enabled) stringResource(R.string.tv_home_layout_enabled)
+            text = if (enabled) stringResource(R.string.tv_home_layout_enabled)
                    else stringResource(R.string.tv_home_layout_disabled),
             style = MaterialTheme.typography.bodySmall,
-            color = if (config.enabled) Amber else Ash,
+            color = if (enabled) Amber else Ash,
             fontWeight = FontWeight.SemiBold,
         )
     }

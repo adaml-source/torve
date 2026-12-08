@@ -3,6 +3,7 @@ package com.torve.data.channels
 import com.torve.domain.model.Channel
 import com.torve.domain.model.ChannelContentType
 import com.torve.domain.model.M3uPlaylist
+import com.torve.domain.model.m3uVodEpisode
 
 class M3uParser {
 
@@ -172,8 +173,8 @@ private class ChannelBuilder(val playlistId: String) {
             path.contains("/series/") || path.contains("/vod/series") -> ChannelContentType.VOD_SERIES
             path.endsWith(".mkv") || path.endsWith(".mp4") || path.endsWith(".avi") ||
                 path.endsWith(".m4v") || path.endsWith(".mov") || path.endsWith(".wmv") ||
-                path.endsWith(".webm") -> ChannelContentType.VOD_MOVIE
-            groupTitle?.startsWith("VOD:", ignoreCase = true) == true -> ChannelContentType.VOD_MOVIE
+                path.endsWith(".webm") || groupTitle?.startsWith("VOD:", ignoreCase = true) == true ->
+                if (m3uVodEpisode(name, tvgName) != null) ChannelContentType.VOD_SERIES else ChannelContentType.VOD_MOVIE
             else -> ChannelContentType.UNKNOWN
         }
     }

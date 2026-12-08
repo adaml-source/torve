@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="server_library_filters">Filter library</string>
+    <string name="server_library_any">Any</string>
+    <string name="server_library_genre">Genre</string>
+    <string name="server_library_year_from">Release year from</string>
+    <string name="server_library_year_through">Release year through</string>
+    <string name="server_library_min_imdb">Minimum IMDb rating</string>
+    <string name="server_library_watch_status">Watch status</string>
+    <string name="server_library_content_type">Content type</string>
+    <string name="server_library_imdb_filter_help">Use the IMDb score shown on posters. Titles without an IMDb score are excluded when a minimum is selected.</string>
+    <string name="server_library_loading_filters">Loading years and genres…</string>
+    <string name="server_library_filter_error">Couldn’t load filter options. Try again.</string>
+    <string name="server_library_apply_filters">Apply</string>
+    <string name="server_library_clear_filters">Clear filters</string>
+    <string name="server_library_back_to_filters">Back to filters</string>
+    <string name="server_library_imdb_checking">Checking IMDb ratings…</string>
+    <string name="server_library_imdb_progress">%1$d matches · %2$d titles checked</string>
+    <string name="server_library_imdb_continue">No matches yet. Load more to check the remaining titles.</string>
+    <string name="server_library_add_show_watchlist">Add show to watchlist</string>
+    <string name="server_library_add_watchlist">Add to watchlist</string>
+    <string name="server_library_in_watchlist">In watchlist</string>
+    <string name="server_library_add_show_favorites">Add show to favorites</string>
+    <string name="server_library_directed_by">Directed by</string>
+</resources>

@@ -1,5 +1,7 @@
 package com.torve.android.ui.components
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -139,7 +141,7 @@ fun CinematicContentLoading(
             )
         } else if (logoLookupComplete) {
             Text(
-                text = title.ifBlank { "Loading" },
+                text = localizedUiText(title.ifBlank { "Loading" }),
                 style = MaterialTheme.typography.headlineLarge,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,

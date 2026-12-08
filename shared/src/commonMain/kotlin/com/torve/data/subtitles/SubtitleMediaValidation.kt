@@ -9,6 +9,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.contentLength
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class OpenSubtitlesMovieHash(
@@ -95,32 +96,42 @@ sealed class SubtitleValidationResult {
 
 /** Validates a bounded subtitle body before ExoPlayer is asked to attach it. */
 class SubtitleDownloadValidator(private val httpClient: HttpClient) {
-    suspend fun validate(url: String, videoDurationMs: Long? = null, forced: Boolean? = null): SubtitleValidationResult {
+    sealed interface Result {
+        class Ready(val bytes: ByteArray, val runtimeSuspicious: Boolean) : Result
+        data class Failed(val reason: String) : Result
+    }
+
+    suspend fun download(url: String, videoDurationMs: Long?, forced: Boolean?): Result {
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
-            return SubtitleValidationResult.Invalid("Unsupported subtitle URL")
+            return Result.Failed("Unsupported subtitle URL")
         }
-        return withTimeoutOrNull(VALIDATION_TIMEOUT_MS) {
-            val response = runCatching {
-                httpClient.get(url) {
+        return try {
+            withTimeoutOrNull(VALIDATION_TIMEOUT_MS) {
+                val response = httpClient.get(url) {
                     timeout {
                         requestTimeoutMillis = VALIDATION_TIMEOUT_MS
                         socketTimeoutMillis = VALIDATION_TIMEOUT_MS
                     }
                 }
-            }.getOrNull() ?: return@withTimeoutOrNull SubtitleValidationResult.Invalid("Subtitle download failed")
-            if (!response.status.isSuccess()) {
-                return@withTimeoutOrNull SubtitleValidationResult.Invalid("Subtitle HTTP ${response.status.value}")
-            }
-            val declared = response.contentLength()
-            if (declared != null && declared > MAX_SUBTITLE_BYTES) {
-                return@withTimeoutOrNull SubtitleValidationResult.Invalid("Subtitle file is too large")
-            }
-            val bytes = readBounded(response.bodyAsChannel(), MAX_SUBTITLE_BYTES.toInt())
-            if (bytes.isEmpty()) return@withTimeoutOrNull SubtitleValidationResult.Invalid("Subtitle file is empty")
-            val text = runCatching { bytes.decodeToString() }.getOrNull()
-                ?: return@withTimeoutOrNull SubtitleValidationResult.Invalid("Subtitle text is not readable")
-            validateSubtitleText(text, videoDurationMs, forced)
-        } ?: SubtitleValidationResult.Invalid("Subtitle validation timed out")
+                if (!response.status.isSuccess()) {
+                    return@withTimeoutOrNull Result.Failed("Subtitle HTTP ${response.status.value}")
+                }
+                val declared = response.contentLength()
+                if (declared != null && declared > MAX_SUBTITLE_BYTES) {
+                    return@withTimeoutOrNull Result.Failed("Subtitle file is too large")
+                }
+                val bytes = readBounded(response.bodyAsChannel(), MAX_SUBTITLE_BYTES.toInt())
+                if (bytes.isEmpty()) return@withTimeoutOrNull Result.Failed("Subtitle file is empty")
+                when (val validation = validateSubtitleText(bytes.decodeToString(), videoDurationMs, forced)) {
+                    is SubtitleValidationResult.Invalid -> Result.Failed(validation.reason)
+                    is SubtitleValidationResult.Valid -> Result.Ready(bytes, validation.runtimeSuspicious)
+                }
+            } ?: Result.Failed("Subtitle validation timed out")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Result.Failed("Subtitle download failed")
+        }
     }
 
     private companion object {

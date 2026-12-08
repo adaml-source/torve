@@ -38,15 +38,18 @@ class AccountSettingsApi(
     private val baseUrlProvider: () -> String,
     private val channelProvider: ContentChannelProvider? = null,
     private val installationIdProvider: () -> String? = { null },
+    private val parentGrantProvider: () -> String? = { null },
+    private val profileIdProvider: () -> String = { "default" },
 ) {
     private fun baseUrl() = baseUrlProvider().trimEnd('/')
 
     suspend fun getAccountSettings(accessToken: String): AccountSettingsDto {
-        val raw = httpClient.get("${baseUrl()}/me/account-settings") {
+        val response = httpClient.get("${baseUrl()}/me/account-settings") {
             bearerAuth(accessToken)
             appendBackendHeaders()
-        }.bodyAsText()
-        return parseAccountSettingsResponse(raw)
+        }
+        if (!response.status.isSuccess()) throw AccountApiException(response.status.value, "GET /me/account-settings")
+        return parseAccountSettingsResponse(response.bodyAsText())
     }
 
     /**
@@ -374,16 +377,30 @@ class AccountSettingsApi(
         error(playlistId)
     }
 
+    suspend fun rotateTraktTokens(accessToken: String, profile: String, previous: String, credentials: Map<String, String>): Map<String, String> {
+        val response = httpClient.post("${baseUrl()}/me/family/connections/trakt/rotate") {
+            bearerAuth(accessToken); appendBackendHeaders(); contentType(ContentType.Application.Json)
+            setBody(kotlinx.serialization.json.buildJsonObject {
+                put("profile", JsonPrimitive(profile)); put("previousRefreshToken", JsonPrimitive(previous))
+                put("credentials", JsonObject(credentials.mapValues { JsonPrimitive(it.value) }))
+            })
+        }
+        if (!response.status.isSuccess()) throw AccountApiException(response.status.value, "Trakt connection refresh")
+        return response.body<JsonObject>().getValue("credentials").jsonObject.mapValues { it.value.jsonPrimitive.content }
+    }
+
     suspend fun patchAccountSettings(
         accessToken: String,
         settings: Map<String, String?>,
     ): AccountSettingsDto {
-        val raw = httpClient.patch("${baseUrl()}/me/account-settings") {
+        val response = httpClient.patch("${baseUrl()}/me/account-settings") {
             bearerAuth(accessToken)
+            contentType(ContentType.Application.Json)
             appendBackendHeaders()
             setBody(AccountSettingsPatchRequest(settings))
-        }.bodyAsText()
-        return parseAccountSettingsResponse(raw)
+        }
+        if (!response.status.isSuccess()) throw AccountApiException(response.status.value, "PATCH /me/account-settings")
+        return parseAccountSettingsResponse(response.bodyAsText())
     }
 
     suspend fun getAddons(accessToken: String): List<AddonDto> {
@@ -453,6 +470,8 @@ class AccountSettingsApi(
 
     private fun io.ktor.client.request.HttpRequestBuilder.appendBackendHeaders() {
         channelProvider?.channel?.let { header("X-Torve-Channel", it) }
+        parentGrantProvider()?.let { header("X-Torve-Parent-Grant", it) }
+        header("X-Torve-Profile-Id", profileIdProvider())
         installationIdProvider()?.takeIf { it.isNotBlank() }?.let {
             header("X-Torve-Installation-Id", it)
         }
@@ -473,8 +492,9 @@ private fun parseAccountSettingsResponse(raw: String): AccountSettingsDto {
     val root = lenientJson.parseToJsonElement(raw).jsonObject
     val settingsObj = root["settings"]?.jsonObject ?: JsonObject(emptyMap())
     val filtered = mutableMapOf<String, String>()
+    val removed = mutableSetOf<String>()
     for ((key, value) in settingsObj) {
-        if (value is JsonNull) continue
+        if (value is JsonNull) { removed += key; continue }
         if (value is JsonPrimitive && value.isString) {
             filtered[key] = value.content
         } else if (value is JsonPrimitive) {
@@ -485,6 +505,7 @@ private fun parseAccountSettingsResponse(raw: String): AccountSettingsDto {
     val updatedByDeviceId = root["updated_by_device_id"]?.jsonPrimitive?.content
     return AccountSettingsDto(
         settings = filtered,
+        removedKeys = removed,
         updatedAt = updatedAt,
         updatedByDeviceId = updatedByDeviceId,
     )
@@ -493,6 +514,7 @@ private fun parseAccountSettingsResponse(raw: String): AccountSettingsDto {
 @Serializable
 data class AccountSettingsDto(
     val settings: Map<String, String> = emptyMap(),
+    val removedKeys: Set<String> = emptySet(),
     @SerialName("updated_at")
     val updatedAt: String? = null,
     @SerialName("updated_by_device_id")

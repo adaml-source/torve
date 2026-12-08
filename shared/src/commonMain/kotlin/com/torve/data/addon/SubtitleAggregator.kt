@@ -25,6 +25,9 @@ class SubtitleAggregator(
         episode: Int? = null,
         addonTimeoutMs: Long = 10_000,
     ): List<StremioSubtitle> = coroutineScope {
+        // An installed provider remains configured when a title is unmatched.
+        // Never send a Plex rating key or an empty ID to an IMDb subtitle endpoint.
+        if (!imdbId.matches(Regex("tt[0-9]+"))) return@coroutineScope emptyList()
         val stremioType = when (type) {
             MediaType.MOVIE -> "movie"
             MediaType.SERIES -> "series"

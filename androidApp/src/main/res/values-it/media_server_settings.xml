@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="seerr_sign_in_site">Accedi a Seerr</string>
+    <string name="seerr_sign_in_provider">Accedi con %1$s</string>
+    <string name="seerr_sign_in_email_help">Usa l’indirizzo email e la password di questo sito Seerr.</string>
+    <string name="seerr_sign_in_provider_help">Usa il tuo account %1$s per questo server.</string>
+    <string name="seerr_sign_in_open_failed">Impossibile aprire l’accesso a Plex.</string>
+    <string name="emby_phone_setup_description">Accedi con il tuo account del server Emby.</string>
+    <string name="plex_phone_setup_description">Accedi a Plex per trovare i tuoi server e quelli condivisi.</string>
+    <string name="jellyfin_disconnect_browsing_message">Questa operazione rimuove la connessione di navigazione. Una connessione sincronizzata viene rimossa anche dal tuo profilo Torve.</string>
+</resources>

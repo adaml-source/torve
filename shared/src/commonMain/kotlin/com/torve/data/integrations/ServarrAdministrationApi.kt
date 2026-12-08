@@ -1,4 +1,6 @@
 package com.torve.data.integrations
+import com.torve.presentation.settings.OptionalAppFeature
+import com.torve.presentation.settings.isAppFeatureEnabled
 
 import com.torve.domain.integrations.AutomationAddMediaRequest
 import com.torve.domain.integrations.AutomationAdminErrorCode
@@ -75,7 +77,8 @@ import kotlinx.serialization.json.putJsonObject
  * This class never logs response bodies and converts all failures to neutral,
  * typed results before they reach presentation code.
  */
-internal class ServarrAdministrationApi(private val httpClient: HttpClient) {
+internal class ServarrAdministrationApi(private val httpClient: HttpClient,
+    private val featurePreferences: com.torve.domain.repository.PreferencesRepository? = null) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; explicitNulls = false }
 
     fun capabilities(instance: AutomationInstance): Set<AutomationCapability> = when (instance.serviceType) {
@@ -297,7 +300,8 @@ internal class ServarrAdministrationApi(private val httpClient: HttpClient) {
         apiKey: String,
     ): AutomationAdminResult<List<AutomationQueueItem>> {
         if (!instance.serviceType.isSonarrOrRadarr()) return unsupported()
-        val params = mapOf("page" to "1", "pageSize" to "200", "includeUnknownSeriesItems" to "true")
+        val params = mapOf("page" to "1", "pageSize" to "200", "includeUnknownSeriesItems" to "true",
+            "includeSeries" to "true", "includeMovie" to "true")
         return requestJson(instance, apiKey, RequestKind.GET, "/api/v3/queue", params)
             .mapValue { element -> element.rows().mapNotNull(::parseQueueItem) }
     }
@@ -728,6 +732,10 @@ internal class ServarrAdministrationApi(private val httpClient: HttpClient) {
         query: Map<String, String> = emptyMap(),
         body: JsonElement? = null,
     ): AutomationAdminResult<JsonElement> = runCatching {
+        if (featurePreferences?.isAppFeatureEnabled(OptionalAppFeature.ARR_STACK) == false) {
+            return@runCatching AutomationAdminResult.Failure(AutomationAdminErrorCode.INVALID_REQUEST,
+                "Library automation is turned off in App features", false)
+        }
         val url = "${instance.serverUrl.trimEnd('/')}$path"
         val response = when (kind) {
             RequestKind.GET -> httpClient.get(url) { configure(instance, apiKey, query) }
@@ -856,11 +864,13 @@ internal class ServarrAdministrationApi(private val httpClient: HttpClient) {
         } else null
         val error = row.array("statusMessages")?.mapNotNull { it as? JsonObject }
             ?.firstOrNull()?.let { it.stringAny("title", "message") }
-        val movieId = row.int("movieId")
-        val seriesId = row.int("seriesId")
+        val movie = row.obj("movie")
+        val series = row.obj("series")
+        val movieId = row.int("movieId") ?: movie?.int("id")
+        val seriesId = row.int("seriesId") ?: series?.int("id")
         return AutomationQueueItem(
             id = id,
-            title = row.string("title") ?: "Queue item $id",
+            title = series?.string("title") ?: movie?.string("title") ?: row.string("title") ?: "Queue item $id",
             status = row.string("status") ?: "unknown",
             mediaId = movieId ?: seriesId,
             mediaKind = when {

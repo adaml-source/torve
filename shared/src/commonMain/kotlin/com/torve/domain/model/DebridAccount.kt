@@ -55,6 +55,7 @@ data class StreamPreferences(
     val maxQuality: StreamQuality = StreamQuality.REMUX_4K,
     val hdrEnabled: Boolean = false,
     val dvEnabled: Boolean = false,
+    val excludeSeasonPacks: Boolean = false,
     val cachedOnly: Boolean = true,
     val minQuality: StreamQuality = StreamQuality.SD_480P,
     val maxFileSizeBytes: Long? = null,
@@ -68,6 +69,7 @@ data class StreamPreferences(
     val preferCompatibleCodecs: Boolean = true,
     /** Ordered ISO-639 language codes. The currently selected audio language may be prepended at runtime. */
     val preferredAudioLanguages: List<String> = emptyList(),
+    val allowSubtitleLanguageFallback: Boolean = false,
     val sourceLanguageMatchMode: SourceLanguageMatchMode = SourceLanguageMatchMode.PREFER,
     /** Minimum advertised source size normalized to one hour. Zero disables the floor. */
     val minSourceSizePerHourBytes: Long = 0L,

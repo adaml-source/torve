@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="seerr_sign_in_site">Bei Seerr anmelden</string>
+    <string name="seerr_sign_in_provider">Mit %1$s anmelden</string>
+    <string name="seerr_sign_in_email_help">Verwende die E-Mail-Adresse und das Passwort für diese Seerr-Seite.</string>
+    <string name="seerr_sign_in_provider_help">Verwende dein %1$s-Konto für diesen Server.</string>
+    <string name="seerr_sign_in_open_failed">Die Plex-Anmeldung konnte nicht geöffnet werden.</string>
+    <string name="emby_phone_setup_description">Melde dich mit deinem Emby-Serverkonto an.</string>
+    <string name="plex_phone_setup_description">Melde dich mit Plex an, um eigene und geteilte Server zu finden.</string>
+    <string name="jellyfin_disconnect_browsing_message">Die Verbindung zum Durchsuchen wird entfernt. Eine synchronisierte Verbindung wird auch aus deinem Torve-Profil entfernt.</string>
+</resources>

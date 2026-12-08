@@ -3,6 +3,7 @@ package com.torve.data.ratings
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaRatings
 import com.torve.domain.model.MediaType
+import com.torve.domain.model.extractTmdbIdOrNull
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.bearerAuth
@@ -13,6 +14,7 @@ import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.coroutines.CancellationException
 
 class BackendRatingsApi(
     private val httpClient: HttpClient,
@@ -24,7 +26,7 @@ class BackendRatingsApi(
             ?: return BackendRatingsResult(reachable = false)
         val lookups = items
             .mapNotNull { item ->
-                val tmdbId = item.tmdbId ?: return@mapNotNull null
+                val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull() ?: return@mapNotNull null
                 BackendRatingLookup(
                     mediaType = if (item.type == MediaType.SERIES) "tv" else "movie",
                     tmdbId = tmdbId,
@@ -32,38 +34,39 @@ class BackendRatingsApi(
                 )
             }
             .distinctBy { it.mediaType to it.tmdbId }
-            // Search requests the visible window first. Deeper cards are
-            // enriched on focus, avoiding a large cold-start fan-out.
-            .take(12)
         if (lookups.isEmpty()) return BackendRatingsResult(reachable = true)
-        return try {
+        val ratings = mutableMapOf<String, MediaRatings>()
+        val freshImdbKeys = mutableSetOf<String>()
+        var reachable = true
+        for (batch in lookups.chunked(12)) try {
             val response = httpClient.post(
                 "${baseUrlProvider().trimEnd('/')}/me/ratings/batch",
             ) {
                 bearerAuth(token)
                 contentType(ContentType.Application.Json)
-                setBody(BackendRatingBatchRequest(lookups))
+                setBody(BackendRatingBatchRequest(batch))
             }
             if (!response.status.isSuccess()) {
-                BackendRatingsResult(reachable = false)
+                reachable = false
             } else {
                 val body = response.body<BackendRatingBatchResponse>()
-                BackendRatingsResult(
-                    reachable = true,
-                    ratings = body.items.associate { rating ->
+                ratings.putAll(body.items.associate { rating ->
                         rating.cacheKey() to rating.toMediaRatings()
-                    },
-                )
+                    })
+                freshImdbKeys += body.items.filter { !it.cached && it.imdbScore != null }.map { it.cacheKey() }
             }
-        } catch (_: Exception) {
-            BackendRatingsResult(reachable = false)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {
+            reachable = false
         }
+        return BackendRatingsResult(reachable = reachable, ratings = ratings, freshImdbKeys = freshImdbKeys)
     }
 }
 
 data class BackendRatingsResult(
     val reachable: Boolean,
     val ratings: Map<String, MediaRatings> = emptyMap(),
+    val freshImdbKeys: Set<String> = emptySet(),
 )
 
 @Serializable
@@ -92,6 +95,7 @@ private data class BackendRatingDto(
     val mediaType: String,
     @SerialName("tmdb_id")
     val tmdbId: Int,
+    val cached: Boolean = true,
     @SerialName("imdb_score")
     val imdbScore: Float? = null,
     @SerialName("imdb_votes")

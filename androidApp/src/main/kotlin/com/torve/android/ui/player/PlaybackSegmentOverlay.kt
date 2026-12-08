@@ -1,5 +1,7 @@
 package com.torve.android.ui.player
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Column
@@ -101,7 +103,7 @@ internal fun PlaybackSegmentOverlay(
                 .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
-            Text("Segment: ${current?.type ?: SegmentType.UNKNOWN}", color = Color.White)
+            Text(localizedUiText("Segment: ${current?.type ?: SegmentType.UNKNOWN}"), color = Color.White)
             current?.let { segment ->
                 Text(
                     "${debugTime(segment.startMs)} -> ${debugTime(segment.endMs)}  ${segment.confidenceLevel}",

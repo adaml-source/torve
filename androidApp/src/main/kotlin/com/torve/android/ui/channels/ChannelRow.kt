@@ -1,5 +1,7 @@
 package com.torve.android.ui.channels
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import com.torve.android.ui.components.mobileGlassSurface
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -55,8 +58,10 @@ fun ChannelRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .mobileGlassSurface(quiet = true)
             .clickable(onClick = onPlay)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Channel logo — rounded rectangle, not circle
@@ -78,7 +83,7 @@ fun ChannelRow(
                 Text(
                     text = displayName.take(2).uppercase(),
                     style = MaterialTheme.typography.titleSmall,
-                    color = Amber,
+                    color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -112,7 +117,7 @@ fun ChannelRow(
                     Spacer(Modifier.width(6.dp))
                     Icon(
                         imageVector = Icons.Filled.History,
-                        contentDescription = "Timeshift available",
+                        contentDescription = localizedUiText("Timeshift available"),
                         tint = Amber,
                         modifier = Modifier.size(20.dp),
                     )

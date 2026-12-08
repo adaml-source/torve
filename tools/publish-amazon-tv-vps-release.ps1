@@ -93,12 +93,26 @@ $publishedVersionCode = if ($null -ne $remoteManifest.channels.stable.fire_tv.ve
     0L
 }
 $publishedProvenancePath = Join-Path $repoRoot "release\provenance\$publishedVersion.json"
-if (-not (Test-Path -LiteralPath $publishedProvenancePath -PathType Leaf)) {
-    throw "Cannot verify signing continuity because $publishedProvenancePath is missing."
+if (Test-Path -LiteralPath $publishedProvenancePath -PathType Leaf) {
+    $publishedProvenance = Get-Content -Raw -Encoding utf8 -LiteralPath $publishedProvenancePath | ConvertFrom-Json
+    $publishedAmazonArtifact = @($publishedProvenance.artifacts | Where-Object { $_.id -eq 'amazon_tv_apk' })[0]
+    $expectedSignerSha256 = ([string]$publishedAmazonArtifact.signer_certificate_sha256).ToLowerInvariant()
+} else {
+    if ($publishedVersion -notmatch '^\d+\.\d+\.\d+$') {
+        throw 'Cannot locate the published Fire TV build record without a valid version.'
+    }
+    $publishedBuildJson = & ssh $SshHost "cat /opt/torve/downloads/provenance/torve-$publishedVersion.json"
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Cannot read the published Fire TV build record.'
+    }
+    $publishedBuild = ($publishedBuildJson -join [Environment]::NewLine) | ConvertFrom-Json
+    $publishedAmazonArtifact = @($publishedBuild.artifacts | Where-Object {
+        $_.package -eq 'com.torve.app.amazon' -and $_.signatureVerified -eq $true -and
+        $_.filename -eq $remoteManifest.channels.stable.fire_tv.file -and
+        $_.sha256 -eq $remoteManifest.channels.stable.fire_tv.sha256
+    })[0]
+    $expectedSignerSha256 = ([string]$publishedAmazonArtifact.signingCertificateSha256).ToLowerInvariant()
 }
-$publishedProvenance = Get-Content -Raw -Encoding utf8 -LiteralPath $publishedProvenancePath | ConvertFrom-Json
-$publishedAmazonArtifact = @($publishedProvenance.artifacts | Where-Object { $_.id -eq 'amazon_tv_apk' })[0]
-$expectedSignerSha256 = ([string]$publishedAmazonArtifact.signer_certificate_sha256).ToLowerInvariant()
 if ($expectedSignerSha256 -notmatch '^[0-9a-f]{64}$') {
     throw "Published provenance has no valid Amazon TV signer fingerprint."
 }
@@ -139,9 +153,19 @@ if (
 $sourceCommit = ([string]$candidateProvenance.source.commit).ToLowerInvariant()
 $sourceTag = [string]$candidateProvenance.source.tag
 $sourceTagUrl = [string]$candidateProvenance.source.tag_url
+if ($candidateProvenance.source.includes_uncommitted_worktree_changes -eq $true -or
+    $sourceTag -notmatch '^v\d+\.\d+\.\d+(?:-[A-Za-z0-9._-]+)?$' -or
+    $sourceTagUrl -ne "https://github.com/adaml-source/torve/tree/$sourceTag") {
+    throw 'The Fire TV release must identify the public tag for the source that built the APK.'
+}
 $tagCommit = (& git rev-list -n 1 $sourceTag 2>$null | Out-String).Trim().ToLowerInvariant()
 if ($sourceCommit -notmatch '^[0-9a-f]{40}$' -or $tagCommit -ne $sourceCommit) {
     throw "Candidate provenance source tag '$sourceTag' does not resolve to '$sourceCommit'."
+}
+$tagRef = "refs/tags/$sourceTag"
+$publicRefs = & git ls-remote --exit-code 'https://github.com/adaml-source/torve.git' $tagRef "${tagRef}^{}"
+if ($LASTEXITCODE -ne 0 -or -not ($publicRefs | Where-Object { ($_ -split '\s+')[0] -eq $sourceCommit })) {
+    throw "The corresponding source commit '$sourceCommit' is unavailable at the public tag '$sourceTag'."
 }
 $publishedProvenanceFile = "torve-$version.json"
 $publishedProvenanceUrl = "https://torve.app/downloads/provenance/$publishedProvenanceFile"
@@ -162,28 +186,25 @@ try {
         [Text.UTF8Encoding]::new($false)
     )
 
-    $manifest = Get-Content -Raw -Encoding utf8 $resolvedManifest | ConvertFrom-Json
+    $manifest = $remoteManifest
     $manifest.updated_at = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
     $manifest.source.version = $version
     $manifest.source.tag = $sourceTag
     $manifest.source.commit = $sourceCommit
-    $manifest.source.url = $sourceTagUrl
+    $manifest.source | Add-Member -NotePropertyName url -NotePropertyValue $sourceTagUrl -Force
+    $manifest.source | Add-Member -NotePropertyName includes_uncommitted_worktree_changes -NotePropertyValue $false -Force
     $manifest.source.provenance_url = $publishedProvenanceUrl
-    foreach ($platform in @("android_tv", "fire_tv")) {
-        $entry = $manifest.channels.stable.$platform
-        $entry.version = $version
-        if ($entry.PSObject.Properties.Name -contains "version_code") {
-            $entry.version_code = $versionCode
-        } else {
-            $entry | Add-Member -NotePropertyName version_code -NotePropertyValue $versionCode
-        }
-        $entry.file = $publishedFile
-        $entry.url = $publishedUrl
-        $entry.sha256 = $sha256
-        $entry.sha256_url = "$publishedUrl.sha256"
-        $entry.size_bytes = $sizeBytes
-        $entry.status = "available"
-    }
+    $manifest.source.PSObject.Properties.Remove('input_manifest_sha256')
+    $entry = $manifest.channels.stable.fire_tv
+    $entry.version = $version
+    $entry | Add-Member -NotePropertyName version_code -NotePropertyValue $versionCode -Force
+    $entry.file = $publishedFile
+    $entry.url = $publishedUrl
+    $entry.sha256 = $sha256
+    $entry.sha256_url = "$publishedUrl.sha256"
+    $entry.size_bytes = $sizeBytes
+    $entry.status = "available"
+    $entry | Add-Member -NotePropertyName provenance_url -NotePropertyValue $publishedProvenanceUrl -Force
     [IO.File]::WriteAllText(
         $stagedManifest,
         ($manifest | ConvertTo-Json -Depth 12) + [Environment]::NewLine,
@@ -227,6 +248,11 @@ try {
 }
 finally {
     if (Test-Path -LiteralPath $tempDirectory) {
-        Remove-Item -LiteralPath $tempDirectory -Recurse -Force
+        $stagingPath = (Resolve-Path -LiteralPath $tempDirectory).Path
+        $tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path.TrimEnd('\', '/')
+        if ((Split-Path -Parent $stagingPath) -ne $tempRoot -or (Split-Path -Leaf $stagingPath) -notmatch '^torve-release-[0-9a-f]{32}$') {
+            throw "Release staging directory is outside the configured temporary directory."
+        }
+        Remove-Item -LiteralPath $stagingPath -Recurse -Force
     }
 }

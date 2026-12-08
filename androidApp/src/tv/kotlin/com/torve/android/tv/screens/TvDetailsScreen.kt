@@ -1,8 +1,8 @@
-﻿package com.torve.android.tv.screens
+package com.torve.android.tv.screens
+
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,11 +11,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,7 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -45,6 +45,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -76,21 +78,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.torve.android.R
+import com.torve.android.files.PendingAuthenticatedPlayback
+import com.torve.android.ui.detail.PlexPlaybackControls
+import com.torve.android.ui.detail.initialTracks
+import com.torve.android.ui.detail.plexPlaybackTarget
+import com.torve.android.ui.detail.rememberPlexPlaybackSelection
 import com.torve.android.premium.rememberEffectivePremiumAccessTier
 import com.torve.android.ui.detail.DetailPlaybackReadinessCard
 import com.torve.android.ui.detail.DetailRatingsAttribution
-import com.torve.android.ui.detail.StreamExperienceBadges
-import com.torve.android.ui.detail.StreamReadinessLabel
 import com.torve.android.ui.detail.groupPlaybackOptionStreams
 import com.torve.android.ui.detail.streamUiKey
-import com.torve.android.ui.components.getRatingValue
 import com.torve.android.ui.components.mediaItemLazyKey
-import com.torve.android.ui.components.ratingSourceIconRes
 import com.torve.android.ui.theme.*
 import com.torve.android.player.DeviceCodecProbe
 import com.torve.android.tv.NotificationType
 import com.torve.android.tv.TvNotificationQueue
+import com.torve.android.tv.launchTvTrailer
+import com.torve.android.tv.components.tvGlassControl
 import com.torve.android.tv.components.TvEpisodePicker
+import com.torve.android.tv.components.TvStreamResultRow
+import com.torve.android.tv.components.TvPlexBadge
+import com.torve.android.tv.components.readTvStreamSortMode
+import com.torve.android.tv.components.tvStreamPresentation
+import com.torve.android.tv.components.writeTvStreamSortMode
 import com.torve.android.tv.focus.TvFocusTargetId
 import com.torve.android.tv.focus.rememberRegisteredTvFocusRequester
 import com.torve.android.tv.focus.rememberTvModalFocusRestoreController
@@ -98,39 +108,45 @@ import com.torve.android.tv.focus.TvDetailsPlaybackReturnTarget
 import com.torve.android.tv.focus.resolveTvDetailsPlaybackReturnTarget
 import com.torve.android.tv.premium.TvEntitledFeature
 import com.torve.android.tv.premium.TvPremiumAccess
+import com.torve.android.tv.settings.rememberTvReduceMotionPreference
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material3.Icon
 import com.torve.android.download.DownloadWorker
 import com.torve.data.download.BulkDownloadManager
 import com.torve.data.integrations.JellyfinLibraryOverlayService
+import com.torve.data.integrations.PlexLibraryOverlayService
+import com.torve.data.integrations.PlexCatalogMatch
+import com.torve.data.integrations.LibraryServerPlayback
+import com.torve.data.integrations.PlexMediaPlayback
+import com.torve.data.auth.UserIdProvider
+import com.torve.data.auth.withPersonalDataScope
+import com.torve.data.profile.FamilyControls
+import com.torve.domain.device.DeviceIdProvider
 import com.torve.domain.model.CandidateProvenanceKind
 import com.torve.domain.model.ContentWarmupTrigger
 import com.torve.domain.model.Download
 import com.torve.domain.model.DownloadStatus
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaType
-import com.torve.domain.model.RatingSource
-import com.torve.domain.model.allowsTmdbRatingProvider
-import com.torve.domain.model.deriveProvidersToRender
 import com.torve.domain.model.favoriteMediaKey
-import com.torve.domain.model.hasAnyEnabledDisplayValue
-import com.torve.domain.model.withFallbackTmdbScore
 import com.torve.android.tv.components.TvSourcePickerSheet
 import com.torve.data.addon.isTorrentOrDebridStream
 import com.torve.data.addon.isUsenetStream
 import com.torve.domain.lanlibrary.NetworkMode
 import com.torve.domain.lanlibrary.PlaybackRoute
-import com.torve.domain.integrations.MediaLifecycleState
 import com.torve.domain.repository.DownloadRepository
 import com.torve.domain.repository.MediaFavoritesRepository
 import com.torve.domain.repository.MetadataRepository
+import com.torve.domain.streams.usenetCandidateIdOrNull
 import com.torve.platform.NetworkMonitor
 import com.torve.platform.NetworkType
 import com.torve.presentation.detail.DetailViewModel
 import com.torve.presentation.download.DownloadViewModel
 import com.torve.presentation.lanlibrary.LanLibraryConsumer
 import com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff
+import com.torve.presentation.detail.primaryPlaybackTarget
+import com.torve.presentation.detail.episodeKey
 import com.torve.presentation.settings.SettingsViewModel
 import com.torve.presentation.subscription.SubscriptionViewModel
 import com.torve.presentation.tvhome.DetailSourcePickerLookup
@@ -143,11 +159,11 @@ import com.torve.presentation.watchlist.WatchlistViewModel
 import com.torve.presentation.watchlist.isMutatingMedia
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
 
-private enum class TvStreamSourceFilter(val label: String) {
-    ALL("All"), TORRENT("Torrent/RD"), USENET("Usenet")
-}
+
 
 private const val TV_USENET_PREPARING_NOTIFICATION_TAG = "tv_usenet_preparing"
 private const val TV_STREAM_RESOLVING_NOTIFICATION_TAG = "tv_stream_resolving"
@@ -160,13 +176,20 @@ private sealed class DownloadAction {
     data class Episode(val s: Int, val e: Int) : DownloadAction()
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun TvDetailsScreen(
     type: String,
     id: Int,
+    extensionSeedJson: String? = null,
+    detailSelection: MediaItem? = null,
     autoPlay: Boolean,
+    handoffSourceKey: String? = null,
+    handoffSeason: Int? = null,
+    handoffEpisode: Int? = null,
     focusEpisodes: Boolean = false,
+    onTraktListsClick: ((MediaItem) -> Unit)? = null,
+    onCollectionsClick: ((MediaItem) -> Unit)? = null,
     railFocusRequester: FocusRequester,
     onBack: () -> Unit,
     onPlayResolved: (
@@ -184,6 +207,7 @@ fun TvDetailsScreen(
     playbackFocusRestoreRequestId: Long = 0L,
     playbackFocusRestoreSeason: Int? = null,
     playbackFocusRestoreEpisode: Int? = null,
+    preserveEntryPlaybackTarget: Boolean = false,
     onMediaClick: (MediaItem) -> Unit = {},
     onCastClick: (castId: Int, castName: String) -> Unit = { _, _ -> },
     onSettingsClick: () -> Unit = {},
@@ -202,6 +226,10 @@ fun TvDetailsScreen(
     val mediaFavoritesRepository: MediaFavoritesRepository = koinInject()
     val lanLibraryConsumer: LanLibraryConsumer = koinInject()
     val jellyfinLibrary: JellyfinLibraryOverlayService = koinInject()
+    val plexLibrary: PlexLibraryOverlayService = koinInject()
+    val users: UserIdProvider = koinInject()
+    val family: FamilyControls = koinInject()
+    val device: DeviceIdProvider = koinInject()
     val networkMonitor: NetworkMonitor = koinInject()
     // Kick the LAN-library consumer once so the badge resolves on
     // first paint of the TV detail screen.
@@ -209,6 +237,8 @@ fun TvDetailsScreen(
     val coroutineScope = rememberCoroutineScope()
     val watchlistState by watchlistViewModel.state.collectAsState()
     val settingsState by settingsViewModel.state.collectAsState()
+    val familyAccess by family.state.collectAsState()
+    val relatedPreview = com.torve.android.tv.settings.rememberTvFocusPreviewPolicy(settingsState.personalDataUserId).hasPreview("related")
     val subscriptionState by subscriptionViewModel.state.collectAsState()
     val mediaFavoritesState by mediaFavoritesRepository.state.collectAsState()
     val state by detailViewModel.state.collectAsState()
@@ -239,39 +269,55 @@ fun TvDetailsScreen(
     }
 
     val playFocusRequester = remember { FocusRequester() }
+    val firstPlexControlRequester = remember { FocusRequester() }
+    val lastPlexControlRequester = remember { FocusRequester() }
+    var lastPlexControlHasFocus by remember(type, id) { mutableStateOf(false) }
+    var selectedSeasonFocusRequester by remember(type, id) { mutableStateOf<FocusRequester?>(null) }
+    var seasonControlsHaveFocus by remember(type, id) { mutableStateOf(false) }
+    var seasonExitRequest by remember(type, id) { mutableIntStateOf(0) }
     val watchlistFocusRequester = remember { FocusRequester() }
-    val favoritesFocusRequester = remember { FocusRequester() }
-    val markWatchedFocusRequester = remember { FocusRequester() }
-    val rateFocusRequester = remember { FocusRequester() }
     val trailerFocusRequester = remember { FocusRequester() }
-    val permanentLibraryFocusRequester = remember { FocusRequester() }
-    val removeLibraryRequestFocusRequester = remember { FocusRequester() }
     val downloadMovieFocusRequester = remember { FocusRequester() }
     val downloadAllFocusRequester = remember { FocusRequester() }
-    val firstStreamFocusRequester = remember { FocusRequester() }
-    var streamPickerFocusInitialized by remember(type, id) { mutableStateOf(false) }
     var restoreFocusAfterPreparingCancel by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val reduceMotion = rememberTvReduceMotionPreference()
+    val castListState = rememberLazyListState()
+    val castEntryRequester = remember(type, id) { FocusRequester() }
+    val directorRequester = remember(type, id) { FocusRequester() }
     var episodesFocusHandled by rememberSaveable(type, id, focusEpisodes) { mutableStateOf(false) }
-    var tvStreamFilter by remember { mutableStateOf(TvStreamSourceFilter.ALL) }
-    val filteredStreams = remember(state.streams, tvStreamFilter) {
-        when (tvStreamFilter) {
-            TvStreamSourceFilter.ALL -> state.streams
-            TvStreamSourceFilter.TORRENT -> state.streams.filter { it.isTorrentOrDebridStream() }
-            TvStreamSourceFilter.USENET -> state.streams.filter { it.isUsenetStream() }
-        }
-    }
+    val streamSortPreferences = remember(context) { context.getSharedPreferences("tv_prefs", Context.MODE_PRIVATE) }
+    var tvStreamSortMode by rememberSaveable { mutableStateOf(streamSortPreferences.readTvStreamSortMode()) }
+    val languagePicker = com.torve.android.ui.detail.rememberSourceLanguagePicker(state.streams,
+        enabled = state.showStreamPicker && !state.isResolving && state.preparing == null,
+        sessionKey = "$type:$id:${state.streamContextSeason}:${state.streamContextEpisode}",
+        externalChecking = state.isInspectingSourceLanguages,
+        // Opening a TV source list must not start a batch of native media readers.
+        // Release hints remain available; the user can explicitly check file tracks.
+        autoInspect = false)
     var didAutoPlay by rememberSaveable(type, id) { mutableStateOf(false) }
+    var pendingHandoffSource by remember(type, id, handoffSourceKey) { mutableStateOf<String?>(null) }
     var pendingDownloadAction by remember { mutableStateOf<DownloadAction>(DownloadAction.None) }
     var resolvingEpisodeTarget by remember(type, id) { mutableStateOf<Pair<Int, Int>?>(null) }
-    var jellyfinAvailableEpisodes by remember(type, id) {
-        mutableStateOf<Set<Pair<Int, Int>>>(emptySet())
-    }
+    val jellyfinCopies = com.torve.android.ui.detail.rememberJellyfinDetailAvailability(jellyfinLibrary, state.mediaItem,
+        settingsState, familyAccess.loaded && !familyAccess.needsUnlock && !familyAccess.isKids, state.mediaLifecycleStatus?.state)
+    val embyLibrary: com.torve.data.integrations.EmbyLibrary = koinInject()
+    val emby = com.torve.android.ui.detail.rememberEmbyAvailability(embyLibrary, settingsState, state.mediaItem,
+        familyAccess.loaded && !familyAccess.needsUnlock && !familyAccess.isKids)
     var showWatchlistPicker by remember { mutableStateOf(false) }
     // Source picker (Prompt 11C). Non-null while the sheet is open;
     // selection routes either directly to the player (LocalFile/LAN)
     // or falls back to fetchStreams() (Provider). Cleared on dismiss.
     var sourcePickerState by remember { mutableStateOf<TvSourcePickerState?>(null) }
+    var sourcePickerPlex by remember(type, id, settingsState.personalDataUserId, settingsState.plexServerRevision) { mutableStateOf<List<PlexMediaPlayback>>(emptyList()) }
+    var sourcePickerServers by remember(settingsState.personalDataUserId, settingsState.jellyfinServerRevision,
+        settingsState.embyConnectionRevision) { mutableStateOf<List<LibraryServerPlayback>>(emptyList()) }
+
+    var sourcePickerOwner by remember { mutableStateOf<String?>(null) }
+    var choosingSources by remember { mutableStateOf(false) }
+    var openingLibrarySource by remember(type, id, settingsState.personalDataUserId) { mutableStateOf(false) }
+    val seerrAllowed = settingsState.personalDataUserId != null && familyAccess.loaded && !familyAccess.needsUnlock && !familyAccess.isKids
+    var seerrRequestSeason by remember(type, id, settingsState.personalDataUserId, seerrAllowed) { mutableStateOf<Int?>(null) }
     // Keep the title that produced the picker. Detail metadata can refresh while
     // the modal is open; source selection must not depend on transient UI state.
     var sourcePickerMediaItem by remember(type, id) { mutableStateOf<MediaItem?>(null) }
@@ -285,7 +331,6 @@ fun TvDetailsScreen(
         mutableLongStateOf(0L)
     }
     var playActionHasFocus by remember(type, id) { mutableStateOf(false) }
-    var initialPlayFocusAssigned by rememberSaveable(type, id) { mutableStateOf(false) }
     var restorePlayFocusAfterSourceDismiss by remember { mutableStateOf(false) }
     val showCinematicSourceLoading = state.shouldShowCinematicSourceLoading(
         sourcePickerVisible = sourcePickerState != null,
@@ -316,6 +361,7 @@ fun TvDetailsScreen(
     ) {
         playbackOriginSeason = season ?: -1
         playbackOriginEpisode = episode ?: -1
+        detailViewModel.onPlaybackLaunched(season, episode)
         onPlayResolved(
             url,
             fallbackUrl,
@@ -325,6 +371,200 @@ fun TvDetailsScreen(
             autoSourceSelection,
             episodeName,
         )
+    }
+
+    fun canUsePlex(): Boolean = settingsViewModel.state.value.plexConnected &&
+        family.state.value.let { !it.needsUnlock && !it.isKids }
+
+    val plexBadgeItem = state.mediaItem?.takeIf {
+        settingsState.personalDataUserId != null && settingsState.plexConnected &&
+            !familyAccess.needsUnlock && !familyAccess.isKids &&
+            !it.isContentPlaceholder && !it.isStubDetail && it.catalogueNotice == null &&
+            (it.tmdbId?.let { id -> id > 0 } == true || (it.imdbId ?: it.id).matches(Regex("tt[0-9]+")))
+    }
+    val plexSeason = state.streamContextSeason ?: state.nextEpisode?.season
+    val plexEpisode = state.streamContextEpisode ?: state.nextEpisode?.episode
+    val plexMatchState = remember(type, id, settingsState.personalDataUserId, settingsState.plexServerUrl,
+        settingsState.plexAccessToken, settingsState.plexServers, settingsState.plexServerRevision, plexBadgeItem?.id, plexBadgeItem?.tmdbId, plexBadgeItem?.imdbId,
+        plexBadgeItem?.title, plexBadgeItem?.year, plexBadgeItem?.type) { mutableStateOf<Result<PlexCatalogMatch?>?>(null) }
+    var plexMatchResult by plexMatchState
+
+    suspend fun <T> lookupPlex(block: suspend () -> T?): T? = try {
+        withTimeoutOrNull(8_000L) { users.withPersonalDataScope { block() } }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    LaunchedEffect(plexMatchState) {
+        plexMatchResult = plexBadgeItem?.let { item -> lookupPlex { Result.success(plexLibrary.catalogMatch(item)) } }
+    }
+    val currentPlexMatch = plexMatchResult?.getOrNull()
+    val plexPrimary = state.primaryPlaybackTarget
+    val plexTarget = plexBadgeItem?.plexPlaybackTarget(plexPrimary.season, plexPrimary.episode)
+    val plexPlayback = rememberPlexPlaybackSelection(plexMatchState, plexTarget, currentPlexMatch != null) {
+        plexBadgeItem?.let { item ->
+            lookupPlex { plexLibrary.catalogPlaybackOptions(item, currentPlexMatch, plexTarget?.season, plexTarget?.episode, device.getDeviceId()) }
+        }.orEmpty()
+    }
+    val isSeries = state.mediaItem?.type == MediaType.SERIES
+    val hasEpisodes = isSeries && !state.mediaItem?.seasons.isNullOrEmpty()
+    val hasPlexControls = plexPlayback.source != null
+    val routeThroughPlexControls = hasEpisodes && plexPlayback.hasSelectableControls
+    val contentRowKeys = tvDetailsContentRowKeys(
+        isSeries = isSeries,
+        hasTagline = !state.mediaItem?.tagline.isNullOrBlank(),
+        hasGenres = !state.mediaItem?.genres.isNullOrEmpty(),
+        hasOverview = !state.mediaItem?.overview.isNullOrBlank(),
+        hasDirector = !state.mediaItem?.director.isNullOrBlank(),
+        hasCast = !state.mediaItem?.cast.isNullOrEmpty(),
+        hasPlexControls = hasPlexControls,
+        hasEpisodes = hasEpisodes,
+    )
+    val plexControlsRowIndex = contentRowKeys.indexOf("plex-playback-controls")
+    val episodesRowIndex = contentRowKeys.indexOf("episodes")
+    val selectedPlexSeason = state.selectedSeason
+    val plexEpisodeNumbers = remember(state.seasonDetail, selectedPlexSeason) {
+        state.seasonDetail?.takeIf { it.seasonNumber == selectedPlexSeason }?.episodes.orEmpty().map { it.episodeNumber }.toSet()
+    }
+    var plexEpisodeAudio by remember(plexMatchResult, selectedPlexSeason, plexEpisodeNumbers) {
+        mutableStateOf<Map<Int, List<String>?>>(emptyMap())
+    }
+    LaunchedEffect(plexMatchResult, selectedPlexSeason, plexEpisodeNumbers) {
+        val series = plexBadgeItem?.takeIf { it.type == MediaType.SERIES } ?: return@LaunchedEffect
+        if (plexEpisodeNumbers.isEmpty()) return@LaunchedEffect
+        plexEpisodeAudio = when {
+            currentPlexMatch != null -> lookupPlex {
+                plexLibrary.catalogSeasonAudioLanguages(series, currentPlexMatch, selectedPlexSeason, plexEpisodeNumbers)
+            }.orEmpty()
+            plexMatchResult != null -> plexEpisodeNumbers.associateWith { null }
+            else -> emptyMap()
+        }
+    }
+    var plexTitleAudio by remember(currentPlexMatch, plexSeason, plexEpisode, selectedPlexSeason) {
+        mutableStateOf<Result<List<String>?>?>(null)
+    }
+    LaunchedEffect(currentPlexMatch, plexSeason, plexEpisode, selectedPlexSeason) {
+        if (currentPlexMatch != null && plexBadgeItem != null &&
+            (plexBadgeItem.type == MediaType.MOVIE || plexSeason != selectedPlexSeason)) {
+            plexTitleAudio = lookupPlex {
+                Result.success(plexLibrary.catalogAudioLanguages(plexBadgeItem, currentPlexMatch, plexSeason, plexEpisode))
+            }
+        }
+    }
+
+    suspend fun findPlex(item: MediaItem, season: Int?, episode: Int?): PlexMediaPlayback? {
+        if (!canUsePlex() || item.isContentPlaceholder || item.isStubDetail || item.catalogueNotice != null ||
+            (item.type == MediaType.SERIES && (season == null || episode == null))) return null
+        return lookupPlex { plexLibrary.catalogPlayback(item, currentPlexMatch, season, episode, device.getDeviceId()) }
+    }
+
+    fun launchPlex(route: PlexMediaPlayback, item: MediaItem, season: Int?, episode: Int?, owner: String): Boolean {
+        if (owner != users.currentDataUserId() || item.id != state.mediaItem?.id || !canUsePlex() ||
+            settingsViewModel.state.value.plexServers.none { it.url == route.server.url }) return false
+        detailViewModel.cancelSourceLookup()
+        if (season != null && episode != null) detailViewModel.selectEpisodeForPlayback(season, episode, pinPlaybackTarget = true)
+        val episodeName = state.seasonDetail?.takeIf { it.seasonNumber == season }?.episodes
+            ?.firstOrNull { it.episodeNumber == episode }?.name.orEmpty()
+        PendingAuthenticatedPlayback.stage(route.url, owner, route.requestHeadersForPlayer(), tracks = route.initialTracks())
+        launchResolvedPlayback(route.url, "", item, season, episode, false, episodeName)
+        return true
+    }
+
+    suspend fun launchEmby(item: MediaItem, season: Int?, episode: Int?): Boolean {
+        val route = try {
+            embyLibrary.playback(item, season, episode)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        if (route.owner != users.currentDataUserId() || item.id != detailViewModel.state.value.mediaItem?.id || !embyLibrary.allowed()) return false
+        detailViewModel.cancelSourceLookup()
+        if (season != null && episode != null) detailViewModel.selectEpisodeForPlayback(season, episode, pinPlaybackTarget = true)
+        val episodeName = state.seasonDetail?.takeIf { it.seasonNumber == season }?.episodes
+            ?.firstOrNull { it.episodeNumber == episode }?.name.orEmpty()
+        PendingAuthenticatedPlayback.stage(route.url, route.owner, route.headers)
+        launchResolvedPlayback(route.url, "", item, season, episode, false, episodeName)
+        return true
+    }
+
+    fun openLibrarySources(item: MediaItem, season: Int?, episode: Int?, choose: Boolean = false) {
+        if (openingLibrarySource) return
+        openingLibrarySource = true
+        val owner = users.currentDataUserId()
+        coroutineScope.launch {
+            try {
+                val playbackTarget = item.plexPlaybackTarget(season, episode)
+                val choice = plexPlayback.choiceFor(playbackTarget).takeUnless { choose }
+                if (choice != null) {
+                    val route = if (choice.audioId == null && choice.subtitleId == null) choice.source else lookupPlex {
+                        if (!canUsePlex() || settingsViewModel.state.value.plexServerRevision != settingsState.plexServerRevision) null
+                        else plexLibrary.catalogPlaybackWithTracks(choice.source, device.getDeviceId(), choice.audioId, choice.subtitleId)
+                    }
+                    val current = detailViewModel.state.value
+                    val target = current.primaryPlaybackTarget
+                    if (owner != users.currentDataUserId() || settingsViewModel.state.value.plexServerRevision != settingsState.plexServerRevision ||
+                        current.mediaItem?.plexPlaybackTarget(target.season, target.episode) != playbackTarget) return@launch
+                    if (route == null || !launchPlex(route, item, season, episode, owner)) {
+                        TvNotificationQueue.post("Couldn’t play the selected Plex version.", NotificationType.ERROR)
+                        resolvingEpisodeTarget = null
+                    }
+                    return@launch
+                }
+                val cached = plexPlayback.sources.takeIf { plexPlayback.matches(playbackTarget) && it.isNotEmpty() && canUsePlex() }
+                val plexRoutes = cached ?: if (canUsePlex() && !item.isContentPlaceholder && !item.isStubDetail && item.catalogueNotice == null) {
+                    lookupPlex { plexLibrary.catalogPlaybackOptions(item, currentPlexMatch, season, episode, device.getDeviceId()) }.orEmpty()
+                } else emptyList()
+                val plex = plexRoutes.singleOrNull()
+                if (owner != users.currentDataUserId() || item.id != state.mediaItem?.id) return@launch
+                if (settingsViewModel.state.value.plexServerRevision == settingsState.plexServerRevision && canUsePlex()) {
+                    plexPlayback.updateSources(playbackTarget, plexRoutes)
+                }
+                if (!choose && plex != null && launchPlex(plex, item, season, episode, owner)) return@launch
+
+                val serverRoutes = if (choose && embyLibrary.allowed()) users.withPersonalDataScope {
+                    jellyfinLibrary.serverPlaybackOptions(item, season, episode) +
+                        embyLibrary.serverPlaybackOptions(item, season, episode)
+                } else emptyList()
+                val picker = buildDetailPickerState(
+                    item = item, seasonNumber = season, episodeNumber = episode,
+                    downloadRepository = downloadRepository, jellyfinLibrary = jellyfinLibrary,
+                    lanLibraryConsumer = lanLibraryConsumer, networkMonitor = networkMonitor,
+                    wifiOnlyForLan = settingsState.lanPlaybackWifiOnly,
+                    providerAvailable = settingsState.canPlayStreams,
+                    includeJellyfin = !choose && settingsState.jellyfinConfigured && embyLibrary.allowed(),
+                )
+                if (owner != users.currentDataUserId() || item.id != state.mediaItem?.id) return@launch
+                val hasDirectSource = picker.options.any { it.route is PlaybackRoute.LocalFile ||
+                    it.route is PlaybackRoute.JellyfinStream || it.route is PlaybackRoute.LanDesktopStream }
+                val embyAvailable = if (item.type == MediaType.SERIES) "s${season}e$episode" in emby?.episodeKeys.orEmpty()
+                    else emby?.titleAvailable == true
+                if (!choose && plexRoutes.isEmpty() && !hasDirectSource && embyAvailable && launchEmby(item, season, episode)) return@launch
+                if (choose || plexRoutes.isNotEmpty() || hasDirectSource) {
+                    resolvingEpisodeTarget = null
+                    sourcePickerSeason = season
+                    sourcePickerEpisode = episode
+                    sourcePickerMediaItem = item
+                    sourcePickerPlex = plexRoutes
+                    sourcePickerServers = serverRoutes
+                    sourcePickerOwner = owner
+                    choosingSources = choose
+                    sourcePickerState = picker
+                } else if (settingsState.canPlayStreams) {
+                    detailViewModel.fetchStreams(season = season, episode = episode)
+                } else {
+                    sourcePickerOriginEpisode = null
+                    resolvingEpisodeTarget = null
+                    context.getSharedPreferences("tv_prefs", Context.MODE_PRIVATE).edit()
+                        .putBoolean("tv_settings_open_connections_once", true).apply()
+                    onSettingsClick()
+                }
+            } finally {
+                openingLibrarySource = false
+            }
+        }
     }
     val watchlistModalRestoreController = rememberTvModalFocusRestoreController(
         key = "details_watchlist_${type}_$id",
@@ -378,19 +618,51 @@ fun TvDetailsScreen(
         onFirstContentRequester(playFocusRequester)
     }
 
-    LaunchedEffect(type, id) {
-        detailViewModel.ensureDetailLoaded(type, id)
-        mediaFavoritesRepository.refresh(force = true)
+    LaunchedEffect(type, id, extensionSeedJson) {
+        if (extensionSeedJson != null) {
+            val seed = com.torve.presentation.apple.AppleCatalogueDetail.decode(extensionSeedJson)
+            if (detailViewModel.state.value.mediaItem?.id != seed.id) {
+                val features = com.torve.presentation.apple.AppleNativeFeatures(org.koin.mp.KoinPlatform.getKoin())
+                val full = features.catalogueDetail(extensionSeedJson, settingsState.appLanguage.code)
+                detailViewModel.loadExtensionDetailFromSelection(full, seed)
+            }
+        } else {
+            detailViewModel.ensureDetailLoadedFromSelection(type, id, detailSelection)
+        }
     }
+    LaunchedEffect(type, id) { mediaFavoritesRepository.refresh(force = true) }
 
     // Refresh data on resume, but never move focus here. ON_RESUME also fires
     // when the detail route is first shown; delayed focus requests from this
     // observer used to race a quickly-opened source modal and steal its focus.
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+    val detailIsResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    LaunchedEffect(detailIsResumed, detailViewModel) {
+        if (detailIsResumed) detailViewModel.restoreSourcesAfterPlayback()
+    }
+    LaunchedEffect(detailIsResumed, state.mediaItem?.id, state.mediaLifecycleStatus?.isInProgress) {
+        if (!detailIsResumed || state.mediaLifecycleStatus?.isInProgress != true) return@LaunchedEffect
+        while (true) {
+            delay(30_000L)
+            detailViewModel.refreshMediaLifecycleStatus(force = true)
+        }
+    }
+    // Only the visible series is refreshed. This also catches changes made on
+    // another TV while this episode list stays open, without a full-account sync.
+    LaunchedEffect(state.mediaItem?.id, detailIsResumed) {
+        if (!detailIsResumed || state.mediaItem?.type != MediaType.SERIES) return@LaunchedEffect
+        while (true) {
+            detailViewModel.refreshSeriesWatchState()
+            delay(60_000L)
+        }
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                detailViewModel.refreshWatchState()
+                // A background watch refresh may advance Watch now, but must
+                // not replace the season row currently owning remote focus.
+                detailViewModel.refreshWatchState(preserveSelectedSeason = true)
                 detailViewModel.refreshMediaLifecycleStatus()
             }
         }
@@ -402,29 +674,37 @@ fun TvDetailsScreen(
     // library-status, and rating updates must never re-focus Watch now.
     // Including modal visibility in the key cancels this one-shot request if
     // the user opens the source chooser in the same frame.
-    LaunchedEffect(state.mediaItem?.id, sourcePickerState != null) {
-        if (state.mediaItem != null && sourcePickerState == null && !initialPlayFocusAssigned) {
-            initialPlayFocusAssigned = true
-            kotlinx.coroutines.yield()
-            if (sourcePickerState != null) return@LaunchedEffect
-            runCatching { playFocusRequester.requestFocus() }
-        }
-    }
+    TvDetailsPrimaryEntryFocus(
+        contentId = state.mediaItem?.id,
+        episodeEntry = focusEpisodes || playbackFocusRestoreRequestId > 0L,
+        sourcePickerVisible = sourcePickerState != null || state.showStreamPicker,
+        playRequester = playFocusRequester,
+    )
 
     // Player return is a destination-owned, single-shot restoration. The
     // episode identity survives requester recreation; movies return to the
     // primary Play action. Scrolling makes the target compose before focus is
     // requested, without lifecycle timing delays.
-    LaunchedEffect(playbackFocusRestoreRequestId, state.mediaItem?.id) {
+    LaunchedEffect(playbackFocusRestoreRequestId, state.mediaItem?.id, detailIsResumed,
+        state.selectedSeason, contentRowKeys, state.showStreamPicker) {
         if (
+            !detailIsResumed ||
             playbackFocusRestoreRequestId <= 0L ||
             playbackFocusRestoreRequestId == lastHandledPlaybackFocusRestoreRequestId
         ) {
             return@LaunchedEffect
         }
         val item = state.mediaItem ?: return@LaunchedEffect
-        val restoreTarget = resolveTvDetailsPlaybackReturnTarget(
-            isSeries = item.type == MediaType.SERIES,
+        if (state.showStreamPicker) {
+            if (!preserveEntryPlaybackTarget) detailViewModel.resumeDetail()
+            return@LaunchedEffect
+        }
+        if (preserveEntryPlaybackTarget && playbackFocusRestoreSeason != null && playbackFocusRestoreEpisode != null && item.type == MediaType.SERIES) {
+            detailViewModel.selectEpisodeForPlayback(playbackFocusRestoreSeason, playbackFocusRestoreEpisode,
+                pinPlaybackTarget = preserveEntryPlaybackTarget)
+        }
+        val restoreTarget = if (!preserveEntryPlaybackTarget) TvDetailsPlaybackReturnTarget.PrimaryAction else resolveTvDetailsPlaybackReturnTarget(
+            isSeries = item.type == MediaType.SERIES && item.seasons.isNotEmpty(),
             originSeason = playbackFocusRestoreSeason ?: playbackOriginSeason,
             originEpisode = playbackFocusRestoreEpisode ?: playbackOriginEpisode,
         )
@@ -442,24 +722,13 @@ fun TvDetailsScreen(
             return@LaunchedEffect
         }
 
-        lastHandledPlaybackFocusRestoreRequestId = playbackFocusRestoreRequestId
         val episodeTarget = restoreTarget as TvDetailsPlaybackReturnTarget.Episode
         val episodeIdentity = episodeTarget.season to episodeTarget.episode
         pendingEpisodeFocusRestore = episodeIdentity
         if (state.selectedSeason != episodeTarget.season) {
             item.tmdbId?.let { detailViewModel.loadSeasonDetail(it, episodeTarget.season) }
         }
-        val episodesIndex = 1 +
-            (if (!item.tagline.isNullOrBlank()) 1 else 0) +
-            (if (item.genres.isNotEmpty()) 1 else 0) +
-            (if (
-                item.ratings.withFallbackTmdbScore(item.rating) != null &&
-                settingsState.ratingPrefs.showRatingsOnDetailPage
-            ) 2 else 0) +
-            (if (!item.overview.isNullOrBlank()) 1 else 0) +
-            (if (!item.director.isNullOrBlank()) 1 else 0) +
-            (if (item.cast.isNotEmpty()) 1 else 0)
-        listState.scrollToItem(episodesIndex.coerceAtLeast(0))
+        listState.scrollToComposedTvDetailsRow(contentRowKeys.indexOf("episodes").coerceAtLeast(1))
     }
 
     LaunchedEffect(
@@ -469,7 +738,9 @@ fun TvDetailsScreen(
         state.seasonDetail?.seasonNumber,
         state.seasonDetail?.episodes?.size,
         state.isLoadingSeasonDetail,
+        detailIsResumed,
     ) {
+        if (!detailIsResumed) return@LaunchedEffect
         val target = pendingEpisodeFocusRestore ?: return@LaunchedEffect
         val loadedSeason = state.seasonDetail?.takeIf { it.seasonNumber == target.first }
             ?: return@LaunchedEffect
@@ -480,9 +751,23 @@ fun TvDetailsScreen(
         runCatching { playFocusRequester.requestFocus() }
     }
 
-    // Dismissing the modal is the only post-entry path that deliberately
-    // restores Watch now. This is explicit rather than being coupled to any
-    // asynchronous detail-state update.
+    LaunchedEffect(type, id, seasonExitRequest) {
+        if (seasonExitRequest == 0) return@LaunchedEffect
+        val target = if (routeThroughPlexControls) lastPlexControlRequester else playFocusRequester
+        fun targetHasFocus() = if (routeThroughPlexControls) lastPlexControlHasFocus else playActionHasFocus
+        runCatching { target.requestFocus() }
+        if (targetHasFocus()) return@LaunchedEffect
+        // The preceding lazy row can be disposed when the season row is at the top.
+        listState.scrollToItem(if (routeThroughPlexControls) plexControlsRowIndex else 0)
+        repeat(8) {
+            withFrameNanos { }
+            runCatching { target.requestFocus() }
+            if (targetHasFocus()) return@LaunchedEffect
+        }
+        runCatching { watchlistFocusRequester.requestFocus() }
+    }
+
+    // Dismissing the modal explicitly restores Watch now.
     LaunchedEffect(sourcePickerState, restorePlayFocusAfterSourceDismiss) {
         if (sourcePickerState == null && restorePlayFocusAfterSourceDismiss) {
             restorePlayFocusAfterSourceDismiss = false
@@ -581,72 +866,71 @@ fun TvDetailsScreen(
         }
     }
 
-    LaunchedEffect(state.mediaItem?.id, autoPlay) {
+    LaunchedEffect(state.mediaItem?.id, state.isLoading, autoPlay, handoffSourceKey) {
         val media = state.mediaItem ?: return@LaunchedEffect
-        if (autoPlay && !didAutoPlay) {
+        if (autoPlay && !didAutoPlay && !state.isLoading) {
             didAutoPlay = true
-            if (media.type == MediaType.SERIES) {
-                detailViewModel.playNextEpisode()
+            if (handoffSourceKey != null) {
+                if (handoffSeason != null && handoffEpisode != null) {
+                    detailViewModel.selectEpisodeForPlayback(handoffSeason, handoffEpisode, pinPlaybackTarget = true)
+                }
+                detailViewModel.fetchStreams(handoffSeason, handoffEpisode, forceManualPick = true)
+                pendingHandoffSource = handoffSourceKey
             } else {
-                detailViewModel.fetchStreams()
+                val owner = users.currentDataUserId()
+                val season = state.streamContextSeason ?: state.nextEpisode?.season
+                val episode = state.streamContextEpisode ?: state.nextEpisode?.episode
+                val plex = findPlex(media, season, episode)
+                if (owner != users.currentDataUserId() || media.id != state.mediaItem?.id) return@LaunchedEffect
+                if (plex != null && launchPlex(plex, media, season, episode, owner)) return@LaunchedEffect
+                if (media.type == MediaType.SERIES) detailViewModel.playNextEpisode()
+                else detailViewModel.fetchStreams()
             }
         }
     }
 
-    // Give the picker an initial focus owner once. Streams arrive incrementally;
-    // keying this effect to their count repeatedly pulled the list back to the
-    // first result while the user was already browsing it.
-    LaunchedEffect(
-        state.showStreamPicker,
-        state.streams.isNotEmpty(),
-        sourcePickerState != null,
-    ) {
-        if (!state.showStreamPicker || state.streams.isEmpty()) {
-            streamPickerFocusInitialized = false
-            return@LaunchedEffect
-        }
-        if (sourcePickerState != null || streamPickerFocusInitialized) return@LaunchedEffect
-
-        streamPickerFocusInitialized = true
-        val pickerIndex = listState.layoutInfo.totalItemsCount - state.streams.size - 1
-        if (pickerIndex >= 0) {
-            listState.scrollToItem(pickerIndex)
-        }
-        withFrameNanos { }
-        runCatching { firstStreamFocusRequester.requestFocus() }
-    }
-
-    LaunchedEffect(state.mediaItem?.tmdbId, state.mediaLifecycleStatus?.state) {
-        val media = state.mediaItem
-        jellyfinAvailableEpisodes = if (media?.type == MediaType.SERIES && media.tmdbId != null) {
-            runCatching { jellyfinLibrary.findAvailableEpisodes(media.tmdbId!!) }.getOrDefault(emptySet())
+    LaunchedEffect(pendingHandoffSource, state.isLoadingStreams, state.isLoadingMoreSources,
+        state.showStreamPicker, state.streamsError, state.streams) {
+        val sourceKey = pendingHandoffSource ?: return@LaunchedEffect
+        if (state.isLoadingStreams || state.isLoadingMoreSources ||
+            (!state.showStreamPicker && state.streamsError == null)) return@LaunchedEffect
+        if (state.streamContextSeason != handoffSeason || state.streamContextEpisode != handoffEpisode) return@LaunchedEffect
+        pendingHandoffSource = null
+        val matches = state.streams.filter { com.torve.presentation.detail.PairedPlaybackSource.key(it) == sourceKey }
+            .distinctBy { it.streamUiKey() }
+        val selected = matches.singleOrNull()
+        if (selected == null) {
+            TvNotificationQueue.post(context.getString(R.string.tv_sync_selected_source_unavailable), NotificationType.INFO)
+        } else if (selected.accelerationProvenanceKind == CandidateProvenanceKind.USENET_NZBDAV) {
+            detailViewModel.selectUsenetSource(selected)
         } else {
-            emptySet()
+            detailViewModel.resolveStream(selected, provider = settingsViewModel.getDebridProvider(), apiKey = settingsViewModel.getDebridApiKey())
         }
     }
 
     LaunchedEffect(
         focusEpisodes,
+        playbackFocusRestoreRequestId,
         state.mediaItem?.id,
         state.mediaItem?.seasons?.size,
+        state.selectedSeason,
         state.seasonDetail?.episodes?.size,
+        state.isLoadingSeasonDetail,
+        contentRowKeys,
     ) {
         val item = state.mediaItem ?: return@LaunchedEffect
-        if (!focusEpisodes || episodesFocusHandled || item.type != MediaType.SERIES || item.seasons.isEmpty()) {
+        if (!focusEpisodes || playbackFocusRestoreRequestId > 0L || episodesFocusHandled ||
+            item.type != MediaType.SERIES || item.seasons.isEmpty()) {
             return@LaunchedEffect
         }
-        kotlinx.coroutines.delay(220)
-        val episodesIndex = 1 +
-            (if (!item.tagline.isNullOrBlank()) 1 else 0) +
-            (if (item.genres.isNotEmpty()) 1 else 0) +
-            (if (
-                item.ratings.withFallbackTmdbScore(item.rating) != null &&
-                settingsState.ratingPrefs.showRatingsOnDetailPage
-            ) 2 else 0) +
-            (if (!item.overview.isNullOrBlank()) 1 else 0) +
-            (if (!item.director.isNullOrBlank()) 1 else 0) +
-            (if (item.cast.isNotEmpty()) 1 else 0)
-        runCatching { listState.animateScrollToItem(episodesIndex.coerceAtLeast(0)) }
+        val season = state.seasonDetail?.takeIf { it.seasonNumber == state.selectedSeason }
+            ?: return@LaunchedEffect
+        if (state.isLoadingSeasonDetail || season.episodes.isEmpty()) return@LaunchedEffect
+        pendingEpisodeFocusRestore = state.selectedSeason to
+            (state.nextEpisode?.takeIf { it.season == state.selectedSeason }?.episode
+                ?: season.episodes.first().episodeNumber)
+        detailViewModel.selectEpisodeForPlayback(pendingEpisodeFocusRestore!!.first, pendingEpisodeFocusRestore!!.second)
+        listState.scrollToComposedTvDetailsRow(contentRowKeys.indexOf("episodes").coerceAtLeast(1))
         episodesFocusHandled = true
     }
 
@@ -658,16 +942,7 @@ fun TvDetailsScreen(
         sourcePickerState != null,
     ) {
         if (restoreFocusAfterPreparingCancel && state.preparing == null && sourcePickerState == null) {
-            if (state.showStreamPicker && state.streams.isNotEmpty()) {
-                val pickerIndex = listState.layoutInfo.totalItemsCount - state.streams.size - 1
-                if (pickerIndex >= 0) {
-                    listState.scrollToItem(pickerIndex.coerceAtLeast(0))
-                }
-                withFrameNanos { }
-                runCatching { firstStreamFocusRequester.requestFocus() }
-            } else {
-                queueSourceOriginFocusRestore()
-            }
+            if (!state.showStreamPicker || state.streams.isEmpty()) queueSourceOriginFocusRestore()
             restoreFocusAfterPreparingCancel = false
         }
     }
@@ -783,6 +1058,10 @@ fun TvDetailsScreen(
     // Download toast now handled by TvNotificationQueue (auto-dismiss in TvRoot)
 
     val mediaItem = state.mediaItem
+    val artworkUrl = mediaItem?.takeUnless { it.isContentPlaceholder || it.isStubDetail }?.let {
+        it.titlelessBackdropUrl ?: it.backdropUrl ?: it.posterUrl
+    }
+    val useArtworkColors = !com.torve.android.ui.community.LocalPersonalAppearance.current.active
     val showSeriesCompactHeader by remember(mediaItem?.id, mediaItem?.type, listState) {
         derivedStateOf {
             mediaItem?.type == MediaType.SERIES &&
@@ -792,7 +1071,7 @@ fun TvDetailsScreen(
     val isInWatchlist = mediaItem?.let { watchlistViewModel.isInWatchlist(it.id) } == true
     val isWatchlistUpdating = mediaItem?.let { watchlistState.isMutatingMedia(it.id) } == true
     val isFavorite = mediaItem?.favoriteMediaKey()?.let { it in mediaFavoritesState.favoriteKeys } == true
-    val isBusy = state.isLoadingStreams || state.isResolving
+    val isBusy = state.isLoadingStreams || state.isResolving || openingLibrarySource
 
     if (state.isLoading && mediaItem == null) {
         val launchArtwork = com.torve.android.ui.components.ContentLaunchArtworkStore.current
@@ -810,107 +1089,75 @@ fun TvDetailsScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Obsidian)
             .onFocusChanged { onContentFocusStateChanged(it.hasFocus) }
             .focusGroup(),
     ) {
-    TvDetailsCinematicBackground(mediaItem)
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
+    TvDetailsArtworkLayer(artworkUrl, listState, useArtworkColors, Modifier.matchParentSize())
+    TvDetailsScrollViewport(
+        listState = listState,
         contentPadding = PaddingValues(start = 16.dp, top = 20.dp, end = 16.dp, bottom = 24.dp),
-    ) {
+        reduceMotion = reduceMotion,
+        seasonControlsHaveFocus = { seasonControlsHaveFocus },
+    ) { headerFocus ->
         if (mediaItem != null) {
             val item = mediaItem
             // â"€â"€ Hero backdrop + title + buttons â"€â"€
             item(key = "hero") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(330.dp)
-                        .clip(RoundedCornerShape(20.dp)),
-                ) {
-                    AsyncImage(
-                        model = item.backdropUrl ?: item.posterUrl,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.matchParentSize(),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(
-                                        Obsidian.copy(alpha = 0.91f),
-                                        Obsidian.copy(alpha = 0.85f),
-                                        Obsidian.copy(alpha = 0.48f),
-                                        Obsidian.copy(alpha = 0.19f),
-                                    ),
-                                ),
-                            ),
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(horizontal = 24.dp, vertical = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                val plexAudio = if (item.type == MediaType.SERIES && plexSeason == selectedPlexSeason) {
+                    plexEpisode?.let(plexEpisodeAudio::get)
+                } else plexTitleAudio?.getOrNull()
+                val plexAvailable = when {
+                    plexMatchResult == null -> null
+                    currentPlexMatch == null -> false
+                    item.type == MediaType.SERIES -> true
+                    plexTitleAudio != null -> plexAudio != null
+                    else -> null
+                }
+                TvDetailsHeroLayout(
+                    isSeries = item.type == MediaType.SERIES,
+                    foreground = {
                         DetailLogoTitle(item = item)
-                        // LAN-library presence pill (Prompt 9C). The
-                        // shared `LanAvailabilityBadge` is in the main
-                        // source set; TV reuses it.
-                        com.torve.android.ui.components.LanAvailabilityBadge(
-                            title = item.title,
-                        )
-                        val metadata = buildString {
-                            item.year?.let { append(it) }
-                            if (item.rating != null && settingsState.ratingPrefs.allowsTmdbRatingProvider()) {
-                                if (isNotBlank()) append("  ")
-                                append(String.format("%.1f", item.rating))
-                            }
-                            item.runtime?.let {
-                                if (isNotBlank()) append("  ")
-                                append("${it}m")
+                        TvDetailsMetadataRow(item, settingsState.ratingPrefs)
+
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            com.torve.android.ui.components.LanAvailabilityBadge(title = item.title)
+                            if (item.type == MediaType.SERIES) {
+                                tvSeriesWatchedSummary(state.watchedEpisodes)?.let { label ->
+                                    TvDetailsStatusPill(label)
+                                }
+                            } else if (state.isMarkedWatched) {
+                                TvDetailsStatusPill(stringResource(R.string.tv_watched))
                             }
                         }
-                        if (metadata.isNotBlank()) {
-                            Text(
-                                text = metadata,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Silver,
-                            )
-                        }
 
-                        if (state.isMarkedWatched) {
-                            TvWatchedStatusPill()
-                        }
-
-                        // â"€â"€ Library status indicator â"€â"€
-                        if (state.isInLibrary) {
-                            Text(
-                                text = stringResource(R.string.tv_detail_in_library),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Amber,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .background(Amber.copy(alpha = 0.15f), RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FlowRow(
+                            modifier = if (hasEpisodes) {
+                                headerFocus.tvDetailsRowEntry(
+                                    listState, if (routeThroughPlexControls) plexControlsRowIndex else episodesRowIndex,
+                                    coroutineScope, reduceMotion,
+                                ) { if (routeThroughPlexControls) firstPlexControlRequester else selectedSeasonFocusRequester }
+                            } else headerFocus,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             // â"€â"€ Play button with debrid check + loading phases â"€â"€
                             val streamLocked = isLockedFeature(TvEntitledFeature.STREAM_PLAYBACK)
+                            val contextEpisodeKey = state.streamContextSeason?.let { season ->
+                                state.streamContextEpisode?.let { episode -> episodeKey(season, episode) }
+                            }
+                            val contextWatched = contextEpisodeKey != null && contextEpisodeKey in state.watchedEpisodes
+                            val watchSeason = state.streamContextSeason.takeUnless { contextWatched } ?: state.nextEpisode?.season
+                            val watchEpisode = state.streamContextEpisode.takeUnless { contextWatched } ?: state.nextEpisode?.episode
                             val playText = when {
                                 streamLocked -> TvPremiumAccess.UNLOCK_WITH_LIFETIME_LABEL
+                                openingLibrarySource -> "Checking library…"
                                 state.isLoadingStreams -> stringResource(R.string.tv_detail_finding_streams)
                                 state.isResolving -> stringResource(R.string.tv_detail_resolving)
-                                item.type == MediaType.SERIES &&
-                                    state.streamContextSeason != null &&
-                                    state.streamContextEpisode != null ->
-                                    "Watch now · S${state.streamContextSeason.toString().padStart(2, '0')}E${state.streamContextEpisode.toString().padStart(2, '0')}"
+                                item.type == MediaType.SERIES -> tvSeriesPlayActionLabel(
+                                    state.nextEpisode,
+                                    watchSeason,
+                                    watchEpisode,
+                                )
                                 else -> if (state.primaryPlayLabel.equals("Play", ignoreCase = true)) {
                                     "Watch now"
                                 } else {
@@ -933,92 +1180,11 @@ fun TvDetailsScreen(
                                 },
                                 onClick = {
                                     runPremiumAction(TvEntitledFeature.STREAM_PLAYBACK) {
-                                        // Movies: surface the source picker if there's
-                                        // a non-Provider option (LocalFile or LAN). For
-                                        // series, the next-episode flow stays as-is â€"
-                                        // route disambiguation per-episode is too rich
-                                        // to hang on the picker without an episode
-                                        // context map. Series picker integration is a
-                                        // follow-up.
                                         if (item.type == MediaType.SERIES) {
-                                            val ctxS = state.streamContextSeason
-                                            val ctxE = state.streamContextEpisode
-                                            if (ctxS == null || ctxE == null) {
-                                                detailViewModel.playNextEpisode()
-                                                return@runPremiumAction
-                                            }
-                                            coroutineScope.launch {
-                                                val picker = buildDetailPickerState(
-                                                    item = item,
-                                                    seasonNumber = ctxS,
-                                                    episodeNumber = ctxE,
-                                                    downloadRepository = downloadRepository,
-                                                    jellyfinLibrary = jellyfinLibrary,
-                                                    lanLibraryConsumer = lanLibraryConsumer,
-                                                    networkMonitor = networkMonitor,
-                                                    wifiOnlyForLan = settingsState.lanPlaybackWifiOnly,
-                                                )
-                                                val hasNonProvider = picker.options.any { opt ->
-                                                    opt.route is PlaybackRoute.LocalFile ||
-                                                        opt.route is PlaybackRoute.JellyfinStream ||
-                                                        opt.route is PlaybackRoute.LanDesktopStream
-                                                }
-                                                if (!hasNonProvider) {
-                                                    if (settingsState.canPlayStreams) {
-                                                        detailViewModel.fetchStreams(season = ctxS, episode = ctxE)
-                                                    } else {
-                                                        context.getSharedPreferences("tv_prefs", Context.MODE_PRIVATE)
-                                                            .edit()
-                                                            .putBoolean("tv_settings_open_connections_once", true)
-                                                            .apply()
-                                                        onSettingsClick()
-                                                    }
-                                                } else {
-                                                    sourcePickerOriginEpisode = null
-                                                    sourcePickerSeason = ctxS
-                                                    sourcePickerEpisode = ctxE
-                                                    sourcePickerMediaItem = item
-                                                    sourcePickerState = picker
-                                                }
-                                            }
-                                            return@runPremiumAction
-                                        }
-                                        coroutineScope.launch {
-                                            val picker = buildDetailPickerState(
-                                                item = item,
-                                                seasonNumber = null,
-                                                episodeNumber = null,
-                                                downloadRepository = downloadRepository,
-                                                jellyfinLibrary = jellyfinLibrary,
-                                                lanLibraryConsumer = lanLibraryConsumer,
-                                                networkMonitor = networkMonitor,
-                                                wifiOnlyForLan = settingsState.lanPlaybackWifiOnly,
-                                            )
-                                            // If the only option is Provider (or no real
-                                            // options at all), skip the sheet â€" preserve
-                                            // existing behavior.
-                                            val hasNonProvider = picker.options.any { opt ->
-                                                opt.route is PlaybackRoute.LocalFile ||
-                                                    opt.route is PlaybackRoute.JellyfinStream ||
-                                                    opt.route is PlaybackRoute.LanDesktopStream
-                                            }
-                                            if (!hasNonProvider) {
-                                                if (settingsState.canPlayStreams) {
-                                                    detailViewModel.fetchStreams()
-                                                } else {
-                                                    context.getSharedPreferences("tv_prefs", Context.MODE_PRIVATE)
-                                                        .edit()
-                                                        .putBoolean("tv_settings_open_connections_once", true)
-                                                        .apply()
-                                                    onSettingsClick()
-                                                }
-                                            } else {
-                                                sourcePickerOriginEpisode = null
-                                                sourcePickerSeason = null
-                                                sourcePickerEpisode = null
-                                                sourcePickerMediaItem = item
-                                                sourcePickerState = picker
-                                            }
+                                            if (watchSeason == null || watchEpisode == null) detailViewModel.playNextEpisode()
+                                            else openLibrarySources(item, watchSeason, watchEpisode)
+                                        } else {
+                                            openLibrarySources(item, null, null)
                                         }
                                     }
                                 },
@@ -1030,18 +1196,19 @@ fun TvDetailsScreen(
                                     modifier = Modifier.focusRequester(trailerFocusRequester),
                                     onFocused = { onContentFocused(trailerFocusRequester) },
                                     onClick = {
-                                        val intent = Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse("https://www.youtube.com/watch?v=${item.trailerKey}"),
-                                        )
-                                        runCatching { context.startActivity(intent) }
+                                        if (!launchTvTrailer(context, item.trailerKey.orEmpty())) {
+                                            TvNotificationQueue.post(
+                                                context.getString(R.string.tv_notification_trailer_unavailable),
+                                                NotificationType.ERROR,
+                                            )
+                                        }
                                     },
                                 )
                             }
 
                             val watchlistLocked = isLockedFeature(TvEntitledFeature.WATCHLIST_EDIT)
                             TvActionButton(
-                                text = if (isWatchlistUpdating) {
+                                text = localizedUiText(if (isWatchlistUpdating) {
                                     stringResource(R.string.common_loading)
                                 } else if (isInWatchlist) {
                                     if (watchlistLocked) {
@@ -1055,7 +1222,7 @@ fun TvDetailsScreen(
                                     } else {
                                         stringResource(R.string.tv_action_add_watchlist)
                                     }
-                                },
+                                }),
                                 modifier = Modifier.focusRequester(registeredWatchlistFocusRequester),
                                 enabled = !isWatchlistUpdating,
                                 onFocused = {
@@ -1069,23 +1236,68 @@ fun TvDetailsScreen(
                                 },
                             )
                             val favoritesLocked = isLockedFeature(TvEntitledFeature.FAVORITES_EDIT)
-                            TvActionButton(
-                                text = if (isFavorite) {
-                                    if (favoritesLocked) {
-                                        "${stringResource(R.string.tv_action_remove_favorites)} (Locked)"
-                                    } else {
-                                        stringResource(R.string.tv_action_remove_favorites)
+                            val favoritesLabel = if (isFavorite) {
+                                stringResource(R.string.tv_action_remove_favorites)
+                            } else {
+                                stringResource(R.string.tv_action_add_favorites)
+                            } + if (favoritesLocked) " (Locked)" else ""
+                            val watchedLabel = if (item.type == MediaType.SERIES) {
+                                if (state.isMarkedWatched) "Unmark series" else "Mark series watched"
+                            } else if (state.isMarkedWatched) {
+                                stringResource(R.string.tv_detail_unwatched)
+                            } else {
+                                stringResource(R.string.tv_detail_watched)
+                            }
+                            val rateLabel = state.userRating?.let { context.getString(R.string.tv_detail_rated, it) }
+                                ?: stringResource(R.string.tv_detail_rate)
+                            val libraryMenu = if (settingsState.optionalAppFeatures.arrStack) tvDetailsLibraryMenu(
+                                status = state.mediaLifecycleStatus,
+                                isLoading = state.isLoadingMediaLifecycle,
+                                operation = state.mediaLifecycleOperation,
+                                error = state.mediaLifecycleError,
+                                isSeries = item.type == MediaType.SERIES,
+                                selectedSeason = state.selectedSeason ?: 1,
+                                onSetup = onLibraryAutomationClick,
+                                onRequest = { season -> detailViewModel.requestPermanentCopy(seasons = season?.let(::listOf)) },
+                                isInLibrary = state.isInLibrary,
+                                contentKey = "$type:$id",
+                                onRetry = { detailViewModel.retryMediaLifecycleRequest() },
+                                onDelete = { detailViewModel.deleteMediaLifecycleRequest() },
+                                onRefresh = { detailViewModel.refreshMediaLifecycleStatus(force = true) },
+                            ) else null
+                            val moreActions = buildList {
+                                val target = state.primaryPlaybackTarget
+                                val embyAvailable = if (item.type == MediaType.SERIES) "s${target.season}e${target.episode}" in emby?.episodeKeys.orEmpty()
+                                    else emby?.titleAvailable == true
+                                if (embyAvailable && !openingLibrarySource) add(TvDetailsMenuAction("play_emby", "Watch on Emby") {
+                                    openingLibrarySource = true
+                                    coroutineScope.launch {
+                                        try {
+                                            if (!launchEmby(item, target.season, target.episode)) TvNotificationQueue.post("Couldn’t play this video from Emby.")
+                                        } finally { openingLibrarySource = false }
                                     }
-                                } else {
-                                    if (favoritesLocked) {
-                                        "${stringResource(R.string.tv_action_add_favorites)} (Locked)"
-                                    } else {
-                                        stringResource(R.string.tv_action_add_favorites)
+                                })
+                                if (!isBusy) {
+                                    add(TvDetailsMenuAction("choose_source", "Choose source") {
+                                        runPremiumAction(TvEntitledFeature.STREAM_PLAYBACK) {
+                                            val season = if (item.type == MediaType.SERIES) state.streamContextSeason ?: state.nextEpisode?.season else null
+                                            val episode = if (item.type == MediaType.SERIES) state.streamContextEpisode ?: state.nextEpisode?.episode else null
+                                            if (item.type == MediaType.SERIES && (season == null || episode == null)) {
+                                                TvNotificationQueue.post("Choose an episode first.")
+                                            } else openLibrarySources(item, season, episode, choose = true)
+                                        }
+                                    })
+                                }
+                                if (seerrAllowed && !item.isContentPlaceholder && !item.isStubDetail && item.catalogueNotice == null) {
+                                    if (settingsState.seerrRequestSiteUrls.isNotEmpty()) {
+                                        add(TvDetailsMenuAction("seerr_guest_request", "Request from Seerr") { seerrRequestSeason = state.selectedSeason })
+                                    } else if (!settingsState.seerrConnected) {
+                                        add(TvDetailsMenuAction("seerr_guest_setup", "Set up Seerr requests", onLibraryAutomationClick))
                                     }
-                                },
-                                modifier = Modifier.focusRequester(favoritesFocusRequester),
-                                onFocused = { onContentFocused(favoritesFocusRequester) },
-                                onClick = {
+                                }
+                                if (item.type == MediaType.MOVIE) onCollectionsClick?.let { open -> add(TvDetailsMenuAction("collections", "Choose a collection") { open(item) }) }
+                                onTraktListsClick?.let { open -> add(TvDetailsMenuAction("trakt_lists", "Trakt lists") { open(item) }) }
+                                add(TvDetailsMenuAction("favorites", favoritesLabel) {
                                     runPremiumAction(TvEntitledFeature.FAVORITES_EDIT) {
                                         val shouldFavorite = !isFavorite
                                         mediaFavoritesRepository.toggleFavorite(item)
@@ -1098,20 +1310,9 @@ fun TvDetailsScreen(
                                             NotificationType.SUCCESS,
                                         )
                                     }
-                                },
-                            )
-
-                            // â"€â"€ Mark Watched + Rate (Trakt only) â"€â"€
-                            if (settingsState.traktConnected) {
-                                TvActionButton(
-                                    text = if (state.isMarkedWatched) {
-                                        stringResource(R.string.tv_detail_unwatched)
-                                    } else {
-                                        stringResource(R.string.tv_detail_watched)
-                                    },
-                                    modifier = Modifier.focusRequester(markWatchedFocusRequester),
-                                    onFocused = { onContentFocused(markWatchedFocusRequester) },
-                                    onClick = {
+                                })
+                                if (settingsState.traktConnected) {
+                                    add(TvDetailsMenuAction("watched", watchedLabel) {
                                         runPremiumAction(TvEntitledFeature.WATCHED_STATUS_EDIT) {
                                             if (state.isMarkedWatched) {
                                                 detailViewModel.markUnwatched()
@@ -1121,17 +1322,8 @@ fun TvDetailsScreen(
                                                 onWatchedStatusChanged(item, true)
                                             }
                                         }
-                                    },
-                                )
-
-                                val rateText = state.userRating?.let { rating ->
-                                    stringResource(R.string.tv_detail_rated, rating)
-                                } ?: stringResource(R.string.tv_detail_rate)
-                                TvActionButton(
-                                    text = rateText,
-                                    modifier = Modifier.focusRequester(rateFocusRequester),
-                                    onFocused = { onContentFocused(rateFocusRequester) },
-                                    onClick = {
+                                    })
+                                    add(TvDetailsMenuAction("rating", rateLabel) {
                                         runPremiumAction(TvEntitledFeature.TRAKT_CONNECT) {
                                             val next = when (state.userRating) {
                                                 null -> 7
@@ -1142,274 +1334,72 @@ fun TvDetailsScreen(
                                             }
                                             detailViewModel.setUserRating(next)
                                         }
-                                    },
+                                    })
+                                }
+                                addAll(libraryMenu?.actions.orEmpty().filterNot {
+                                    it.id == "library_setup" && seerrAllowed
+                                })
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TvDetailsMoreActions(
+                                    screenId = "details:$type:$id",
+                                    title = item.title,
+                                    actions = moreActions,
+                                    listState = listState,
+                                    onContentFocused = onContentFocused,
+                                    libraryState = state.takeIf { settingsState.optionalAppFeatures.arrStack || state.isInLibrary },
+                                    libraryStatusText = libraryMenu?.statusText,
+                                    librarySupportingText = libraryMenu?.supportingText,
                                 )
+                                if (plexAvailable != null) {
+                                    TvPlexBadge(available = plexAvailable, audioLanguages = plexAudio.orEmpty(), compact = true)
+                                }
+                                jellyfinCopies?.titleAvailable?.let {
+                                    TvPlexBadge(available = it, compact = true, provider = "Jellyfin")
+                                }
+                                emby?.titleStatus?.let { TvPlexBadge(it, compact = true, provider = "Emby") }
                             }
 
                             // Download buttons removed â€" TV is stream-only
                         }
 
-                    }
-                }
+                    },
+                )
             }
 
-            // Keep the permanent-library action outside the fixed-height hero.
-            // The hero clips its children to the rounded backdrop; placing the
-            // explanatory copy there caused its lower half to be cut off when
-            // metadata/status rows above consumed the available 330dp.
-            val lifecycleStatus = state.mediaLifecycleStatus
-            if (lifecycleStatus != null || state.isLoadingMediaLifecycle) {
-                item(key = "library_lifecycle") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 24.dp, top = 12.dp, end = 24.dp, bottom = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        val lifecycleButtonText = when {
-                            state.isLoadingMediaLifecycle -> stringResource(R.string.common_loading)
-                            lifecycleStatus?.state == MediaLifecycleState.UNCONFIGURED -> "Set up library downloads"
-                            lifecycleStatus?.canRetry == true -> stringResource(R.string.detail_library_request_retry)
-                            lifecycleStatus?.canRequest == true && item.type == MediaType.SERIES -> {
-                                val selectedSeason = state.selectedSeason ?: 1
-                                stringResource(R.string.detail_add_season_to_library, selectedSeason)
-                            }
-                            lifecycleStatus?.canRequest == true -> stringResource(R.string.detail_add_to_library)
-                            lifecycleStatus?.state == MediaLifecycleState.PENDING_APPROVAL ->
-                                stringResource(R.string.detail_library_request_pending)
-                            lifecycleStatus?.state == MediaLifecycleState.APPROVED ->
-                                stringResource(R.string.detail_library_request_approved)
-                            lifecycleStatus?.state == MediaLifecycleState.PROCESSING ->
-                                stringResource(R.string.detail_library_request_processing)
-                            lifecycleStatus?.state == MediaLifecycleState.PARTIALLY_AVAILABLE ->
-                                stringResource(R.string.detail_library_request_partial)
-                            lifecycleStatus?.state == MediaLifecycleState.AVAILABLE ->
-                                stringResource(R.string.detail_library_request_available)
-                            else -> stringResource(R.string.detail_library_refresh)
-                        }
-                        TvActionButton(
-                            text = lifecycleButtonText,
-                            modifier = Modifier.focusRequester(permanentLibraryFocusRequester),
-                            enabled = !state.isLoadingMediaLifecycle &&
-                                (
-                                    lifecycleStatus?.state == MediaLifecycleState.UNCONFIGURED ||
-                                        lifecycleStatus?.canRequest == true ||
-                                        lifecycleStatus?.canRetry == true
-                                    ),
-                            onFocused = { onContentFocused(permanentLibraryFocusRequester) },
-                            onClick = {
-                                when {
-                                    lifecycleStatus?.state == MediaLifecycleState.UNCONFIGURED ->
-                                        onLibraryAutomationClick()
-                                    lifecycleStatus?.canRetry == true ->
-                                        detailViewModel.retryMediaLifecycleRequest()
-                                    else -> detailViewModel.requestPermanentCopy()
+            if (hasPlexControls) {
+                item(key = "plex-playback-controls") {
+                    PlexPlaybackControls(
+                        plexPlayback, tv = true, modifier = Modifier.padding(vertical = 8.dp),
+                        firstActionModifier = if (routeThroughPlexControls) {
+                            Modifier.focusRequester(firstPlexControlRequester)
+                                .tvDetailsRowEntry(listState, 0, coroutineScope, reduceMotion, direction = Key.DirectionUp) {
+                                    playFocusRequester
                                 }
-                            },
-                        )
-                        if (lifecycleStatus?.canDeleteRequest == true) {
-                            TvActionButton(
-                                text = if (lifecycleStatus.isInProgress) {
-                                    "Cancel library request"
-                                } else {
-                                    "Remove library request"
-                                },
-                                modifier = Modifier.focusRequester(removeLibraryRequestFocusRequester),
-                                enabled = !state.isLoadingMediaLifecycle,
-                                onFocused = { onContentFocused(removeLibraryRequestFocusRequester) },
-                                onClick = { detailViewModel.deleteMediaLifecycleRequest() },
-                            )
-                            Text(
-                                text = "Removes the Seerr request. Already downloaded files stay in your library.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                            )
-                        }
-                        if (lifecycleStatus?.state == MediaLifecycleState.UNCONFIGURED) {
-                            Text(
-                                text = "Connect Seerr once to send movies to Radarr and selected seasons to Sonarr.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 3,
-                            )
-                        } else if (lifecycleStatus?.canRequest == true || lifecycleStatus?.canRetry == true) {
-                            Text(
-                                text = "Downloads your preferred copy through Seerr and *Arr. Watch now remains available while it is prepared.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 3,
-                            )
-                        }
-                        state.mediaLifecycleError?.takeIf { it.isNotBlank() }?.let { error ->
-                            Text(
-                                text = error,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                maxLines = 2,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // â"€â"€ Tagline â"€â"€
-            if (!item.tagline.isNullOrBlank()) {
-                item(key = "tagline") {
-                    Text(
-                        text = "\"${item.tagline}\"",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Amber.copy(alpha = 0.8f),
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(top = 20.dp, bottom = 10.dp),
+                        } else Modifier,
+                        lastActionModifier = if (routeThroughPlexControls) {
+                            Modifier.focusRequester(lastPlexControlRequester)
+                                .onFocusChanged {
+                                    lastPlexControlHasFocus = it.isFocused
+                                }
+                                .tvDetailsRowEntry(listState, episodesRowIndex, coroutineScope, reduceMotion) {
+                                    selectedSeasonFocusRequester
+                                }
+                        } else Modifier,
+                        onActionFocused = onContentFocused,
                     )
                 }
             }
 
-            // â"€â"€ Genre pills â"€â"€
-            if (item.genres.isNotEmpty()) {
-                item(key = "genres") {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(top = if (item.tagline.isNullOrBlank()) 20.dp else 0.dp, bottom = 12.dp),
-                    ) {
-                        item.genres.take(5).forEach { genre ->
-                            Text(
-                                text = genre.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Snow,
-                                modifier = Modifier
-                                    .background(Gunmetal, RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // â"€â"€ Multi-source ratings â"€â"€
-            val ratingPrefs = settingsState.ratingPrefs
-            val detailRatings = item.ratings.withFallbackTmdbScore(item.rating)
-            if (detailRatings != null &&
-                ratingPrefs.showRatingsOnDetailPage &&
-                detailRatings.hasAnyEnabledDisplayValue(ratingPrefs)
-            ) {
-                item(key = "ratings") {
-                    val selectedProviders = ratingPrefs.enabledProviders.filterNot { it == RatingSource.TORVE }
-                    val providers = deriveProvidersToRender(
-                        enabledProviders = selectedProviders,
-                        providerOrder = ratingPrefs.providerOrder,
-                        maxRatingsOnCard = selectedProviders.size.coerceAtLeast(1),
-                        fallbackToTmdbWhenNoneSelected = ratingPrefs.enabledProviders.isEmpty(),
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(bottom = 14.dp),
-                    ) {
-                        for (source in providers) {
-                            val value = getRatingValue(source, detailRatings, ratingPrefs) ?: continue
-                            TvRatingChip(
-                                label = source.displayName,
-                                value = value,
-                                iconRes = ratingSourceIconRes(source, detailRatings),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // â"€â"€ Overview â"€â"€
-            if (!item.overview.isNullOrBlank()) {
-                item(key = "overview") {
-                    Text(
-                        text = item.overview.orEmpty(),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Silver,
-                        maxLines = 8,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(bottom = 16.dp),
-                    )
-                }
-            }
-
-            // â"€â"€ Director â"€â"€
-            if (!item.director.isNullOrBlank()) {
-                item(key = "director") {
-                    val directorId = item.directorId
-                    val directorReq = remember { FocusRequester() }
-                    var directorFocused by remember { mutableStateOf(false) }
-                    val directorBorderColor by animateColorAsState(
-                        targetValue = if (directorFocused) Amber else Color.Transparent,
-                        label = "directorBorder",
-                    )
-                    val directorModifier = if (directorId != null) {
-                        Modifier
-                            .padding(bottom = 10.dp)
-                            .border(2.dp, directorBorderColor, RoundedCornerShape(10.dp))
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (directorFocused) Amber.copy(alpha = 0.16f) else Color.Transparent)
-                            .focusRequester(directorReq)
-                            .onFocusChanged {
-                                directorFocused = it.isFocused
-                                if (it.isFocused) onContentFocused(directorReq)
-                            }
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {
-                                onCastClick(directorId, item.director.orEmpty())
-                            }
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                    } else {
-                        Modifier.padding(bottom = 10.dp)
-                    }
-                    Row(modifier = directorModifier) {
-                        Text(
-                            text = stringResource(R.string.tv_detail_director) + "  ",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Ash,
-                        )
-                        Text(
-                            text = item.director.orEmpty(),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = Snow,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-
-            // â"€â"€ Cast â"€â"€
-            if (item.cast.isNotEmpty() && item.type != MediaType.SERIES) {
-                item(key = "cast") {
-                    Text(
-                        text = stringResource(R.string.tv_detail_cast),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Ash,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        contentPadding = PaddingValues(start = 8.dp, end = 16.dp),
-                        modifier = Modifier.padding(bottom = 16.dp),
-                    ) {
-                        items(item.cast.take(12), key = { it.id }) { member ->
-                            TvCastCard(
-                                name = member.name,
-                                character = member.character,
-                                profileUrl = member.profileUrl,
-                                onClick = { onCastClick(member.id, member.name) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // â"€â"€ Episode picker for series â"€â"€
             if (item.type == MediaType.SERIES && item.seasons.isNotEmpty()) {
                 item(key = "episodes") {
                     Spacer(modifier = Modifier.height(4.dp))
                     TvEpisodePicker(
+                        plexEpisodeAudio = plexEpisodeAudio,
+                        hideUnwatchedSpoilers = state.hideUnwatchedSpoilers,
                         seasons = item.seasons,
                         selectedSeason = state.selectedSeason,
                         seasonDetail = state.seasonDetail,
@@ -1417,58 +1407,27 @@ fun TvDetailsScreen(
                         seasonDetailError = state.seasonDetailError,
                         watchedEpisodes = state.watchedEpisodes,
                         watchProgress = state.watchProgress,
-                        availableInJellyfinEpisodes = jellyfinAvailableEpisodes,
+                        jellyfinCopies = jellyfinCopies,
+                        embyCopies = emby,
                         ratingPrefs = settingsState.ratingPrefs,
                         seriesBackdropUrl = item.backdropUrl,
                         seriesPosterUrl = item.posterUrl,
                         railFocusRequester = railFocusRequester,
                         onSeasonSelected = { seasonNumber ->
-                            val tvId = item.tmdbId ?: return@TvEpisodePicker
-                            detailViewModel.loadSeasonDetail(tvId, seasonNumber)
+                            if (extensionSeedJson != null) detailViewModel.selectExtensionSeason(seasonNumber)
+                            else item.tmdbId?.let { detailViewModel.loadSeasonDetail(it, seasonNumber) }
                         },
                         onEpisodeSelected = { season, episode ->
+                            if (openingLibrarySource) return@TvEpisodePicker
                             sourcePickerOriginEpisode = season to episode
                             detailViewModel.selectEpisodeForPlayback(season, episode)
                             resolvingEpisodeTarget = season to episode
-                            coroutineScope.launch {
-                                val picker = buildDetailPickerState(
-                                    item = item,
-                                    seasonNumber = season,
-                                    episodeNumber = episode,
-                                    downloadRepository = downloadRepository,
-                                    jellyfinLibrary = jellyfinLibrary,
-                                    lanLibraryConsumer = lanLibraryConsumer,
-                                    networkMonitor = networkMonitor,
-                                    wifiOnlyForLan = settingsState.lanPlaybackWifiOnly,
-                                )
-                                val hasNonProvider = picker.options.any { opt ->
-                                    opt.route is PlaybackRoute.LocalFile ||
-                                        opt.route is PlaybackRoute.JellyfinStream ||
-                                        opt.route is PlaybackRoute.LanDesktopStream
-                                }
-                                if (!hasNonProvider) {
-                                    if (settingsState.canPlayStreams) {
-                                        detailViewModel.fetchStreams(season = season, episode = episode)
-                                    } else {
-                                        sourcePickerOriginEpisode = null
-                                        resolvingEpisodeTarget = null
-                                        context.getSharedPreferences("tv_prefs", Context.MODE_PRIVATE)
-                                            .edit()
-                                            .putBoolean("tv_settings_open_connections_once", true)
-                                            .apply()
-                                        onSettingsClick()
-                                    }
-                                } else {
-                                    resolvingEpisodeTarget = null
-                                    sourcePickerSeason = season
-                                    sourcePickerEpisode = episode
-                                    sourcePickerMediaItem = item
-                                    sourcePickerState = picker
-                                }
-                            }
+                            openLibrarySources(item, season, episode, choose = true)
                         },
                         restoreFocusEpisode = pendingEpisodeFocusRestore,
+                        isActive = detailIsResumed,
                         onEpisodeFocusRestored = {
+                            lastHandledPlaybackFocusRestoreRequestId = playbackFocusRestoreRequestId
                             pendingEpisodeFocusRestore = null
                         },
                         onRetrySeason = {
@@ -1500,29 +1459,152 @@ fun TvDetailsScreen(
                         preferredEpisode = state.nextEpisode?.let { next ->
                             next.season to next.episode
                         },
+                        onNavigateUpFromSeasonControls = { seasonExitRequest++ },
+                        onSelectedSeasonRequester = { selectedSeasonFocusRequester = it },
+                        onSeasonControlsFocusChanged = { seasonControlsHaveFocus = it },
                     )
                 }
             }
 
-            if (item.type == MediaType.SERIES && item.cast.isNotEmpty()) {
+            // â"€â"€ Tagline â"€â"€
+            if ("tagline" in contentRowKeys) {
+                item(key = "tagline") {
+                    Text(
+                        text = "\"${item.tagline}\"",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Amber.copy(alpha = 0.8f),
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(top = 20.dp, bottom = 10.dp),
+                    )
+                }
+            }
+
+            // â"€â"€ Genre pills â"€â"€
+            if ("genres" in contentRowKeys) {
+                item(key = "genres") {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = if (item.tagline.isNullOrBlank()) 20.dp else 0.dp, bottom = 12.dp),
+                    ) {
+                        item.genres.take(5).forEach { genre ->
+                            Text(
+                                text = genre.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Snow,
+                                modifier = Modifier
+                                    .background(Gunmetal, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // â"€â"€ Multi-source ratings â"€â"€
+            // â"€â"€ Overview â"€â"€
+            if ("overview" in contentRowKeys) {
+                item(key = "overview") {
+                    com.torve.android.ui.community.FullSynopsis(item)
+                }
+            }
+
+            // â"€â"€ Director â"€â"€
+            if ("director" in contentRowKeys) {
+                item(key = "director") {
+                    val directorId = item.directorId
+                    val directorReq = directorRequester
+                    var directorFocused by remember { mutableStateOf(false) }
+                    val directorBorderColor by animateColorAsState(
+                        targetValue = if (directorFocused) Amber else Color.Transparent,
+                        label = "directorBorder",
+                    )
+                    val directorModifier = if (directorId != null) {
+                        Modifier
+                            .padding(bottom = 10.dp)
+                            .border(2.dp, directorBorderColor, RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (directorFocused) Amber.copy(alpha = 0.16f) else Color.Transparent)
+                            .focusRequester(directorReq)
+                            .onFocusChanged {
+                                directorFocused = it.isFocused
+                                if (it.isFocused) onContentFocused(directorReq)
+                            }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                detailViewModel.leaveDetail(); onCastClick(directorId, item.director.orEmpty())
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    } else {
+                        Modifier.padding(bottom = 10.dp)
+                    }
+                    Row(modifier = directorModifier) {
+                        Text(
+                            text = stringResource(R.string.tv_detail_director) + "  ",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Silver,
+                        )
+                        Text(
+                            text = item.director.orEmpty(),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Snow,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            // â"€â"€ Cast â"€â"€
+            if ("cast" in contentRowKeys) {
+                item(key = "cast") {
+                    Text(
+                        text = stringResource(R.string.tv_detail_cast),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Silver,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    LazyRow(
+                        state = castListState,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(start = 8.dp, end = 16.dp),
+                        modifier = Modifier.padding(bottom = 16.dp),
+                    ) {
+                        items(item.cast.take(12), key = { it.id }) { member ->
+                            TvCastCard(
+                                modifier = if (member.id == item.cast.first().id) Modifier.focusRequester(castEntryRequester) else Modifier,
+                                name = member.name,
+                                character = member.character,
+                                profileUrl = member.profileUrl,
+                                onClick = { if (member.id > 0) { detailViewModel.leaveDetail(); onCastClick(member.id, member.name) } },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // â"€â"€ Episode picker for series â"€â"€
+            if ("cast_secondary" in contentRowKeys) {
                 item(key = "cast_secondary") {
                     Text(
                         text = stringResource(R.string.tv_detail_cast),
                         style = MaterialTheme.typography.labelLarge,
-                        color = Ash,
+                        color = Silver,
                         modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
                     )
                     LazyRow(
+                        state = castListState,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(start = 8.dp, end = 16.dp),
                         modifier = Modifier.padding(bottom = 16.dp),
                     ) {
                         items(item.cast.take(10), key = { it.id }) { member ->
                             TvCastCard(
+                                modifier = if (member.id == item.cast.first().id) Modifier.focusRequester(castEntryRequester) else Modifier,
                                 name = member.name,
                                 character = member.character,
                                 profileUrl = member.profileUrl,
-                                onClick = { onCastClick(member.id, member.name) },
+                                onClick = { if (member.id > 0) { detailViewModel.leaveDetail(); onCastClick(member.id, member.name) } },
                             )
                         }
                     }
@@ -1541,10 +1623,37 @@ fun TvDetailsScreen(
                     Text(
                         text = stringResource(R.string.tv_detail_more_like_this),
                         style = MaterialTheme.typography.labelLarge,
-                        color = Ash,
+                        color = Silver,
                         modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
                     )
-                    LazyRow(
+                    if (relatedPreview) com.torve.android.tv.components.TvFocusPreviewGrid(
+                        items = similarItems, screenId = "details:$type:$id", columns = 6,
+                        singleRow = true,
+                        railFocusRequester = railFocusRequester, entryRequester = remember { FocusRequester() },
+                        modifier = Modifier.fillMaxWidth().height(430.dp), onContentFocused = onContentFocused,
+                        onExitUp = {
+                            coroutineScope.launch {
+                                val rowKey = tvDetailsRelatedReturnRow(
+                                    isSeries = item.type == MediaType.SERIES,
+                                    hasCast = item.cast.isNotEmpty(),
+                                    hasDirectorLink = item.directorId != null && !item.director.isNullOrBlank(),
+                                )
+                                listState.scrollToComposedTvDetailsRow(contentRowKeys.indexOf(rowKey).coerceAtLeast(0))
+                                val requester = when (rowKey) {
+                                    "cast", "cast_secondary" -> {
+                                        castListState.scrollToItem(0)
+                                        castEntryRequester
+                                    }
+                                    "director" -> directorRequester
+                                    else -> playFocusRequester
+                                }
+                                withFrameNanos { }
+                                requester.requestFocus()
+                                onContentFocused(requester)
+                            }
+                        },
+                        onClick = onMediaClick)
+                    else LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(start = 8.dp, end = 16.dp),
                         modifier = Modifier.padding(bottom = 16.dp),
@@ -1562,12 +1671,12 @@ fun TvDetailsScreen(
                         Text(
                             text = stringResource(R.string.tv_detail_more_like_this),
                             style = MaterialTheme.typography.labelLarge,
-                            color = Ash,
+                            color = Silver,
                             modifier = Modifier.padding(bottom = 8.dp),
                         )
                         TvDetailsCompactInlineState(
-                            title = "Loading similar shows...",
-                            subtitle = "Looking for related series from the catalog.",
+                            title = localizedUiText("Loading similar shows..."),
+                            subtitle = localizedUiText("Looking for related series from the catalog."),
                         )
                     }
                 }
@@ -1576,12 +1685,12 @@ fun TvDetailsScreen(
                         Text(
                             text = stringResource(R.string.tv_detail_more_like_this),
                             style = MaterialTheme.typography.labelLarge,
-                            color = Ash,
+                            color = Silver,
                             modifier = Modifier.padding(bottom = 8.dp),
                         )
                         TvDetailsCompactInlineState(
-                            title = "Couldn't load similar shows.",
-                            subtitle = "Check the catalog source or try again.",
+                            title = localizedUiText("Couldn't load similar shows."),
+                            subtitle = localizedUiText("Check the catalog source or try again."),
                             actionLabel = "Retry",
                             onAction = { detailViewModel.loadDetail(type, id) },
                         )
@@ -1592,12 +1701,12 @@ fun TvDetailsScreen(
                         Text(
                             text = stringResource(R.string.tv_detail_more_like_this),
                             style = MaterialTheme.typography.labelLarge,
-                            color = Ash,
+                            color = Silver,
                             modifier = Modifier.padding(bottom = 8.dp),
                         )
                         TvDetailsCompactInlineState(
-                            title = "No similar shows found.",
-                            subtitle = "The catalog did not return related series for this title.",
+                            title = localizedUiText("No similar shows found."),
+                            subtitle = localizedUiText("The catalog did not return related series for this title."),
                         )
                     }
                 }
@@ -1664,7 +1773,7 @@ fun TvDetailsScreen(
                                 }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                         ) {
-                            Text("Trakt", color = Snow, style = MaterialTheme.typography.bodyLarge)
+                            Text(localizedUiText("Trakt"), color = Snow, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }
@@ -1692,7 +1801,7 @@ fun TvDetailsScreen(
                                 }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                         ) {
-                            Text("Simkl", color = Snow, style = MaterialTheme.typography.bodyLarge)
+                            Text(localizedUiText("Simkl"), color = Snow, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }
@@ -1720,7 +1829,7 @@ fun TvDetailsScreen(
                                 }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                         ) {
-                            Text("Trakt + Simkl", color = Snow, style = MaterialTheme.typography.bodyLarge)
+                            Text(localizedUiText("Trakt + Simkl"), color = Snow, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }
@@ -1731,7 +1840,7 @@ fun TvDetailsScreen(
                 item(key = "autoplay_status") {
                     Column(modifier = Modifier.padding(top = 14.dp)) {
                         Text(
-                            text = state.autoPlayMessage.orEmpty(),
+                            text = localizedUiText(state.autoPlayMessage.orEmpty()),
                             style = MaterialTheme.typography.bodyMedium,
                             color = Amber,
                         )
@@ -1750,7 +1859,7 @@ fun TvDetailsScreen(
             }
 
             // â"€â"€ Resolve error â"€â"€
-            if (state.isLoadingStreams || state.isResolving || state.streams.isNotEmpty()) {
+            if (!state.showStreamPicker && (state.isLoadingStreams || state.isResolving || state.streams.isNotEmpty())) {
                 item(key = "playback_readiness") {
                     DetailPlaybackReadinessCard(
                         streams = state.streams,
@@ -1771,267 +1880,88 @@ fun TvDetailsScreen(
                     Text(
                         text = resolveTvDetailMessage(context, state.resolveError),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Ruby.copy(alpha = 0.7f),
+                        color = Ruby,
                         modifier = Modifier.padding(top = 14.dp),
                     )
                 }
             }
 
             // â"€â"€ Stream Picker (when auto-play is off or auto-play failed) â"€â"€
-            if (state.showStreamPicker && state.streams.isNotEmpty()) {
-                val groups = groupPlaybackOptionStreams(filteredStreams, state.startupCandidates)
-                val startupCandidateMap = state.startupCandidates.associateBy { it.streamKey }
-                val firstStreamKey = groups.firstOrNull()?.items?.firstOrNull()?.streamUiKey()
-                item(key = "picker_header") {
-                    Text(
-                        text = stringResource(R.string.tv_streams_pick),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Snow,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 18.dp, bottom = 8.dp),
-                    )
-                }
-                item(key = "picker_filter_pills") {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(bottom = 10.dp),
-                    ) {
-                        TvStreamSourceFilter.entries.forEach { filter ->
-                            val isActive = tvStreamFilter == filter
-                            var pillFocused by remember { mutableStateOf(false) }
-                            val pillBg = when {
-                                isActive -> Amber
-                                pillFocused -> Amber.copy(alpha = 0.3f)
-                                else -> Gunmetal
-                            }
-                            val pillTextColor = if (isActive) Obsidian else Snow
-                            Box(
-                                modifier = Modifier
-                                    .background(pillBg, RoundedCornerShape(20.dp))
-                                    .border(1.dp, if (pillFocused || isActive) Amber else Steel.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
-                                    .onFocusChanged { pillFocused = it.isFocused }
-                                    .focusable()
-                                    .clickable { tvStreamFilter = filter }
-                                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = filter.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                    color = pillTextColor,
-                                )
-                            }
-                        }
-                    }
-                }
-                groups.forEach { group ->
-                    item(key = "picker_group_${group.titleRes}") {
-                        Column(modifier = Modifier.padding(bottom = 6.dp)) {
-                            Text(
-                                text = stringResource(group.titleRes),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Amber,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            group.subtitleRes?.let {
-                                Text(
-                                    text = stringResource(it),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Silver,
-                                )
-                            }
-                        }
-                    }
-                    itemsIndexed(
-                        group.items,
-                        key = { _, stream -> "stream_${group.titleRes}_${stream.streamUiKey()}" },
-                    ) { _, stream ->
-                    val startupCandidate = startupCandidateMap[stream.streamUiKey()]
-                    val req = if (stream.streamUiKey() == firstStreamKey) {
-                        firstStreamFocusRequester
-                    } else {
-                        remember { FocusRequester() }
-                    }
-                    var focused by remember { mutableStateOf(false) }
-                    val bg = if (focused) Amber.copy(alpha = 0.2f) else Graphite
-                    val streamBorderColor by animateColorAsState(
-                        targetValue = if (focused) Amber else Steel.copy(alpha = 0.3f),
-                        label = "streamBorder",
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 3.dp)
-                            .border(2.dp, streamBorderColor, RoundedCornerShape(10.dp))
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(bg)
-                            .focusRequester(req)
-                            .onFocusChanged {
-                                focused = it.isFocused
-                                if (it.isFocused) onContentFocused(req)
-                            }
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {
-                                if (stream.isUsenetStream()) {
-                                    TvNotificationQueue.post(
-                                        message = context.getString(R.string.stream_preparing_title),
-                                        type = NotificationType.INFO,
-                                        tag = TV_USENET_PREPARING_NOTIFICATION_TAG,
-                                        durationMs = null,
-                                    )
-                                } else {
-                                    TvNotificationQueue.post(
-                                        context.getString(R.string.stream_resolving),
-                                        NotificationType.INFO,
-                                        tag = TV_STREAM_RESOLVING_NOTIFICATION_TAG,
-                                        durationMs = null,
-                                    )
-                                }
-                                // USENET_NZBDAV rows go through the shared
-                                // NzbDAV resolver; everything else stays on
-                                // the existing debrid/addon resolve path.
-                                if (stream.accelerationProvenanceKind == CandidateProvenanceKind.USENET_NZBDAV) {
-                                    detailViewModel.selectUsenetSource(stream)
-                                } else {
-                                    detailViewModel.resolveStream(
-                                        stream = stream,
-                                        provider = settingsViewModel.getDebridProvider(),
-                                        apiKey = settingsViewModel.getDebridApiKey(),
-                                    )
-                                }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            // Score circle
-                            val score = stream.score
-                            val scoreColor = when {
-                                score >= 80 -> Emerald
-                                score >= 60 -> Amber
-                                else -> Gunmetal
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .background(scoreColor, CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "$score",
-                                    fontSize = 11.sp,
-                                    color = if (score >= 60) Obsidian else Snow,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-
-                            // Center column: quality details
-                            Column(modifier = Modifier.weight(1f)) {
-                                StreamReadinessLabel(
-                                    stream = stream,
-                                    startupCandidate = startupCandidate,
-                                    modifier = Modifier.padding(bottom = 2.dp),
-                                )
-                                Text(
-                                    text = buildString {
-                                        append(stream.quality)
-                                        stream.codec?.let { append(" · $it") }
-                                        stream.hdr?.let { append(" · $it") }
-                                        stream.size?.let { append(" · $it") }
-                                        if (stream.languages.isNotEmpty()) {
-                                            append(" · \uD83D\uDDE3 ")
-                                            append(stream.languages.joinToString(", "))
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = Snow,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (stream.title.isNotBlank()) {
-                                    val titleLines = stream.title.split('\n')
-                                    Text(
-                                        text = titleLines.first(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Silver,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (titleLines.size > 1) {
-                                        Text(
-                                            text = titleLines.drop(1).joinToString(" "),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Silver.copy(alpha = 0.75f),
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = buildString {
-                                        append(stream.addonName)
-                                        stream.source?.let { append(" · $it") }
-                                        stream.seeds?.let { if (it > 0) append(" · $it seeds") }
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Amber,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                StreamExperienceBadges(
-                                    stream = stream,
-                                    startupCandidate = startupCandidate,
-                                )
-                            }
-
-                            // Cached indicator
-                            if (stream.isCached) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CloudDone,
-                                    contentDescription = "Cached",
-                                    tint = Emerald,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             // â"€â"€ Error â"€â"€
             if ((state.streamsError != null).and(state.streams.isEmpty())) {
                 item(key = "error") {
                     Text(
                         text = resolveTvDetailMessage(context, state.streamsError),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Ruby.copy(alpha = 0.7f),
+                        color = Ruby,
                         modifier = Modifier.padding(top = 14.dp),
                     )
                 }
             }
-        } else {
+        } else if (mediaItem == null) {
             item(key = "empty") {
                 TvDetailsInlineState(
-                    title = "Couldn't load this title.",
-                    subtitle = com.torve.android.error.resolveErrorKey(
+                    title = localizedUiText("Couldn't load this title."),
+                    subtitle = localizedUiText(com.torve.android.error.resolveErrorKey(
                         androidx.compose.ui.platform.LocalContext.current,
                         state.error,
-                    ) ?: "Check the catalog source or try again.",
+                    ) ?: "Check the catalog source or try again."),
                 )
             }
         }
-    }
-
     // Download toast now rendered by TvNotificationQueue in TvRoot
 
     } // end LazyColumn
+
+    if (state.showStreamPicker && state.streams.isNotEmpty() && state.preparing == null &&
+        !state.isResolving && !showCinematicSourceLoading) {
+        val plexOwner = users.currentDataUserId()
+        val plexSeason = state.streamContextSeason
+        val plexEpisode = state.streamContextEpisode
+        val plexEnabled = canUsePlex()
+        var browserPlex by remember(mediaItem?.id, plexSeason, plexEpisode, plexOwner, plexEnabled) {
+            mutableStateOf<PlexMediaPlayback?>(null)
+        }
+        LaunchedEffect(mediaItem?.id, plexSeason, plexEpisode, plexOwner, plexEnabled) {
+            browserPlex = mediaItem?.let { findPlex(it, plexSeason, plexEpisode) }
+                ?.takeIf { plexOwner == users.currentDataUserId() }
+        }
+        val plexRoute = browserPlex
+        com.torve.android.tv.components.TvStreamBrowser(
+            plexAudioLanguages = plexRoute?.audioLanguages.orEmpty(),
+            onPlayPlex = if (plexRoute != null && mediaItem != null) {
+                {
+                    detailViewModel.dismissStreamPicker()
+                    openLibrarySources(mediaItem, plexSeason, plexEpisode, choose = true)
+                }
+            } else null,
+            title = listOfNotNull(mediaItem?.title, state.streamContextSeason?.let { season ->
+                state.streamContextEpisode?.let { episode -> "S%02dE%02d".format(season, episode) }
+            }).joinToString(" · "),
+            picker = languagePicker, sort = tvStreamSortMode,
+            onSort = { tvStreamSortMode = it; streamSortPreferences.writeTvStreamSortMode(it) },
+            loading = state.isLoadingStreams || state.isLoadingMoreSources,
+            errorMessage = state.resolveError?.let { resolveTvDetailMessage(context, it) },
+            presentation = { stream -> tvStreamPresentation(stream,
+                state.startupCandidates.firstOrNull { it.streamKey == stream.streamUiKey() },
+                stream.usenetCandidateIdOrNull()?.let { state.usenetCandidates[it] }) },
+            onRefresh = { detailViewModel.refreshStreams(season = state.streamContextSeason, episode = state.streamContextEpisode) },
+            onDismiss = { detailViewModel.dismissStreamPicker(); queueSourceOriginFocusRestore() },
+            onSelect = { stream, _ ->
+                // An explicit source choice starts resolution immediately. Saved
+                // playback preferences apply to automatic selection, not this tap.
+                languagePicker.select(stream) { selected ->
+                    TvNotificationQueue.post(
+                        message = context.getString(if (selected.isUsenetStream()) R.string.stream_preparing_title else R.string.stream_resolving),
+                        type = NotificationType.INFO,
+                        tag = if (selected.isUsenetStream()) TV_USENET_PREPARING_NOTIFICATION_TAG else TV_STREAM_RESOLVING_NOTIFICATION_TAG,
+                        durationMs = null)
+                    if (selected.accelerationProvenanceKind == CandidateProvenanceKind.USENET_NZBDAV) detailViewModel.selectUsenetSource(selected)
+                    else detailViewModel.resolveStream(selected, provider = settingsViewModel.getDebridProvider(), apiKey = settingsViewModel.getDebridApiKey())
+                }
+            },
+        )
+    }
 
     // Preparing overlay â€" rendered inside the Box but outside the
     // LazyColumn so it always layers above the detail surface, blocking
@@ -2070,9 +2000,76 @@ fun TvDetailsScreen(
     // auto-source fallback path when launched with autoSourceSelection.
     sourcePickerState?.let { picker ->
         val mediaItem = sourcePickerMediaItem ?: state.mediaItem
+        val pickerOwner = sourcePickerOwner
         TvSourcePickerSheet(
             state = picker,
             modifier = Modifier.zIndex(90f),
+            plexSources = sourcePickerPlex,
+            librarySources = sourcePickerServers,
+            onPlayLibrary = { route ->
+                val current = settingsViewModel.state.value
+                if (mediaItem != null && pickerOwner == users.currentDataUserId() && embyLibrary.allowed() &&
+                    mediaItem.id == detailViewModel.state.value.mediaItem?.id &&
+                    current.jellyfinServerRevision == settingsState.jellyfinServerRevision &&
+                    current.embyConnectionRevision == settingsState.embyConnectionRevision) {
+                    val season = sourcePickerSeason
+                    val episode = sourcePickerEpisode
+                    detailViewModel.cancelSourceLookup()
+                    if (season != null && episode != null) detailViewModel.selectEpisodeForPlayback(season, episode, pinPlaybackTarget = true)
+                    val episodeName = state.seasonDetail?.takeIf { it.seasonNumber == season }?.episodes
+                        ?.firstOrNull { it.episodeNumber == episode }?.name.orEmpty()
+                    sourcePickerState = null
+                    sourcePickerPlex = emptyList()
+                    sourcePickerServers = emptyList()
+                    sourcePickerOwner = null
+                    sourcePickerMediaItem = null
+                    sourcePickerSeason = null
+                    sourcePickerEpisode = null
+                    sourcePickerOriginEpisode = null
+                    resolvingEpisodeTarget = null
+                    PendingAuthenticatedPlayback.stage(route.url, pickerOwner, route.headers)
+                    launchResolvedPlayback(route.url, "", mediaItem, season, episode, false, episodeName)
+                }
+            },
+            onPlayPlex = playPlex@{ plexRoute ->
+                if (mediaItem == null || pickerOwner == null || openingLibrarySource) return@playPlex
+                val season = sourcePickerSeason
+                val episode = sourcePickerEpisode
+                fun playAndClose(route: PlexMediaPlayback) {
+                    if (launchPlex(route, mediaItem, season, episode, pickerOwner)) {
+                        sourcePickerState = null
+                        sourcePickerPlex = emptyList()
+                        sourcePickerServers = emptyList()
+                        sourcePickerOwner = null
+                        sourcePickerMediaItem = null
+                        sourcePickerSeason = null
+                        sourcePickerEpisode = null
+                        sourcePickerOriginEpisode = null
+                        resolvingEpisodeTarget = null
+                    }
+                }
+                val trackChoice = plexPlayback.choiceFor(mediaItem.plexPlaybackTarget(season, episode))
+                    ?.takeIf { it.source.url == plexRoute.url && (it.audioId != null || it.subtitleId != null) }
+                if (trackChoice == null || sourcePickerOriginEpisode == null) {
+                    playAndClose(plexRoute)
+                } else {
+                    openingLibrarySource = true
+                    coroutineScope.launch {
+                        try {
+                            val route = lookupPlex {
+                                plexLibrary.catalogPlaybackWithTracks(plexRoute, device.getDeviceId(),
+                                    trackChoice.audioId, trackChoice.subtitleId)
+                            }
+                            if (sourcePickerState !== picker ||
+                                settingsViewModel.state.value.plexServerRevision != settingsState.plexServerRevision) return@launch
+                            if (route != null) playAndClose(route)
+                            else TvNotificationQueue.post("Couldn’t play the selected Plex version.", NotificationType.ERROR)
+                        } finally {
+                            openingLibrarySource = false
+                        }
+                    }
+                }
+            },
             onSelect = { option ->
                 // Capture the launch context before removing the modal. This is
                 // atomic with DPAD_CENTER even if detail metadata refreshes now.
@@ -2080,16 +2077,20 @@ fun TvDetailsScreen(
                 val selectedSeason = sourcePickerSeason
                 val selectedEpisode = sourcePickerEpisode
                 val selectedOriginEpisode = sourcePickerOriginEpisode
+                val manual = choosingSources
                 restorePlayFocusAfterSourceDismiss = false
                 pendingEpisodeFocusRestore = null
                 sourcePickerState = null
+                sourcePickerPlex = emptyList()
+                sourcePickerServers = emptyList()
+                sourcePickerOwner = null
                 sourcePickerMediaItem = null
                 sourcePickerSeason = null
                 sourcePickerEpisode = null
                 if (TvDetailsSourcePickerStateBuilder.isProviderFetchSentinel(option)) {
                     sourcePickerOriginEpisode = selectedOriginEpisode
                     resolvingEpisodeTarget = selectedOriginEpisode
-                    detailViewModel.fetchStreams(season = selectedSeason, episode = selectedEpisode)
+                    detailViewModel.fetchStreams(season = selectedSeason, episode = selectedEpisode, forceManualPick = manual)
                     return@TvSourcePickerSheet
                 }
                 sourcePickerOriginEpisode = null
@@ -2156,10 +2157,26 @@ fun TvDetailsScreen(
                 restorePlayFocusAfterSourceDismiss = episodeOrigin == null
                 sourcePickerOriginEpisode = null
                 sourcePickerState = null
+                sourcePickerPlex = emptyList()
+                sourcePickerServers = emptyList()
+                sourcePickerOwner = null
                 sourcePickerMediaItem = null
                 sourcePickerSeason = null
                 sourcePickerEpisode = null
             },
+        )
+    }
+    val requestItem = state.mediaItem
+    val requestSeason = seerrRequestSeason
+    if (requestSeason != null && seerrAllowed && requestItem != null && settingsState.seerrRequestSiteUrls.isNotEmpty()) {
+        com.torve.android.ui.detail.SeerrGuestRequestDialog(
+            item = requestItem,
+            season = requestSeason,
+            sites = settingsState.seerrRequestSiteUrls,
+            names = settingsState.seerrRequestDestinationNames,
+            onSetup = { seerrRequestSeason = null; onLibraryAutomationClick() },
+            onResult = { TvNotificationQueue.post(it, NotificationType.SUCCESS) },
+            onDismiss = { seerrRequestSeason = null },
         )
     }
 
@@ -2181,6 +2198,8 @@ private suspend fun buildDetailPickerState(
     lanLibraryConsumer: LanLibraryConsumer,
     networkMonitor: NetworkMonitor,
     wifiOnlyForLan: Boolean,
+    includeJellyfin: Boolean = true,
+    providerAvailable: Boolean,
 ): TvSourcePickerState {
     val mediaIds = buildSet {
         item.tmdbId?.toString()?.let(::add)
@@ -2193,16 +2212,17 @@ private suspend fun buildDetailPickerState(
         seasonNumber = seasonNumber,
         episodeNumber = episodeNumber,
     )
-    val jellyfinRoute = item.tmdbId?.let { tmdbId ->
+    val jellyfinRoute = if (includeJellyfin) (item.tmdbId ?: 0).let { tmdbId ->
         runCatching {
             jellyfinLibrary.findPlaybackRoute(
                 tmdbId = tmdbId,
                 mediaType = item.type,
                 seasonNumber = seasonNumber,
                 episodeNumber = episodeNumber,
+                imdbId = item.imdbId ?: item.id.takeIf { it.startsWith("tt") },
             )
         }.getOrNull()
-    }
+    } else null
     val lanRoute = runCatching {
         lanLibraryConsumer.findLanRoute(
             title = item.title,
@@ -2220,10 +2240,7 @@ private suspend fun buildDetailPickerState(
         localFilePath = localFilePath,
         jellyfinRoute = jellyfinRoute,
         lanRoute = lanRoute,
-        // The detail screen always assumes provider streams might
-        // resolve â€" the existing fetchStreams() will tell the user if
-        // none are actually available.
-        providerAvailable = true,
+        providerAvailable = providerAvailable,
         networkMode = networkMode,
         wifiOnlyForLan = wifiOnlyForLan,
     )
@@ -2304,48 +2321,6 @@ private fun TvSimilarCard(
 }
 
 @Composable
-private fun TvDetailsCinematicBackground(item: MediaItem?) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        val backdrop = item?.backdropUrl ?: item?.posterUrl
-        if (!backdrop.isNullOrBlank()) {
-            AsyncImage(
-                model = backdrop,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            Obsidian.copy(alpha = 0.98f),
-                            Obsidian.copy(alpha = 0.88f),
-                            Obsidian.copy(alpha = 0.72f),
-                            Obsidian.copy(alpha = 0.90f),
-                        ),
-                    ),
-                ),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Obsidian.copy(alpha = 0.18f),
-                            Obsidian.copy(alpha = 0.50f),
-                            Obsidian.copy(alpha = 0.92f),
-                        ),
-                    ),
-                ),
-        )
-    }
-}
-
-@Composable
 private fun TvSeriesCompactHeader(
     item: MediaItem,
     selectedSeason: Int,
@@ -2361,41 +2336,6 @@ private fun TvSeriesCompactHeader(
             .border(1.dp, Snow.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
             .focusProperties { canFocus = false },
     ) {
-        val backdrop = item.backdropUrl ?: item.posterUrl
-        if (!backdrop.isNullOrBlank()) {
-            AsyncImage(
-                model = backdrop,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize(),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            Obsidian.copy(alpha = 0.98f),
-                            Obsidian.copy(alpha = 0.92f),
-                            Obsidian.copy(alpha = 0.82f),
-                        ),
-                    ),
-                ),
-        )
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Obsidian.copy(alpha = 0.36f),
-                            Color.Transparent,
-                            Obsidian.copy(alpha = 0.42f),
-                        ),
-                    ),
-                ),
-        )
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -2425,15 +2365,7 @@ private fun TvSeriesCompactHeader(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                item.overview?.takeIf { it.isNotBlank() }?.let { overview ->
-                    Text(
-                        text = overview,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Snow.copy(alpha = 0.86f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+
             }
             if (!selectedEpisodeLabel.isNullOrBlank()) {
                 Box(
@@ -2536,7 +2468,6 @@ private fun TvDetailsInlineState(
                     .background(if (focused) Amber.copy(alpha = 0.18f) else Gunmetal.copy(alpha = 0.74f))
                     .border(2.dp, borderColor, RoundedCornerShape(999.dp))
                     .onFocusChanged { focused = it.isFocused }
-                    .focusable()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -2586,7 +2517,7 @@ private fun TvDetailsCompactInlineState(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelMedium,
-                    color = Silver.copy(alpha = 0.78f),
+                color = Silver,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -2604,7 +2535,6 @@ private fun TvDetailsCompactInlineState(
                     .background(if (focused) Amber.copy(alpha = 0.18f) else Gunmetal.copy(alpha = 0.70f))
                     .border(2.dp, borderColor, RoundedCornerShape(999.dp))
                     .onFocusChanged { focused = it.isFocused }
-                    .focusable()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -2641,7 +2571,7 @@ private fun DetailLogoTitle(item: MediaItem) {
             },
             modifier = Modifier
                 .fillMaxWidth(0.55f)
-                .heightIn(min = 62.dp, max = 104.dp),
+                .heightIn(min = if (item.type == MediaType.SERIES) 44.dp else 62.dp, max = if (item.type == MediaType.SERIES) 70.dp else 104.dp),
         )
         return
     }
@@ -2678,7 +2608,7 @@ private fun resolveTvDetailMessage(context: android.content.Context, message: St
 }
 
 @Composable
-private fun TvActionButton(
+internal fun TvActionButton(
     text: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
@@ -2688,23 +2618,14 @@ private fun TvActionButton(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(targetValue = if (focused) 1.05f else 1f, label = "actionScale")
-    val borderColor by animateColorAsState(targetValue = if (focused) Amber else Color.Transparent, label = "actionBorder")
 
     Box(
         modifier = modifier
+            .heightIn(min = 44.dp)
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
-            .border(2.dp, borderColor, RoundedCornerShape(10.dp))
-            .clip(RoundedCornerShape(10.dp))
-            .background(
-                when {
-                    !enabled && isPrimary -> Amber.copy(alpha = 0.5f)
-                    isPrimary && focused -> AmberDark
-                    isPrimary -> Amber
-                    focused -> Graphite
-                    else -> Gunmetal.copy(alpha = 0.5f)
-                },
-            )
+            .tvGlassControl(focused = focused, selected = isPrimary, enabled = enabled,
+                focusBorderWidth = if (isPrimary) 3.dp else 2.dp)
             .onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
@@ -2720,12 +2641,7 @@ private fun TvActionButton(
         Text(
             text = text,
             style = MaterialTheme.typography.titleMedium,
-            color = when {
-                isPrimary && !enabled -> Obsidian.copy(alpha = 0.5f)
-                isPrimary -> Obsidian
-                !enabled -> Snow.copy(alpha = 0.5f)
-                else -> Snow
-            },
+            color = if (enabled) Snow else Silver,
             fontWeight = if (isPrimary) FontWeight.Bold else FontWeight.Normal,
         )
     }
@@ -2733,6 +2649,7 @@ private fun TvActionButton(
 
 @Composable
 private fun TvCastCard(
+    modifier: Modifier = Modifier,
     name: String,
     character: String?,
     profileUrl: String?,
@@ -2744,7 +2661,7 @@ private fun TvCastCard(
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
+        modifier = modifier
             .width(74.dp)
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
@@ -2801,7 +2718,7 @@ private fun TvCastCard(
             Text(
                 text = it,
                 style = MaterialTheme.typography.labelSmall,
-                color = Ash,
+                color = Silver,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -2810,11 +2727,11 @@ private fun TvCastCard(
 }
 
 @Composable
-private fun TvRatingChip(label: String, value: String, iconRes: Int? = null) {
+internal fun TvRatingChip(label: String, value: String, iconRes: Int? = null) {
     Row(
         modifier = Modifier
-            .background(Gunmetal, RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .tvGlassControl(focused = false, cornerRadius = 8.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -2829,9 +2746,9 @@ private fun TvRatingChip(label: String, value: String, iconRes: Int? = null) {
             )
         } else {
             Text(
-                text = label,
+                text = localizedUiText(label),
                 style = MaterialTheme.typography.labelSmall,
-                color = Ash,
+                color = Silver,
                 fontWeight = FontWeight.Medium,
             )
         }
@@ -2845,7 +2762,7 @@ private fun TvRatingChip(label: String, value: String, iconRes: Int? = null) {
 }
 
 @Composable
-private fun TvWatchedStatusPill() {
+private fun TvDetailsStatusPill(label: String) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
@@ -2862,7 +2779,7 @@ private fun TvWatchedStatusPill() {
             modifier = Modifier.size(16.dp),
         )
         Text(
-            text = stringResource(R.string.tv_watched),
+            text = label,
             style = MaterialTheme.typography.labelMedium,
             color = Snow,
             fontWeight = FontWeight.SemiBold,
@@ -2969,8 +2886,7 @@ internal fun TvStreamPreparingOverlay(
                             shape = RoundedCornerShape(14.dp),
                         )
                         .focusRequester(cancelFocus)
-                        .onFocusChanged { cancelFocused = it.isFocused }
-                        .focusable(),
+                        .onFocusChanged { cancelFocused = it.isFocused },
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Text(

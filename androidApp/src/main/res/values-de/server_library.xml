@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="server_library_filters">Mediathek filtern</string>
+    <string name="server_library_any">Beliebig</string>
+    <string name="server_library_genre">Genre</string>
+    <string name="server_library_year_from">Erscheinungsjahr ab</string>
+    <string name="server_library_year_through">Erscheinungsjahr bis</string>
+    <string name="server_library_min_imdb">IMDb-Mindestbewertung</string>
+    <string name="server_library_watch_status">Wiedergabestatus</string>
+    <string name="server_library_content_type">"Inhaltstyp"</string>
+    <string name="server_library_imdb_filter_help">Es gilt die IMDb-Bewertung auf den Postern. Bei einer Mindestbewertung werden Titel ohne IMDb-Bewertung ausgeblendet.</string>
+    <string name="server_library_loading_filters">Jahre und Genres werden geladen…</string>
+    <string name="server_library_filter_error">Filteroptionen konnten nicht geladen werden. Bitte erneut versuchen.</string>
+    <string name="server_library_apply_filters">Anwenden</string>
+    <string name="server_library_clear_filters">"Filter zurücksetzen"</string>
+    <string name="server_library_back_to_filters">Zurück zu den Filtern</string>
+    <string name="server_library_imdb_checking">IMDb-Bewertungen werden geprüft…</string>
+    <string name="server_library_imdb_progress">%1$d Treffer · %2$d Titel geprüft</string>
+    <string name="server_library_imdb_continue">Bisher keine Treffer. Weitere Titel laden, um die restliche Mediathek zu prüfen.</string>
+    <string name="server_library_add_show_watchlist">"Serie zur Watchlist hinzufügen"</string>
+    <string name="server_library_add_watchlist">"Zur Watchlist hinzufügen"</string>
+    <string name="server_library_in_watchlist">"Auf der Watchlist"</string>
+    <string name="server_library_add_show_favorites">"Serie zu Favoriten hinzufügen"</string>
+    <string name="server_library_directed_by">"Regie:"</string>
+</resources>

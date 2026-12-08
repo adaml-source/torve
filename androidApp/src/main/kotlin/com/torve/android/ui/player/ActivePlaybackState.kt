@@ -56,7 +56,10 @@ object ActivePlaybackState {
     /** Lets TV key handling distinguish the player from retained background playback. */
     @Volatile
     var isFullScreenPlayerVisible: Boolean = false
-        internal set
+        internal set(value) {
+            field = value
+            com.torve.data.replays.ReplayPlaybackActivity.setPresentationActive(this, value)
+        }
 
     /** Monotonic event observed by TV navigation to reopen retained playback. */
     var returnToPlayerRequestId by mutableStateOf(0L)
@@ -195,6 +198,13 @@ object ActivePlaybackState {
     fun togglePlayback() {
         val engine = retainedEngine ?: return
         if (engine.hasActivePlayIntent(engine.state.isPlaying)) engine.pause() else engine.resume()
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val engine = retainedEngine ?: return
+        val current = engine.state
+        if (current.durationMs <= 0L) return
+        engine.seekTo((current.positionMs + deltaMs).coerceIn(0L, current.durationMs))
     }
 
     fun requestReturnToPlayer() {

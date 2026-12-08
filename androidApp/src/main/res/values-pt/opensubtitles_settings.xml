@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="opensubtitles_key_missing">Nenhuma chave de API guardada</string>
+    <string name="opensubtitles_key_device">Chave de API guardada neste dispositivo.</string>
+    <string name="opensubtitles_key_synced">Chave de API guardada e sincronizada com este perfil.</string>
+    <string name="opensubtitles_key_sync_failed">Chave de API guardada neste dispositivo. A sincronização da conta falhou.</string>
+    <string name="opensubtitles_key_removed">Chave de API removida.</string>
+    <string name="opensubtitles_key_remove_failed">Não foi possível remover a chave de API sincronizada. Tenta novamente.</string>
+    <string name="opensubtitles_key_save_failed">Não foi possível guardar a chave de API. Tenta novamente.</string>
+    <string name="opensubtitles_key_test_saved">Testar chave guardada</string>
+    <string name="opensubtitles_key_remove">Remover chave de API</string>
+    <string name="opensubtitles_key_verified">A pesquisa de legendas do OpenSubtitles funciona.</string>
+    <string name="opensubtitles_key_rejected">O OpenSubtitles rejeitou a chave de API.</string>
+    <string name="opensubtitles_key_rate_limited">O OpenSubtitles está a limitar os pedidos. Tenta novamente mais tarde.</string>
+    <string name="opensubtitles_key_test_failed">Não foi possível contactar o OpenSubtitles. Verifica a ligação e tenta novamente.</string>
+</resources>

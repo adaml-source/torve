@@ -10,11 +10,22 @@ import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.torve.android.deeplink.TorveAppLink
@@ -28,6 +39,7 @@ import com.torve.presentation.home.HomeViewModel
 import com.torve.presentation.device.DeviceGovernanceViewModel
 import com.torve.presentation.settings.AppLanguage
 import com.torve.presentation.settings.SettingsViewModel
+import com.torve.presentation.settings.ThemeMode
 import com.torve.data.auth.AuthClient
 import com.torve.presentation.session.AccountSessionCoordinator
 import com.torve.presentation.subscription.SubscriptionViewModel
@@ -36,7 +48,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.java.KoinJavaComponent.getKoin
 
 class MainActivity : AppCompatActivity() {
@@ -46,9 +60,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var keepSplash = true
+    private var storeUpdates: com.torve.android.update.StoreUpdateController = com.torve.android.update.NoStoreUpdateController
+    private val usageReporter = com.torve.android.usage.AppUsageReporter()
+    override fun onStart() { super.onStart(); usageReporter.start() }
+    override fun onStop() { usageReporter.stop(); super.onStop() }
     private var hasResumedBefore = false
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var pendingAppLink by mutableStateOf<TorveAppLink?>(null)
+    private var pendingEpisodeAlert by mutableStateOf<com.torve.android.notification.EpisodeAlertTarget?>(null)
 
     private fun localeTagsFor(language: AppLanguage): String = language.code
 
@@ -76,6 +95,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        storeUpdates.onResume()
         if (hasResumedBefore) {
             val accountSessionCoordinator: AccountSessionCoordinator = getKoin().get()
             val homeViewModel: HomeViewModel = getKoin().get()
@@ -114,9 +134,10 @@ class MainActivity : AppCompatActivity() {
         // the explicit Home selection below and reopen the last tab (or the middle
         // of Settings). Keep the bundle only for an in-process configuration change.
         super.onCreate(if (resetMobileHomeScroll) null else savedInstanceState)
+        storeUpdates = com.torve.android.update.StoreUpdates.createController(this)
         pendingAppLink = TorveAppLinkParser.parse(intent?.data)
+        pendingEpisodeAlert = com.torve.android.notification.EpisodeAlertTarget.from(intent)
         configureTorveEdgeToEdge()
-        requestNotificationPermission()
         val authClient: AuthClient = getKoin().get()
         val settingsViewModel: SettingsViewModel = getKoin().get()
 
@@ -154,16 +175,32 @@ class MainActivity : AppCompatActivity() {
                 )
             }
 
-            TorveTheme(themeMode = settingsState.themeMode) {
-                // Keep only Android's native launch splash. Composing the real
-                // navigation graph immediately lets content loading begin on
-                // the first Compose frame.
-                LaunchedEffect(Unit) { keepSplash = false }
+            var waitingForTheme by remember { mutableStateOf(!settingsState.themePreferenceLoaded) }
+            LaunchedEffect(Unit) {
+                withTimeoutOrNull(1_500L) { settingsViewModel.state.first { it.themePreferenceLoaded } }
+                waitingForTheme = false
+            }
+            val startup = waitingForTheme && !settingsState.themePreferenceLoaded
+            TorveTheme(themeMode = if (settingsState.themePreferenceLoaded) settingsState.themeMode else ThemeMode.DARK) {
+                SideEffect { keepSplash = false }
+                if (startup) {
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+                    }
+                } else {
+                com.torve.android.ui.community.PersonalAppearanceProvider {
+                com.torve.android.ui.profile.FamilyAppGate {
                 TorveNavGraph(
+                    storeUpdates = storeUpdates,
+                    episodeAlert = pendingEpisodeAlert,
+                    onEpisodeAlertConsumed = { pendingEpisodeAlert = null; intent?.removeExtra(com.torve.android.notification.EpisodeAlertTarget.PERSON) },
                     appLink = pendingAppLink,
                     onAppLinkConsumed = { pendingAppLink = null },
                     resetMobileHomeScrollOnLaunch = resetMobileHomeScroll,
                 )
+                }
+                }
+                }
             }
         }
     }
@@ -171,21 +208,15 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        storeUpdates.onResume()
         pendingAppLink = TorveAppLinkParser.parse(intent.data)
+        pendingEpisodeAlert = com.torve.android.notification.EpisodeAlertTarget.from(intent)
     }
 
     override fun onDestroy() {
+        storeUpdates.close()
         activityScope.cancel()
         super.onDestroy()
     }
 
-    private fun requestNotificationPermission() {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED
-            ) {
-                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1001)
-            }
-        }
-    }
 }

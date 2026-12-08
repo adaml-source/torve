@@ -13,6 +13,7 @@ object TmdbMappers {
 
     private fun imageUrl(path: String?, size: String): String? {
         val normalized = path?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (platformMetadataBackendBaseUrl() != null && !normalized.startsWith("https://")) return null
         return if (normalized.startsWith("http://") || normalized.startsWith("https://")) {
             normalized
         } else {
@@ -33,37 +34,64 @@ object TmdbMappers {
     fun logoUrl(path: String?, size: String = "w500"): String? =
         imageUrl(path, size)
 
-    /** Pick the best title logo from a TMDB images response. */
-    fun bestLogoPath(images: TmdbImages?): String? {
-        if (images == null) return null
-        val logos = images.logos
+    /** Title logos contain language-specific text, even when their language tag is missing. */
+    fun bestLogoPath(images: TmdbImages?, preferredLanguage: String = "en"): String? {
+        val language = preferredLanguage.substringBefore('-').substringBefore('_').lowercase()
+        // Unlike a scene backdrop, an untagged logo is not proof of neutral artwork.
+        // TMDB can return a foreign title graphic tagged null (for example Korean
+        // Spider-Man lettering). Keep only the requested language and English;
+        // callers render the localized text title when neither is available.
+        return bestImagePath(images?.logos.orEmpty().filter {
+            it.iso6391 == language || it.iso6391 == "en"
+        }, language)
+    }
+
+    /** Localized backdrops often contain the title; only neutral scenes can sit behind a logo. */
+    private fun titlelessBackdropPath(images: TmdbImages?): String? =
+        bestImagePath(images?.backdrops.orEmpty().filter { it.iso6391.isNullOrBlank() }, "en")
+
+    /** Prefer localized artwork over a higher-rated image in another language. */
+    internal fun bestImagePath(images: List<TmdbImageItem>, preferredLanguage: String): String? {
+        val logos = images.filter { it.filePath.isNotBlank() }
         if (logos.isEmpty()) return null
         val ranked = logos.sortedWith(
             compareByDescending<TmdbImageItem> { it.voteAverage * it.voteCount }
                 .thenByDescending { it.voteCount }
                 .thenByDescending { it.width },
         )
-        val best = ranked.firstOrNull { it.iso6391 == "en" }
-            ?: ranked.firstOrNull { it.iso6391 == null }
+        val language = preferredLanguage.substringBefore('-').substringBefore('_').lowercase()
+        val best = ranked.firstOrNull { it.iso6391 == language }
+            ?: ranked.firstOrNull { it.iso6391.isNullOrBlank() }
+            ?: ranked.firstOrNull { it.iso6391 == "en" }
             ?: ranked.firstOrNull()
         return best?.filePath
     }
 
-    fun movieToMediaItem(m: TmdbMovie): MediaItem {
+    fun movieToMediaItem(m: TmdbMovie, preferredLanguage: String = "en"): MediaItem {
         val trailer = pickBestTrailer(m.videos?.results)
         val director = m.credits?.crew?.firstOrNull { it.job == "Director" }
+        val selectedPoster = posterUrl(bestImagePath(m.images?.posters.orEmpty(), preferredLanguage) ?: m.posterPath)
+        val selectedBackdrop = backdropUrl(titlelessBackdropPath(m.images) ?: bestImagePath(m.images?.backdrops.orEmpty(), preferredLanguage) ?: m.backdropPath)
         return MediaItem(
             id = m.id.toString(),
             tmdbId = m.id,
             imdbId = m.imdbId,
             type = MediaType.MOVIE,
             title = m.title,
+            collectionId = m.collection?.id,
+            collectionName = m.collection?.name,
             adult = m.adult,
+            ageCertifications = m.releaseDates?.results.orEmpty().flatMap { c -> c.releases.filter { it.certification.isNotBlank() }.map { com.torve.domain.model.AgeCertification(c.country, it.certification) } },
             year = m.releaseDate?.take(4)?.toIntOrNull(),
             overview = m.overview,
-            posterUrl = posterUrl(m.posterPath),
-            backdropUrl = backdropUrl(m.backdropPath),
-            logoUrl = logoUrl(bestLogoPath(m.images)),
+            posterUrl = selectedPoster,
+            posterPreviewBase64 = m.posterPreviewBase64?.takeIf { selectedPoster == m.posterPreviewPath && it.length <= 48_000 },
+            presentationPending = m.presentationPending,
+            backdropUrl = selectedBackdrop,
+            artworkPreviews = m.artworkPreviews.filter { (path, value) -> path in listOfNotNull(selectedPoster, selectedBackdrop) && value.length <= 48_000 },
+            titlelessBackdropUrl = backdropUrl(titlelessBackdropPath(m.images)),
+            logoUrl = logoUrl(bestLogoPath(m.images, preferredLanguage)),
+            logoCandidates = m.logoCandidates.take(2),
             rating = m.voteAverage,
             voteCount = m.voteCount,
             runtime = m.runtime,
@@ -86,13 +114,15 @@ object TmdbMappers {
             trailerKey = trailer?.key,
             tagline = m.tagline,
             popularity = m.popularity,
-            ratings = m.voteAverage?.let { MediaRatings(tmdbScore = it.toFloat()) },
+            ratings = m.nativeRatings ?: m.voteAverage?.let { MediaRatings(tmdbScore = it.toFloat()) },
         )
     }
 
-    fun tvToMediaItem(t: TmdbTv): MediaItem {
+    fun tvToMediaItem(t: TmdbTv, preferredLanguage: String = "en"): MediaItem {
         val trailer = pickBestTrailer(t.videos?.results)
         val director = t.credits?.crew?.firstOrNull { it.job == "Director" }
+        val selectedPoster = posterUrl(bestImagePath(t.images?.posters.orEmpty(), preferredLanguage) ?: t.posterPath)
+        val selectedBackdrop = backdropUrl(titlelessBackdropPath(t.images) ?: bestImagePath(t.images?.backdrops.orEmpty(), preferredLanguage) ?: t.backdropPath)
         return MediaItem(
             id = t.id.toString(),
             tmdbId = t.id,
@@ -100,11 +130,17 @@ object TmdbMappers {
             type = MediaType.SERIES,
             title = t.name,
             adult = t.adult,
+            ageCertifications = t.contentRatings?.results.orEmpty().filter { it.rating.isNotBlank() }.map { com.torve.domain.model.AgeCertification(it.country, it.rating) },
             year = t.firstAirDate?.take(4)?.toIntOrNull(),
             overview = t.overview,
-            posterUrl = posterUrl(t.posterPath),
-            backdropUrl = backdropUrl(t.backdropPath),
-            logoUrl = logoUrl(bestLogoPath(t.images)),
+            posterUrl = selectedPoster,
+            posterPreviewBase64 = t.posterPreviewBase64?.takeIf { selectedPoster == t.posterPreviewPath && it.length <= 48_000 },
+            presentationPending = t.presentationPending,
+            backdropUrl = selectedBackdrop,
+            artworkPreviews = t.artworkPreviews.filter { (path, value) -> path in listOfNotNull(selectedPoster, selectedBackdrop) && value.length <= 48_000 },
+            titlelessBackdropUrl = backdropUrl(titlelessBackdropPath(t.images)),
+            logoUrl = logoUrl(bestLogoPath(t.images, preferredLanguage)),
+            logoCandidates = t.logoCandidates.take(2),
             rating = t.voteAverage,
             voteCount = t.voteCount,
             genres = t.genres?.map { Genre(it.id, it.name) } ?: emptyList(),
@@ -136,7 +172,7 @@ object TmdbMappers {
                     airDate = s.airDate,
                 )
             } ?: emptyList(),
-            ratings = t.voteAverage?.let { MediaRatings(tmdbScore = it.toFloat()) },
+            ratings = t.nativeRatings ?: t.voteAverage?.let { MediaRatings(tmdbScore = it.toFloat()) },
         )
     }
 
@@ -152,13 +188,16 @@ object TmdbMappers {
             tmdbId = c.id,
             type = if (c.mediaType == "tv") MediaType.SERIES else MediaType.MOVIE,
             title = c.title ?: c.name ?: "",
+            creditCharacter = c.character,
             year = date?.take(4)?.toIntOrNull(),
             posterUrl = posterUrl(c.posterPath),
             backdropUrl = backdropUrl(c.backdropPath),
             rating = c.voteAverage,
             releaseDate = date,
             popularity = c.popularity,
-            ratings = c.voteAverage?.let { MediaRatings(tmdbScore = it.toFloat()) },
+            genreIds = c.genreIds,
+            voteCount = c.voteCount,
+            ratings = c.nativeRatings ?: c.voteAverage?.let { MediaRatings(tmdbScore = it.toFloat()) },
         )
     }
 
@@ -176,13 +215,17 @@ object TmdbMappers {
             tmdbId = c.id,
             type = if (c.mediaType == "tv") MediaType.SERIES else MediaType.MOVIE,
             title = c.title ?: c.name ?: "",
+            creditJob = c.job,
+            creditIsCrew = true,
             year = date?.take(4)?.toIntOrNull(),
             posterUrl = posterUrl(c.posterPath),
             backdropUrl = backdropUrl(c.backdropPath),
             rating = c.voteAverage,
             releaseDate = date,
             popularity = c.popularity,
-            ratings = c.voteAverage?.let { MediaRatings(tmdbScore = it.toFloat()) },
+            genreIds = c.genreIds,
+            voteCount = c.voteCount,
+            ratings = c.nativeRatings ?: c.voteAverage?.let { MediaRatings(tmdbScore = it.toFloat()) },
         )
     }
 
@@ -191,6 +234,7 @@ object TmdbMappers {
         return MediaItem(
             id = r.id.toString(),
             tmdbId = r.id,
+            imdbId = r.imdbId,
             type = if (r.mediaType == "tv") MediaType.SERIES else MediaType.MOVIE,
             title = r.title ?: r.name ?: "",
             adult = r.adult,
@@ -203,7 +247,7 @@ object TmdbMappers {
             genreIds = r.genreIds,
             releaseDate = date,
             popularity = r.popularity,
-            ratings = r.voteAverage?.let { MediaRatings(tmdbScore = it.toFloat()) },
+            ratings = r.nativeRatings ?: r.voteAverage?.let { MediaRatings(tmdbScore = it.toFloat()) },
         )
     }
 

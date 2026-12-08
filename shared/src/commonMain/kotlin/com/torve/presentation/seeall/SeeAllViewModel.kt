@@ -1,5 +1,10 @@
 package com.torve.presentation.seeall
 
+import com.torve.data.metadata.loadCustomSectionPage
+
+import com.torve.presentation.catalog.CatalogFilter
+import com.torve.presentation.catalog.RuntimeFilter
+import com.torve.presentation.catalog.SortOption
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaType
 import com.torve.domain.model.CustomSection
@@ -8,6 +13,8 @@ import com.torve.domain.model.ContentPolicyState
 import com.torve.domain.model.ContentSourceType
 import com.torve.domain.model.extractImdbIdOrNull
 import com.torve.domain.model.extractTmdbIdOrNull
+import com.torve.domain.model.isCatalogPlaybackIdentity
+import com.torve.domain.model.toCatalogHistoryItemOrNull
 import com.torve.domain.repository.MetadataRepository
 import com.torve.domain.repository.PreferencesRepository
 import com.torve.domain.repository.WatchHistoryRepository
@@ -30,6 +37,9 @@ import com.torve.presentation.util.hydrateUpcomingScheduleArtwork
 import com.torve.util.ioDispatcher
 import com.torve.util.mainDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -51,15 +61,47 @@ data class SeeAllUiState(
     val hasMore: Boolean = true,
     val totalResults: Int = 0,
     val sectionId: String = "",
-    val sortMode: SeeAllSortMode = SeeAllSortMode.DEFAULT,
+    val sortMode: SeeAllSortMode = SeeAllSortMode.IMDB_DESC,
+    val filterMinImdb: Float? = null,
+    val filterRuntime: RuntimeFilter? = null,
+    val catalogSort: SortOption? = null,
+    val runtimeFilteredBySource: Boolean = false,
     val filterYearFrom: Int? = null,
     val filterYearTo: Int? = null,
     val filterGenreIds: Set<Int> = emptySet(),
     val filterStudioIds: Set<Int> = emptySet(),
+    val preserveSourceOrder: Boolean = false,
 ) {
     /** Items after applying the user's sort + filter selections. */
     val displayedItems: List<MediaItem>
-        get() = applySortAndFilter(items, sortMode, filterYearFrom, filterYearTo, filterGenreIds, filterStudioIds)
+        get() {
+            val filtered = applySortAndFilter(items, sortMode, filterYearFrom, filterYearTo, filterGenreIds, filterStudioIds)
+                .filter { filterMinImdb == null || (it.ratings?.imdbScore ?: -1f) >= filterMinImdb }
+                .filter { item -> filterRuntime?.let { range ->
+                    item.runtime?.let { minutes ->
+                        (range.minMinutes == null || minutes >= range.minMinutes) &&
+                            (range.maxMinutes == null || minutes <= range.maxMinutes)
+                    } ?: runtimeFilteredBySource
+                } ?: true }
+            return when (catalogSort) {
+                SortOption.POPULARITY_DESC -> filtered.sortedByDescending { it.popularity ?: -1.0 }
+                SortOption.VOTE_COUNT_DESC -> filtered.sortedByDescending { it.voteCount ?: -1 }
+                else -> filtered
+            }
+        }
+
+    val catalogFilter: CatalogFilter get() = CatalogFilter(
+        minRating = filterMinImdb, year = filterYearFrom, yearTo = filterYearTo, runtimeFilter = filterRuntime,
+        sortBy = catalogSort ?: when (sortMode) {
+            SeeAllSortMode.TMDB_DESC -> SortOption.VOTE_AVERAGE_DESC
+            SeeAllSortMode.YEAR_DESC -> SortOption.RELEASE_DATE_DESC
+            SeeAllSortMode.YEAR_ASC -> SortOption.RELEASE_DATE_ASC
+            SeeAllSortMode.DEFAULT -> SortOption.POPULARITY_DESC
+            else -> SortOption.IMDB_SCORE_DESC
+        },
+    )
+    val activeFilterCount: Int get() = catalogFilter.activeCount +
+        (if (filterGenreIds.isEmpty()) 0 else 1) + (if (filterStudioIds.isEmpty()) 0 else 1)
 
     /** Distinct genre ids present in the current items, sorted by frequency (most common first). */
     val availableGenres: List<Pair<Int, String>>
@@ -114,6 +156,9 @@ private data class SeeAllFetchPage(
     val items: List<MediaItem>,
     val hasMore: Boolean,
     val totalResults: Int,
+    val nextPage: Int? = null,
+    val runtimeFilteredBySource: Boolean = false,
+    val preserveSourceOrder: Boolean = false,
 )
 
 internal data class MoreLikeSource(
@@ -222,6 +267,9 @@ class SeeAllViewModel(
     private val ratingsEnricher: RatingsEnricher? = null,
     private val integrationSecretStore: IntegrationSecretStore? = null,
     private val traktApi: TraktAuthorizedApi? = null,
+    private val searchLists: com.torve.data.trakt.SearchListsRepository? = null,
+    private val addonCatalogPage: (suspend (String, Int) -> com.torve.data.addon.AddonShelfPage)? = null,
+    private val extensionGenrePage: (suspend (String, String, Int) -> com.torve.data.addon.AddonShelfPage)? = null,
 ) {
     companion object {
         private const val TMDB_PAGE_SIZE = 20
@@ -229,12 +277,21 @@ class SeeAllViewModel(
         val pendingItems: MutableMap<String, Pair<String, List<MediaItem>>> = mutableMapOf()
     }
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
-    private val _state = MutableStateFlow(SeeAllUiState())
+    private val _state = contentPolicyFilter.profileState(SeeAllUiState())
     val state: StateFlow<SeeAllUiState> = _state.asStateFlow()
     private val json = Json { ignoreUnknownKeys = true }
     private var filterBackfillJob: Job? = null
+    private var sectionJob: Job? = null
+    private var sectionGeneration = 0L
+    private val metadataPermits = Semaphore(3)
 
     init {
+        scope.launch {
+            contentPolicyFilter.discoveryChanges().collectLatest {
+                contentPolicyFilter.awaitProfileBoundary()
+                _state.value.sectionId.takeIf { it.isNotBlank() }?.let { loadSection(it, force = true) }
+            }
+        }
         if (invalidationCoordinator != null) {
             scope.launch {
                 invalidationCoordinator.events.collectLatest {
@@ -244,9 +301,55 @@ class SeeAllViewModel(
         }
     }
 
+    fun catalogGenres(type: String): List<com.torve.domain.model.Genre> =
+        (if (type == "tv") com.torve.data.metadata.TmdbGenres.TV_GENRES else com.torve.data.metadata.TmdbGenres.MOVIE_GENRES)
+            .map { (id, name) -> com.torve.domain.model.Genre(id, name) }
+
+    /** One atomic Apply shared with the Movies/Shows filter sheet. */
+    fun applyCatalogFilters(filter: CatalogFilter, genreId: Int?) {
+        val section = _state.value.sectionId
+        val discovery = discoveryType(section) != null
+        val sort = when (filter.sortBy) {
+            SortOption.VOTE_AVERAGE_DESC -> SeeAllSortMode.TMDB_DESC
+            SortOption.RELEASE_DATE_DESC -> SeeAllSortMode.YEAR_DESC
+            SortOption.RELEASE_DATE_ASC -> SeeAllSortMode.YEAR_ASC
+            SortOption.POPULARITY_DESC, SortOption.VOTE_COUNT_DESC -> SeeAllSortMode.DEFAULT
+            else -> SeeAllSortMode.IMDB_DESC
+        }
+        _state.update { it.copy(filterMinImdb = filter.minRating?.coerceIn(0f, 10f),
+            filterYearFrom = filter.year, filterYearTo = filter.yearTo, filterRuntime = filter.runtimeFilter,
+            filterGenreIds = setOfNotNull(genreId), sortMode = sort, catalogSort = filter.sortBy,
+            runtimeFilteredBySource = false, items = if (discovery) emptyList() else it.items) }
+        if (discovery) loadSection(section, force = true)
+        else { hydrateTvMetadataAsync(_state.value.items); requestFilterBackfill() }
+    }
+
+    private fun discoveryType(section: String): String? = when {
+        section in setOf("TRENDING_MOVIES", "POPULAR_MOVIES", "TOP_RATED", "TOP_RATED_MOVIES") || section.startsWith("MOVIE_GENRE_") -> "movie"
+        section in setOf("TRENDING_TV", "POPULAR_TV", "TOP_RATED_TV") || section.startsWith("TV_GENRE_") -> "tv"
+        else -> null
+    }
+
     fun setSortMode(mode: SeeAllSortMode) {
-        _state.update { it.copy(sortMode = mode) }
+        _state.update { it.copy(sortMode = mode, catalogSort = null) }
         if (mode != SeeAllSortMode.DEFAULT) requestFilterBackfill()
+    }
+
+    /** Keep displayed badges, sorting and filters on the same enriched record. */
+    fun mergePresentation(sectionId: String, seed: MediaItem, resolved: MediaItem) {
+        if (resolved.id != seed.id || resolved.type != seed.type) return
+        _state.update { state ->
+            if (state.sectionId != sectionId) return@update state
+            state.copy(items = state.items.map { current ->
+                if (current.id != seed.id || current.type != seed.type || current.metadataSourceKey != seed.metadataSourceKey) current
+                else com.torve.presentation.apple.AppleCatalogueDetail.fillMissing(current, resolved)
+            })
+        }
+    }
+
+    fun setMinimumImdb(value: Float?) {
+        _state.update { it.copy(filterMinImdb = value?.coerceIn(0f, 10f)) }
+        requestFilterBackfill()
     }
 
     fun setYearRange(from: Int?, to: Int?) {
@@ -281,14 +384,29 @@ class SeeAllViewModel(
     }
 
     fun clearFilters() {
+        val previous = _state.value
         _state.update {
             it.copy(
                 filterYearFrom = null,
                 filterYearTo = null,
                 filterGenreIds = emptySet(),
                 filterStudioIds = emptySet(),
+                filterMinImdb = null,
+                filterRuntime = null, catalogSort = null,
+                sortMode = if (it.preserveSourceOrder) SeeAllSortMode.DEFAULT else SeeAllSortMode.IMDB_DESC,
+                runtimeFilteredBySource = false,
+                items = if (discoveryType(it.sectionId) != null) emptyList() else it.items,
             )
         }
+        if (discoveryType(previous.sectionId) != null) loadSection(previous.sectionId, force = true)
+    }
+
+    private var discoveryRail = false
+
+    /** A horizontal rail fetches its next page when approached horizontally. */
+    fun loadDiscoveryRail(sectionId: String, force: Boolean = false) {
+        discoveryRail = true
+        loadSection(sectionId, force)
     }
 
     fun loadSection(sectionId: String, force: Boolean = false) {
@@ -296,18 +414,28 @@ class SeeAllViewModel(
         if (!force && current.sectionId == sectionId && current.items.isNotEmpty()) {
             return
         }
-        _state.update { it.copy(sectionId = sectionId, isLoading = true) }
-        scope.launch {
+        val generation = ++sectionGeneration
+        sectionJob?.cancel()
+        filterBackfillJob?.cancel()
+        _state.update {
+            if (it.sectionId == sectionId) it.copy(isLoading = true)
+            else SeeAllUiState(sectionId = sectionId, isLoading = true)
+        }
+        sectionJob = scope.launch {
             try {
                 val page = 1
                 val result = fetchSection(sectionId, page)
                 val filteredItems = applyContentPolicy(sectionId, result.items)
+                if (generation != sectionGeneration) return@launch
                 _state.update {
                     it.copy(
                         title = result.title,
                         items = filteredItems,
+                        runtimeFilteredBySource = result.runtimeFilteredBySource,
+                        preserveSourceOrder = result.preserveSourceOrder,
+                        sortMode = if (result.preserveSourceOrder && !it.preserveSourceOrder) SeeAllSortMode.DEFAULT else it.sortMode,
                         isLoading = false,
-                        page = 2,
+                        page = result.nextPage ?: 2,
                         hasMore = result.hasMore,
                         totalResults = result.totalResults.takeIf { total -> total > 0 } ?: filteredItems.size,
                     )
@@ -317,31 +445,43 @@ class SeeAllViewModel(
                 // didn't call enrichRatings itself.
                 enrichPillsAsync(filteredItems)
                 hydrateTvMetadataAsync(filteredItems)
+                if ((!discoveryRail || filteredItems.isEmpty()) && filteredItems.size < TMDB_PAGE_SIZE && result.hasMore) {
+                    requestFilterBackfill(target = if (discoveryRail) 1 else 20, maxPages = if (contentPolicyFilter.familyKidsProfile) 2 else 19)
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.update { it.copy(isLoading = false, hasMore = false) }
+                if (generation == sectionGeneration) _state.update { it.copy(isLoading = false, hasMore = false) }
             }
         }
     }
 
     /**
      * Kick off rating-pill enrichment for a page of items. This uses the shared
-     * RatingsEnricher (cache → OMDB → MDBList → Trakt) so every item gets pills,
+     * RatingsEnricher (cache â†’ OMDB â†’ MDBList â†’ Trakt) so every item gets pills,
      * independent of which section produced it. No-op if the enricher isn't wired.
      */
     private fun enrichPillsAsync(items: List<MediaItem>) {
         val enricher = ratingsEnricher ?: return
         if (items.isEmpty()) return
+        val generation = sectionGeneration
         scope.launch {
             val apiKey = try {
                 integrationSecretStore?.get(IntegrationSecretKey.MDBLIST_API_KEY)
                     ?: prefsRepo.getString(SettingsViewModel.KEY_MDBLIST_API_KEY)
                     ?: MdbListApi.DEFAULT_API_KEY
             } catch (_: Exception) { MdbListApi.DEFAULT_API_KEY }
-            val enriched = enricher.enrichList(items, apiKey)
-            // Merge enriched ratings back by id. Preserve user's chosen sort.
-            val byId = enriched.associateBy { it.id }
-            _state.update { s ->
-                s.copy(items = s.items.map { byId[it.id] ?: it })
+            // The backend accepts twelve titles per request. Process the complete
+            // page in bounded batches and publish each batch as it arrives.
+            for (batch in items.filter { it.catalogueNotice == null }.chunked(12)) {
+                val enriched = enricher.enrichList(batch, apiKey)
+                if (generation != sectionGeneration) return@launch
+                val byId = enriched.associateBy { "${it.type}:${it.id}" }
+                _state.update { s ->
+                    s.copy(items = s.items.map { current ->
+                        current.copy(ratings = byId["${current.type}:${current.id}"]?.ratings ?: current.ratings)
+                    })
+                }
             }
         }
     }
@@ -353,31 +493,46 @@ class SeeAllViewModel(
      * blocking first paint.
      */
     private fun hydrateTvMetadataAsync(items: List<MediaItem>) {
+        val needsLegacyStudios = com.torve.data.metadata.platformMetadataBackendBaseUrl() == null
         val targets = items
-            .filter { it.type == MediaType.SERIES && it.tmdbId != null && (it.studios.isEmpty() || it.genres.isEmpty()) }
+            .filter { it.tmdbId != null && ((it.type == MediaType.SERIES && (it.genres.isEmpty() || (needsLegacyStudios && it.studios.isEmpty()))) ||
+                (_state.value.filterRuntime != null && !_state.value.runtimeFilteredBySource && it.runtime == null) ||
+                (_state.value.filterGenreIds.isNotEmpty() && it.genres.isEmpty() && it.genreIds.isEmpty()) ||
+                ((_state.value.filterYearFrom != null || _state.value.filterYearTo != null) && it.year == null)) }
             .distinctBy { it.tmdbId }
         if (targets.isEmpty()) return
+        val generation = sectionGeneration
         scope.launch {
             val hydrated = coroutineScope {
                 targets.map { item ->
                     async(ioDispatcher) {
-                        val detail = runCatching { metadataRepo.getDetail("tv", item.tmdbId!!) }.getOrNull()
-                            ?: return@async null
-                        item.id to item.copy(
-                            imdbId = item.imdbId ?: detail.imdbId,
-                            genres = item.genres.ifEmpty { detail.genres },
-                            studios = item.studios.ifEmpty { detail.studios },
-                            logoUrl = item.logoUrl ?: detail.logoUrl,
-                            backdropUrl = item.backdropUrl ?: detail.backdropUrl,
-                            posterUrl = item.posterUrl ?: detail.posterUrl,
-                            ratings = item.ratings ?: detail.ratings,
-                        )
+                        metadataPermits.withPermit {
+                            if (generation != sectionGeneration) return@withPermit null
+                            val detail = try { metadataRepo.getPresentation(if (item.type == MediaType.SERIES) "tv" else "movie", item.tmdbId!!) }
+                            catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { return@withPermit null }
+                            "${item.type}:${item.id}" to detail
+                        }
                     }
                 }.awaitAll().filterNotNull().toMap()
             }
-            if (hydrated.isEmpty()) return@launch
+            if (hydrated.isEmpty() || generation != sectionGeneration) return@launch
             _state.update { state ->
-                state.copy(items = state.items.map { hydrated[it.id] ?: it })
+                state.copy(items = state.items.map { current ->
+                    val detail = hydrated["${current.type}:${current.id}"] ?: return@map current
+                    current.copy(
+                        imdbId = current.imdbId ?: detail.imdbId,
+                        genres = current.genres.ifEmpty { detail.genres },
+                        genreIds = current.genreIds.ifEmpty { detail.genreIds },
+                        year = current.year ?: detail.year,
+                        runtime = current.runtime ?: detail.runtime,
+                        studios = current.studios.ifEmpty { detail.studios },
+                        logoUrl = current.logoUrl ?: detail.logoUrl,
+                        backdropUrl = current.backdropUrl ?: detail.backdropUrl,
+                        posterUrl = current.posterUrl ?: detail.posterUrl,
+                        ratings = current.ratings ?: detail.ratings,
+                    )
+                })
             }
         }
     }
@@ -388,20 +543,22 @@ class SeeAllViewModel(
         }
     }
 
+    fun close() { scope.coroutineContext[Job]?.cancel() }
+
     /**
      * A filter must explore the backing catalogue, not only hide cards from
      * the first page already in memory. Load a bounded number of subsequent
      * API pages until the filtered grid is useful or the source is exhausted.
      */
-    private fun requestFilterBackfill() {
+    private fun requestFilterBackfill(target: Int = 30, maxPages: Int = 4) {
         filterBackfillJob?.cancel()
         filterBackfillJob = scope.launch {
             delay(150L)
             var fetchedPages = 0
             while (
-                fetchedPages < 4 &&
+                fetchedPages < maxPages &&
                 _state.value.hasMore &&
-                _state.value.displayedItems.size < 30
+                _state.value.displayedItems.size < target
             ) {
                 if (!appendNextPage()) break
                 fetchedPages += 1
@@ -411,18 +568,22 @@ class SeeAllViewModel(
 
     private suspend fun appendNextPage(): Boolean {
         val snapshot = _state.value
+        val generation = sectionGeneration
         if (!snapshot.hasMore || snapshot.isLoading || snapshot.sectionId.isBlank()) return false
         _state.update { it.copy(isLoading = true) }
         return try {
             val result = fetchSection(snapshot.sectionId, snapshot.page)
             val filteredItems = applyContentPolicy(snapshot.sectionId, result.items)
+            if (generation != sectionGeneration) return false
             val existingKeys = _state.value.items.map { "${it.type}:${it.tmdbId ?: it.id}" }.toSet()
-            val newItems = filteredItems.filter { "${it.type}:${it.tmdbId ?: it.id}" !in existingKeys }
+            val newItems = filteredItems.distinctBy { "${it.type}:${it.tmdbId ?: it.id}" }
+                .filter { "${it.type}:${it.tmdbId ?: it.id}" !in existingKeys }
             _state.update {
                 it.copy(
                     items = it.items + newItems,
+                    runtimeFilteredBySource = result.runtimeFilteredBySource,
                     isLoading = false,
-                    page = it.page + 1,
+                    page = result.nextPage ?: (it.page + 1),
                     hasMore = result.hasMore,
                     totalResults = result.totalResults.takeIf { total -> total > 0 } ?: it.totalResults,
                 )
@@ -430,13 +591,30 @@ class SeeAllViewModel(
             enrichPillsAsync(newItems)
             hydrateTvMetadataAsync(newItems)
             result.hasMore || newItems.isNotEmpty()
+        } catch (e: CancellationException) {
+            if (generation == sectionGeneration) _state.update { it.copy(isLoading = false) }
+            throw e
         } catch (_: Exception) {
-            _state.update { it.copy(isLoading = false) }
+            if (generation == sectionGeneration) _state.update { it.copy(isLoading = false) }
             false
         }
     }
 
     private suspend fun fetchSection(sectionId: String, page: Int): SeeAllFetchPage {
+        val selection = _state.value
+        val type = discoveryType(sectionId)
+        if (type != null && selection.catalogSort != null &&
+            (selection.catalogFilter.isActive || selection.filterGenreIds.isNotEmpty())) {
+            val filter = selection.catalogFilter
+            val baseGenre = sectionId.takeIf { it.startsWith("MOVIE_GENRE_") || it.startsWith("TV_GENRE_") }
+                ?.substringAfterLast('_')?.toIntOrNull()
+            val result = metadataRepo.discover(type = type, page = page, sortBy = filter.sortBy.apiValue,
+                withGenres = selection.filterGenreIds.takeIf { it.isNotEmpty() }?.joinToString("|") ?: baseGenre?.toString(),
+                year = filter.year, yearTo = filter.yearTo, runtimeGte = filter.runtimeFilter?.minMinutes,
+                runtimeLte = filter.runtimeFilter?.maxMinutes)
+            return SeeAllFetchPage(selection.title, result.items, result.page < result.totalPages, result.totalResults,
+                result.page + 1, runtimeFilteredBySource = filter.runtimeFilter != null)
+        }
         parseMoreLikeSectionId(sectionId)?.let { source ->
             val (recommendations, similar) = coroutineScope {
                 val recommendationsDeferred = async {
@@ -464,9 +642,40 @@ class SeeAllViewModel(
             )
         }
 
+        if (sectionId.startsWith("extension-genre:")) {
+            val parts = sectionId.removePrefix("extension-genre:").split(':', limit = 2)
+            if (parts.size != 2 || parts[0] !in setOf("movie", "tv")) return SeeAllFetchPage("", emptyList(), false, 0)
+            val (title, seed) = pendingItems[sectionId] ?: ("" to emptyList())
+            if (page == 1 && seed.isNotEmpty()) return SeeAllFetchPage(title, seed, extensionGenrePage != null, 0, 2)
+            val result = extensionGenrePage?.invoke(parts[0], parts[1], (page - 2).coerceAtLeast(0))
+                ?: return SeeAllFetchPage(title, emptyList(), false, 0)
+            val existing = _state.value.items.map { "${it.type}:${it.id}" }.toSet()
+            val advances = result.items.any { "${it.type}:${it.id}" !in existing }
+            return SeeAllFetchPage(title, result.items, result.hasMore && (advances || page <= 2), 0, result.nextOffset + 2)
+        }
+
+        if (sectionId.startsWith("addon:")) {
+            val title = pendingItems[sectionId]?.first.orEmpty()
+            val seed = pendingItems[sectionId]?.second.orEmpty()
+            if (page == 1 && seed.isNotEmpty()) {
+                // Home can trim or de-duplicate its preview. Its visible count
+                // is not an upstream cursor. Read the source's first full page
+                // once, merge by identity, then continue using raw source counts.
+                return SeeAllFetchPage(title, seed, addonCatalogPage != null, 0, 2)
+            }
+            val result = addonCatalogPage?.invoke(sectionId.removePrefix("addon:"), (page - 2).coerceAtLeast(0))
+                ?: return SeeAllFetchPage(title, emptyList(), false, 0)
+            val existing = _state.value.items.map { "${it.type}:${it.id}" }.toSet()
+            // Some extensions advertise skip but ignore it. Stop a repeated page
+            // without dropping the buffered remainder of an unpaginated response.
+            val advances = result.items.any { "${it.type}:${it.id}" !in existing }
+            val initialSourcePage = page == 2 && result.nextOffset > 0
+            return SeeAllFetchPage(title, result.items, result.hasMore && (advances || initialSourcePage), 0, result.nextOffset + 2)
+        }
+
         if (sectionId.startsWith("shelf:")) {
             val shelfId = sectionId.removePrefix("shelf:")
-            // Peek rather than remove — on back-nav and re-open, the shelf
+            // Peek rather than remove â€” on back-nav and re-open, the shelf
             // would otherwise be gone because the previous visit consumed it,
             // producing a blank "See all" page the second time around.
             val (title, items) = pendingItems[shelfId]
@@ -488,7 +697,7 @@ class SeeAllViewModel(
                     sortBy = "popularity.desc",
                 )
                 val label = if (isMovie) "$titleForGenre Movies" else "$titleForGenre TV Shows"
-                return SeeAllFetchPage(label, result.items, result.page < result.totalPages, result.totalResults)
+                return SeeAllFetchPage(label, result.items, result.page < result.totalPages, result.totalResults, result.page + 1)
             }
         }
 
@@ -496,8 +705,9 @@ class SeeAllViewModel(
             val customId = sectionId.removePrefix("custom:")
             val section = loadCustomSections().firstOrNull { it.id == customId }
                 ?: return SeeAllFetchPage("Custom Section", emptyList(), false, 0)
-            val (items, hasMore) = fetchCustomSection(section, page)
-            return SeeAllFetchPage(section.title, items, hasMore, items.size)
+            val result = metadataRepo.loadCustomSectionPage(section, page, searchLists)
+            return SeeAllFetchPage(section.title, result.items, result.page < result.totalPages, result.totalResults,
+                preserveSourceOrder = section.filters.catalogueTitles.isNotEmpty())
         }
 
         return when (sectionId) {
@@ -510,40 +720,41 @@ class SeeAllViewModel(
             }
             "TRENDING_MOVIES" -> {
                 val result = metadataRepo.getTrendingPaged("movie", page)
-                SeeAllFetchPage("Trending Movies", result.items, result.page < result.totalPages, result.totalResults)
+                SeeAllFetchPage("Trending Movies", result.items, result.page < result.totalPages, result.totalResults, result.page + 1)
             }
             "TRENDING_TV" -> {
                 val result = metadataRepo.getTrendingPaged("tv", page)
-                SeeAllFetchPage("Trending TV Shows", result.items, result.page < result.totalPages, result.totalResults)
+                SeeAllFetchPage("Trending TV Shows", result.items, result.page < result.totalPages, result.totalResults, result.page + 1)
             }
             "POPULAR_MOVIES" -> {
                 val result = metadataRepo.getPopularPaged("movie", page)
-                SeeAllFetchPage("Popular Movies", result.items, result.page < result.totalPages, result.totalResults)
+                SeeAllFetchPage("Popular Movies", result.items, result.page < result.totalPages, result.totalResults, result.page + 1)
             }
             "POPULAR_TV" -> {
                 val result = metadataRepo.getPopularPaged("tv", page)
-                SeeAllFetchPage("Popular TV Shows", result.items, result.page < result.totalPages, result.totalResults)
+                SeeAllFetchPage("Popular TV Shows", result.items, result.page < result.totalPages, result.totalResults, result.page + 1)
             }
             "NOW_PLAYING" -> {
                 val result = metadataRepo.discover(type = "movie", page = page)
-                SeeAllFetchPage("Now Playing", result.items, result.page < result.totalPages, result.totalResults)
+                SeeAllFetchPage("Now Playing", result.items, result.page < result.totalPages, result.totalResults, result.page + 1)
             }
             "TOP_RATED", "TOP_RATED_MOVIES" -> {
-                val result = metadataRepo.getPopularPaged("movie", page)
-                SeeAllFetchPage("Top Rated Movies", result.items, result.page < result.totalPages, result.totalResults)
+                val result = metadataRepo.getTopRatedPaged("movie", page)
+                SeeAllFetchPage("Top Rated Movies", result.items, result.page < result.totalPages, result.totalResults, result.page + 1)
             }
             "TOP_RATED_TV" -> {
-                val result = metadataRepo.getPopularPaged("tv", page)
-                SeeAllFetchPage("Top Rated TV Shows", result.items, result.page < result.totalPages, result.totalResults)
+                val result = metadataRepo.getTopRatedPaged("tv", page)
+                SeeAllFetchPage("Top Rated TV Shows", result.items, result.page < result.totalPages, result.totalResults, result.page + 1)
             }
             "NEW_RELEASES", "UPCOMING" -> {
-                val items = metadataRepo.getUpcoming(page)
-                SeeAllFetchPage("Upcoming", items, items.size >= 20 && page < 5, items.size)
+                val result = metadataRepo.getUpcomingPaged(page)
+                SeeAllFetchPage("Upcoming", result.items, result.page < result.totalPages, result.totalResults, result.page + 1)
             }
             "continue_watching" -> {
                 // Use the same source as the home rail (in-progress, not history),
                 // group series episodes under the show, navigate to show detail.
-                val raw = watchProgressRepo.getInProgress(50).map { wp ->
+                val raw = watchProgressRepo.getInProgress(50)
+                    .filter { it.mediaId.isCatalogPlaybackIdentity() }.map { wp ->
                     val isSeries = wp.mediaType == MediaType.SERIES
                     MediaItem(
                         id = wp.mediaId,
@@ -578,23 +789,10 @@ class SeeAllViewModel(
                 SeeAllFetchPage("Recommended For You", emptyList(), false, 0)
             }
             "recently_watched" -> {
-                val raw = watchHistoryRepo.getRecent(80).map { entry ->
-                    // DB stores "series"/"movie" lowercase; also tolerate "tv".
-                    val mt = entry.mediaType.lowercase()
-                    val isSeries = mt == "series" || mt == "tv" ||
-                        entry.seasonNumber != null || entry.episodeNumber != null
-                    val showTitle = entry.showTitle?.takeIf { it.isNotBlank() }
-                    MediaItem(
-                        id = entry.mediaId,
-                        tmdbId = entry.mediaId.extractTmdbIdOrNull(),
-                        imdbId = entry.mediaId.extractImdbIdOrNull(),
-                        type = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
-                        title = if (isSeries) (showTitle ?: entry.title) else entry.title,
-                        posterUrl = entry.posterUrl,
-                        backdropUrl = entry.backdropUrl,
-                    )
-                }
-                val items = enrichRatings(resolveImdbToTmdb(dedupePerShow(raw)))
+                // Apply the card limit after excluding files/events and grouping
+                // episodes, so they cannot crowd legitimate watched titles out.
+                val raw = watchHistoryRepo.getAll().mapNotNull { it.toCatalogHistoryItemOrNull() }
+                val items = enrichRatings(resolveImdbToTmdb(dedupePerShow(raw).take(80)))
                 SeeAllFetchPage("Recently Watched", items, false, items.size)
             }
             else -> SeeAllFetchPage(sectionId.replace("_", " "), emptyList(), false, 0)
@@ -701,61 +899,11 @@ class SeeAllViewModel(
         } else emptyList()
     }
 
-    private suspend fun fetchCustomSection(section: CustomSection, page: Int): Pair<List<MediaItem>, Boolean> {
-        val f = section.filters
-        return if (f.specificTmdbIds.isNotEmpty()) {
-            val items = f.specificTmdbIds.mapNotNull { spec ->
-                try {
-                    metadataRepo.getDetail(spec.mediaType, spec.tmdbId)
-                } catch (_: Exception) { null }
-            }
-            items to false
-        } else {
-            val castIds = f.withCast.takeIf { it.isNotEmpty() }?.joinToString(",") { it.id.toString() }
-            val crewIds = f.withCrew.takeIf { it.isNotEmpty() }?.joinToString(",") { it.id.toString() }
-            val genres = f.genreIds.takeIf { it.isNotEmpty() }?.joinToString(",")
-            val providers = f.withWatchProviders.takeIf { it.isNotEmpty() }?.joinToString(",")
-            val keywords = f.withKeywords.takeIf { it.isNotEmpty() }?.joinToString("|")
-            val types = if (section.mediaType == "both") listOf("movie", "tv") else listOf(section.mediaType)
-            val results = types.mapNotNull { type ->
-                try {
-                    metadataRepo.discover(
-                        type = type,
-                        sortBy = f.sortBy,
-                        withGenres = genres,
-                        minRating = f.minRating,
-                        year = f.yearFrom,
-                        yearTo = f.yearTo,
-                        runtimeGte = f.runtimeGte,
-                        runtimeLte = f.runtimeLte,
-                        originCountries = f.originCountries.takeIf { it.isNotEmpty() }?.joinToString("|"),
-                        originalLanguage = f.originalLanguage,
-                        certification = f.certification,
-                        certificationGte = f.certificationGte,
-                        certificationLte = f.certificationLte,
-                        certificationCountry = f.certificationCountry,
-                        withCast = castIds,
-                        withCrew = crewIds,
-                        withWatchProviders = providers,
-                        watchRegion = f.watchRegion,
-                        withKeywords = keywords,
-                        page = page,
-                    )
-                } catch (_: Exception) {
-                    null
-                }
-            }
-            val items = results.flatMap { it.items }.distinctBy { it.id }
-            val hasMore = results.any { it.page < it.totalPages }
-            items to hasMore
-        }
-    }
-
     /**
      * For series, multiple rows (one per episode) collapse to a single card
      * keyed by the show's stable id (TMDB if known, otherwise IMDB, otherwise
      * the raw id). This guarantees "The Boys" shows as a single card keyed by
-     * the show id — never as one card per watched episode.
+     * the show id â€” never as one card per watched episode.
      */
     private fun dedupePerShow(items: List<MediaItem>): List<MediaItem> {
         val seenSeriesIds = mutableSetOf<String>()
@@ -778,7 +926,7 @@ class SeeAllViewModel(
 
     /**
      * For items that only have an IMDB id (e.g. addon playback history stored
-     * before TMDB resolution), resolve IMDB→TMDB via the TMDB /find endpoint so
+     * before TMDB resolution), resolve IMDBâ†’TMDB via the TMDB /find endpoint so
      * navigation and rating enrichment both work. Failed lookups leave the
      * original item untouched.
      */
@@ -808,17 +956,17 @@ class SeeAllViewModel(
     /**
      * Locally-derived MediaItems (continue watching, recently watched) lack
      * TMDB rating/year metadata. Hydrate in parallel from TMDB so rating
-     * pills render. Failures are non-fatal — items keep their original fields.
+     * pills render. Failures are non-fatal â€” items keep their original fields.
      */
     private suspend fun enrichRatings(items: List<MediaItem>): List<MediaItem> {
-        val needsEnrichment = items.filter { it.rating == null && it.tmdbId != null }
+        val needsEnrichment = items.filter { it.rating == null && it.ratings == null && it.tmdbId != null }
         if (needsEnrichment.isEmpty()) return items
         val enriched = coroutineScope {
             needsEnrichment.map { item ->
                 async {
                     runCatching {
                         val type = if (item.type == MediaType.SERIES) "tv" else "movie"
-                        metadataRepo.getDetail(type, item.tmdbId!!)
+                        metadataRepo.getPresentation(type, item.tmdbId!!)
                     }.getOrNull()?.let { detail ->
                         item.copy(
                             rating = detail.rating ?: item.rating,
@@ -841,7 +989,6 @@ class SeeAllViewModel(
 
     private fun applyContentPolicy(sectionId: String, items: List<MediaItem>): List<MediaItem> {
         val policy = currentPolicy()
-        if (!policy.enforcementEnabled) return items
         val context = when {
             sectionId == "watchlist" -> ContentAccessContext.LIBRARY_OR_WATCHLIST
             sectionId == "continue_watching" || sectionId == "recently_watched" || sectionId.startsWith("because_") ->

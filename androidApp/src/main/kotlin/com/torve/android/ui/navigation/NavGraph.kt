@@ -1,5 +1,14 @@
 package com.torve.android.ui.navigation
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+import com.torve.android.ui.components.mobileGlassSurface
+
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.runtime.key
+import com.torve.domain.model.MediaItem
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -22,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
@@ -33,6 +43,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Close
@@ -61,6 +73,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -88,6 +101,7 @@ import com.torve.android.R
 import com.torve.android.background.BackgroundWork
 import com.torve.android.deeplink.TorveAppLink
 import com.torve.android.deeplink.TorveAppLinkTarget
+import com.torve.android.ui.replays.webReplayRoutes
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -117,10 +131,7 @@ import com.torve.android.ui.profile.ProfileScreen
 
 import com.torve.android.ui.search.SearchScreen
 import com.torve.android.ui.seeall.SeeAllScreen
-import com.torve.android.ui.settings.AddonCatalogScreen
-import com.torve.android.ui.panda.PandaSetupScreen
 import com.torve.android.ui.onboarding.VerifyEmailGateScreen
-import com.torve.android.ui.settings.ManagePandaScreen
 import com.torve.android.ui.settings.RegexPatternsScreen
 import com.torve.android.ui.settings.SettingsScreen
 import com.torve.android.ui.sync.AccountScreen
@@ -141,9 +152,6 @@ import com.torve.android.ui.support.BugReportScreen
 import com.torve.android.ui.transfer.providerSettingsRouteFor
 import com.torve.android.ui.stats.StatsScreen
 import com.torve.android.ui.watchlist.WatchlistScreen
-import com.torve.android.ui.setup.SetupIntentHubScreen
-import com.torve.android.ui.setup.SetupChoiceScreen
-import com.torve.android.ui.setup.SetupWizardScreen
 import com.torve.android.ui.device.DeviceLimitReachedScreen
 import com.torve.android.ui.device.ManageDevicesScreen
 import com.torve.android.premium.PremiumAccess
@@ -156,6 +164,10 @@ import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.Obsidian
 import com.torve.android.ui.theme.Torve
 import com.torve.domain.model.MediaType
+import com.torve.android.ui.community.openExtensionDetailIfNeeded
+import com.torve.android.ui.community.detailSelection
+import com.torve.android.ui.community.saveDetailSelection
+import com.torve.android.ui.community.extensionDetailSeed
 import com.torve.domain.model.extractTmdbIdOrNull
 import com.torve.domain.model.extractImdbIdOrNull
 import com.torve.data.ai.KeywordSearchService
@@ -168,6 +180,9 @@ import com.torve.domain.repository.MediaFavoritesRepository
 import com.torve.domain.repository.MetadataRepository
 import com.torve.presentation.catalog.CatalogViewModel
 import com.torve.presentation.contentpolicy.ContentPolicyFilter
+import com.torve.android.ui.setup.SourceSetupScreen
+import com.torve.android.ui.setup.UsenetSetupScreen
+import com.torve.android.ui.setup.SourceSetupRoutes
 import com.torve.presentation.setup.SetupWizardViewModel
 import com.torve.presentation.search.SearchViewModel
 import com.torve.presentation.subscription.SubscriptionViewModel
@@ -178,6 +193,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -185,8 +201,10 @@ import kotlinx.coroutines.withContext
 // Safe detail navigation — guards against null tmdbId
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-private fun NavHostController.navigateToDetail(item: com.torve.domain.model.MediaItem) {
+private fun NavHostController.navigateToDetail(item: com.torve.domain.model.MediaItem, season: Int? = null, episode: Int? = null) {
+    if (com.torve.android.ui.community.CommunityNotices.handle(item)) return
     com.torve.android.ui.components.ContentLaunchArtworkStore.show(item)
+    if (openExtensionDetailIfNeeded(item, season = season, episode = episode)) return
     val type = if (item.type == MediaType.SERIES) "tv" else "movie"
     // Addon items arrive with namespaced ids like "tmdb:1523145" or "tt0111161"
     // but leave `tmdbId`/`imdbId` unset. Parse them out of `id` so those
@@ -195,10 +213,11 @@ private fun NavHostController.navigateToDetail(item: com.torve.domain.model.Medi
     val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull()
     val imdbId = item.imdbId?.takeIf { it.isNotBlank() } ?: item.id.extractImdbIdOrNull()
     when {
-        tmdbId != null -> navigate("detail/$type/$tmdbId")
-        imdbId != null -> navigate("detail_imdb/$type/${Uri.encode(imdbId)}")
+        tmdbId != null -> navigate("detail/$type/$tmdbId?season=${season ?: -1}&episode=${episode ?: -1}")
+        imdbId != null -> navigate("detail_imdb/$type/${Uri.encode(imdbId)}?season=${season ?: -1}&episode=${episode ?: -1}")
         else -> return
     }
+    saveDetailSelection(item)
 }
 
 private fun NavHostController.navigateToLifetimeUnlock(feature: PremiumFeature) {
@@ -266,9 +285,7 @@ private fun ResolveExternalDetailRoute(
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
-                androidx.compose.material3.Button(onClick = onBack) {
-                    Text(text = stringResource(R.string.common_back))
-                }
+                com.torve.android.ui.components.BackButton(onClick = onBack)
             }
         }
     }
@@ -295,32 +312,19 @@ private fun PersistentMobileTabPane(
     visible: Boolean,
     content: @Composable () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(if (visible) 1f else 0f)
-            .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                if (visible) {
-                    layout(placeable.width, placeable.height) {
-                        placeable.place(0, 0)
-                    }
-                } else {
-                    // Keep the subtree alive, but remove it from layout and hit-testing.
-                    layout(0, 0) {}
-                }
-            },
-    ) {
-        content()
+    val savedState = rememberSaveableStateHolder()
+    if (visible) savedState.SaveableStateProvider("content") {
+        Box(Modifier.fillMaxSize()) { content() }
     }
 }
 
 private val navTabDefs = listOf(
     NavTab("home", R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home),
-    NavTab("movies", R.string.nav_movies, Icons.Filled.Movie, Icons.Outlined.Movie),
-    NavTab("tv_shows", R.string.nav_tv_shows, Icons.Filled.Tv, Icons.Outlined.Tv),
+    NavTab("live_tv", R.string.nav_channels, Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
     NavTab("search", R.string.nav_search, Icons.Filled.Search, Icons.Outlined.Search),
+    NavTab("calendar_tab", R.string.nav_calendar, Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth),
     NavTab("watchlist_tab", R.string.nav_library, Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder),
+    NavTab("profile_tab", R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings),
 )
 
 private const val MOBILE_ROOT_ROUTE = "mobile_root"
@@ -381,15 +385,27 @@ private val tvNavTabDefs = listOf(
 
 @Composable
 fun TorveNavGraph(
-    navController: NavHostController = rememberNavController(),
+    externalNavController: NavHostController = rememberNavController(),
     isTvMode: Boolean = false,
     appLink: TorveAppLink? = null,
     onAppLinkConsumed: () -> Unit = {},
     resetMobileHomeScrollOnLaunch: Boolean = false,
+    episodeAlert: com.torve.android.notification.EpisodeAlertTarget? = null,
+    onEpisodeAlertConsumed: () -> Unit = {},
+    storeUpdates: com.torve.android.update.StoreUpdateController? = null,
 ) {
+    val mobileSettingsViewModel: com.torve.presentation.settings.SettingsViewModel = koinInject()
+    val mobileSettings by mobileSettingsViewModel.state.collectAsState()
+    val navigationOwner = mobileSettings.personalDataUserId
+    var mobileSelectedTab by rememberSaveable(navigationOwner) { mutableStateOf(MOBILE_HOME_ROUTE) }
+    // Each destination owns its complete stack, including detail routes and saved UI state.
+    val phoneControllers: Map<String, NavHostController> = if (isTvMode) emptyMap() else
+        listOf(MOBILE_HOME_ROUTE, "movies", "tv_shows", "live_tv", "search", "calendar_tab", "watchlist_tab", "profile_tab")
+            .associateWith { tab -> key(navigationOwner, tab) { rememberNavController() } }
+    val navController = if (isTvMode) externalNavController else phoneControllers.getValue(mobileSelectedTab)
+    val tabState = key(navigationOwner) { androidx.compose.runtime.saveable.rememberSaveableStateHolder() }
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
-    var mobileSelectedTab by rememberSaveable { mutableStateOf(MOBILE_HOME_ROUTE) }
     var pendingMobileHomeScrollReset by remember(resetMobileHomeScrollOnLaunch) {
         mutableStateOf(resetMobileHomeScrollOnLaunch)
     }
@@ -399,8 +415,20 @@ fun TorveNavGraph(
         }
     }
 
-    val showBottomBar = !isTvMode && currentRoute == MOBILE_ROOT_ROUTE
+    val persistentNavigationRoutes = setOf(MOBILE_ROOT_ROUTE, MOBILE_HOME_ROUTE,
+        "movies", "tv_shows", "search", "detail", "detail_imdb", "person", "settings",
+        "collections", "your_shows", "library_tools", "files", "watch_stats", "watching_hub",
+        "home_layout", "custom_sections", "custom_section_editor", "card_style_settings",
+        "rating_settings", "appearance_refinements", "streaming_services", "stream_groups",
+        "addon_catalog", "manage_panda", "panda_setup", "regex_patterns", "mdblist", "integrations",
+        "diagnostics", "downloads", "download_show", "download_catalog", "backup", "trakt_lists",
+        "connection_center", "catalog_groups", "catalog_group", "library_collection", "jellyfin_library", "plex_library", "seeall", "provider", "genre", "profiles", "calendar", "sports")
+    val showBottomBar = !isTvMode && currentRoute?.substringBefore('/')?.substringBefore('?') in persistentNavigationRoutes
     val showTvNavRail = isTvMode && currentRoute in tvNavTabDefs.map { it.route }
+    androidx.activity.compose.BackHandler(enabled = !isTvMode && currentRoute == MOBILE_ROOT_ROUTE && mobileSelectedTab != MOBILE_HOME_ROUTE) {
+        mobileSelectedTab = MOBILE_HOME_ROUTE
+    }
+
 
     val setupViewModel: SetupWizardViewModel = koinInject()
     val setupCoordinator: com.torve.presentation.setup.SetupWizardCoordinator = koinInject()
@@ -412,6 +440,72 @@ fun TorveNavGraph(
     val watchlistViewModel: WatchlistViewModel = koinInject()
     val mediaFavoritesRepository: MediaFavoritesRepository = koinInject()
     val homeViewModel: HomeViewModel = koinInject()
+    val mobileLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val mobileLifecycleState by mobileLifecycle.lifecycle.currentStateFlow.collectAsState()
+    val requestMonitor: com.torve.presentation.library.LibraryRequestMonitor = koinInject()
+    val requestSnackbar = remember { androidx.compose.material3.SnackbarHostState() }
+    fun openContinueWatching(progress: com.torve.domain.model.WatchProgress) {
+        if (progress.mediaId.startsWith("jf_")) {
+            navScope.launch {
+                try {
+                    val jellyfin: com.torve.data.integrations.JellyfinLibraryOverlayService = org.koin.mp.KoinPlatform.getKoin().get()
+                    val nativeId = progress.mediaId.removePrefix("jf_")
+                    val playableId = if (progress.mediaType == MediaType.SERIES) {
+                        val episode = jellyfin.getSeriesEpisodes(nativeId).firstOrNull {
+                            it.parentIndexNumber == progress.seasonNumber && it.indexNumber == progress.episodeNumber
+                        }
+                        if (episode == null) { requestSnackbar.showSnackbar("This library episode is unavailable"); return@launch }
+                        episode.id
+                    } else nativeId
+                    val route = jellyfin.buildAuthenticatedStream(playableId)
+                    if (route == null) { requestSnackbar.showSnackbar("Jellyfin is disabled or disconnected"); return@launch }
+                    com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff.stage(route)
+                    navController.navigate(
+                        "player?url=${Uri.encode(route.url)}&title=${Uri.encode(progress.title)}" +
+                            "&mediaId=${Uri.encode(progress.mediaId)}&mediaType=${if (progress.mediaType == MediaType.SERIES) "series" else "movie"}" +
+                            "&posterUrl=${Uri.encode(progress.posterUrl.orEmpty())}&backdropUrl=${Uri.encode(progress.backdropUrl.orEmpty())}" +
+                            "&seasonNumber=${progress.seasonNumber ?: -1}&episodeNumber=${progress.episodeNumber ?: -1}" +
+                            "&startPositionMs=${progress.positionMs}")
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { requestSnackbar.showSnackbar("Unable to open library copy") }
+            }
+        } else {
+            val type = if (progress.mediaType == MediaType.SERIES) "tv" else "movie"
+            val id = progress.mediaId.extractTmdbIdOrNull()
+            if (id == null) {
+                if (progress.mediaId.matches(Regex("tt[0-9]+"))) navController.navigate("detail_imdb/$type/${Uri.encode(progress.mediaId)}?season=${progress.seasonNumber ?: -1}&episode=${progress.episodeNumber ?: -1}")
+                return
+            }
+            val episode = if (type == "tv" && progress.seasonNumber != null && progress.episodeNumber != null)
+                "?season=${progress.seasonNumber}&episode=${progress.episodeNumber}" else ""
+            navController.navigate("detail/$type/$id$episode")
+        }
+    }
+
+    LaunchedEffect(authUser?.id, mobileSettings.personalDataUserId, mobileLifecycleState,
+        mobileSettings.optionalAppFeaturesLoaded, mobileSettings.optionalAppFeatures.arrStack, isTvMode) {
+        if (isTvMode || authUser == null || !mobileSettings.optionalAppFeaturesLoaded ||
+            !mobileSettings.optionalAppFeatures.arrStack ||
+            !mobileLifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@LaunchedEffect
+        while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+            for (notice in requestMonitor.poll()) {
+                requestSnackbar.showSnackbar(notice.message, duration = androidx.compose.material3.SnackbarDuration.Long)
+                requestMonitor.acknowledge(notice.key)
+            }
+            delay(30_000L)
+        }
+    }
+    LaunchedEffect(mobileSettings.personalDataUserId, mobileSettings.optionalAppFeaturesLoaded, mobileSettings.optionalAppFeatures.channels) {
+        if (!mobileSettings.optionalAppFeaturesLoaded) return@LaunchedEffect
+        val channels: com.torve.presentation.channels.ChannelsViewModel = org.koin.mp.KoinPlatform.getKoin().get()
+        if (mobileSettings.optionalAppFeatures.channels) {
+            com.torve.android.epg.EpgWarmupWorker.schedule(appContext)
+        } else {
+            com.torve.android.epg.EpgWarmupWorker.cancel(appContext)
+            channels.stopBackgroundUpdates()
+            // The Channels tab remains reachable for setup even before it is enabled.
+        }
+    }
     val searchViewModel: SearchViewModel = koinInject()
     val subscriptionViewModel: SubscriptionViewModel = koinInject()
     val syncCoordinator: SyncCoordinator = koinInject()
@@ -551,6 +645,7 @@ fun TorveNavGraph(
     val metadataRepo: MetadataRepository = koinInject()
     val keywordSearchService: KeywordSearchService = koinInject()
     val prefsRepo: com.torve.domain.repository.PreferencesRepository = koinInject()
+    val watchProgressRepo: com.torve.domain.repository.WatchProgressRepository = koinInject()
     val ratingsEnricher: RatingsEnricher = koinInject()
     val integrationSecretStore: IntegrationSecretStore = koinInject()
     val contentPolicyRepository: ContentPolicyRepository = koinInject()
@@ -687,6 +782,7 @@ fun TorveNavGraph(
     }
     val movieCatalogViewModel = remember(
         metadataRepo,
+        watchProgressRepo,
         keywordSearchService,
         prefsRepo,
         ratingsEnricher,
@@ -698,6 +794,7 @@ fun TorveNavGraph(
         CatalogViewModel(
             metadataRepo,
             "movie",
+            watchProgressRepo = watchProgressRepo,
             keywordSearchService = keywordSearchService,
             prefsRepo = prefsRepo,
             ratingsEnricher = ratingsEnricher,
@@ -709,6 +806,7 @@ fun TorveNavGraph(
     }
     val tvCatalogViewModel = remember(
         metadataRepo,
+        watchProgressRepo,
         keywordSearchService,
         prefsRepo,
         ratingsEnricher,
@@ -720,6 +818,7 @@ fun TorveNavGraph(
         CatalogViewModel(
             metadataRepo,
             "tv",
+            watchProgressRepo = watchProgressRepo,
             keywordSearchService = keywordSearchService,
             prefsRepo = prefsRepo,
             ratingsEnricher = ratingsEnricher,
@@ -755,6 +854,12 @@ fun TorveNavGraph(
             return@LaunchedEffect
         }
         when (link.target) {
+            TorveAppLinkTarget.DETAIL -> {
+                val ids = org.koin.java.KoinJavaComponent.getKoin().get<com.torve.data.auth.UserIdProvider>()
+                val target = com.torve.android.launcher.readPlayNextTarget(link.uri.toString(), ids.currentDataUserId())
+                if (target != null) navController.navigate("detail/${target.type}/${target.id}" +
+                    if (target.type == "tv") "?season=${target.season}&episode=${target.episode}" else "") { launchSingleTop = true }
+            }
             TorveAppLinkTarget.HOME -> {
                 mobileSelectedTab = MOBILE_HOME_ROUTE
                 navController.navigate(MOBILE_ROOT_ROUTE) {
@@ -785,13 +890,27 @@ fun TorveNavGraph(
         onAppLinkConsumed()
     }
 
+    LaunchedEffect(episodeAlert, authUser?.id) {
+        val target = episodeAlert ?: return@LaunchedEffect
+        if (authUser == null || isTvMode) return@LaunchedEffect
+        val ids: com.torve.data.auth.UserIdProvider = org.koin.java.KoinJavaComponent.getKoin().get()
+        if (ids.currentDataUserIdOrNull() == target.person) {
+            navController.navigate("detail/tv/${target.showId}?season=${target.season}&episode=${target.episode}") { launchSingleTop = true }
+        } else {
+            // Opening an alert never bypasses another profile's PIN or age policy.
+            navController.navigate("profiles") { launchSingleTop = true }
+        }
+        onEpisodeAlertConsumed()
+    }
+
     // Content padding: the nav bar Row applies navigationBarsPadding() internally,
     // so its total rendered height = row content + system nav inset.
     // Content must clear: 56dp (row) + nav inset. The 12dp scrim overlaps content intentionally.
     val navBarInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val contentBottomPadding = if (showBottomBar) 56.dp + navBarInsetBottom else navBarInsetBottom
+    val contentBottomPadding = if (showBottomBar) 84.dp + navBarInsetBottom else navBarInsetBottom
 
     Box(modifier = Modifier.fillMaxSize()) {
+        com.torve.android.ui.community.CatalogueNoticeHost { navController.navigate("addon_catalog") }
         // ── Restore progress ──
         val restoreProgress by accountSessionCoordinator.restoreProgress.collectAsState()
 
@@ -818,7 +937,7 @@ fun TorveNavGraph(
                         strokeWidth = 2.dp,
                     )
                     Text(
-                        text = "Syncing account…",
+                        text = localizedUiText("Syncing account…"),
                         style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
                         color = com.torve.android.ui.theme.Snow,
                     )
@@ -843,14 +962,14 @@ fun TorveNavGraph(
                     )
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        text = restoreProgress.message.ifBlank { "Restoring your account data…" },
+                        text = localizedUiText(restoreProgress.message.ifBlank { "Restoring your account data…" }),
                         style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
                         color = com.torve.android.ui.theme.Snow,
                     )
                     if (restoreProgress.totalPlaylists > 0) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "${restoreProgress.restoredPlaylists}/${restoreProgress.totalPlaylists} playlists",
+                            text = localizedUiText("${restoreProgress.restoredPlaylists}/${restoreProgress.totalPlaylists} playlists"),
                             style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                             color = com.torve.android.ui.theme.Silver,
                         )
@@ -884,7 +1003,7 @@ fun TorveNavGraph(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = restoreProgress.message,
+                            text = localizedUiText(restoreProgress.message),
                             style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                             color = com.torve.android.ui.theme.Snow,
                         )
@@ -904,12 +1023,12 @@ fun TorveNavGraph(
                                 androidx.compose.material3.TextButton(
                                     onClick = accountSessionCoordinator::dismissRestoreProgress,
                                 ) {
-                                    Text("Dismiss")
+                                    Text(localizedUiText("Dismiss"))
                                 }
                                 androidx.compose.material3.TextButton(
                                     onClick = accountSessionCoordinator::retryAccountRestore,
                                 ) {
-                                    Text("Retry restore")
+                                    Text(localizedUiText("Retry restore"))
                                 }
                             }
                         }
@@ -948,7 +1067,7 @@ fun TorveNavGraph(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = status.label,
+                            text = localizedUiText(status.label),
                             style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                             color = com.torve.android.ui.theme.Snow,
                         )
@@ -965,7 +1084,9 @@ fun TorveNavGraph(
             }
         }
 
-        // Main content
+        // Save destination-local scroll, filters and forms along with each tab stack.
+        key(navigationOwner, if (isTvMode) "tv" else mobileSelectedTab) {
+        tabState.SaveableStateProvider(if (isTvMode) "tv" else mobileSelectedTab) {
         NavHost(
             navController = navController,
             startDestination = dest,
@@ -976,117 +1097,38 @@ fun TorveNavGraph(
                     bottom = contentBottomPadding,
                 ),
         ) {
-            composable(SETUP_CHOICE_ROUTE) {
-                SetupChoiceScreen(
-                    onGuidedSetup = {
-                        navController.navigate(SETUP_ROUTE) {
-                            launchSingleTop = true
-                        }
-                    },
-                    onManualSetup = {
+            // Old links remain valid, but every entry renders the current source directory.
+            SourceSetupRoutes.directoryAliases.forEach { route ->
+                composable(route) {
+                    fun closeSources() {
                         markMobileOnboardingComplete()
-                        navController.navigate("settings") {
-                            popUpTo(SETUP_CHOICE_ROUTE) { inclusive = true }
-                            launchSingleTop = true
+                        if (!navController.popBackStack()) {
+                            navController.navigate(if (isTvMode) TV_HOME_ROUTE else MOBILE_ROOT_ROUTE) {
+                                popUpTo(route) { inclusive = true }
+                                launchSingleTop = true
+                            }
                         }
-                    },
-                    onExit = {
-                        markMobileOnboardingComplete()
-                        val target = if (isTvMode) TV_HOME_ROUTE else MOBILE_ROOT_ROUTE
-                        navController.navigate(target) {
-                            popUpTo(SETUP_CHOICE_ROUTE) { inclusive = true }
-                            launchSingleTop = true
-                        }
-                    },
-                )
-            }
-
-            // Setup hub — credential-first picker. Each card "Set up"
-            // routes into the relevant detail surface (legacy wizard step
-            // for Debrid/IPTV, settings for Plex/Jellyfin, Panda setup
-            // for Usenet) so we don't duplicate per-feature credential
-            // forms. The legacy linear wizard is reachable via "Use
-            // guided wizard instead".
-            composable(SETUP_ROUTE) {
-                // Force the disclaimer/terms before any path that
-                // ultimately exits to the app or jumps deep into the
-                // wizard. SetupWizardViewModel.jumpToStep already gates
-                // wizard targets, but the hub also has "exit to app"
-                // shortcuts ("Continue", "Explore without sources",
-                // window-X) that must not bypass terms either. Wrap each
-                // exit so it routes through the wizard at TERMS first.
-                fun runWithTermsGate(intendedExit: () -> Unit) {
-                    if (setupViewModel.needsTermsAcceptance()) {
-                        // Land on TERMS; honoring the intended exit
-                        // after acceptance is handled by the wizard's
-                        // own "Next" → DONE → onComplete callback below.
-                        setupViewModel.jumpToStep(com.torve.presentation.setup.SetupStep.TERMS)
-                        navController.navigate("setup_guided")
-                    } else {
-                        intendedExit()
                     }
+                    SourceSetupScreen(onBack = ::closeSources,
+                        termsAccepted = setupViewModel.state.collectAsState().value.termsAccepted,
+                        onAcceptTerms = { setupViewModel.setTermsAccepted(true) }, onOpen = { action ->
+                        val target = SourceSetupRoutes.destination(action)
+                        navController.navigate(target) { launchSingleTop = true }
+                    })
                 }
-                val exitToHome: () -> Unit = {
-                    markMobileOnboardingComplete()
-                    val target = if (isTvMode) TV_HOME_ROUTE else MOBILE_ROOT_ROUTE
-                    navController.navigate(target) {
-                        popUpTo(SETUP_CHOICE_ROUTE) { inclusive = true }
-                        launchSingleTop = true
-                    }
-                }
-                SetupIntentHubScreen(
-                    coordinator = setupCoordinator,
-                    onOpenDebridSetup = {
-                        setupViewModel.jumpToStep(com.torve.presentation.setup.SetupStep.DEBRID)
-                        navController.navigate("setup_guided")
-                    },
-                    onOpenIptvSetup = {
-                        setupViewModel.jumpToStep(com.torve.presentation.setup.SetupStep.CHANNELS)
-                        navController.navigate("setup_guided")
-                    },
-                    onOpenPlexJellyfinSetup = {
-                        runWithTermsGate {
-                            setupCoordinator.beginIntent(com.torve.presentation.setup.SetupIntent.PLEX_JELLYFIN)
-                            navController.navigate("settings")
-                        }
-                    },
-                    onOpenUsenetSetup = {
-                        runWithTermsGate {
-                            setupCoordinator.beginIntent(com.torve.presentation.setup.SetupIntent.USENET)
-                            navController.navigate("panda_setup")
-                        }
-                    },
-                    onUseGuidedWizard = { navController.navigate("setup_guided") },
-                    onContinueToApp = { runWithTermsGate(exitToHome) },
-                    onExit = { runWithTermsGate(exitToHome) },
-                    onSkipToApp = { runWithTermsGate(exitToHome) },
-                )
             }
-
-            // Legacy linear setup wizard. Still reachable from the hub
-            // for users who want a guided walkthrough. Onboarding-flag
-            // persistence (`setup_completed`) lives here.
-            composable("setup_guided") {
-                SetupWizardScreen(
-                    viewModel = setupViewModel,
-                    onComplete = {
-                        markMobileOnboardingComplete()
-                        val target = if (isTvMode) TV_HOME_ROUTE else MOBILE_ROOT_ROUTE
-                        navController.navigate(target) {
-                            popUpTo(SETUP_CHOICE_ROUTE) { inclusive = true }
-                            launchSingleTop = true
-                        }
-                    },
-                    onExit = {
-                        markMobileOnboardingComplete()
-                        val target = if (isTvMode) TV_HOME_ROUTE else MOBILE_ROOT_ROUTE
-                        navController.navigate(target) {
-                            popUpTo(SETUP_CHOICE_ROUTE) { inclusive = true }
-                            launchSingleTop = true
-                        }
-                    },
-                    onPandaSetupClick = { navController.navigate("panda_setup") },
-                )
+            composable("usenet_setup") {
+                val setupState by setupViewModel.state.collectAsState()
+                if (setupState.termsAccepted) {
+                    UsenetSetupScreen(onBack = { navController.popBackStack() })
+                } else {
+                    SourceSetupScreen(onBack = { navController.popBackStack() },
+                        termsAccepted = setupState.termsAccepted,
+                        onAcceptTerms = { setupViewModel.setTermsAccepted(true) },
+                        onOpen = { action ->
+                            navController.navigate(SourceSetupRoutes.destination(action)) { launchSingleTop = true }
+                        })
+                }
             }
 
             // Android TV home
@@ -1097,15 +1139,23 @@ fun TorveNavGraph(
             }
 
             composable(MOBILE_ROOT_ROUTE) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                // Root tabs share one safe top inset. Child screens consume it instead
+                // of reserving a second status-bar-sized gap below the tab controls.
+                Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                    com.torve.android.ui.community.PhoneHomeSelector(mobileSelectedTab,
+                        onSelect = { mobileSelectedTab = it })
+                    Box(Modifier.weight(1f)) {
                     PersistentMobileTabPane(visible = mobileSelectedTab == MOBILE_HOME_ROUTE) {
                         HomeScreen(
+                            onWebReplaysClick = { navController.navigate("web_replays") },
+                            onWebReplaySettingsClick = { navController.navigate("web_replay_settings") },
+                            onWebReplayClick = { navController.navigate("web_replay/${Uri.encode(it)}") },
+                            showHeader = false,
+                            onYourShowsClick = { navController.navigate("your_shows") },
+                            onEpisodeClick = { episode -> navController.navigateToDetail(episode.show,
+                                season = episode.season, episode = episode.episode.episodeNumber) },
                             onMediaClick = { item -> navController.navigateToDetail(item) },
-                            onContinueWatchingClick = { progress ->
-                                val id = progress.mediaId.extractTmdbIdOrNull() ?: return@HomeScreen
-                                val type = if (progress.mediaType == MediaType.SERIES) "tv" else "movie"
-                                navController.navigate("detail/$type/$id")
-                            },
+                            onContinueWatchingClick = ::openContinueWatching,
                             onSeeAllClick = { sectionId ->
                                 navController.navigate("seeall/${Uri.encode(sectionId)}")
                             },
@@ -1117,6 +1167,9 @@ fun TorveNavGraph(
                             },
                             onChannelsClick = { navController.navigate("channels") },
                             onSettingsClick = { navController.navigate("settings") },
+                            onExtensionsClick = { navController.navigate("addon_catalog") },
+                            onProfilesClick = { navController.navigate("profiles") },
+                            onRepairClick = { navController.navigate("status_repair") },
                             isActive = mobileSelectedTab == MOBILE_HOME_ROUTE,
                             accessTier = accessTier,
                             onLockedFeatureClick = requestLifetimeUnlock,
@@ -1125,7 +1178,7 @@ fun TorveNavGraph(
                         )
                     }
                     PersistentMobileTabPane(visible = mobileSelectedTab == "movies") {
-                        CatalogScreen(
+                        com.torve.android.ui.community.PhoneDiscoveryScreen(
                             viewModel = movieCatalogViewModel,
                             mediaType = "movie",
                             isActive = mobileSelectedTab == "movies",
@@ -1133,18 +1186,25 @@ fun TorveNavGraph(
                         )
                     }
                     PersistentMobileTabPane(visible = mobileSelectedTab == "tv_shows") {
-                        CatalogScreen(
+                        com.torve.android.ui.community.PhoneDiscoveryScreen(
                             viewModel = tvCatalogViewModel,
                             mediaType = "tv",
                             isActive = mobileSelectedTab == "tv_shows",
                             onMediaClick = { item -> navController.navigateToDetail(item) },
                         )
                     }
+                    PersistentMobileTabPane(visible = mobileSelectedTab == "calendar_tab") {
+                        CalendarScreen(onEpisodeClick = { navController.navigate("detail/tv/$it") },
+                            onCalendarEpisode = { episode -> episode.showTmdbId?.let { id ->
+                                navController.navigate("detail/tv/$id?season=${episode.season}&episode=${episode.episode}")
+                            } })
+                    }
                     PersistentMobileTabPane(visible = mobileSelectedTab == "search") {
                         SearchScreen(
                             viewModel = searchViewModel,
                             isActive = mobileSelectedTab == "search",
                             onMediaClick = { item -> navController.navigateToDetail(item) },
+                            onPersonClick = { personId -> navController.navigate("person/$personId") },
                         )
                     }
                     PersistentMobileTabPane(visible = mobileSelectedTab == "live_tv") {
@@ -1175,15 +1235,36 @@ fun TorveNavGraph(
                             )
                         } else {
                             WatchlistScreen(
-                                onMediaClick = { item -> navController.navigateToDetail(item) },
-                                onContinueWatchingClick = { progress ->
-                                    val id = progress.mediaId.extractTmdbIdOrNull() ?: return@WatchlistScreen
-                                    val type = if (progress.mediaType == MediaType.SERIES) "tv" else "movie"
-                                    navController.navigate("detail/$type/$id")
+                                onJellyfinSetup = { navController.navigate("integrations?service=jellyfin") },
+                                onServerLibrarySetup = { provider -> navController.navigate("integrations?service=$provider") },
+                                onLibraryCollection = { navController.navigate("library_collection/$it") },
+                                onOpenPlex = { navController.navigate("plex_library") },
+                                onServerPerson = { id -> navController.navigate("person/$id") },
+                                onServerLibraryPlay = { url, title, item ->
+                                    navController.navigate("player?url=${Uri.encode(url)}&title=${Uri.encode(title)}&mediaId=${Uri.encode(item?.id.orEmpty())}&mediaType=${if (item?.type == MediaType.SERIES) "series" else "movie"}&posterUrl=${Uri.encode(item?.posterUrl.orEmpty())}&backdropUrl=${Uri.encode(item?.backdropUrl.orEmpty())}&showTmdbId=${item?.tmdbId ?: -1}&showImdbId=${Uri.encode(item?.imdbId.orEmpty())}")
                                 },
+                                onOpenEpisode = { item, season, episode -> navController.navigateToDetail(item, season, episode) },
+                                onEpisode = { value ->
+                                    navController.navigateToDetail(value.show, season = value.season, episode = value.episode.episodeNumber)
+                                },
+                                downloadsContent = { downloadBack ->
+                                    DownloadCatalogueScreen(onBack = downloadBack,
+                                        onPlayOffline = { item ->
+                                            navController.navigate("player?url=${Uri.encode("file://${item.filePath}")}&title=${Uri.encode(item.title)}&mediaId=${Uri.encode(item.mediaId)}&mediaType=${if (item.type == com.torve.domain.model.DownloadMediaType.MOVIE) "movie" else "series"}&posterUrl=${Uri.encode(item.posterUrl.orEmpty())}&backdropUrl=&seasonNumber=${item.seasonNumber ?: -1}&episodeNumber=${item.episodeNumber ?: -1}")
+                                        }, onShowDetail = { navController.navigate("download_show/${Uri.encode(it)}") })
+                                },
+                                onToolsClick = { navController.navigate("library_tools") },
+                                onCollectionsClick = { navController.navigate("collections") },
+                                onYourShowsClick = { navController.navigate("your_shows") },
+                                onFilesClick = { navController.navigate("files") },
+                                onMediaClick = { item -> navController.navigateToDetail(item) },
+                                onContinueWatchingClick = ::openContinueWatching,
                                 onHistoryItemClick = { entry ->
                                     val id = entry.mediaId.extractTmdbIdOrNull() ?: return@WatchlistScreen
-                                    navController.navigate("detail/${entry.mediaType}/$id")
+                                    val type = if (entry.mediaType.lowercase() in setOf("series", "tv", "show")) "tv" else "movie"
+                                    val episode = if (type == "tv" && entry.seasonNumber != null && entry.episodeNumber != null)
+                                        "?season=${entry.seasonNumber}&episode=${entry.episodeNumber}" else ""
+                                    navController.navigate("detail/$type/$id$episode")
                                 },
                                 onDownloadsClick = {
                                     if (isLocked(PremiumFeature.DOWNLOADS)) {
@@ -1192,14 +1273,18 @@ fun TorveNavGraph(
                                         navController.navigate("downloads")
                                     }
                                 },
-                                onJellyfinItemPlay = { streamUrl, title ->
+                                onJellyfinItemPlay = { route, item, season, episode ->
+                                    com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff.stage(route)
                                     navController.navigate(
-                                        "player?url=${Uri.encode(streamUrl)}" +
-                                            "&title=${Uri.encode(title)}" +
-                                            "&mediaId=" +
-                                            "&mediaType=movie" +
-                                            "&posterUrl=" +
-                                            "&backdropUrl=",
+                                        "player?url=${Uri.encode(route.url)}" +
+                                            "&title=${Uri.encode(item.title)}" +
+                                            "&mediaId=${Uri.encode(item.id)}" +
+                                            "&mediaType=${if (item.type == MediaType.SERIES) "series" else "movie"}" +
+                                            "&posterUrl=${Uri.encode(item.posterUrl ?: "")}" +
+                                            "&backdropUrl=${Uri.encode(item.backdropUrl ?: "")}" +
+                                            "&seasonNumber=${season ?: -1}&episodeNumber=${episode ?: -1}" +
+                                            "&showTmdbId=${item.tmdbId ?: -1}" +
+                                            "&showImdbId=${Uri.encode(item.imdbId ?: "")}",
                                     )
                                 },
                             )
@@ -1207,6 +1292,9 @@ fun TorveNavGraph(
                     }
                     PersistentMobileTabPane(visible = mobileSelectedTab == "profile_tab") {
                         SettingsScreen(
+                            storeUpdates = storeUpdates,
+                            onConnectionCenterClick = { navController.navigate("status_repair") },
+                            onCloudBackupClick = { navController.navigate("cloud_backup") },
                             accessTier = accessTier,
                             onLockedFeatureClick = requestLifetimeUnlock,
                             onDownloadsClick = {
@@ -1222,7 +1310,7 @@ fun TorveNavGraph(
                             onAccountClick = { navController.navigate("sync_account") },
                             onDevicesClick = { navController.navigate("sync_devices") },
                             onSignInTvClick = { navController.navigate("sign_in_tv") },
-                            onSetupPandaClick = { navController.navigate("panda_setup") },
+                            onSetupPandaClick = { navController.navigate("usenet_setup") },
                             onManageDevicesClick = { navController.navigate("manage_devices") },
                             onLoginClick = { navController.navigate("login") },
                             onPrivacyPolicyClick = { navController.navigate("legal/privacy") },
@@ -1236,6 +1324,7 @@ fun TorveNavGraph(
                                     navController.navigate("streaming_services_settings")
                                 }
                             },
+                            onWebReplaySettingsClick = { navController.navigate("web_replay_settings") },
                             onAddonCatalogClick = {
                                 if (isLocked(PremiumFeature.ADDON_INSTALL_AND_MANAGEMENT)) {
                                     requestLifetimeUnlock(PremiumFeature.ADDON_INSTALL_AND_MANAGEMENT)
@@ -1274,6 +1363,10 @@ fun TorveNavGraph(
                             onSensitiveMaterialClick = { navController.navigate("sensitive_material_settings") },
                             onRatingSettingsClick = { navController.navigate("rating_settings") },
                             onCardStyleClick = { navController.navigate("card_style_settings") },
+                            onAppearanceClick = { navController.navigate("appearance_refinements") },
+                            onCollectionsClick = { navController.navigate("collections") },
+                            onCustomSectionsClick = { navController.navigate("custom_sections") },
+                            onIntegrationServiceClick = { service -> navController.navigate("integrations?service=${Uri.encode(service)}") },
                             onIntegrationsClick = {
                                 if (isLocked(PremiumFeature.TRAKT_CONNECT)) {
                                     requestLifetimeUnlock(PremiumFeature.TRAKT_CONNECT)
@@ -1291,13 +1384,14 @@ fun TorveNavGraph(
                             onSendCredentialsClick = { navController.navigate("transfer_send") },
                             onReceiveCredentialsClick = { navController.navigate("transfer_receive") },
                             onTransferDiagnosticsClick = { navController.navigate("transfer_diagnostics") },
-                            onStartSetupClick = { navController.navigate(SETUP_CHOICE_ROUTE) },
+                            onStartSetupClick = { navController.navigate("source_setup") },
                             onStatusRepairClick = { navController.navigate("status_repair") },
                         )
                     }
                 }
             }
 
+                }
             composable(MOBILE_HOME_ROUTE) {
                 LaunchedEffect(Unit) {
                     mobileSelectedTab = MOBILE_HOME_ROUTE
@@ -1340,7 +1434,11 @@ fun TorveNavGraph(
 
             // Channels (also accessible via non-tab navigation)
             composable("channels") {
-                ChannelsScreen(
+                if (!mobileSettings.optionalAppFeaturesLoaded || !mobileSettings.optionalAppFeatures.channels) {
+                    LaunchedEffect(mobileSettings.optionalAppFeaturesLoaded) {
+                        if (mobileSettings.optionalAppFeaturesLoaded) navController.popBackStack()
+                    }
+                } else ChannelsScreen(
                     onChannelPlay = { channel ->
                         if (isLocked(PremiumFeature.STREAM_PLAYBACK)) {
                             requestLifetimeUnlock(PremiumFeature.STREAM_PLAYBACK)
@@ -1443,12 +1541,12 @@ fun TorveNavGraph(
                 )
             }
 
-            // Calendar (accessible via navigation, no longer in bottom nav)
+            // Calendar shares its source and episode destinations with the root Calendar tab.
             composable("calendar") {
-                CalendarScreen(
-                    onEpisodeClick = { tmdbId ->
-                        navController.navigate("detail/tv/$tmdbId")
-                    },
+                CalendarScreen(onEpisodeClick = { navController.navigate("detail/tv/$it") },
+                    onCalendarEpisode = { episode -> episode.showTmdbId?.let { id ->
+                        navController.navigate("detail/tv/$id?season=${episode.season}&episode=${episode.episode}")
+                    } },
                     onBack = { navController.popBackStack() },
                 )
             }
@@ -1499,8 +1597,15 @@ fun TorveNavGraph(
             }
 
             // Settings (accessible from Profile, not in bottom nav)
-            composable("settings") {
-                SettingsScreen(
+            composable("cloud_backup") {
+                com.torve.android.ui.community.CloudBackupScreen(
+                    onBack = { navController.popBackStack() }, onSignIn = { navController.navigate("login") })
+            }
+            composable("settings?group={group}", arguments = listOf(navArgument("group") { type = NavType.StringType; defaultValue = "" })) { entry ->
+                SettingsScreen(initialGroup = entry.arguments?.getString("group")?.takeIf { it.isNotBlank() },
+                    storeUpdates = storeUpdates,
+                    onConnectionCenterClick = { navController.navigate("status_repair") },
+                            onCloudBackupClick = { navController.navigate("cloud_backup") },
                     accessTier = accessTier,
                     onLockedFeatureClick = requestLifetimeUnlock,
                     onDownloadsClick = {
@@ -1516,7 +1621,7 @@ fun TorveNavGraph(
                     onAccountClick = { navController.navigate("sync_account") },
                     onDevicesClick = { navController.navigate("sync_devices") },
                     onSignInTvClick = { navController.navigate("sign_in_tv") },
-                    onSetupPandaClick = { navController.navigate("panda_setup") },
+                    onSetupPandaClick = { navController.navigate("usenet_setup") },
                     onManageDevicesClick = { navController.navigate("manage_devices") },
                     onLoginClick = { navController.navigate("login") },
                     onPrivacyPolicyClick = { navController.navigate("legal/privacy") },
@@ -1530,7 +1635,8 @@ fun TorveNavGraph(
                             navController.navigate("streaming_services_settings")
                         }
                     },
-                    onAddonCatalogClick = {
+                    onWebReplaySettingsClick = { navController.navigate("web_replay_settings") },
+                            onAddonCatalogClick = {
                         if (isLocked(PremiumFeature.ADDON_INSTALL_AND_MANAGEMENT)) {
                             requestLifetimeUnlock(PremiumFeature.ADDON_INSTALL_AND_MANAGEMENT)
                         } else {
@@ -1568,7 +1674,12 @@ fun TorveNavGraph(
                     onSensitiveMaterialClick = { navController.navigate("sensitive_material_settings") },
                     onRatingSettingsClick = { navController.navigate("rating_settings") },
                     onCardStyleClick = { navController.navigate("card_style_settings") },
-                    onIntegrationsClick = {
+                    onAppearanceClick = { navController.navigate("appearance_refinements") },
+                    onCollectionsClick = { navController.navigate("collections") },
+                    onCustomSectionsClick = { navController.navigate("custom_sections") },
+
+                    onIntegrationServiceClick = { service -> navController.navigate("integrations?service=${Uri.encode(service)}") },
+                            onIntegrationsClick = {
                         if (isLocked(PremiumFeature.TRAKT_CONNECT)) {
                             requestLifetimeUnlock(PremiumFeature.TRAKT_CONNECT)
                         } else {
@@ -1585,17 +1696,19 @@ fun TorveNavGraph(
                     onSendCredentialsClick = { navController.navigate("transfer_send") },
                     onReceiveCredentialsClick = { navController.navigate("transfer_receive") },
                     onTransferDiagnosticsClick = { navController.navigate("transfer_diagnostics") },
-                    onStartSetupClick = { navController.navigate(SETUP_CHOICE_ROUTE) },
+                    onStartSetupClick = { navController.navigate("source_setup") },
                     onStatusRepairClick = { navController.navigate("status_repair") },
                 )
             }
 
             // Detail screen
             composable(
-                route = "detail_imdb/{type}/{imdbId}",
+                route = "detail_imdb/{type}/{imdbId}?season={season}&episode={episode}",
                 arguments = listOf(
                     navArgument("type") { type = NavType.StringType },
                     navArgument("imdbId") { type = NavType.StringType },
+                    navArgument("season") { type = NavType.IntType; defaultValue = -1 },
+                    navArgument("episode") { type = NavType.IntType; defaultValue = -1 },
                 ),
             ) { backStackEntry ->
                 val detailType = backStackEntry.arguments?.getString("type") ?: "movie"
@@ -1605,41 +1718,57 @@ fun TorveNavGraph(
                     imdbId = imdbId,
                     metadataRepo = metadataRepo,
                     onResolved = { resolvedType, resolvedId ->
-                        navController.navigate("detail/$resolvedType/$resolvedId") {
+                        val selection = backStackEntry.detailSelection()
+                        navController.navigate("detail/$resolvedType/$resolvedId?season=${backStackEntry.arguments?.getInt("season") ?: -1}&episode=${backStackEntry.arguments?.getInt("episode") ?: -1}") {
                             popUpTo(backStackEntry.destination.route ?: "detail_imdb/{type}/{imdbId}") {
                                 inclusive = true
                             }
                         }
+                        selection?.let { navController.saveDetailSelection(it.copy(tmdbId = resolvedId)) }
                     },
                     onBack = { navController.popBackStack() },
                 )
             }
 
             composable(
-                route = "detail/{type}/{id}",
+                route = "detail/{type}/{id}?season={season}&episode={episode}&extension={extension}",
                 arguments = listOf(
                     navArgument("type") { type = NavType.StringType },
                     navArgument("id") { type = NavType.IntType },
+                    navArgument("season") { type = NavType.IntType; defaultValue = -1 },
+                    navArgument("episode") { type = NavType.IntType; defaultValue = -1 },
+                    navArgument("extension") { type = NavType.StringType; defaultValue = "" },
                 ),
             ) { backStackEntry ->
                 val detailType = backStackEntry.arguments?.getString("type") ?: "movie"
                 val detailId = backStackEntry.arguments?.getInt("id") ?: 0
+                val detailSession = rememberMobileDetailSession(backStackEntry,
+                    mobileSettings.personalDataUserId ?: com.torve.data.auth.UserIdProvider.SIGNED_OUT_USER_ID)
                 DetailScreen(
+                    onDevicesClick = { navController.navigate("sync_devices") },
+                    onCollectionsClick = { item -> navController.navigate("collections?movie=${item.tmdbId ?: 0}&franchise=${item.collectionId ?: 0}&name=${Uri.encode(item.collectionName.orEmpty())}") },
+                    viewModel = detailSession,
                     type = detailType,
                     id = detailId,
+                    extensionSeedJson = navController.extensionDetailSeed(backStackEntry),
+                    detailSelection = backStackEntry.detailSelection(),
+                    initialSeason = backStackEntry.arguments?.getInt("season")?.takeIf { it > 0 },
+                    initialEpisode = backStackEntry.arguments?.getInt("episode")?.takeIf { it > 0 },
+                    onOpenTraktLists = { navController.navigate("trakt_lists?type=$detailType&titleId=$detailId") },
                     accessTier = accessTier,
                     onLockedFeatureClick = requestLifetimeUnlock,
                     onPlayClick = { url, fallbackUrl, season, episode, imdbId, autoSourceSelection ->
+                        val artwork = detailSession.state.value.mediaItem
                         navController.navigate(
                             "player?url=${Uri.encode(url)}" +
-                                "&title=${Uri.encode("")}" +
-                                "&mediaId=$detailId" +
+                                "&title=${Uri.encode(artwork?.title.orEmpty())}" +
+                                "&mediaId=${Uri.encode(artwork?.id ?: detailId.toString())}" +
                                 "&mediaType=$detailType" +
-                                "&posterUrl=${Uri.encode("")}" +
-                                "&backdropUrl=${Uri.encode("")}" +
+                                "&posterUrl=${Uri.encode(artwork?.posterUrl.orEmpty())}" +
+                                "&backdropUrl=${Uri.encode(artwork?.backdropUrl.orEmpty())}" +
                                 "&seasonNumber=${season ?: -1}" +
                                 "&episodeNumber=${episode ?: -1}" +
-                                "&showTmdbId=${if (detailType == "tv") detailId else -1}" +
+                                "&showTmdbId=${if (detailType == "tv") artwork?.tmdbId ?: -1 else -1}" +
                                 "&showImdbId=${Uri.encode(imdbId ?: "")}" +
                                 "&fallbackUrl=${Uri.encode(fallbackUrl)}" +
                                 "&autoSourceSelection=$autoSourceSelection",
@@ -1650,6 +1779,7 @@ fun TorveNavGraph(
                     onPersonClick = { personId ->
                         navController.navigate("person/$personId")
                     },
+                    onSeerrSetup = { navController.navigate("integrations?service=seerr") },
                     onSettingsClick = {
                         if (isLocked(PremiumFeature.CLOUD_PROVIDER_SETUP)) {
                             requestLifetimeUnlock(PremiumFeature.CLOUD_PROVIDER_SETUP)
@@ -1667,6 +1797,36 @@ fun TorveNavGraph(
                 )
             }
 
+            composable("custom_sections") {
+                val homeModel: com.torve.presentation.home.HomeViewModel = koinInject()
+                val sections by homeModel.customSections.collectAsState()
+                Column(Modifier.fillMaxSize().statusBarsPadding().padding(20.dp)) {
+                    com.torve.android.ui.community.CommunityAction(localizedUiText("Back"), { navController.popBackStack() })
+                    Text(localizedUiText("Custom sections"), style = MaterialTheme.typography.headlineSmall)
+                    com.torve.android.ui.community.CommunityAction(localizedUiText("Add section"), { navController.navigate("custom_section_editor") })
+                    androidx.compose.foundation.lazy.LazyColumn {
+                        items(sections.size) { index ->
+                            val section = sections[index]
+                            com.torve.android.ui.community.CommunityAction(section.title, { navController.navigate("custom_section_editor?sectionId=${section.id}") })
+                        }
+                    }
+                }
+            }
+            composable("appearance_refinements") {
+                com.torve.android.ui.community.AppearanceControls(onBack = { navController.popBackStack() })
+            }
+            composable("collections?movie={movie}&franchise={franchise}&name={name}", arguments = listOf(
+                navArgument("movie") { type = NavType.IntType; defaultValue = 0 },
+                navArgument("franchise") { type = NavType.IntType; defaultValue = 0 },
+                navArgument("name") { type = NavType.StringType; defaultValue = "" },
+            )) { entry ->
+                com.torve.android.ui.community.CollectionsScreen(
+                    movieId = entry.arguments?.getInt("movie")?.takeIf { it > 0 },
+                    collectionId = entry.arguments?.getInt("franchise")?.takeIf { it > 0 },
+                    collectionName = entry.arguments?.getString("name"),
+                    onBack = { navController.popBackStack() }, onMediaClick = { navController.navigateToDetail(it) })
+            }
+
             // Person screen
             composable(
                 route = "person/{personId}",
@@ -1682,13 +1842,23 @@ fun TorveNavGraph(
                 )
             }
 
+            composable("files") {
+                com.torve.android.ui.files.FilesBrowserScreen(onBack = { navController.popBackStack() }, onPlay = { entry ->
+                    navController.navigate("player?url=${Uri.encode(entry.url)}&title=${Uri.encode(entry.name)}&mediaId=${Uri.encode(entry.mediaId)}&mediaType=movie")
+                })
+            }
+
+            webReplayRoutes(navController, isTv = false) { event, stream, start ->
+                navController.navigate("player?url=${Uri.encode(stream.url)}&title=${Uri.encode(event.title)}&mediaId=${Uri.encode(event.id)}&mediaType=movie&posterUrl=${Uri.encode(event.artwork.orEmpty())}&startPositionMs=$start")
+            }
+
             // Player screen
             composable(
                 route = "player?url={url}&title={title}&mediaId={mediaId}&mediaType={mediaType}" +
                     "&posterUrl={posterUrl}&backdropUrl={backdropUrl}" +
                     "&seasonNumber={seasonNumber}&episodeNumber={episodeNumber}" +
                     "&showTmdbId={showTmdbId}&showImdbId={showImdbId}" +
-                    "&fallbackUrl={fallbackUrl}&autoSourceSelection={autoSourceSelection}",
+                    "&fallbackUrl={fallbackUrl}&autoSourceSelection={autoSourceSelection}&startPositionMs={startPositionMs}",
                 arguments = listOf(
                     navArgument("url") { type = NavType.StringType; defaultValue = "" },
                     navArgument("title") { type = NavType.StringType; defaultValue = "" },
@@ -1702,6 +1872,7 @@ fun TorveNavGraph(
                     navArgument("showImdbId") { type = NavType.StringType; defaultValue = "" },
                     navArgument("fallbackUrl") { type = NavType.StringType; defaultValue = "" },
                     navArgument("autoSourceSelection") { type = NavType.BoolType; defaultValue = false },
+                    navArgument("startPositionMs") { type = NavType.LongType; defaultValue = 0L },
                 ),
                 // Player startup is already CPU-, codec-, and allocation-heavy on
                 // older Fire TV hardware. Avoid composing the details screen and
@@ -1722,10 +1893,11 @@ fun TorveNavGraph(
                     )
                 } else {
                     PlayerScreen(
+                        startPositionMs = backStackEntry.arguments?.getLong("startPositionMs") ?: 0L,
                         url = backStackEntry.arguments?.getString("url") ?: "",
                         fallbackUrl = backStackEntry.arguments?.getString("fallbackUrl") ?: "",
                         autoSourceSelection = backStackEntry.arguments?.getBoolean("autoSourceSelection") ?: false,
-                        title = backStackEntry.arguments?.getString("title") ?: "",
+                        title = localizedUiText(backStackEntry.arguments?.getString("title") ?: ""),
                         mediaId = backStackEntry.arguments?.getString("mediaId") ?: "",
                         mediaType = backStackEntry.arguments?.getString("mediaType") ?: "movie",
                         posterUrl = backStackEntry.arguments?.getString("posterUrl") ?: "",
@@ -1759,6 +1931,7 @@ fun TorveNavGraph(
                     )
                 } else {
                     DownloadCatalogueScreen(
+                        mobile = !isTvMode,
                         onBack = { navController.popBackStack() },
                         onPlayOffline = { item ->
                             navController.navigate(
@@ -1818,7 +1991,73 @@ fun TorveNavGraph(
 
             // Profiles
             composable("profiles") {
-                ProfileScreen(onBack = { navController.popBackStack() })
+                com.torve.android.ui.product.MobileProfilesScreen(onBack = { navController.popBackStack() })
+            }
+
+            composable("library_collection/{kind}?folder={folder}&provider={provider}", arguments = listOf(
+                navArgument("kind") { type = NavType.StringType },
+                navArgument("folder") { type = NavType.StringType; defaultValue = "" },
+                navArgument("provider") { type = NavType.StringType; defaultValue = "REAL_DEBRID" })) { entry ->
+                com.torve.android.ui.community.LibraryCollectionScreen(entry.arguments?.getString("kind").orEmpty(),
+                    entry.arguments?.getString("folder").orEmpty(), entry.arguments?.getString("provider") ?: "REAL_DEBRID",
+                    onBack = { navController.popBackStack() }, onSetup = { navController.navigate("settings?group=connections") },
+                    onOpen = { row, provider ->
+                        if (row.kind == "folder") navController.navigate("library_collection/cloud?folder=${Uri.encode(row.id)}&provider=${Uri.encode(provider)}")
+                        else {
+                            val id = row.mediaId.extractTmdbIdOrNull()
+                            if (id != null) navController.navigate("detail/${row.mediaType}/$id" + if (row.season > 0 && row.episode > 0) "?season=${row.season}&episode=${row.episode}" else "")
+                            else navController.navigateToDetail(MediaItem(id = row.mediaId, type = if (row.mediaType == "tv") MediaType.SERIES else MediaType.MOVIE, title = row.title, posterUrl = row.artwork))
+                        }
+                    }, onPlay = { url, row ->
+                        navController.navigate("player?url=${Uri.encode(url)}&title=${Uri.encode(row.title)}&mediaId=${Uri.encode(row.mediaId)}&mediaType=${row.mediaType}&posterUrl=${Uri.encode(row.artwork.orEmpty())}&backdropUrl=${Uri.encode(row.backdrop.orEmpty())}")
+                    })
+            }
+            composable("jellyfin_library") {
+                com.torve.android.ui.watchlist.ServerLibraryScreen(provider = "jellyfin", showBack = true,
+                    onBack = { navController.popBackStack() }, onSetup = { navController.navigate("integrations?service=jellyfin") },
+                    onPerson = { navController.navigate("person/$it") },
+                    onPlay = { url, title, item -> navController.navigate("player?url=${Uri.encode(url)}&title=${Uri.encode(title)}&mediaId=${Uri.encode(item?.id.orEmpty())}&mediaType=${if (item?.type == MediaType.SERIES) "series" else "movie"}") })
+            }
+
+            composable("plex_library?parent={parent}&title={title}&server={server}", arguments = listOf(
+                navArgument("parent") { type = NavType.StringType; defaultValue = "" },
+                navArgument("title") { type = NavType.StringType; defaultValue = "" },
+                navArgument("server") { type = NavType.StringType; defaultValue = "" },
+            )) { entry ->
+                com.torve.android.ui.watchlist.ServerLibraryScreen(provider = "plex", showBack = true,
+                    parentId = entry.arguments?.getString("parent")?.takeIf { it.isNotBlank() },
+                    parentTitle = entry.arguments?.getString("title")?.takeIf { it.isNotBlank() },
+                    fixedServer = entry.arguments?.getString("server")?.takeIf { it.isNotBlank() },
+                    onBack = { navController.popBackStack() }, onSetup = { navController.navigate("integrations?service=plex") },
+                    onPerson = { navController.navigate("person/$it") },
+                    onPlay = { url, title, item -> navController.navigate("player?url=${Uri.encode(url)}&title=${Uri.encode(title)}&mediaId=${Uri.encode(item?.id.orEmpty())}&mediaType=${if (item?.type == MediaType.SERIES) "series" else "movie"}") })
+            }
+
+            composable("library_tools") {
+                com.torve.android.ui.product.MobileLibraryToolsScreen(
+                    onBack = { navController.popBackStack() }, onOpen = { navController.navigate(it) })
+            }
+            composable("your_shows?calendar={calendar}", arguments = listOf(navArgument("calendar") { type = NavType.BoolType; defaultValue = false })) { entry ->
+                com.torve.android.ui.product.MobileWatchingHubScreen(
+                    onBack = { navController.popBackStack() }, initialCalendar = entry.arguments?.getBoolean("calendar") == true,
+                    onEpisode = { episode ->
+                        navController.navigateToDetail(episode.show, season = episode.season, episode = episode.episode.episodeNumber)
+                    })
+            }
+            composable("catalog_groups") {
+                com.torve.android.ui.product.MobileCatalogGroupsScreen(
+                    onBack = { navController.popBackStack() }, onOpen = { navController.navigate("catalog_groups/${Uri.encode(it)}") })
+            }
+            composable("catalog_groups/{groupId}", arguments = listOf(navArgument("groupId") { type = NavType.StringType })) { entry ->
+                com.torve.android.ui.product.MobileCatalogGroupContentScreen(entry.arguments?.getString("groupId").orEmpty(),
+                    onBack = { navController.popBackStack() }, onMedia = { navController.navigateToDetail(it) })
+            }
+            composable("trakt_lists?type={type}&titleId={titleId}", arguments = listOf(
+                navArgument("type") { type = NavType.StringType; defaultValue = "movie" },
+                navArgument("titleId") { type = NavType.IntType; defaultValue = -1 })) { entry ->
+                com.torve.android.ui.product.MobileTraktListsScreen(onBack = { navController.popBackStack() },
+                    onMedia = { navController.navigateToDetail(it) }, onConnect = { navController.navigate("connection_center") },
+                    titleType = entry.arguments?.getString("type") ?: "movie", titleId = entry.arguments?.getInt("titleId") ?: -1)
             }
 
             composable("sync_account") {
@@ -1833,6 +2072,7 @@ fun TorveNavGraph(
             // pair-creation actions may still check premium at runtime).
             composable("sync_devices") {
                 DevicesScreen(
+                    onOpenRemote = { navController.navigate("companion_remote") },
                     onBack = { navController.popBackStack() },
                     onDeviceLimitReached = { navController.navigate("device_limit_reached") },
                 )
@@ -1948,7 +2188,10 @@ fun TorveNavGraph(
                 arguments = listOf(navArgument("sectionId") { type = NavType.StringType }),
             ) { backStackEntry ->
                 val sectionId = Uri.decode(backStackEntry.arguments?.getString("sectionId") ?: return@composable)
-                SeeAllScreen(
+                if (sectionId.startsWith("shelf:")) com.torve.android.ui.community.ExtensionBrowserScreen(
+                    initialShelfId = sectionId.removePrefix("shelf:"), onBack = { navController.popBackStack() },
+                    onMedia = { navController.navigateToDetail(it) }, onManage = { navController.navigate("addon_catalog") })
+                else SeeAllScreen(
                     sectionId = sectionId,
                     onBack = { navController.popBackStack() },
                     onMediaClick = { item -> navController.navigateToDetail(item) },
@@ -1981,36 +2224,8 @@ fun TorveNavGraph(
                         lockedFeature = PremiumFeature.ADDON_INSTALL_AND_MANAGEMENT,
                     )
                 } else {
-                    AddonCatalogScreen(
-                        onBack = { navController.popBackStack() },
-                        onManagePandaClick = { navController.navigate("manage_panda") },
-                    )
+                    com.torve.android.ui.community.ExtensionsScreen(onBack = { navController.popBackStack() })
                 }
-            }
-
-            // Manage Panda
-            composable("manage_panda") {
-                if (isLocked(PremiumFeature.ADDON_INSTALL_AND_MANAGEMENT)) {
-                    PaywallScreen(
-                        onBack = { navController.popBackStack() },
-                        onDeviceLimitReached = { navController.navigate("device_limit_reached") },
-                        onLogin = { navController.navigate("login") },
-                        lockedFeature = PremiumFeature.ADDON_INSTALL_AND_MANAGEMENT,
-                    )
-                } else {
-                    ManagePandaScreen(
-                        onBack = { navController.popBackStack() },
-                        onSetupClick = { navController.navigate("panda_setup") },
-                    )
-                }
-            }
-
-            // Panda Native Setup
-            composable("panda_setup") {
-                PandaSetupScreen(
-                    onBack = { navController.popBackStack() },
-                    onComplete = { navController.popBackStack() },
-                )
             }
 
             // Regex Patterns
@@ -2111,7 +2326,7 @@ fun TorveNavGraph(
             }
 
             // Integrations
-            composable("integrations") {
+            composable("integrations?service={service}", arguments = listOf(navArgument("service") { type = NavType.StringType; defaultValue = "" })) { entry ->
                 if (isLocked(PremiumFeature.TRAKT_CONNECT)) {
                     PaywallScreen(
                         onBack = { navController.popBackStack() },
@@ -2121,9 +2336,21 @@ fun TorveNavGraph(
                     )
                 } else {
                     IntegrationsScreen(
+                        initialService = entry.arguments?.getString("service").orEmpty(),
                         onBack = { navController.popBackStack() },
                         onAutomationAdminClick = { navController.navigate("automation_admin") },
                     )
+                }
+            }
+
+            composable("companion_remote") {
+                com.torve.android.ui.sync.CompanionRemoteScreen(onBack = { navController.popBackStack() }, onDevices = { navController.navigate("sync_devices") })
+            }
+
+            composable("connection_center") {
+                LaunchedEffect(Unit) {
+                    navController.popBackStack()
+                    navController.navigate("settings?group=connections")
                 }
             }
 
@@ -2131,7 +2358,7 @@ fun TorveNavGraph(
                 AutomationAdministrationScreen(
                     onBack = { navController.popBackStack() },
                     onManageConnections = {
-                        navController.popBackStack("integrations", inclusive = false)
+                        navController.popBackStack("integrations?service={service}", inclusive = false)
                     },
                 )
             }
@@ -2229,7 +2456,12 @@ fun TorveNavGraph(
             }
         }
 
+        }
+        }
+
         // ── Custom Bottom Navigation Bar ──
+        androidx.compose.material3.SnackbarHost(requestSnackbar,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (showBottomBar) 92.dp + navBarInsetBottom else 16.dp).zIndex(90f))
         // Floating above content with a subtle top gradient scrim.
         // Not using stock NavigationBar — custom design for the cinematic feel.
         val activePlaybackSession = ActivePlaybackState.session
@@ -2240,7 +2472,7 @@ fun TorveNavGraph(
                 .padding(
                     start = if (isTvMode) 144.dp else 8.dp,
                     end = if (isTvMode) 24.dp else 8.dp,
-                    bottom = if (showBottomBar) 72.dp else 18.dp,
+                    bottom = if (showBottomBar) 92.dp + navBarInsetBottom else 18.dp,
                 )
                 .zIndex(4f),
             enter = slideInVertically { it },
@@ -2283,46 +2515,36 @@ fun TorveNavGraph(
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
         ) {
-            Column {
-                // Top gradient scrim — fades content into nav bar
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(12.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Obsidian),
-                            ),
-                        ),
-                )
-
-                // Nav bar
+            Column(Modifier.navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Obsidian)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .mobileGlassSurface(RoundedCornerShape(34.dp))
+                        .padding(6.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     navTabDefs.forEach { tab ->
-                        val selected = mobileSelectedTab == tab.route
+                        val selected = mobileSelectedTab == tab.route || (tab.route == MOBILE_HOME_ROUTE && mobileSelectedTab in setOf("movies", "tv_shows"))
                         NavBarItem(
+                            modifier = Modifier.weight(1f),
                             tab = tab,
                             selected = selected,
                             onClick = {
-                                mobileSelectedTab = tab.route
-                                if (currentRoute != MOBILE_ROOT_ROUTE) {
-                                    navController.navigate(MOBILE_ROOT_ROUTE) {
-                                        launchSingleTop = true
-                                    }
-                                }
+                                if (mobileSelectedTab == tab.route) {
+                                    navController.popBackStack(MOBILE_ROOT_ROUTE, inclusive = false)
+                                } else mobileSelectedTab = tab.route
                             },
                         )
                     }
                 }
             }
+        }
+        if (!isTvMode && storeUpdates != null && currentRoute?.startsWith("player") != true &&
+            activePlaybackSession == null && !ActivePlaybackState.isInPipMode) {
+            com.torve.android.update.StoreUpdatePrompt(storeUpdates,
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = if (showBottomBar) 84.dp else 16.dp).zIndex(20f))
         }
     }
 }
@@ -2397,16 +2619,15 @@ internal fun PersistentPlaybackBar(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = session.title.ifBlank { "Now playing" },
+                    text = localizedUiText(session.title.ifBlank { "Now playing" }),
                     color = Color.White,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                 )
                 Text(
-                    text = stringResource(
-                        if (session.isPlaying) R.string.player_background_playing
-                        else R.string.player_background_paused,
-                    ),
+                    text = if (isTv) stringResource(
+                        if (session.isPlaying) R.string.player_background_playing else R.string.player_background_paused,
+                    ) else stringResource(if (session.isPlaying) R.string.tv_iptv_now_playing else R.string.download_paused),
                     color = Color.White.copy(alpha = 0.68f),
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
@@ -2422,7 +2643,7 @@ internal fun PersistentPlaybackBar(
             }
             Icon(
                 imageVector = if (session.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                contentDescription = if (session.isPlaying) "Pause" else "Play",
+                contentDescription = localizedUiText(if (session.isPlaying) "Pause" else "Play"),
                 tint = Color.White,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
@@ -2432,7 +2653,7 @@ internal fun PersistentPlaybackBar(
             )
             Icon(
                 imageVector = Icons.Filled.Close,
-                contentDescription = "Stop playback",
+                contentDescription = localizedUiText("Stop playback"),
                 tint = Color.White.copy(alpha = 0.82f),
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
@@ -2507,7 +2728,7 @@ private fun TvPersistentPlaybackBar(
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
         ) {
             Text(
-                text = session.title.ifBlank { "Now playing" },
+                text = localizedUiText(session.title.ifBlank { "Now playing" }),
                 color = Color.White,
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
@@ -2607,7 +2828,7 @@ private fun TvPlaybackBarButton(
     ) {
         Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(6.dp))
-        Text(text = label, maxLines = 1)
+        Text(text = localizedUiText(label), maxLines = 1)
     }
 }
 
@@ -2625,7 +2846,7 @@ private fun TvNavRail(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = "Torve",
+            text = localizedUiText("Torve"),
             style = MaterialTheme.typography.titleMedium,
             color = Color.White,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -2684,7 +2905,7 @@ private fun TvNavRailItem(
             modifier = Modifier.size(18.dp),
         )
         Text(
-            text = label,
+            text = localizedUiText(label),
             style = MaterialTheme.typography.labelMedium,
             color = textColor,
         )
@@ -2692,37 +2913,9 @@ private fun TvNavRailItem(
 }
 
 @Composable
-private fun NavBarItem(
-    tab: NavTab,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val icon = if (selected) tab.iconSelected else tab.iconUnselected
-    val color = if (selected) Amber else Torve.colors.textTertiary
-    val label = stringResource(tab.labelResId)
-
-    Column(
-        modifier = Modifier
-            .clickable(
-                onClick = onClick,
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() },
-            )
-            .padding(horizontal = 10.dp, vertical = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = color,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.height(1.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            fontSize = 10.sp,
-        )
-    }
+private fun NavBarItem(tab: NavTab, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    com.torve.android.ui.components.MobileBottomDestination(
+        label = stringResource(com.torve.android.ui.components.mobileBottomLabelRes(tab.labelResId)), accessibilityLabel = stringResource(tab.labelResId), icon = if (selected) tab.iconSelected else tab.iconUnselected,
+        selected = selected, onClick = onClick, modifier = modifier,
+        showLabel = androidx.compose.ui.platform.LocalConfiguration.current.fontScale < 1.5f)
 }

@@ -90,9 +90,7 @@ fun SecretsTransferSendScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.transfer_send_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
+                    com.torve.android.ui.components.BackButton(onClick = onBack)
                 },
             )
         },

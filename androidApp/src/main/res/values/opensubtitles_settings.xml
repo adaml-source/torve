@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="opensubtitles_key_missing">No API key saved</string>
+    <string name="opensubtitles_key_device">API key saved on this device.</string>
+    <string name="opensubtitles_key_synced">API key saved and synced to this profile.</string>
+    <string name="opensubtitles_key_sync_failed">API key saved on this device. Account sync failed.</string>
+    <string name="opensubtitles_key_removed">API key removed.</string>
+    <string name="opensubtitles_key_remove_failed">Couldn’t remove the synced API key. Try again.</string>
+    <string name="opensubtitles_key_save_failed">Couldn’t save the API key. Try again.</string>
+    <string name="opensubtitles_key_test_saved">Test saved key</string>
+    <string name="opensubtitles_key_remove">Remove API key</string>
+    <string name="opensubtitles_key_verified">OpenSubtitles subtitle search works.</string>
+    <string name="opensubtitles_key_rejected">OpenSubtitles rejected the API key.</string>
+    <string name="opensubtitles_key_rate_limited">OpenSubtitles is limiting requests. Try again later.</string>
+    <string name="opensubtitles_key_test_failed">Couldn’t reach OpenSubtitles. Check your connection and try again.</string>
+</resources>

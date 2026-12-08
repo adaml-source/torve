@@ -1,5 +1,7 @@
 package com.torve.android.ui.components
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActionScope
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.input.key.Key
@@ -60,10 +63,10 @@ import com.torve.android.ui.theme.Torve
  * is focused so the user can see the D-pad cursor landed here.
  * With [editOnClick], TV focus does not automatically enter text mode
  * or open the keyboard; OK/click explicitly starts editing.
+ * Set [showClearButton] to false when a separate remote-focusable clear control is provided.
  *
- * Submit (Enter / IME action Search) calls [onSubmit]. Pass `null` to
- * disable submit handling for fields that filter live as the user
- * types.
+ * Confirming with the keyboard calls [onSubmit] when supplied. In TV edit
+ * mode, confirmation dismisses the keyboard and returns to navigation focus.
  */
 @Composable
 fun TorveSearchField(
@@ -79,12 +82,22 @@ fun TorveSearchField(
     forceExitEditSignal: Int = 0,
     startEditingSignal: Int = 0,
     onEditingChanged: ((Boolean) -> Unit)? = null,
+    showClearButton: Boolean = true,
 ) {
     var isFocused by remember { mutableStateOf(false) }
     var isEditing by remember { mutableStateOf(!editOnClick) }
     val inputRequester = remember { FocusRequester() }
+    val navigationRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val borderColor: Color = if (showFocusRing && isFocused) Amber else Color.Transparent
+    val confirmInput: KeyboardActionScope.() -> Unit = {
+        if (editOnClick) {
+            navigationRequester.requestFocus()
+            isEditing = false
+            keyboardController?.hide()
+        }
+        onSubmit?.invoke()
+    }
 
     LaunchedEffect(editOnClick, isEditing) {
         if (editOnClick && isEditing) {
@@ -127,6 +140,7 @@ fun TorveSearchField(
             .clip(RoundedCornerShape(10.dp))
             .background(Torve.colors.inputBackground)
             .border(if (showFocusRing && isFocused) 3.dp else 1.dp, borderColor, RoundedCornerShape(10.dp))
+            .then(if (editOnClick) Modifier.focusRequester(navigationRequester) else Modifier)
             .clickable(
                 enabled = editOnClick,
                 interactionSource = remember { MutableInteractionSource() },
@@ -160,8 +174,9 @@ fun TorveSearchField(
                 cursorBrush = SolidColor(Amber),
                 keyboardOptions = KeyboardOptions(imeAction = if (onSubmit != null) ImeAction.Search else ImeAction.Done),
                 keyboardActions = KeyboardActions(
-                    onSearch = { onSubmit?.invoke() },
-                    onDone = { onSubmit?.invoke() },
+                    onSearch = confirmInput,
+                    onDone = confirmInput,
+                    onNext = confirmInput.takeIf { editOnClick },
                 ),
                 modifier = Modifier
                     .then(if (editOnClick) Modifier.focusRequester(inputRequester) else Modifier)
@@ -223,7 +238,7 @@ fun TorveSearchField(
                 },
             )
         }
-        if (value.isNotEmpty()) {
+        if (showClearButton && value.isNotEmpty()) {
             IconButton(
                 onClick = {
                     onValueChange("")
@@ -238,7 +253,7 @@ fun TorveSearchField(
             ) {
                 Icon(
                     Icons.Rounded.Close,
-                    contentDescription = "Clear",
+                    contentDescription = localizedUiText("Clear"),
                     tint = Torve.colors.textTertiary,
                     modifier = Modifier.size(16.dp),
                 )

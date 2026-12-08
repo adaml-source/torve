@@ -16,9 +16,13 @@ import com.torve.domain.repository.WatchlistMutationResult
 import com.torve.platform.torveVerboseLog
 import com.torve.presentation.contentpolicy.ContentPolicyFilter
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,11 +45,17 @@ class WatchlistViewModel(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val _state = MutableStateFlow(WatchlistUiState())
+    private val _state = contentPolicyFilter.profileState(WatchlistUiState())
     val state: StateFlow<WatchlistUiState> = _state.asStateFlow()
+    private var loadJob: Job? = null
 
     init {
         loadWatchlist()
+        scope.launch {
+            contentPolicyFilter.profileOwners().distinctUntilChanged().drop(1).collectLatest {
+                loadWatchlist()
+            }
+        }
         if (invalidationCoordinator != null) {
             scope.launch {
                 invalidationCoordinator.events.collectLatest {
@@ -56,10 +66,16 @@ class WatchlistViewModel(
     }
 
     fun loadWatchlist() {
-        scope.launch {
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            // Loading before the profile boundary settles can retain an empty
+            // list even though that profile already has cached Watchlist titles.
+            contentPolicyFilter.awaitProfileBoundary()
+            val owner = contentPolicyFilter.profileOwnerKey()
             _state.update { it.copy(isLoading = it.items.isEmpty()) }
             try {
                 val localItems = applyContentPolicy(watchlistRepo.getAll())
+                if (owner != contentPolicyFilter.profileOwnerKey()) return@launch
                 if (localItems.isNotEmpty()) {
                     torveVerboseLog { "watchlist_local_first_hit items=${localItems.size}" }
                     _state.update {
@@ -78,9 +94,13 @@ class WatchlistViewModel(
                 val syncResult = runCatching { watchlistRepo.syncFromTrakt() }
                 syncResult
                     .onSuccess { torveVerboseLog { "watchlist_sync_completed" } }
-                    .onFailure { torveVerboseLog { "watchlist_sync_failed_showing_cache type=${it::class.simpleName}" } }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        torveVerboseLog { "watchlist_sync_failed_showing_cache type=${it::class.simpleName}" }
+                    }
 
                 val items = applyContentPolicy(watchlistRepo.getAll())
+                if (owner != contentPolicyFilter.profileOwnerKey()) return@launch
                 _state.update {
                     it.copy(
                         items = items,
@@ -93,7 +113,9 @@ class WatchlistViewModel(
                         },
                     )
                 }
+            } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
+                if (owner != contentPolicyFilter.profileOwnerKey()) return@launch
                 val hasCachedItems = _state.value.items.isNotEmpty()
                 _state.update {
                     it.copy(
@@ -187,7 +209,7 @@ class WatchlistViewModel(
 
     private fun applyContentPolicy(items: List<WatchlistItem>): List<WatchlistItem> {
         val policy = currentPolicy()
-        if (!policy.enforcementEnabled) return items
+        if (!policy.enforcementEnabled && !contentPolicyFilter.hasFamilyBoundary) return items
         return items.mapNotNull { watchlistItem ->
             val mediaItem = MediaItem(
                 id = watchlistItem.mediaId,

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="opensubtitles_key_missing">Kein API-Schlüssel gespeichert</string>
+    <string name="opensubtitles_key_device">API-Schlüssel auf diesem Gerät gespeichert.</string>
+    <string name="opensubtitles_key_synced">API-Schlüssel gespeichert und mit diesem Profil synchronisiert.</string>
+    <string name="opensubtitles_key_sync_failed">API-Schlüssel auf diesem Gerät gespeichert. Die Synchronisierung ist fehlgeschlagen.</string>
+    <string name="opensubtitles_key_removed">API-Schlüssel entfernt.</string>
+    <string name="opensubtitles_key_remove_failed">Der synchronisierte API-Schlüssel konnte nicht entfernt werden. Versuche es erneut.</string>
+    <string name="opensubtitles_key_save_failed">Der API-Schlüssel konnte nicht gespeichert werden. Versuche es erneut.</string>
+    <string name="opensubtitles_key_test_saved">Gespeicherten Schlüssel testen</string>
+    <string name="opensubtitles_key_remove">API-Schlüssel entfernen</string>
+    <string name="opensubtitles_key_verified">Die Untertitelsuche über OpenSubtitles funktioniert.</string>
+    <string name="opensubtitles_key_rejected">OpenSubtitles hat den API-Schlüssel abgelehnt.</string>
+    <string name="opensubtitles_key_rate_limited">OpenSubtitles begrenzt die Anfragen. Versuche es später erneut.</string>
+    <string name="opensubtitles_key_test_failed">OpenSubtitles ist nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.</string>
+</resources>

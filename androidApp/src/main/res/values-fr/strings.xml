@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- App -->
-    <string name="app_name">Torve</string>
+    <string name="app_name">"Torve"</string>
     <string name="widget_description">Affiche votre liste de visionnage en cours</string>
     <string name="widget_name">Reprendre le visionnage</string>
 
     <!-- Navigation -->
-    <string name="nav_home">Accueil</string>
+    <string name="nav_home">"Home"</string>
     <string name="nav_movies">Films</string>
     <string name="nav_tv_shows">Séries TV</string>
     <string name="nav_channels">TV en direct</string>
@@ -99,7 +99,7 @@
     <string name="settings_scrobble_desc">Suivi automatique de ce que vous regardez</string>
     <string name="settings_api_status">API : %1$s</string>
 
-    <string name="settings_simkl">SIMKL</string>
+    <string name="settings_simkl">"SIMKL"</string>
     <string name="settings_connect_simkl">Connecter SIMKL</string>
 
     <string name="settings_live_tv">Chaînes</string>
@@ -271,6 +271,9 @@
     <string name="picker_select_stream">Sélectionner un flux</string>
     <string name="picker_cached">En cache</string>
     <string name="picker_streams_found">%1$d flux trouvés</string>
+    <string name="picker_source_score">Score %1$d</string>
+    <string name="picker_download_result">Télécharger %1$s</string>
+    <string name="picker_track_hint">Indication de la source</string>
 
     <!-- Watchlist Screen -->
     <string name="watchlist_title">Liste de suivi</string>
@@ -319,6 +322,7 @@
 
     <!-- Integrations Screen -->
     <string name="integrations_title">Intégrations</string>
+    <string name="extension_already_installed">Déjà installé</string>
     <string name="integrations_subtitle">Connectez des services externes pour synchroniser votre bibliothèque et votre progression.</string>
     <string name="integrations_omdb_desc">Clé API gratuite pour les notes IMDb, Rotten Tomatoes et Metacritic. Obtenez la vôtre sur omdbapi.com</string>
     <string name="integrations_omdb_hint">Obtenez une clé gratuite sur omdbapi.com (1 000 requêtes/jour).</string>
@@ -346,7 +350,7 @@
     <string name="integrations_open_browser">Ouvrir dans le navigateur</string>
 
     <!-- MDBList Screen -->
-    <string name="mdblist_title">MDBList</string>
+    <string name="mdblist_title">"MDBList"</string>
     <string name="mdblist_api_key_hint">Obtenez votre clé API gratuite sur mdblist.com/preferences</string>
     <string name="mdblist_enter_key">Entrez la clé API MDBList</string>
     <string name="mdblist_saved">Enregistré</string>
@@ -499,11 +503,11 @@
     <string name="panda_language_any">Toutes</string>
 
     <!-- Panda Usenet Setup -->
-    <string name="panda_setup_usenet_title">Usenet</string>
+    <string name="panda_setup_usenet_title">"Usenet"</string>
     <string name="panda_setup_usenet_desc">Configurez Usenet pour des sources de streaming supplémentaires. Easynews offre la configuration la plus simple avec le streaming HTTP direct.</string>
     <string name="panda_setup_usenet_enable">Activer Usenet</string>
     <string name="panda_setup_usenet_provider">Fournisseur Usenet</string>
-    <string name="panda_setup_usenet_easynews">Easynews</string>
+    <string name="panda_setup_usenet_easynews">"Easynews"</string>
     <string name="panda_setup_usenet_easynews_desc">Streaming HTTP direct avec recherche intégrée. Aucun indexer requis.</string>
     <string name="panda_setup_usenet_generic">NNTP générique</string>
     <string name="panda_setup_usenet_generic_desc">N\'importe quel fournisseur Usenet. Nécessite un indexer NZB et un client de téléchargement.</string>
@@ -513,7 +517,7 @@
     <string name="panda_setup_usenet_password">Mot de passe</string>
     <string name="panda_setup_usenet_ssl">Utiliser SSL</string>
     <string name="panda_setup_usenet_connections">Connexions</string>
-    <string name="panda_setup_usenet_indexer">Indexer NZB</string>
+    <string name="panda_setup_usenet_indexer">"Indexer NZB"</string>
     <string name="panda_setup_usenet_indexer_key">Clé API de l\'indexer</string>
     <string name="panda_setup_usenet_indexer_url">URL personnalisée de l\'indexer</string>
     <string name="panda_setup_usenet_client">Client de téléchargement</string>
@@ -529,8 +533,8 @@
     <string name="panda_setup_usenet_client_pass">Mot de passe du client</string>
     <string name="panda_setup_usenet_client_key">Clé API du client</string>
     <string name="panda_setup_usenet_add_indexer">Ajouter un autre indexeur</string>
-    <string name="panda_setup_review_usenet">Usenet</string>
-    <string name="panda_setup_review_indexer">Indexer NZB</string>
+    <string name="panda_setup_review_usenet">"Usenet"</string>
+    <string name="panda_setup_review_indexer">"Indexer NZB"</string>
     <string name="panda_setup_review_client">Client de téléchargement</string>
 
     <!-- Category Manager Sheet -->
@@ -850,7 +854,7 @@
     <string name="tv_settings_section_account">Compte</string>
     <string name="tv_settings_section_app">App</string>
     <string name="tv_settings_section_about">À propos</string>
-    <string name="tv_settings_trakt">Trakt</string>
+    <string name="tv_settings_trakt">"Trakt"</string>
     <string name="tv_settings_phone_pairing">Appairage téléphone</string>
     <string name="tv_settings_language">Langue</string>
     <string name="tv_settings_playback_quality">Qualité de lecture</string>
@@ -966,7 +970,7 @@
     <string name="tv_settings_mode_ios_desc">Appairez votre iPhone pour synchroniser les paramètres</string>
     <string name="tv_settings_mode_tv_only">TV uniquement — pas d\'app mobile</string>
     <string name="tv_settings_mode_tv_only_desc">Configurez tout directement sur votre TV</string>
-    <string name="tv_settings_simkl">SIMKL</string>
+    <string name="tv_settings_simkl">"SIMKL"</string>
     <string name="tv_settings_sync_note">Pour personnaliser la disposition d\'accueil, les styles de cartes et les sources de notes — configurez dans l\'app et appuyez sur Sync.</string>
 
     <!-- TV Detail -->
@@ -985,20 +989,20 @@
 
     <!-- TV Settings: Integrations -->
     <string name="tv_settings_section_integrations">Intégrations</string>
-    <string name="tv_settings_omdb">OMDB</string>
+    <string name="tv_settings_omdb">"OMDB"</string>
     <string name="tv_settings_omdb_api_key">Clé API OMDB</string>
     <string name="tv_settings_omdb_test">Tester OMDB</string>
-    <string name="tv_settings_mdblist">MDBList</string>
+    <string name="tv_settings_mdblist">"MDBList"</string>
     <string name="tv_settings_mdblist_api_key">Clé API MDBList</string>
-    <string name="tv_settings_jellyfin">Jellyfin</string>
+    <string name="tv_settings_jellyfin">"Jellyfin"</string>
     <string name="tv_settings_jellyfin_url">URL du serveur Jellyfin</string>
     <string name="tv_settings_jellyfin_api_key">Clé API Jellyfin</string>
     <string name="tv_settings_jellyfin_test">Tester Jellyfin</string>
-    <string name="tv_settings_plex">Plex</string>
+    <string name="tv_settings_plex">"Plex"</string>
     <string name="tv_settings_plex_url">URL du serveur Plex</string>
     <string name="tv_settings_plex_token">Token d\'accès Plex</string>
     <string name="tv_settings_plex_test">Tester Plex</string>
-    <string name="tv_settings_kodi">Kodi</string>
+    <string name="tv_settings_kodi">"Kodi"</string>
     <string name="tv_settings_kodi_name">Nom</string>
     <string name="tv_settings_kodi_ip">Hôte / IP</string>
     <string name="tv_settings_kodi_port">Port</string>
@@ -1043,6 +1047,7 @@
     <!-- TV Ratings Settings -->
     <string name="tv_ratings_title">Sources de notes</string>
     <string name="tv_ratings_show_on_detail">Afficher les notes sur la page de détails</string>
+    <string name="tv_ratings_show_on_posters">Afficher les notes sur les affiches</string>
     <string name="tv_ratings_show_torve_score">Afficher le score Torve</string>
     <string name="tv_ratings_section_sources">Sources de notes</string>
     <string name="tv_ratings_max_on_cards">Max. notes sur les cartes</string>
@@ -1121,7 +1126,7 @@
     <string name="tv_settings_section_profile_signin">Profil et connexion</string>
 
     <!-- Missing keys (Part 1) -->
-    <string name="watchlist_jellyfin">Jellyfin</string>
+    <string name="watchlist_jellyfin">"Jellyfin"</string>
     <string name="jellyfin_library_empty">Aucun élément trouvé sur votre serveur Jellyfin</string>
     <string name="jellyfin_not_connected">Connectez votre serveur Jellyfin dans Paramètres → Intégrations</string>
     <string name="tv_settings_cat_account">Compte</string>
@@ -1604,7 +1609,7 @@
     <string name="paywall_recurring_label">No billing</string>
     <string name="paywall_choose_monthly">Continue</string>
     <string name="paywall_choose_lifetime">Continue</string>
-    <string name="paywall_retry_verification">Refresh access</string>
+    <string name="paywall_retry_verification">"Actualiser l’accès"</string>
     <string name="premium_refresh_access">Actualiser l\'accès</string>
     <string name="paywall_needs_verification_title">Verify your email to use Torve on this device</string>
     <string name="paywall_needs_verification_body">Verify your email to keep your account secure on this device.</string>
@@ -1765,7 +1770,7 @@
     <string name="usenet_playback_link_expired">Lien de lecture expiré, actualisation</string>
 
     <!-- NzbDAV integration card -->
-    <string name="integrations_nzbdav_title">NzbDAV</string>
+    <string name="integrations_nzbdav_title">"NzbDAV"</string>
     <string name="integrations_nzbdav_desc">Torve utilise votre instance NzbDAV pour diffuser des sources Usenet. La connexion est gérée par le backend de Torve.</string>
     <string name="integrations_nzbdav_base_url">URL de base</string>
     <string name="integrations_nzbdav_api_key">Clé API</string>
@@ -2012,7 +2017,7 @@
     <string name="transfer_auto_import_unavailable_body">%1$s Utilisez le champ de collage ci-dessous.</string>
     <string name="transfer_category_debrid">Debrid</string>
     <string name="transfer_category_debrid_desc">Jetons Real-Debrid, AllDebrid, Premiumize, TorBox et OAuth RD.</string>
-    <string name="transfer_category_iptv">IPTV</string>
+    <string name="transfer_category_iptv">"IPTV"</string>
     <string name="transfer_category_iptv_desc">Listes Xtream et M3U avec leurs identifiants.</string>
     <string name="transfer_category_plex_jellyfin">Plex / Jellyfin</string>
     <string name="transfer_category_plex_jellyfin_desc">Jeton Plex et clé API Jellyfin, avec leurs URL serveur.</string>
@@ -2185,8 +2190,8 @@
     <string name="integrations_automation_default">Utiliser par défaut pour ce service et cette qualité</string>
     <string name="integrations_tdarr_read_only_probe">Tdarr utilise son point de terminaison documenté et en lecture seule pour l’état du serveur. Aucune clé API n’est requise.</string>
     <string name="integrations_save_test">Enregistrer et tester</string>
-    <string name="detail_add_to_library">Télécharger dans ma bibliothèque</string>
-    <string name="detail_add_season_to_library">Surveiller et télécharger la saison %1$d</string>
+    <string name="detail_add_to_library">Ajouter à la bibliothèque</string>
+    <string name="detail_add_season_to_library">Ajouter la saison %1$d à la bibliothèque</string>
     <string name="detail_library_request_pending">En attente d’approbation</string>
     <string name="detail_library_request_approved">Demande approuvée</string>
     <string name="detail_library_request_processing">Préparation de la copie dans la bibliothèque</string>
@@ -2232,4 +2237,130 @@
     <string name="tv_settings_check_for_updates_up_to_date">Torve est à jour</string>
     <string name="tv_settings_check_for_updates_failed">Impossible de consulter le serveur de versions. Vérifiez le réseau et réessayez.</string>
     <string name="tv_settings_check_for_updates_available">Torve %1$s est disponible — sélectionnez pour ouvrir Downloader</string>
+    <!-- Playback priority, explicit library actions, and connection repair. -->
+    <string name="product_more">Plus</string>
+    <string name="home_clear_search">Effacer la recherche</string>
+    <string name="detail_watch_now">Regarder</string>
+    <string name="detail_resume_episode">Reprendre · S%1$02dE%2$02d</string>
+    <string name="detail_watch_episode">Regarder · S%1$02dE%2$02d</string>
+    <string name="detail_resume_position">Reprendre à %1$s</string>
+    <string name="detail_mark_show_watched">Marquer la série comme vue</string>
+    <string name="detail_clear_show_history">Effacer l’historique de la série</string>
+    <string name="detail_mark_movie_watched">Marquer le film comme vu</string>
+    <string name="detail_mark_movie_unwatched">Marquer le film comme non vu</string>
+    <string name="detail_confirm_show_watched">Cela modifie l’historique de toute la série. Vous pouvez modifier chaque épisode dans la liste des épisodes.</string>
+    <string name="detail_confirm_clear_history">Cela supprime l’historique de toute la série. Votre liste et vos favoris sont conservés.</string>
+    <string name="detail_confirm_movie_watched">Marquer ce film comme vu ?</string>
+    <string name="detail_confirm_movie_unwatched">Retirer le statut vu de ce film ?</string>
+    <string name="detail_your_rating">Votre note</string>
+    <string name="detail_remove_rating">Supprimer la note</string>
+    <string name="detail_rated_value">Votre note · %1$d/10</string>
+    <string name="repair_title">État et réparation</string>
+    <string name="repair_open_settings">Ouvrir les paramètres</string>
+    <string name="repair_refresh_all">Tout vérifier</string>
+    <string name="repair_no_connections">Connectez les services que vous utilisez. Les services facultatifs peuvent rester déconnectés.</string>
+    <string name="repair_connection_summary">%1$d connectés · %2$d à vérifier</string>
+    <string name="repair_available_connections">Connexions disponibles (%1$d)</string>
+    <string name="repair_check_again">Vérifier à nouveau</string>
+    <string name="repair_connected">Connecté</string>
+    <string name="repair_setup_incomplete">Configuration incomplète</string>
+    <string name="repair_unverified">Pas encore vérifié</string>
+    <string name="repair_not_connected">Non connecté</string>
+    <string name="repair_auth_rejected">Connexion refusée</string>
+    <string name="repair_unreachable">Serveur inaccessible</string>
+    <string name="repair_check_failed">Impossible de vérifier la connexion</string>
+    <string name="repair_checking">Vérification…</string>
+    <string name="repair_update_credentials">Mettre à jour les identifiants</string>
+    <string name="repair_finish_setup">Terminer la configuration</string>
+    <string name="repair_review_connections">Vérifier les connexions</string>
+    <string name="repair_connect">Connecter</string>
+    <string name="repair_try_again">Réessayer</string>
+    <string name="repair_diagnostics">Diagnostic</string>
+    <string name="repair_connection_settings">Paramètres de connexion · %1$s</string>
+
+    <string name="gap_home_returning_title">Commencer par vos séries</string>
+    <string name="gap_home_returning_detail">Afficher les prochains épisodes avant les découvertes. Les rayons masqués le restent.</string>
+    <string name="gap_home_more_shows">Voir les %1$d séries</string>
+    <string name="gap_library_filter">Trier et filtrer</string>
+    <string name="gap_library_filters_active">%1$d filtres actifs</string>
+    <string name="gap_connections_title">Connexions</string>
+    <string name="gap_connections_detail">Vérification, configuration et synchronisation au même endroit.</string>
+    <string name="gap_connections_services">Vos services</string>
+    <string name="gap_connections_sync">Synchronisation du suivi</string>
+    <string name="gap_connections_workflows">Ce que permet votre configuration</string>
+    <string name="gap_check_connections">Vérifier les connexions</string>
+
+    <string name="gap_files_title">Fichiers</string>
+    <string name="gap_files_description">Parcourir et lire vos vidéos NAS ou WebDAV.</string>
+    <string name="gap_files_connection">Connexion</string>
+    <string name="gap_files_connect">Connecter WebDAV</string>
+    <string name="gap_files_restricted">Les fichiers sans classification sont indisponibles dans ce profil limité.</string>
+    <string name="gap_files_auth_error">Le serveur a refusé la connexion. Vérifiez vos identifiants.</string>
+    <string name="gap_files_address_error">Vérifiez l’adresse du dossier WebDAV et la configuration du serveur.</string>
+    <string name="gap_files_network_error">Cette connexion est inaccessible. Réessayez.</string>
+    <string name="gap_files_empty">Aucune vidéo ni sous-dossier ici.</string>
+    <string name="gap_files_not_connected">Connectez un dossier WebDAV pour parcourir vos vidéos.</string>
+    <string name="gap_files_device_scope">Les identifiants restent sur cet appareil pour le profil actif.</string>
+    <string name="gap_files_address">Adresse du dossier</string>
+    <string name="gap_files_username">Identifiant</string>
+    <string name="gap_files_password">Mot de passe</string>
+    <string name="gap_files_disconnect">Déconnecter</string>
+    <string name="gap_files_resume">Reprendre à %1$s</string>
+    <string name="gap_refresh">Actualiser</string>
+
+    <string name="gap_recommendation_options">Options de recommandation</string>
+    <string name="gap_recommendation_hide">Pas intéressé</string>
+    <string name="gap_recommendation_hide_detail">Masquer cette recommandation pour le profil actif.</string>
+    <string name="gap_recommendation_reset">Réinitialiser les recommandations masquées</string>
+    <string name="gap_recommendation_reset_detail">Autoriser les titres précédemment masqués à réapparaître.</string>
+    <string name="gap_recommendation_watched">Parce que vous avez regardé %1$s</string>
+    <string name="gap_recommendation_saved">Parce que vous avez enregistré %1$s</string>
+    <string name="gap_recommendation_like">Parce que vous aimez %1$s</string>
+    <string name="gap_recommendation_genre">Populaire dans %1$s</string>
+    <string name="gap_recommendation_rated">Très bien noté</string>
+    <string name="gap_remote_title">Télécommande</string>
+    <string name="gap_remote_detail">Contrôlez votre TV ou Kodi sur le même réseau Wi-Fi.</string>
+    <string name="gap_remote_choose">Choisir un appareil</string>
+    <string name="gap_remote_sending">Envoi de la demande…</string>
+    <string name="gap_remote_select">Sélectionnez une TV associée ou un appareil Kodi configuré</string>
+    <string name="gap_remote_kodi">Commandes Kodi · même Wi-Fi requis</string>
+    <string name="gap_remote_ready">Connexion sécurisée prête</string>
+    <string name="gap_remote_open">Ouvrez Torve sur la TV, puis connectez-vous</string>
+    <string name="gap_remote_connect">Connecter à la TV</string>
+    <string name="gap_remote_empty">Associer votre première TV</string>
+    <string name="gap_remote_empty_detail">Associez une TV dans Appareils ou ajoutez Kodi dans Connexions.</string>
+    <string name="gap_remote_devices">Ouvrir Appareils</string>
+    <string name="gap_remote_up">Haut</string>
+    <string name="gap_remote_down">Bas</string>
+    <string name="gap_remote_left">Gauche</string>
+    <string name="gap_remote_right">Droite</string>
+    <string name="gap_remote_back">Retour</string>
+    <string name="gap_remote_home">"Home"</string>
+    <string name="gap_remote_menu">Menu</string>
+    <string name="gap_remote_rewind">Reculer</string>
+    <string name="gap_remote_forward">Avancer</string>
+    <string name="gap_remote_play">Lecture / pause</string>
+    <string name="gap_remote_stop">Arrêter la lecture</string>
+    <string name="gap_remote_seek">Pas de recherche : %1$d secondes</string>
+    <string name="gap_remote_manage">Gérer les appareils associés</string>
+    <string name="gap_remote_paired">TV associée</string>
+    <string name="gap_remote_failed">L’appareil ne répond pas. Ouvrez Torve ou Kodi sur le même Wi-Fi et reconnectez-vous.</string>
+    <string name="gap_remote_connect_failed">Connexion impossible. Ouvrez Torve sur la TV et utilisez le même Wi-Fi.</string>
+    <string name="gap_alerts_schedule">Android vérifie périodiquement avec une connexion ; les restrictions de batterie peuvent retarder les alertes.</string>
+    <string name="gap_alerts_check">Vérifier les alertes maintenant</string>
+    <string name="gap_alerts_last">Dernière vérification terminée : %1$s</string>
+    <string name="gap_alerts_never">Aucune vérification en arrière-plan terminée</string>
+    <string name="detail_watch_more_services">%1$s · +%2$d autres</string>
+    <string name="detail_watch_unavailable">Disponibilité indisponible</string>
+    <string name="detail_watch_expanded">Développé</string>
+    <string name="detail_watch_collapsed">Réduit</string>
+    <string name="detail_watch_on_tmdb">Voir les options sur TMDB</string>
+    <string name="detail_watch_attribution">Disponibilité : TMDB / JustWatch</string>
+    <string name="detail_watch_subscription">Abonnement</string>
+    <string name="detail_watch_rent">Location</string>
+    <string name="detail_watch_buy">Achat</string>
+    <string name="detail_watch_free">Gratuit</string>
+    <string name="detail_watch_ads">Avec publicité</string>
+    <string name="detail_library_help">À propos des demandes</string>
+    <string name="detail_library_not_in_library">Absent de la bibliothèque</string>
 </resources>

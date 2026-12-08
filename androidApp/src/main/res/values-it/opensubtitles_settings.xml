@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="opensubtitles_key_missing">Nessuna chiave API salvata</string>
+    <string name="opensubtitles_key_device">Chiave API salvata su questo dispositivo.</string>
+    <string name="opensubtitles_key_synced">Chiave API salvata e sincronizzata con questo profilo.</string>
+    <string name="opensubtitles_key_sync_failed">Chiave API salvata su questo dispositivo. Sincronizzazione dell’account non riuscita.</string>
+    <string name="opensubtitles_key_removed">Chiave API rimossa.</string>
+    <string name="opensubtitles_key_remove_failed">Impossibile rimuovere la chiave API sincronizzata. Riprova.</string>
+    <string name="opensubtitles_key_save_failed">Impossibile salvare la chiave API. Riprova.</string>
+    <string name="opensubtitles_key_test_saved">Verifica chiave salvata</string>
+    <string name="opensubtitles_key_remove">Rimuovi chiave API</string>
+    <string name="opensubtitles_key_verified">La ricerca di sottotitoli su OpenSubtitles funziona.</string>
+    <string name="opensubtitles_key_rejected">OpenSubtitles ha rifiutato la chiave API.</string>
+    <string name="opensubtitles_key_rate_limited">OpenSubtitles sta limitando le richieste. Riprova più tardi.</string>
+    <string name="opensubtitles_key_test_failed">Impossibile raggiungere OpenSubtitles. Controlla la connessione e riprova.</string>
+</resources>

@@ -1,5 +1,7 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
 import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
@@ -93,6 +95,7 @@ import com.torve.android.tv.screens.buildTvLiveTerminalFailurePresentation
 import com.torve.android.tv.screens.shouldShowTvLiveTuneProgress
 import com.torve.data.auth.AuthClient
 import com.torve.domain.model.Channel
+import com.torve.android.tv.settings.rememberTvIptvAutoReloadPreference
 import com.torve.domain.model.ChannelCategory
 import com.torve.domain.model.ChannelContentType
 import com.torve.domain.model.EnrichedChannel
@@ -203,12 +206,16 @@ fun TvLivePlayerScreen(
     initialReplayStartMs: Long = -1L,
     initialReplayEndMs: Long = -1L,
     initialReplayTitle: String = "",
-    onBack: () -> Unit,
+    onBack: (Channel?) -> Unit,
     viewModel: ChannelsViewModel = koinInject(),
     localSettingsRepo: DeviceLocalSettingsRepository = koinInject(),
     telemetry: TelemetryEmitter = koinInject(),
 ) {
+    // Titles/channels are restricted before source selection. FamilyAppGate
+    // stops the active player when the profile or its restrictions change.
+
     val context = LocalContext.current
+    val autoReload = rememberTvIptvAutoReloadPreference()
     val state by viewModel.state.collectAsState()
     val scope = rememberCoroutineScope()
     // TiviMate uses ExoPlayer exclusively — disable MPV for TV live playback.
@@ -288,6 +295,7 @@ fun TvLivePlayerScreen(
     var knownTerminalFailureHint by remember { mutableStateOf<LiveAudioTerminalFailureHint?>(null) }
     var knownTerminalFailurePresentation by remember { mutableStateOf<TvLiveTerminalFailurePresentation?>(null) }
     var currentChannel by remember { mutableStateOf<Channel?>(null) }
+    var lastTunedChannel by remember { mutableStateOf<Channel?>(null) }
     var multiviewChannel by remember { mutableStateOf<Channel?>(null) }
     var currentGroupName by remember { mutableStateOf(groupName) }
     var channelNumber by remember { mutableIntStateOf(1) }
@@ -505,6 +513,7 @@ fun TvLivePlayerScreen(
             session.engine.play(playbackUrl)
             applyPlaybackVolumeToEngine(session)
         }
+        lastTunedChannel = channel
         viewModel.recordChannelViewed(channel)
     }
 
@@ -887,6 +896,7 @@ fun TvLivePlayerScreen(
                 // The retained player is already live at the current edge. Reattaching
                 // its surface must not restart the stream or create a visible stall.
                 skipNextRetainedRetune = false
+                lastTunedChannel = ch
                 applyPlaybackVolumeToEngine(activeSession)
                 return@LaunchedEffect
             }
@@ -1370,7 +1380,7 @@ fun TvLivePlayerScreen(
         engineSession?.engine?.stop()
         releaseEngineSession(engineSession)
         engineSession = null
-        onBack()
+        onBack(lastTunedChannel)
     }
 
     fun minimizePlayback() {
@@ -1398,7 +1408,7 @@ fun TvLivePlayerScreen(
         // Transfer ownership before navigation disposal so the lifecycle effect
         // cannot release the retained engine.
         engineSession = null
-        onBack()
+        onBack(lastTunedChannel)
     }
 
     fun retuneAfterBackgroundResume() {
@@ -1726,7 +1736,9 @@ fun TvLivePlayerScreen(
         activeReplayProgramme,
         engineSession?.engine,
         reloadNonce,
+        autoReload,
     ) {
+        if (!autoReload) return@LaunchedEffect
         val watchedChannel = currentChannel ?: return@LaunchedEffect
         val watchedSession = engineSession ?: return@LaunchedEffect
         if (playbackUrlOverride != null || activeReplayProgramme != null) return@LaunchedEffect
@@ -2120,6 +2132,11 @@ fun TvLivePlayerScreen(
             "Fast-forwarded 1 minute."
         }
     }
+
+    com.torve.android.remote.TorveRemoteTransportSurface(com.torve.android.remote.TorveRemoteTransport(
+        playPause = { if (playerState.isPlaying) engine?.pause() else engine?.resume() },
+        stop = ::exitPlayback, seek = ::seekTimeshiftPlayback,
+    ))
 
     LaunchedEffect(
         engineSession?.engine,
@@ -2551,7 +2568,7 @@ fun TvLivePlayerScreen(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Text(
-                    text = message,
+                    text = localizedUiText(message),
                     color = Snow,
                     maxLines = 2,
                 )
@@ -2690,6 +2707,7 @@ fun TvLivePlayerScreen(
                 onTogglePlayPause = {
                     if (playerState.isPlaying) engine?.pause() else engine?.resume()
                 },
+                onStopPlayback = { exitPlayback() },
                 onSetSubtitleDelay = { delayMs -> subtitleDelayMs = delayMs },
                 onSelectPictureFormat = { formatKey ->
                     selectedPictureFormatKey = formatKey
@@ -2880,7 +2898,7 @@ private fun LiveVolumeOverlay(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "Volume",
+                text = localizedUiText("Volume"),
                 color = Snow,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -3230,7 +3248,7 @@ private fun isDecorativeLiveChannelName(name: String): Boolean {
     return stripped.isBlank()
 }
 
-private fun categoryMatchesGroup(
+internal fun categoryMatchesGroup(
     category: ChannelCategory,
     groupName: String,
 ): Boolean = categoryNameMatchesGroup(category.name, groupName)

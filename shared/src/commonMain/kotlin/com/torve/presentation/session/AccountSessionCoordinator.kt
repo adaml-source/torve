@@ -1,5 +1,10 @@
 package com.torve.presentation.session
 
+import com.torve.data.auth.checkPersonalScope
+import com.torve.data.integrations.profileIntegrationType
+import com.torve.data.integrations.baseIntegrationType
+import com.torve.data.integrations.integrationProfileId
+
 import com.torve.data.account.AccountSettingsApi
 import com.torve.data.account.AccountApiException
 import com.torve.data.account.AccountSettingsRefreshResult
@@ -7,6 +12,7 @@ import com.torve.data.account.AccountSettingsRepository
 import com.torve.data.account.RemotePlaylistDto
 import com.torve.data.account.isXtreamPlaylist
 import com.torve.data.panda.readPandaDebridActivationSnapshot
+import com.torve.data.panda.getUsenetAccountConfig
 import com.torve.data.addon.AddonSyncService
 import com.torve.data.auth.AuthClient
 import com.torve.data.channels.playlistIdentityFor
@@ -23,7 +29,6 @@ import com.torve.data.trakt.repo.TraktSyncRepository
 import com.torve.db.TorveDatabase
 import com.torve.domain.integrations.IntegrationSecretKey
 import com.torve.domain.integrations.IntegrationStorageMode
-import com.torve.domain.integrations.buildJellyfinAccountPayload
 import com.torve.domain.integrations.restoreJellyfinAccountConnection
 import com.torve.domain.model.ChannelPlaylist
 import com.torve.domain.model.PlaylistType
@@ -40,6 +45,7 @@ import com.torve.presentation.integrations.syncTorBoxCredentialPair
 import com.torve.platform.torveVerboseLog
 import com.torve.util.ioDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
@@ -84,7 +90,7 @@ internal fun String?.isDeviceLimitRegistrationError(): Boolean {
 }
 
 internal fun integrationSecretKeyForRestore(integrationType: String): IntegrationSecretKey? {
-    val normalized = integrationType.trim()
+    val normalized = baseIntegrationType(integrationType).trim()
     IntegrationSecretKey.entries.firstOrNull { it.name.equals(normalized, ignoreCase = true) }
         ?.let { return it }
     return when (normalized.lowercase()) {
@@ -100,12 +106,19 @@ internal fun integrationSecretKeyForRestore(integrationType: String): Integratio
         "plex" -> IntegrationSecretKey.PLEX_ACCESS_TOKEN
         "jellyfin", "jellyfin_api_key" -> IntegrationSecretKey.JELLYFIN_API_KEY
         "omdb" -> IntegrationSecretKey.OMDB_API_KEY
+        "opensubtitles" -> IntegrationSecretKey.OPENSUBTITLES_API_KEY
         "mdblist", "mdb_list" -> IntegrationSecretKey.MDBLIST_API_KEY
         "panda", "panda_token" -> IntegrationSecretKey.PANDA_TOKEN
         "seerr", "overseerr", "jellyseerr", "seerr_api_key" -> IntegrationSecretKey.SEERR_API_KEY
         else -> null
     }
 }
+
+/** Filter before any credential fetch, including profile-scoped legacy aliases. */
+internal fun permitsAccountIntegrationRestore(integrationType: String): Boolean =
+    com.torve.data.addon.ExtensionRuntimePolicy.restorePandaFromAccount ||
+        (integrationSecretKeyForRestore(integrationType)?.name?.startsWith("PANDA_") != true &&
+            !baseIntegrationType(integrationType).trim().startsWith("PANDA", ignoreCase = true))
 
 private fun restoredSingleCredentialValue(credentials: Map<String, String>): String? {
     return credentials["api_key"]
@@ -154,16 +167,8 @@ private data class IntegrationRestoreResult(
     val issues: List<String> = emptyList(),
 )
 
-private enum class LocalJellyfinUploadResult {
-    NOT_NEEDED,
-    PARTIAL_LOCAL_SETUP,
-    UPLOADED,
-    FAILED,
-}
-
 private val legacyTraktOauthKey = byteArrayOf(111, 97, 117, 116, 104, 95, 116, 111, 107, 101, 110)
     .decodeToString()
-private const val LEGACY_JELLYFIN_API_KEY = "jellyfin_api_key"
 
 private enum class ConnectionRestoreFailure {
     UNSUPPORTED,
@@ -218,12 +223,16 @@ class AccountSessionCoordinator(
     private val deviceRegistrationNotifier: DeviceRegistrationNotifier,
     private val trustSignalsApi: TrustSignalsApi? = null,
     private val automationAccountSyncService: com.torve.data.integrations.AutomationAccountSyncService? = null,
+    private val userIdProvider: com.torve.data.auth.UserIdProvider? = null,
+    private val householdSyncProvider: (() -> com.torve.data.profile.HouseholdSyncService)? = null,
+    private val familyControlsProvider: (() -> com.torve.data.profile.FamilyControls)? = null,
 ) {
     // Use IO dispatcher for background restore — heavy network + disk work
     // must not compete with Compose rendering on the Default (CPU) pool.
     private val backgroundScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private var signInRestoreJob: Job? = null
     private val playlistMutationMutex = Mutex()
+    private val playlistReconcileMutex = Mutex()
 
     private val _state = MutableStateFlow(AccountSessionState())
     val state: StateFlow<AccountSessionState> = _state.asStateFlow()
@@ -237,9 +246,7 @@ class AccountSessionCoordinator(
      * Does NOT re-import playlists/integrations if local data already exists.
      * Full restore only runs after fresh sign-in (when local data was cleared by sign-out).
      */
-    suspend fun restoreSession(
-        promoteLegacyTvJellyfin: Boolean = false,
-    ): Boolean {
+    suspend fun restoreSession(): Boolean {
         torveVerboseLog { "AUTH_BOOTSTRAP restore_session_start" }
         val restored = authClient.restoreSession()
         if (!restored) {
@@ -251,7 +258,6 @@ class AccountSessionCoordinator(
         // Playlists/channels are already in local SQLite from the last session.
         val result = bootstrap(
             forceSettingsRefresh = false,
-            allowLegacyDeviceOnlyJellyfinUpload = promoteLegacyTvJellyfin,
         )
         torveVerboseLog {
             "AUTH_BOOTSTRAP restore_session_result restored=true isReady=${result.isReady} deviceLimitReached=${result.deviceLimitReached} error=${result.error}"
@@ -267,17 +273,19 @@ class AccountSessionCoordinator(
         return bootstrap(forceSettingsRefresh = true)
     }
 
-    suspend fun onAppForeground(
-        promoteLegacyTvJellyfin: Boolean = false,
-    ): AccountSessionBootstrapResult {
+    suspend fun onAppForeground(): AccountSessionBootstrapResult {
         return bootstrap(
             forceSettingsRefresh = false,
-            allowLegacyDeviceOnlyJellyfinUpload = promoteLegacyTvJellyfin,
         )
     }
 
     suspend fun onSettingsOpened(): AccountSessionBootstrapResult {
         return bootstrap(forceSettingsRefresh = false, forceStaleRefresh = true)
+    }
+
+    internal suspend fun syncSavedChannelSources(): Boolean {
+        val token = authClient.getValidAccessToken() ?: return false
+        return withContext(ioDispatcher) { syncPlaylistsFromAccount(token).failed == 0 }
     }
 
     /**
@@ -288,7 +296,6 @@ class AccountSessionCoordinator(
      */
     suspend fun refreshAccountDataAfterCredentialTransfer(
         initialMessage: String = "Activating imported credentials...",
-        promoteLegacyTvJellyfin: Boolean = false,
     ): AccountSessionBootstrapResult {
         val token = authClient.getValidAccessToken()
             ?: return AccountSessionBootstrapResult(
@@ -337,7 +344,6 @@ class AccountSessionCoordinator(
                 restoreIntegrations(
                     token = token,
                     forceCredentials = true,
-                    allowLegacyDeviceOnlyJellyfinUpload = promoteLegacyTvJellyfin,
                 )
             }.getOrElse { error ->
                 errors++
@@ -461,40 +467,46 @@ class AccountSessionCoordinator(
         )
         settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
         withContext(ioDispatcher) {
-            try {
-                torveVerboseLog { "[SignOut] Local account cleanup started reason=$reason" }
-                automationAccountSyncService?.clearLocalAccountInstances()
-                integrationSecretStore.clearAllSecrets()
-                torveVerboseLog { "[SignOut] Encrypted secret store cleared" }
-                runCatching { secureStorage.removeByPrefix("xtream_pwd_") }
-                torveVerboseLog { "[SignOut] Xtream secure credential prefix cleared" }
-                for (key in integrationSecretStore.legacyPreferenceSecretKeys) {
-                    prefsRepo.remove(key)
+            val reset: suspend () -> Unit = {
+                try {
+                    torveVerboseLog { "[SignOut] Local account cleanup started reason=$reason" }
+                    automationAccountSyncService?.clearLocalAccountInstances()
+                    integrationSecretStore.clearAllSecrets()
+                    torveVerboseLog { "[SignOut] Encrypted secret store cleared" }
+                    runCatching { secureStorage.removeByPrefix("xtream_pwd_") }
+                    torveVerboseLog { "[SignOut] Xtream secure credential prefix cleared" }
+                    for (key in integrationSecretStore.legacyPreferenceSecretKeys) {
+                        prefsRepo.remove(key)
+                    }
+                    prefsRepo.remove(SubscriptionEntitlementCacheKeys.VERIFIED_PRINCIPAL)
+                    prefsRepo.remove(SubscriptionEntitlementCacheKeys.VERIFIED_AT_MS)
+                    prefsRepo.remove(SubscriptionEntitlementCacheKeys.VERIFIED_HAS_ENTITLEMENT)
+                    prefsRepo.remove(SubscriptionEntitlementCacheKeys.VERIFIED_IS_DEVICE_ACTIVATED)
+                    prefsRepo.remove(SubscriptionEntitlementCacheKeys.VERIFIED_DEVICE_BLOCK_REASON)
+                    torveVerboseLog { "[SignOut] Legacy preference secrets cleared" }
+                    // Stop sync identity before clearing rows, after owner-scoped cleanup.
+                    authClient.logout()
+                    purgeAccountScopedDatabaseRows()
+                    torveVerboseLog { "[SignOut] SQLite account rows cleared" }
+                    runCatching { channelRepo.clearAll() }
+                    runCatching { watchlistRepo.clear() }
+                    runCatching { mediaFavoritesRepository.clearSessionState() }
+                    runCatching { watchProgressRepo.clearAllProgress() }
+                    runCatching { watchHistoryRepo.clearAll() }
+                    runCatching { traktSyncRepo.clearLocalData() }
+                    torveVerboseLog { "[SignOut] Repository caches cleared" }
+                    runCatching { addonSyncService.clearSyncStateOnSignOut() }
+                    torveVerboseLog { "[SignOut] Addon sync metadata cleared" }
+                    accountSettingsRepository.clearSessionState()
+                    torveVerboseLog { "[SignOut] Local account cleanup finished reason=$reason" }
+                } finally {
+                    _state.value = AccountSessionState()
+                    _restoreProgress.value = RestoreProgress()
+                    settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
                 }
-                prefsRepo.remove(SubscriptionEntitlementCacheKeys.VERIFIED_PRINCIPAL)
-                prefsRepo.remove(SubscriptionEntitlementCacheKeys.VERIFIED_AT_MS)
-                prefsRepo.remove(SubscriptionEntitlementCacheKeys.VERIFIED_HAS_ENTITLEMENT)
-                prefsRepo.remove(SubscriptionEntitlementCacheKeys.VERIFIED_IS_DEVICE_ACTIVATED)
-                prefsRepo.remove(SubscriptionEntitlementCacheKeys.VERIFIED_DEVICE_BLOCK_REASON)
-                torveVerboseLog { "[SignOut] Legacy preference secrets cleared" }
-                purgeAccountScopedDatabaseRows()
-                torveVerboseLog { "[SignOut] SQLite account rows cleared" }
-                runCatching { channelRepo.clearAll() }
-                runCatching { watchlistRepo.clear() }
-                runCatching { mediaFavoritesRepository.clearSessionState() }
-                runCatching { watchProgressRepo.clearAllProgress() }
-                runCatching { watchHistoryRepo.clearAll() }
-                runCatching { traktSyncRepo.clearLocalData() }
-                torveVerboseLog { "[SignOut] Repository caches cleared" }
-                runCatching { addonSyncService.clearSyncStateOnSignOut() }
-                torveVerboseLog { "[SignOut] Addon sync metadata cleared" }
-                accountSettingsRepository.clearSessionState()
-                torveVerboseLog { "[SignOut] Local account cleanup finished reason=$reason" }
-            } finally {
-                _state.value = AccountSessionState()
-                _restoreProgress.value = RestoreProgress()
-                settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
             }
+            val household = householdSyncProvider?.invoke()
+            if (household == null) reset() else household.resetLocalAccountData(reset)
         }
     }
 
@@ -503,6 +515,7 @@ class AccountSessionCoordinator(
         queries.transaction {
             // Keep public discovery caches (TMDB metadata/catalog tops) intact:
             // signed-out users can still browse Movies and TV Shows.
+            queries.clearPlaybackCoverageForAllUsers()
             queries.clearAllProgressForAllUsers()
             queries.deleteAllAccountPreferences()
             queries.deleteAllAddonsForAllUsers()
@@ -540,20 +553,23 @@ class AccountSessionCoordinator(
         config: Map<String, String> = emptyMap(),
     ): Boolean {
         torveVerboseLog { "[IntegrationSync] Saving $integrationType to backend (label=$displayIdentifier)" }
+        val operationOwner = userIdProvider?.let { com.torve.data.auth.PersonalDataScope(it.currentUserId(), it.currentProfileId()) }
+        val scopedType = scopedIntegrationType(integrationType)
         val token = authClient.getValidAccessToken()
         if (token == null) {
             torveVerboseLog { "[IntegrationSync] FAILED: no valid access token" }
             return false
         }
+        userIdProvider?.let { operationOwner?.check(it) }
         val ok = accountSettingsApi.saveIntegration(
             accessToken = token,
-            integrationType = integrationType,
+            integrationType = scopedType,
             request = com.torve.data.account.SaveIntegrationRequest(
-                integrationType = integrationType,
+                integrationType = scopedType,
                 storageMode = "account",
                 credentials = credentials,
                 displayIdentifier = displayIdentifier,
-                config = config,
+                config = config + ("torve_profile_id" to (operationOwner?.profile ?: "default")),
             ),
         )
         torveVerboseLog { "[IntegrationSync] $integrationType → ${if (ok) "OK" else "FAILED"}" }
@@ -565,8 +581,16 @@ class AccountSessionCoordinator(
      * restore credentials that the user explicitly disconnected locally.
      */
     suspend fun deleteIntegrationFromBackend(integrationType: String): Boolean {
+        val operationOwner = userIdProvider?.let { com.torve.data.auth.PersonalDataScope(it.currentUserId(), it.currentProfileId()) }
+        val type = scopedIntegrationType(integrationType)
         val token = authClient.getValidAccessToken() ?: return false
-        return accountSettingsApi.deleteIntegration(token, integrationType)
+        userIdProvider?.let { operationOwner?.check(it) }
+        return accountSettingsApi.deleteIntegration(token, type)
+    }
+
+    private fun scopedIntegrationType(type: String): String {
+        val profile = userIdProvider?.currentProfileId() ?: "default"
+        return profileIntegrationType(type, profile)
     }
 
     /**
@@ -587,16 +611,30 @@ class AccountSessionCoordinator(
      */
     suspend fun getTorveAccessToken(): String? = authClient.getValidAccessToken()
 
+    /** Explicit settings read, independent of retired extension restoration policy. */
+    internal suspend fun getUsenetAccountConfig(): com.torve.data.panda.UsenetAccountConfig? {
+        val owner = userIdProvider?.let { com.torve.data.auth.PersonalDataScope(it.currentUserId(), it.currentProfileId()) }
+        val token = authClient.getValidAccessToken() ?: return null
+        val profile = owner?.profile ?: "default"
+        userIdProvider?.let { owner?.check(it) }
+        return withAccountApiAuthRetry(token) { freshToken ->
+            accountSettingsApi.getUsenetAccountConfig(freshToken, profile)
+        }.also { userIdProvider?.let { ids -> owner?.check(ids) } }
+    }
+
     suspend fun patchIntegrationCredentials(
         integrationType: String,
         credentials: Map<String, String>,
     ): com.torve.data.account.PatchCredentialsOutcome {
         torveVerboseLog { "[IntegrationSync] PATCH $integrationType keys=${credentials.keys}" }
+        val operationOwner = userIdProvider?.let { com.torve.data.auth.PersonalDataScope(it.currentUserId(), it.currentProfileId()) }
+        val type = scopedIntegrationType(integrationType)
         val token = authClient.getValidAccessToken()
             ?: return com.torve.data.account.PatchCredentialsOutcome.Error("No access token")
+        userIdProvider?.let { operationOwner?.check(it) }
         val outcome = accountSettingsApi.patchIntegrationCredentials(
             accessToken = token,
-            integrationType = integrationType,
+            integrationType = type,
             credentials = credentials,
         )
         torveVerboseLog { "[IntegrationSync] PATCH $integrationType → $outcome" }
@@ -728,7 +766,6 @@ class AccountSessionCoordinator(
     private suspend fun bootstrap(
         forceSettingsRefresh: Boolean,
         forceStaleRefresh: Boolean = false,
-        allowLegacyDeviceOnlyJellyfinUpload: Boolean = false,
     ): AccountSessionBootstrapResult {
         val token = authClient.getValidAccessToken()
             ?: return AccountSessionBootstrapResult(isReady = false)
@@ -775,7 +812,7 @@ class AccountSessionCoordinator(
                         isImporting = true,
                     )
                     signInRestoreJob = backgroundScope.launch {
-                        runCatching { addonSyncService.syncAfterSignIn() }
+                        // Settings and credentials must be usable before potentially slow source imports.
                         backgroundRestore(token)
                     }
                 }
@@ -788,9 +825,9 @@ class AccountSessionCoordinator(
                         restoreIntegrations(
                             token = token,
                             forceCredentials = true,
-                            allowLegacyDeviceOnlyJellyfinUpload = allowLegacyDeviceOnlyJellyfinUpload,
                         )
                     }.getOrDefault(IntegrationRestoreResult())
+                    if (restoredIntegrations.restored > 0) settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
                     val traktSynced = runCatching {
                         syncTraktFromAccountIfConnected()
                     }.getOrElse {
@@ -816,9 +853,9 @@ class AccountSessionCoordinator(
                         restoreIntegrations(
                             token = token,
                             forceCredentials = settingsResult?.appliedChanges == true,
-                            allowLegacyDeviceOnlyJellyfinUpload = allowLegacyDeviceOnlyJellyfinUpload,
                         )
                     }.getOrDefault(IntegrationRestoreResult())
+                    if (restoredIntegrations.restored > 0) settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
                     val traktSynced = runCatching {
                         if (restoredIntegrations.restored > 0) syncTraktFromAccountIfConnected() else false
                     }.getOrElse {
@@ -929,6 +966,11 @@ class AccountSessionCoordinator(
                 recordRestoreIssue("Account settings could not be synced.")
                 null
             }
+            if (settingsResult?.error != null) {
+                errors++
+                recordRestoreIssue("Account settings could not be synced.")
+            }
+            _restoreProgress.update { it.copy(message = "Restoring connections…") }
             val restoredIntegrations = runCatching {
                 restoreIntegrations(token, forceCredentials = true)
             }.getOrElse {
@@ -938,6 +980,9 @@ class AccountSessionCoordinator(
             }
             errors += restoredIntegrations.failures
             restoredIntegrations.issues.forEach(::recordRestoreIssue)
+            // Publish restored credentials before Trakt history or channel import can delay the UI.
+            settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
+            errors += restoreSourceProviders()
             val traktSynced = runCatching {
                 syncTraktFromAccountIfConnected()
             }.getOrElse {
@@ -985,8 +1030,12 @@ class AccountSessionCoordinator(
         // Step 1: Account settings
         _restoreProgress.update { it.copy(message = "Syncing settings…") }
         runCatching {
-            accountSettingsRepository.syncAfterSignIn()
-            torveVerboseLog { "[Restore] Account settings synced" }
+            val result = accountSettingsRepository.syncAfterSignIn()
+            if (result.error != null) {
+                errors++
+                recordRestoreIssue("Account settings could not be synced.")
+            }
+            torveVerboseLog { "[Restore] Account settings refresh finished" }
         }.onFailure { e ->
             errors++
             recordRestoreIssue("Account settings could not be synced.")
@@ -1005,6 +1054,9 @@ class AccountSessionCoordinator(
         }
         errors += integrationsRestored.failures
         integrationsRestored.issues.forEach(::recordRestoreIssue)
+        settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
+        errors += restoreSourceProviders()
+        _restoreProgress.update { it.copy(message = "Syncing watch history…", isImporting = false) }
         runCatching { syncTraktFromAccountIfConnected() }.onFailure {
             errors++
             recordRestoreIssue("Trakt data could not be synced.")
@@ -1047,26 +1099,61 @@ class AccountSessionCoordinator(
         torveVerboseLog { "[Restore] Completed in ${elapsed}s: $integrationsRestored integrations, $playlistsRestored playlists, $errors errors" }
     }
 
+    private suspend fun restoreSourceProviders(): Int {
+        _restoreProgress.update { it.copy(message = "Syncing source providers…", isImporting = false) }
+        return try {
+            addonSyncService.syncAfterSignIn()
+            settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
+            0
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            recordRestoreIssue("Source providers could not be synced. Retry account sync.")
+            1
+        }
+    }
+
     // ── Integration restore ─────────────────────────────────────
 
     /** Restores integrations independently and reports every affected connection. */
     private suspend fun restoreIntegrations(
         token: String,
         forceCredentials: Boolean = false,
-        allowLegacyDeviceOnlyJellyfinUpload: Boolean = false,
     ): IntegrationRestoreResult {
+        val ids = userIdProvider
+        return if (ids == null) restoreIntegrationsInScope(token, forceCredentials)
+        else withContext(com.torve.data.auth.PersonalDataScope(ids.currentUserId(), ids.currentProfileId())) {
+            restoreIntegrationsInScope(token, forceCredentials)
+        }
+    }
+
+    suspend fun onProfileChanged() {
+        val token = authClient.getValidAccessToken() ?: return
+        accountSettingsRepository.refreshIfStale(force = true)
+        restoreIntegrations(token, forceCredentials = true)
+        settingsRefreshNotifier.notifyRefresh(kotlinx.datetime.Clock.System.now().toEpochMilliseconds())
+    }
+
+    private suspend fun restoreIntegrationsInScope(
+        token: String, forceCredentials: Boolean,
+    ): IntegrationRestoreResult {
+        val profile = userIdProvider?.currentProfileId() ?: "default"
+        fun belongsToProfile(integration: com.torve.data.account.IntegrationMetadataDto): Boolean =
+            integrationProfileId(integration.integrationType) == profile &&
+                permitsAccountIntegrationRestore(integration.integrationType) &&
+                !integration.integrationType.startsWith("HOUSEHOLD_PIN:")
         var restored = 0
         var failures = 0
         val issues = mutableListOf<String>()
         var integrations = withAccountApiAuthRetry(token) { freshToken ->
             accountSettingsApi.getIntegrations(freshToken)
-        }
+        }.filter(::belongsToProfile)
         val disconnectedDebridIds = prefsRepo.readPandaDebridActivationSnapshot().disconnectedProviderIds
         disconnectedDebridIds.forEach { providerId ->
             debridAccountIntegrationType(providerId)?.let { integrationType ->
                 runCatching {
                     withAccountApiAuthRetry(token) { freshToken ->
-                        accountSettingsApi.deleteIntegration(freshToken, integrationType)
+                        accountSettingsApi.deleteIntegration(freshToken, scopedIntegrationType(integrationType))
                     }
                 }
             }
@@ -1076,52 +1163,41 @@ class AccountSessionCoordinator(
                 ?.pandaDebridProviderId() in disconnectedDebridIds
         }
         pruneRemovedAccountDebridCredentials(integrations)
-        val uploadedLegacyAutomation = runCatching {
-            automationAccountSyncService?.pushLocalIfRemoteMissing(integrations) == true
-        }.onFailure { error ->
-            torveVerboseLog {
-                "[IntegrationRestore] Legacy *Arr account upload FAILED: ${DiagnosticsRedactor.redact(error.message)}"
-            }
-        }.getOrDefault(false)
-        if (uploadedLegacyAutomation) {
-            integrations = withAccountApiAuthRetry(token) { freshToken ->
-                accountSettingsApi.getIntegrations(freshToken)
-            }
-            torveVerboseLog { "[IntegrationRestore] Existing device-local *Arr stack uploaded to account" }
-        }
-        when (
-            pushLocalJellyfinIfRemoteMissing(
-                token = token,
-                integrations = integrations,
-                allowDeviceOnly = allowLegacyDeviceOnlyJellyfinUpload,
-            )
-        ) {
-            LocalJellyfinUploadResult.UPLOADED -> {
-                integrations = withAccountApiAuthRetry(token) { freshToken ->
-                    accountSettingsApi.getIntegrations(freshToken)
-                }
-                torveVerboseLog {
-                    "[IntegrationRestore] Existing device-local Jellyfin connection uploaded to account"
-                }
-            }
-            LocalJellyfinUploadResult.FAILED -> {
-                failures++
-                issues += "Jellyfin: existing device connection could not be saved to the Torve account"
-            }
-            LocalJellyfinUploadResult.PARTIAL_LOCAL_SETUP -> {
-                failures++
-                issues += "Jellyfin: this device has only part of the saved connection; open Jellyfin and save the connection again"
-            }
-            LocalJellyfinUploadResult.NOT_NEEDED -> Unit
-        }
         torveVerboseLog { "[IntegrationRestore] Found ${integrations.size} integrations on backend" }
         val hasAutomationBundle = integrations.any {
-            it.integrationType == com.torve.data.integrations.AutomationAccountSyncService.INTEGRATION_TYPE
+            baseIntegrationType(it.integrationType) == com.torve.data.integrations.AutomationAccountSyncService.INTEGRATION_TYPE
+        }
+        // The integration list can omit rows for a locked family account.
+        val family = familyControlsProvider?.invoke()
+        family?.initialize()
+        val policy = family?.state?.value
+        if (policy != null && policy.loaded && policy.syncError == null &&
+            policy.configuration.accountId == userIdProvider?.currentUserId() && !policy.configuration.enabled
+        ) {
+            val remoteKeys = integrations.mapNotNull { integrationSecretKeyForRestore(it.integrationType) }
+            val jellyfinRemoved = IntegrationSecretKey.JELLYFIN_API_KEY !in remoteKeys &&
+                integrationSecretStore.getStorageMode(IntegrationSecretKey.JELLYFIN_API_KEY) == IntegrationStorageMode.ACCOUNT
+            if (jellyfinRemoved) {
+                com.torve.data.integrations.clearStoredJellyfinConnection(prefsRepo, integrationSecretStore)
+            }
+            val subtitlesKey = IntegrationSecretKey.OPENSUBTITLES_API_KEY
+            val subtitlesRemoved = subtitlesKey !in remoteKeys &&
+                integrationSecretStore.getStorageMode(subtitlesKey) == IntegrationStorageMode.ACCOUNT
+            if (subtitlesRemoved) {
+                integrationSecretStore.remove(subtitlesKey)
+                integrationSecretStore.setStorageMode(subtitlesKey, IntegrationStorageMode.DEVICE_ONLY)
+            }
+            val automationRemoved = if (hasAutomationBundle) false else {
+                val legacyIds = remoteKeys.mapNotNullTo(hashSetOf()) { legacyAutomationServiceType(it)?.name?.lowercase() }
+                automationAccountSyncService?.clearLocalAccountInstances(legacyIds) == true
+            }
+            if (jellyfinRemoved || automationRemoved || subtitlesRemoved) {
+                settingsRefreshNotifier.notifyRefresh(kotlinx.datetime.Clock.System.now().toEpochMilliseconds())
+            }
         }
         for (integration in integrations) {
-            val integrationLabel = integration.displayIdentifier.orEmpty()
-                .ifBlank { integration.integrationType.lowercase().replace(Char(95), Char(32)) }
-            if (integration.integrationType == com.torve.data.integrations.AutomationAccountSyncService.INTEGRATION_TYPE) {
+            val integrationLabel = baseIntegrationType(integration.integrationType).lowercase().replace(Char(95), Char(32))
+            if (baseIntegrationType(integration.integrationType) == com.torve.data.integrations.AutomationAccountSyncService.INTEGRATION_TYPE) {
                 val service = automationAccountSyncService
                 if (service == null) {
                     failures++
@@ -1205,6 +1281,8 @@ class AccountSessionCoordinator(
 
             if (mode == IntegrationStorageMode.ACCOUNT && integration.hasCredentials) {
                 val hasLocalSecret = when (secretKey) {
+                    // Reload the provider key on account refresh so website edits replace the local copy.
+                    IntegrationSecretKey.OPENSUBTITLES_API_KEY -> false
                     IntegrationSecretKey.TRAKT_TOKENS -> {
                         // Don't trust the raw blob — a stub payload with empty accessToken
                         // can exist from earlier runs. Parse and check the actual token.
@@ -1276,6 +1354,10 @@ class AccountSessionCoordinator(
                             credsMap[legacyTraktOauthKey].orEmpty()
                         }
                         if (normalizedAccessTok.isNotBlank()) {
+                            prefsRepo.setString("trakt_client_id", credsMap["client_id"].orEmpty())
+                            val clientSecret = credsMap["client_secret"]
+                            if (!clientSecret.isNullOrBlank()) integrationSecretStore.put(IntegrationSecretKey.TRAKT_CLIENT_SECRET, clientSecret)
+                            else integrationSecretStore.remove(IntegrationSecretKey.TRAKT_CLIENT_SECRET)
                             val traktTokenStore = com.torve.data.trakt.auth.TraktTokenStore(
                                 integrationSecretStore,
                                 kotlinx.serialization.json.Json { ignoreUnknownKeys = true },
@@ -1433,7 +1515,10 @@ class AccountSessionCoordinator(
                                 }
                             }
                             when (secretKey) {
-                                IntegrationSecretKey.OMDB_API_KEY -> prefsRepo.setString(SettingsViewModel.KEY_OMDB_API_KEY, value)
+                                IntegrationSecretKey.OMDB_API_KEY -> {
+                                    prefsRepo.remove(SettingsViewModel.KEY_OMDB_API_KEY)
+                                    integration.config["rating_display_prefs"]?.let { prefsRepo.setString("rating_display_prefs", it) }
+                                }
                                 IntegrationSecretKey.MDBLIST_API_KEY -> prefsRepo.setString(SettingsViewModel.KEY_MDBLIST_API_KEY, value)
                                 IntegrationSecretKey.JELLYFIN_API_KEY -> integration.config["server_url"]
                                     ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
@@ -1521,110 +1606,6 @@ class AccountSessionCoordinator(
         else -> null
     }
 
-    /**
-     * Repairs the historical TV bug where Jellyfin was complete locally but
-     * Refresh all had no backend row to restore on another device.
-     *
-     * Device-only credentials are promoted only when the TV caller explicitly
-     * enables the legacy migration. Mobile/desktop device-only choices remain
-     * private and are never uploaded by background restore.
-     */
-    private suspend fun pushLocalJellyfinIfRemoteMissing(
-        token: String,
-        integrations: List<com.torve.data.account.IntegrationMetadataDto>,
-        allowDeviceOnly: Boolean,
-    ): LocalJellyfinUploadResult {
-        if (
-            integrations.any {
-                integrationSecretKeyForRestore(it.integrationType) ==
-                    IntegrationSecretKey.JELLYFIN_API_KEY
-            }
-        ) {
-            return LocalJellyfinUploadResult.NOT_NEEDED
-        }
-        val storageMode =
-            integrationSecretStore.getStorageMode(IntegrationSecretKey.JELLYFIN_API_KEY)
-        if (storageMode != IntegrationStorageMode.ACCOUNT && !allowDeviceOnly) {
-            return LocalJellyfinUploadResult.NOT_NEEDED
-        }
-        // Jellyfin predates account-scoped preferences and the typed secret store.
-        // Recover every historical location before deciding that this TV has no
-        // connection to promote. This is intentionally limited to the explicit
-        // TV migration path above so device-only desktop/mobile credentials stay local.
-        val legacyDatabaseServerUrl = database.torveQueries.getPreference(
-            userId = "",
-            key = SettingsViewModel.KEY_JELLYFIN_SERVER_URL,
-        ).executeAsOneOrNull()
-        val legacyDatabaseApiKey = database.torveQueries.getPreference(
-            userId = "",
-            key = LEGACY_JELLYFIN_API_KEY,
-        ).executeAsOneOrNull()
-        val serverUrl = prefsRepo.getString(SettingsViewModel.KEY_JELLYFIN_SERVER_URL)
-            ?.takeIf { it.isNotBlank() }
-            ?: legacyDatabaseServerUrl?.takeIf { it.isNotBlank() }
-            ?: secureStorage.getString(SettingsViewModel.KEY_JELLYFIN_SERVER_URL)
-                ?.takeIf { it.isNotBlank() }
-        val apiKey = integrationSecretStore.get(IntegrationSecretKey.JELLYFIN_API_KEY)
-            ?.takeIf { it.isNotBlank() }
-            ?: prefsRepo.getString(LEGACY_JELLYFIN_API_KEY)?.takeIf { it.isNotBlank() }
-            ?: legacyDatabaseApiKey?.takeIf { it.isNotBlank() }
-            ?: secureStorage.getString(LEGACY_JELLYFIN_API_KEY)?.takeIf { it.isNotBlank() }
-
-        if (serverUrl.isNullOrBlank() && apiKey.isNullOrBlank()) {
-            return LocalJellyfinUploadResult.NOT_NEEDED
-        }
-        if (serverUrl.isNullOrBlank() || apiKey.isNullOrBlank()) {
-            torveVerboseLog {
-                "[IntegrationRestore] Existing device-local Jellyfin connection is incomplete"
-            }
-            return LocalJellyfinUploadResult.PARTIAL_LOCAL_SETUP
-        }
-
-        val payload = buildJellyfinAccountPayload(
-            serverUrl = serverUrl,
-            apiKey = apiKey,
-            selectedUserId = prefsRepo.getString(
-                com.torve.data.integrations.JellyfinLibraryOverlayService.KEY_SELECTED_USER_ID,
-            ),
-        ) ?: return LocalJellyfinUploadResult.PARTIAL_LOCAL_SETUP
-
-        val saved = accountSettingsApi.saveIntegration(
-            accessToken = token,
-            integrationType = "JELLYFIN_API_KEY",
-            request = com.torve.data.account.SaveIntegrationRequest(
-                integrationType = "JELLYFIN_API_KEY",
-                storageMode = "account",
-                credentials = payload.credentials,
-                displayIdentifier = "Jellyfin",
-                config = payload.config,
-            ),
-        )
-        if (!saved) {
-            torveVerboseLog {
-                "[IntegrationRestore] Existing device-local Jellyfin account upload FAILED"
-            }
-            return LocalJellyfinUploadResult.FAILED
-        }
-        prefsRepo.setString(SettingsViewModel.KEY_JELLYFIN_SERVER_URL, serverUrl)
-        integrationSecretStore.put(IntegrationSecretKey.JELLYFIN_API_KEY, apiKey)
-        integrationSecretStore.setStorageMode(
-            IntegrationSecretKey.JELLYFIN_API_KEY,
-            IntegrationStorageMode.ACCOUNT,
-        )
-        prefsRepo.remove(LEGACY_JELLYFIN_API_KEY)
-        secureStorage.remove(LEGACY_JELLYFIN_API_KEY)
-        secureStorage.remove(SettingsViewModel.KEY_JELLYFIN_SERVER_URL)
-        database.torveQueries.deletePreference(
-            userId = "",
-            key = LEGACY_JELLYFIN_API_KEY,
-        )
-        database.torveQueries.deletePreference(
-            userId = "",
-            key = SettingsViewModel.KEY_JELLYFIN_SERVER_URL,
-        )
-        return LocalJellyfinUploadResult.UPLOADED
-    }
-
     private suspend fun ensureUnifiedTraktTokensAfterRestore(): Int {
         val traktTokenStore = com.torve.data.trakt.auth.TraktTokenStore(
             integrationSecretStore,
@@ -1654,7 +1635,7 @@ class AccountSessionCoordinator(
     // ── Playlist restore ────────────────────────────────────────
 
     /** Returns (restored, failed) counts. */
-    private suspend fun restorePlaylists(token: String): Pair<Int, Int> {
+    private suspend fun restorePlaylists(token: String): Pair<Int, Int> = playlistReconcileMutex.withLock {
         val remotePlaylists = withAccountApiAuthRetry(token) { freshToken ->
             accountSettingsApi.getPlaylists(freshToken)
         }
@@ -1728,6 +1709,8 @@ class AccountSessionCoordinator(
                     continue
                 }
                 restored++
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 failed++
                 recordRestoreIssue(
@@ -1737,10 +1720,10 @@ class AccountSessionCoordinator(
             }
         }
         torveVerboseLog { "[PlaylistRestore] Done: $restored restored, $failed failed" }
-        return restored to failed
+        restored to failed
     }
 
-    private suspend fun syncPlaylistsFromAccount(token: String): PlaylistSyncResult {
+    private suspend fun syncPlaylistsFromAccount(token: String): PlaylistSyncResult = playlistReconcileMutex.withLock {
         flushPendingPlaylistMutations(token)
         val remotePlaylists = withAccountApiAuthRetry(token) { freshToken ->
             accountSettingsApi.getPlaylists(freshToken)
@@ -1797,6 +1780,8 @@ class AccountSessionCoordinator(
                 if (changed) {
                     if (local == null) added++ else updated++
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 failed++
                 val reason = when (e.message) {
@@ -1852,7 +1837,7 @@ class AccountSessionCoordinator(
         torveVerboseLog {
             "[PlaylistSync] Completed: added=$added updated=$updated removed=$removed failed=$failed remote=${remotePlaylists.size}"
         }
-        return PlaylistSyncResult(added = added, updated = updated + removed, failed = failed)
+        PlaylistSyncResult(added = added, updated = updated + removed, failed = failed)
     }
 
     private suspend fun flushPendingPlaylistMutations(token: String) {
@@ -2008,8 +1993,9 @@ class AccountSessionCoordinator(
         block: suspend (String) -> T,
     ): T {
         val currentToken = authClient.getValidAccessToken() ?: token
+        userIdProvider?.checkPersonalScope()
         return try {
-            block(currentToken)
+            block(currentToken).also { userIdProvider?.checkPersonalScope() }
         } catch (e: AccountApiException) {
             if (e.statusCode != 401) throw e
             val refreshed = authClient.refreshTokens()
@@ -2021,7 +2007,8 @@ class AccountSessionCoordinator(
                     endpoint = e.endpoint,
                 )
             }
-            block(retryToken)
+            userIdProvider?.checkPersonalScope()
+            block(retryToken).also { userIdProvider?.checkPersonalScope() }
         }
     }
 

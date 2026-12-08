@@ -1,5 +1,12 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
+import com.torve.android.tv.components.tvGlassControl
+import com.torve.data.addon.catalogueShelfId
+import com.torve.data.addon.toMediaItem
+import com.torve.data.auth.withPersonalDataScope
+
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
@@ -7,6 +14,10 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.input.key.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +61,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -96,10 +108,12 @@ import com.torve.domain.integrations.IntegrationSecretStore
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaRatings
 import com.torve.domain.model.PagedResult
-import com.torve.domain.model.StreamingProviderCandidate
 import com.torve.domain.model.resolveStreamingProviderIds
 import com.torve.domain.repository.PreferencesRepository
 import com.torve.presentation.settings.SettingsViewModel
+import com.torve.android.tv.settings.rememberTvPosterRatingsPreference
+import com.torve.android.tv.components.TvPosterRatingPills
+import com.torve.domain.model.RatingDisplayPrefs
 import com.torve.domain.model.hasRichExternalRating
 import com.torve.domain.model.needsExternalRatingEnrichment
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +123,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.torve.domain.model.MediaType
 import com.torve.domain.repository.MetadataRepository
+import com.torve.data.metadata.loadCustomSectionPage
+import com.torve.data.trakt.SearchListsRepository
+import com.torve.presentation.home.HomeViewModel
 import com.torve.domain.repository.WatchProgressRepository
 import com.torve.presentation.seeall.SeeAllViewModel
 import kotlinx.coroutines.async
@@ -134,6 +151,8 @@ private data class TvSeeAllCacheEntry(
     val currentPage: Int,
     val totalPages: Int,
     val personPanelInfo: TvPersonPanelInfo?,
+    val addonOffset: Int = 0,
+    val addonSeenKeys: Set<String> = emptySet(),
 )
 
 private data class TvSeeAllFilterGroup(
@@ -219,34 +238,57 @@ internal fun TvSeeAllScreen(
     onContentFocused: (FocusRequester) -> Unit,
     onSeeAll: ((railKey: String, title: String, mediaType: String) -> Unit)? = null,
     registerFocusHandle: ((TvScreenFocusHandle?) -> Unit)? = null,
+    contextMenuActionsForItem: ((MediaItem, Float?) -> List<com.torve.android.tv.components.TvMediaContextMenuAction>)? = null,
+    onContextMenuAction: ((MediaItem, com.torve.android.tv.components.TvMediaContextMenuAction, Float?) -> Unit)? = null,
 ) {
+    var posterMenu by remember { mutableStateOf<com.torve.android.tv.components.TvMediaContextMenuState?>(null) }
+    var posterMenuReturn by remember { mutableStateOf<FocusRequester?>(null) }
+    fun dismissPosterMenu() {
+        posterMenu = null
+        runCatching { posterMenuReturn?.requestFocus() }
+    }
+    posterMenu?.let { menu ->
+        com.torve.android.tv.components.TvMediaContextMenu(menu, ::dismissPosterMenu) { action ->
+            onContextMenuAction?.invoke(menu.item, action, menu.progress)
+            dismissPosterMenu()
+        }
+    }
     val routeProviderId = remember(railKey) {
         railKey.takeIf { it.startsWith("provider_") }
             ?.split("_")
             ?.getOrNull(2)
             ?.toIntOrNull()
     }
-    if (routeProviderId != null) {
-        TvProviderCatalogScreen(
-            providerId = routeProviderId,
-            providerName = title,
-            railFocusRequester = railFocusRequester,
-            onMediaClick = onMediaClick,
-            onBack = onBack,
-            onFirstContentRequester = onFirstContentRequester,
-            onContentFocused = onContentFocused,
-            onSeeAll = onSeeAll,
-            registerFocusHandle = registerFocusHandle,
-        )
-        return
-    }
     val metadataRepo: MetadataRepository = koinInject()
+    val isCustomSection = railKey.startsWith("custom:")
+    val customHome: HomeViewModel? = if (isCustomSection) koinInject() else null
+    val customSection = customHome?.customSections?.collectAsState()?.value?.firstOrNull {
+        it.id == railKey.removePrefix("custom:")
+    }
+    val customSearchLists: SearchListsRepository? = if (isCustomSection) koinInject() else null
+    val addonRepository: com.torve.domain.repository.AddonRepository = koinInject()
+    val addonClient: com.torve.data.addon.StremioAddonClient = koinInject()
+    val personalIds: com.torve.data.auth.UserIdProvider = koinInject()
+    val addonContentPolicy: com.torve.data.contentpolicy.ContentPolicyRepository = koinInject()
+    val addonContentFilter: com.torve.presentation.contentpolicy.ContentPolicyFilter = koinInject()
+    var addonOffset by remember(railKey) { mutableIntStateOf(0) }
+    val addonSeenKeys = remember(railKey) { mutableSetOf<String>() }
     val watchProgressRepo: WatchProgressRepository = koinInject()
+    val continuingHub: com.torve.presentation.watching.WatchingHubViewModel? =
+        if (railKey.startsWith("continue_watching")) koinInject() else null
+    val continuingState = continuingHub?.state?.collectAsState()?.value
+    val continuingIds: com.torve.data.auth.UserIdProvider = koinInject()
+    val currentContinuing = continuingState?.takeIf { it.personalDataUserId == continuingIds.currentDataUserId() }
     val libraryOverlayService: LibraryOverlayService = koinInject()
     val ratingsEnricher: RatingsEnricher = koinInject()
     val prefsRepo: PreferencesRepository = koinInject()
+    val settingsViewModel: SettingsViewModel = koinInject()
+    val settingsState by settingsViewModel.state.collectAsState()
+    val showPosterRatings = rememberTvPosterRatingsPreference()
     val secretStore: IntegrationSecretStore = koinInject()
     val isPersonCreditsRail = railKey.startsWith("person_credits_")
+    val focusPreviewPolicy = com.torve.android.tv.settings.rememberTvFocusPreviewPolicy(settingsState.personalDataUserId)
+    val focusPreview = focusPreviewPolicy.hasPreview(if (isPersonCreditsRail) "people" else "seeAll")
     val isProviderDiscoveryRail = railKey.startsWith("provider_")
     val isStreamingCatalogRail = railKey.startsWith("streaming_catalog_")
     val streamingCatalogProviderId = remember(railKey) {
@@ -269,11 +311,11 @@ internal fun TvSeeAllScreen(
     }
     var providerContentType by rememberSaveable(railKey) { mutableStateOf(initialProviderType) }
     var providerDefaultRegion by rememberSaveable(railKey) { mutableStateOf<String?>(null) }
-    var selectedProviderRegions by remember(railKey) { mutableStateOf<Set<String>>(emptySet()) }
     var providerRegionQueries by remember(railKey, providerContentType) {
         mutableStateOf<Map<String, String>>(emptyMap())
     }
     var providerControlsInteracted by remember(railKey) { mutableStateOf(false) }
+    var providerLoadMoreNonce by remember(railKey) { mutableIntStateOf(0) }
     val items = remember { mutableStateListOf<MediaItem>() }
     val filterOptionItems = remember(railKey, mediaType) { mutableStateListOf<MediaItem>() }
     var currentPage by remember { mutableIntStateOf(1) }
@@ -300,6 +342,13 @@ internal fun TvSeeAllScreen(
     var selectedYearRangeIds by remember(railKey, mediaType) { mutableStateOf<Set<Int>>(emptySet()) }
     var selectedMinRating by remember(railKey, mediaType) { mutableStateOf<Double?>(null) }
     var titleQuery by rememberSaveable(railKey, mediaType) { mutableStateOf("") }
+    var providerTitleQuery by remember(railKey, mediaType) { mutableStateOf(titleQuery.trim()) }
+    LaunchedEffect(isProviderSearchRail, titleQuery) {
+        if (isProviderSearchRail) {
+            if (titleQuery.isNotBlank()) delay(300)
+            providerTitleQuery = titleQuery.trim()
+        }
+    }
     var restoreFocusAfterClearNonce by remember(railKey, mediaType) { mutableIntStateOf(0) }
     var restoreSortToggleNonce by remember(railKey, mediaType) { mutableIntStateOf(0) }
     var focusFirstFilterAfterOpen by remember(railKey, mediaType) { mutableStateOf(false) }
@@ -363,12 +412,15 @@ internal fun TvSeeAllScreen(
         selectedYearRanges,
         selectedMinRating,
         titleQuery,
+        isProviderSearchRail,
         usesGlobalTmdbQuery,
     ) {
         if (usesGlobalTmdbQuery) {
-            loadedItems
+            // Server discovery supplies candidates; IMDb controls the displayed order and threshold.
+            sortSeeAllItems(loadedItems.filter { selectedMinRating == null ||
+                (it.seeAllExternalRating10() ?: -1.0) >= selectedMinRating!! }, selectedSortKey)
         } else {
-            val normalizedTitleQuery = titleQuery.trim()
+            val normalizedTitleQuery = if (isProviderSearchRail) "" else titleQuery.trim()
             sortSeeAllItems(
                 items = loadedItems
                     .filterSeeAllItems(
@@ -386,21 +438,7 @@ internal fun TvSeeAllScreen(
             )
         }
     }
-    val renderedItems = remember(
-        displayedItems,
-        loadedItems,
-        selectedSortKey,
-        hasActiveFilters,
-        isProviderSearchRail,
-        usesGlobalTmdbQuery,
-        loading,
-    ) {
-        if (!isProviderSearchRail && !usesGlobalTmdbQuery && hasActiveFilters && displayedItems.isEmpty() && loadedItems.isNotEmpty() && loading) {
-            sortSeeAllItems(loadedItems, selectedSortKey)
-        } else {
-            displayedItems
-        }
-    }
+    val renderedItems = displayedItems
     var initialFocusHandled by remember(railKey, mediaType) { mutableStateOf(false) }
     var focusedMediaItem by remember { mutableStateOf<MediaItem?>(null) }
     val enrichedSeeAllItemsByKey = remember(railKey, mediaType) { mutableStateMapOf<String, MediaItem>() }
@@ -417,18 +455,18 @@ internal fun TvSeeAllScreen(
     }
     val providerQuerySignature = remember(
         providerContentType,
-        selectedProviderRegions,
         selectedGenreIds,
         selectedYearRangeIds,
         selectedMinRating,
         selectedSortKey,
-        titleQuery,
+        providerTitleQuery,
         providerRegionQueries,
     ) {
-        "$providerContentType|${selectedProviderRegions.sorted()}|${selectedGenreIds.sorted()}|" +
+        "$providerContentType|${selectedGenreIds.sorted()}|" +
             "${selectedYearRangeIds.sorted()}|${selectedMinRating ?: "all"}|$selectedSortKey|" +
-            "${titleQuery.trim().lowercase()}|${providerRegionQueries.entries.sortedBy { it.key }}"
+            "${providerTitleQuery.lowercase()}|${providerRegionQueries.entries.sortedBy { it.key }}"
     }
+    val latestProviderQuerySignature by rememberUpdatedState(providerQuerySignature)
     val catalogQuerySignature = remember(supportsGlobalTmdbFilters, filterSignature) {
         if (supportsGlobalTmdbFilters) filterSignature else "scoped"
     }
@@ -443,7 +481,8 @@ internal fun TvSeeAllScreen(
     val context = LocalContext.current
     val posterColumns = rememberTvSeeAllPosterColumnsPreference()
 
-    DisposableEffect(registerFocusHandle, focusRestoreController, screenId) {
+    DisposableEffect(registerFocusHandle, focusRestoreController, screenId, focusPreview) {
+        if (focusPreview) return@DisposableEffect onDispose { }
         registerFocusHandle?.invoke(
             TvScreenFocusHandle(
                 captureFocusedOrigin = {
@@ -475,7 +514,7 @@ internal fun TvSeeAllScreen(
             restoreFocusAfterClearNonce++
             return@BackHandler
         }
-        if (isStreamingCatalogRail && posterBackTargetsFilters) {
+        if (isProviderSearchRail && posterBackTargetsFilters) {
             posterBackTargetsFilters = false
             runCatching { filterToggleRequester.requestFocus() }
             onContentFocused(filterToggleRequester)
@@ -496,29 +535,28 @@ internal fun TvSeeAllScreen(
             ?.takeIf { it.length == 2 }
             ?: "US"
         providerDefaultRegion = defaultRegion
-        if (isStreamingCatalogRail) {
-            val providerId = configuredProviderId ?: return@LaunchedEffect
-            val candidates = runCatching {
-                metadataRepo.getWatchProviderCandidates(providerContentType)
-            }.getOrDefault(emptyList())
-            val resolvedIds = resolveStreamingProviderIds(
-                requestedName = providerDisplayName,
-                configuredProviderId = providerId,
-                region = defaultRegion,
-                availableProviders = candidates,
-            ).toSet()
-            val queries = buildMap<String, MutableSet<Int>> {
-                candidates.filter { it.id in resolvedIds }.forEach { candidate ->
-                    candidate.regions.forEach { region ->
-                        getOrPut(region) { linkedSetOf() }.add(candidate.id)
-                    }
-                }
-            }.mapValues { (_, ids) -> ids.sorted().joinToString("|") }
-            providerRegionQueries = queries.ifEmpty { mapOf(defaultRegion to providerId.toString()) }
-            selectedProviderRegions = providerRegionQueries.keys
-        } else if (selectedProviderRegions.isEmpty()) {
-            selectedProviderRegions = setOf(defaultRegion)
+        val providerId = configuredProviderId ?: return@LaunchedEffect
+        val candidates = try {
+            metadataRepo.getWatchProviderCandidates(providerContentType)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
         }
+        val resolvedIds = resolveStreamingProviderIds(
+            requestedName = providerDisplayName,
+            configuredProviderId = providerId,
+            region = defaultRegion,
+            availableProviders = candidates,
+        ).toSet()
+        val queries = buildMap<String, MutableSet<Int>> {
+            candidates.filter { it.id in resolvedIds }.forEach { candidate ->
+                candidate.regions.forEach { region ->
+                    getOrPut(region) { linkedSetOf() }.add(candidate.id)
+                }
+            }
+        }.mapValues { (_, ids) -> ids.sorted().joinToString("|") }
+        providerRegionQueries = queries.ifEmpty { mapOf(defaultRegion to providerId.toString()) }
     }
 
     fun rememberBaseFilterOptions() {
@@ -537,6 +575,8 @@ internal fun TvSeeAllScreen(
                 currentPage = currentPage,
                 totalPages = totalPages,
                 personPanelInfo = personPanelInfo,
+                addonOffset = addonOffset,
+                addonSeenKeys = addonSeenKeys.toSet(),
             ),
         )
     }
@@ -564,8 +604,8 @@ internal fun TvSeeAllScreen(
     val shouldLoadMore by remember(loading, currentPage, totalPages, renderedItems.size) {
         derivedStateOf {
             val layoutInfo = gridState.layoutInfo
-            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val totalItems = layoutInfo.totalItemsCount
+            val lastVisibleIndex = if (focusPreview) lastFocusedIndex + posterColumns else layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val totalItems = renderedItems.size
             !loading &&
                 currentPage < totalPages &&
                 renderedItems.isNotEmpty() &&
@@ -581,6 +621,19 @@ internal fun TvSeeAllScreen(
             }
 
     suspend fun fetchRailPage(page: Int): PagedResult {
+        if (isCustomSection) {
+            val section = customSection ?: return PagedResult(emptyList(), page, page, 0)
+            return personalIds.withPersonalDataScope {
+                val result = metadataRepo.loadCustomSectionPage(section, page, customSearchLists)
+                val allowed = addonContentFilter.filterItems(
+                    addonContentPolicy.state.value,
+                    com.torve.domain.model.ContentAccessContext.DEFAULT_DISCOVERY,
+                    result.items,
+                    com.torve.domain.model.ContentSourceType.TMDB,
+                ).items
+                result.copy(items = allowed)
+            }
+        }
         val queryType = queryMediaType()
         val result = runCatching {
             when {
@@ -626,9 +679,45 @@ internal fun TvSeeAllScreen(
     }
 
     suspend fun loadPage(page: Int, replace: Boolean = false) {
-        if (loading || page > totalPages) return
+        val requestedProviderQuery = providerQuerySignature
+        fun queryIsCurrent() = !isProviderSearchRail || requestedProviderQuery == latestProviderQuerySignature
+        if (loading || page > totalPages || !queryIsCurrent()) return
         loading = true
         try {
+            if (railKey.startsWith("addon:")) {
+                personalIds.withPersonalDataScope {
+                    val shelfId = railKey.removePrefix("addon:")
+                    val source = addonRepository.getEnabledAddons().firstNotNullOfOrNull { addon ->
+                        addon.manifest.catalogs.firstOrNull { addon.manifest.catalogueShelfId(it) == shelfId }
+                            ?.let { addon to it }
+                    }
+                    if (source == null) {
+                        currentPage = page
+                        totalPages = page
+                    } else {
+                        val (addon, catalogue) = source
+                        val paged = catalogue.extra.any { it.name == "skip" }
+                        if (page == 1) { addonOffset = 0; addonSeenKeys.clear() }
+                        val response = addonClient.fetchCatalog(
+                            addon.manifestUrl.removeSuffix("/manifest.json").trimEnd('/'),
+                            catalogue.type, catalogue.id, skip = addonOffset.takeIf { paged }, failOnError = true,
+                        )
+                        val incoming = response.metas.map { it.copy(type = it.type.ifBlank { catalogue.type }).toMediaItem() }
+                        val unseen = incoming.filter { addonSeenKeys.add(it.seeAllStableKey()) }
+                        val previous = items.mapTo(mutableSetOf()) { it.seeAllStableKey() }
+                        val allowed = addonContentFilter.filterItems(addonContentPolicy.state.value,
+                            com.torve.domain.model.ContentAccessContext.ADDON_SHELF, unseen,
+                            com.torve.domain.model.ContentSourceType.ADDON).items
+                        val added = allowed.filter { previous.add(it.seeAllStableKey()) }
+                        items.addAll(added)
+                        addonOffset += incoming.size
+                        currentPage = page
+                        totalPages = if (paged && unseen.isNotEmpty()) Int.MAX_VALUE else page
+                    }
+                }
+                persistSeeAllCache()
+                return
+            }
             SeeAllViewModel.pendingItems[railKey]
                 ?.takeIf { shouldUsePendingItemsForTvSeeAll(railKey) }
                 ?.let { (_, pendingItems) ->
@@ -698,7 +787,7 @@ internal fun TvSeeAllScreen(
                                 page = page,
                                 sortBy = providerDiscoverSortBy(queryType, selectedSortKey),
                                 withGenres = genreQuery,
-                                minRating = effectiveMinRating?.toFloat(),
+                                minRating = null,
                                 year = yearRange?.startYear,
                                 yearTo = yearRange?.endYear,
                                 withCompanies = selectedStudioIds
@@ -735,11 +824,11 @@ internal fun TvSeeAllScreen(
                     .groupBy { "${it.mediaType.name}:${it.mediaId}" }
                     .mapNotNull { (_, entries) -> entries.maxByOrNull { it.updatedAt } }
                     .sortedByDescending { it.updatedAt }
-                val baseItems = mergedProgress
+                val baseItems = com.torve.presentation.watching.continueWatchingEntries(mergedProgress,
+                    currentContinuing?.upNext.orEmpty(), currentContinuing?.hiddenContinueWatchingKeys.orEmpty())
                     .asSequence()
-                    .filter { targetType == null || it.mediaType == targetType }
-                    .mapNotNull { it.toMediaItemOrNull() }
-                    .filter { it.tmdbId != null }
+                    .map { it.item }
+                    .filter { targetType == null || it.type == targetType }
                     .distinctBy { it.seeAllStableKey() }
                     .toList()
                 val mergedItems = coroutineScope {
@@ -814,9 +903,9 @@ internal fun TvSeeAllScreen(
                     loading = false
                     return
                 }
-                if (isStreamingCatalogRail && titleQuery.isNotBlank()) {
+                if (providerTitleQuery.isNotBlank()) {
                     val searchPage = metadataRepo.searchMultiPaged(
-                        query = titleQuery.trim(),
+                        query = providerTitleQuery,
                         page = page,
                         type = providerContentType,
                     )
@@ -825,30 +914,29 @@ internal fun TvSeeAllScreen(
                             async {
                                 val tmdbId = item.tmdbId ?: return@async null
                                 val itemType = if (item.type == MediaType.SERIES) "tv" else "movie"
-                                val titleProviders = runCatching {
+                                val titleProviders = try {
                                     metadataRepo.getTitleWatchProviderCandidates(itemType, tmdbId)
-                                }.getOrDefault(emptyList())
-                                val resolvedIds = resolveStreamingProviderIds(
-                                    requestedName = providerDisplayName,
-                                    configuredProviderId = providerId,
-                                    region = providerDefaultRegion ?: "US",
-                                    availableProviders = titleProviders,
-                                )
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    emptyList()
+                                }
                                 val fixedCategoryGenre = railKey.substringAfterLast("_genre_", missingDelimiterValue = "")
                                     .takeIf { "_genre_" in railKey }
                                     ?.toIntOrNull()
                                 item.takeIf { candidate ->
-                                    titleProviders.any { it.id in resolvedIds } &&
+                                    tvTitleIsOnProvider(providerDisplayName, providerId, providerDefaultRegion ?: "US", titleProviders) &&
                                         listOf(candidate).filterSeeAllItems(
                                             genreIds = selectedGenreIds + listOfNotNull(fixedCategoryGenre),
                                             studioIds = selectedStudioIds,
                                             yearRanges = selectedYearRanges.map { it.startYear..it.endYear },
-                                            minRating = selectedMinRating,
+                                            minRating = null,
                                         ).isNotEmpty()
                                 }
                             }
                         }.mapNotNull { it.await() }
                     }
+                    if (!queryIsCurrent()) return
                     if (replace || page == 1) items.clear()
                     val existingKeys = items.mapTo(mutableSetOf()) { it.seeAllStableKey() }
                     items.addAll(pageItems.filter { existingKeys.add(it.seeAllStableKey()) })
@@ -860,25 +948,7 @@ internal fun TvSeeAllScreen(
                     return
                 }
 
-                val allProviderQueries = if (isStreamingCatalogRail) {
-                    providerRegionQueries
-                } else {
-                    val watchRegions = selectedProviderRegions.ifEmpty { setOf(providerDefaultRegion ?: "US") }.sorted()
-                    watchRegions.associateWith { watchRegion ->
-                        val providerNames = runCatching {
-                            metadataRepo.getWatchProviderNames(providerContentType, watchRegion)
-                        }.getOrDefault(emptyMap())
-                        resolveStreamingProviderIds(
-                            requestedName = providerDisplayName,
-                            configuredProviderId = providerId,
-                            region = watchRegion,
-                            availableProviders = providerNames.map { (id, name) ->
-                                StreamingProviderCandidate(id = id, name = name)
-                            },
-                        ).filter { it > 0 }.joinToString("|").ifBlank { providerId.toString() }
-                    }
-                }
-                val orderedQueries = allProviderQueries.entries.sortedWith(
+                val orderedQueries = providerRegionQueries.entries.sortedWith(
                     compareBy<Map.Entry<String, String>> { it.key != providerDefaultRegion }.thenBy { it.key },
                 )
                 val queryBatches = orderedQueries.chunked(TV_PROVIDER_WORLDWIDE_REGION_BATCH_SIZE)
@@ -886,8 +956,8 @@ internal fun TvSeeAllScreen(
                     loading = false
                     return
                 }
-                val batchIndex = if (isStreamingCatalogRail) (page - 1) % queryBatches.size else 0
-                val discoverPage = if (isStreamingCatalogRail) (page - 1) / queryBatches.size + 1 else page
+                val batchIndex = (page - 1) % queryBatches.size
+                val discoverPage = (page - 1) / queryBatches.size + 1
                 val providerQueries = queryBatches[batchIndex].associate { it.key to it.value }
                 val yearPlans: List<TvSeeAllYearRange?> = selectedYearRanges
                     .takeIf { it.isNotEmpty() }
@@ -921,7 +991,7 @@ internal fun TvSeeAllScreen(
                                         sortBy = effectiveSort,
                                         withGenres = effectiveGenreIds.takeIf { it.isNotEmpty() }
                                             ?.joinToString("|"),
-                                        minRating = effectiveMinRating?.toFloat(),
+                                        minRating = null,
                                         year = yearRange?.startYear,
                                         yearTo = yearRange?.endYear,
                                         withWatchProviders = providerQuery,
@@ -934,15 +1004,13 @@ internal fun TvSeeAllScreen(
                         }
                     }.map { it.await() }
                 }
+                if (!queryIsCurrent()) return
                 val pageItems = results.flatMap { it.items }.distinctBy { it.seeAllStableKey() }
                 val existingKeys = items.mapTo(mutableSetOf()) { it.seeAllStableKey() }
                 items.addAll(pageItems.filter { existingKeys.add(it.seeAllStableKey()) })
                 currentPage = page
-                totalPages = if (isStreamingCatalogRail) {
-                    (results.maxOfOrNull { it.totalPages } ?: discoverPage) * queryBatches.size
-                } else {
-                    results.maxOfOrNull { it.totalPages } ?: page
-                }
+                val reportedPages = (results.maxOfOrNull { it.totalPages } ?: discoverPage) * queryBatches.size
+                totalPages = if (page == 1) reportedPages else maxOf(totalPages, reportedPages)
                 loading = false
                 initialLoad = false
                 persistSeeAllCache()
@@ -992,6 +1060,7 @@ internal fun TvSeeAllScreen(
                 else -> fetchRailPage(page)
             }
             totalPages = result.totalPages
+            if (isCustomSection && page == 1) items.clear()
             val existingKeys = items.mapTo(mutableSetOf()) { it.seeAllStableKey() }
             items.addAll(result.items.filter { existingKeys.add(it.seeAllStableKey()) })
             currentPage = page
@@ -1003,21 +1072,26 @@ internal fun TvSeeAllScreen(
                 "loadPage failed rail=$railKey mediaType=$mediaType page=$page replace=$replace: ${error::class.simpleName}",
             )
         } finally {
-            loading = false
-            initialLoad = false
+            if (queryIsCurrent()) {
+                loading = false
+                initialLoad = false
+            }
         }
     }
 
-    LaunchedEffect(railKey, mediaType, providerQuerySignature, catalogQuerySignature) {
+    LaunchedEffect(railKey, mediaType, providerQuerySignature, catalogQuerySignature, customSection,
+        currentContinuing?.upNext, currentContinuing?.hiddenContinueWatchingKeys) {
         if (isProviderSearchRail && providerDefaultRegion == null) return@LaunchedEffect
-        if (isProviderDiscoveryRail && selectedProviderRegions.isEmpty()) return@LaunchedEffect
-        if (isStreamingCatalogRail && providerRegionQueries.isEmpty()) return@LaunchedEffect
+        if (isProviderSearchRail && providerRegionQueries.isEmpty()) return@LaunchedEffect
         val cached = TvSeeAllCache.get(cacheKey)
-        if (cached != null && shouldRestoreTvSeeAllCache(railKey, cached)) {
+        if (!railKey.startsWith("continue_watching") && cached != null && shouldRestoreTvSeeAllCache(railKey, cached)) {
             items.clear()
             items.addAll(cached.items)
             filterOptionItems.clear()
             filterOptionItems.addAll(cached.items)
+            addonSeenKeys.clear()
+            addonSeenKeys.addAll(cached.addonSeenKeys)
+            addonOffset = cached.addonOffset
             currentPage = cached.currentPage
             totalPages = cached.totalPages
             loading = false
@@ -1031,13 +1105,19 @@ internal fun TvSeeAllScreen(
         currentPage = 0
         totalPages = Int.MAX_VALUE
         loading = false
-        initialLoad = true
+        if (isCustomSection && customSection != null) {
+            items.addAll(SeeAllViewModel.pendingItems[railKey]?.second.orEmpty())
+        }
+        initialLoad = items.isEmpty()
         personPanelInfo = null
         initialFocusHandled = providerControlsInteracted
-        val initialTargetCount = if (isProviderSearchRail) 40 else TV_SEE_ALL_INITIAL_TARGET_COUNT
-        while (items.size < initialTargetCount && currentPage < totalPages) {
+        val searchingProvider = isProviderSearchRail && providerTitleQuery.isNotBlank()
+        val initialTargetCount = if (searchingProvider) 1 else if (isProviderSearchRail) 40 else TV_SEE_ALL_INITIAL_TARGET_COUNT
+        while ((currentPage == 0 || items.size < initialTargetCount) &&
+            currentPage < totalPages && (!searchingProvider || currentPage < 3)) {
+            val beforePage = currentPage
             loadPage(currentPage + 1)
-            if (totalPages == 1) break
+            if (totalPages == 1 || currentPage == beforePage) break
         }
     }
 
@@ -1047,8 +1127,12 @@ internal fun TvSeeAllScreen(
         }
     }
 
+    LaunchedEffect(providerLoadMoreNonce) {
+        if (providerLoadMoreNonce != 0) loadPage(currentPage + 1)
+    }
+
     LaunchedEffect(hasActiveFilters, renderedItems.size, currentPage, totalPages, filterBackfillAttempts) {
-        if (!hasActiveFilters || loading || currentPage >= totalPages) return@LaunchedEffect
+        if (!hasActiveFilters || loading || currentPage >= totalPages || (isProviderSearchRail && providerTitleQuery.isNotBlank())) return@LaunchedEffect
         if (renderedItems.size >= TV_SEE_ALL_FILTER_RESULT_TARGET_COUNT) return@LaunchedEffect
         if (filterBackfillAttempts >= 3) return@LaunchedEffect
         filterBackfillAttempts++
@@ -1095,11 +1179,12 @@ internal fun TvSeeAllScreen(
     // Background ratings enrichment — populate SQLite cache + update the visible
     // window in place. TMDB fallback is display-only; it does not make a card
     // "enriched enough", so newly paged/visible TMDB-only cards are still queued.
-    LaunchedEffect(renderedItems, gridState.firstVisibleItemIndex, posterColumns) {
+    val ratingWindowStart = if (focusPreview) (lastFocusedIndex.coerceAtLeast(0) / posterColumns) * posterColumns else gridState.firstVisibleItemIndex
+    LaunchedEffect(renderedItems.map { it.seeAllStableKey() }, ratingWindowStart, posterColumns, settingsState.personalDataUserId) {
         if (renderedItems.isEmpty()) return@LaunchedEffect
         val layoutInfo = gridState.layoutInfo
-        val firstVisible = layoutInfo.visibleItemsInfo.minOfOrNull { it.index }
-            ?: gridState.firstVisibleItemIndex
+        val firstVisible = if (focusPreview) ratingWindowStart else layoutInfo.visibleItemsInfo.minOfOrNull { it.index }
+            ?: ratingWindowStart
         val visibleCount = layoutInfo.visibleItemsInfo.size.takeIf { it > 0 }
             ?: (posterColumns * 3)
         val start = firstVisible.coerceIn(0, renderedItems.lastIndex)
@@ -1115,13 +1200,11 @@ internal fun TvSeeAllScreen(
         )
 
         val snapshot = renderedItems.subList(start, end)
-            .filter { it.needsExternalRatingEnrichment() }
+            .filter { it.catalogueNotice == null && it.needsExternalRatingEnrichment() }
             .filterNot { it.seeAllStableKey() in ratingEnrichmentAttemptedKeys }
             .take(48)
         if (snapshot.isEmpty()) return@LaunchedEffect
 
-        val originalKeys = snapshot.map { it.seeAllStableKey() }.toSet()
-        ratingEnrichmentAttemptedKeys = ratingEnrichmentAttemptedKeys + originalKeys
         Log.d(TV_SEE_ALL_LOG_TAG, "see_all_visible_enrichment_started items=${snapshot.size}")
 
         launch(Dispatchers.IO) {
@@ -1130,22 +1213,15 @@ internal fun TvSeeAllScreen(
                     ?: prefsRepo.getString(SettingsViewModel.KEY_MDBLIST_API_KEY)
                     ?: MdbListApi.DEFAULT_API_KEY
             }.getOrDefault(MdbListApi.DEFAULT_API_KEY)
-            val remainingMs = ratingsEnricher.rateLimitRemainingMs()
-            if (remainingMs > 0L) delay(remainingMs + 2_000L)
-            // Provider discovery promises the same IMDb-enriched browsing
-            // experience as Search. Use the focused IMDb path here: it
-            // hydrates cache first and then fetches only the fields the card
-            // and preview need, while the already-rendered poster grid stays
-            // available and stable.
-            val enriched = if (isProviderSearchRail) {
-                ratingsEnricher.enrichImdbList(snapshot, apiKey)
-            } else {
-                ratingsEnricher.enrichList(snapshot, apiKey)
-            }
-            val enrichedByOriginalKey = snapshot.zip(enriched).associate { (before, after) ->
+            // The full chain includes the backend and cache when a direct
+            // provider is cooling down. Publish each visible batch immediately.
+            for (batch in snapshot.chunked(4)) {
+            val enriched = ratingsEnricher.enrichList(batch, apiKey)
+            val enrichedByOriginalKey = batch.zip(enriched).associate { (before, after) ->
                 before.seeAllStableKey() to before.mergeSeeAllEnrichedItem(after)
             }
             withContext(Dispatchers.Main) {
+                ratingEnrichmentAttemptedKeys = ratingEnrichmentAttemptedKeys + batch.map { it.seeAllStableKey() }
                 recordSeeAllEnrichedItems(enrichedByOriginalKey.values)
                 items.replaceSeeAllItemsByKey(enrichedByOriginalKey)
                 updateFocusedItemFromReplacements(enrichedByOriginalKey)
@@ -1154,6 +1230,7 @@ internal fun TvSeeAllScreen(
                     TV_SEE_ALL_LOG_TAG,
                     "see_all_visible_enrichment_completed items=${enrichedByOriginalKey.size}",
                 )
+            }
             }
         }
     }
@@ -1201,7 +1278,7 @@ internal fun TvSeeAllScreen(
 
     LaunchedEffect(sortOptions, selectedSortIndex) {
         if (sortOptions.isNotEmpty()) {
-            onFirstContentRequester(if (isStreamingCatalogRail) catalogSearchRequester else firstItemFocusRequester)
+            onFirstContentRequester(if (isProviderSearchRail) catalogSearchRequester else firstItemFocusRequester)
         }
     }
 
@@ -1261,16 +1338,21 @@ internal fun TvSeeAllScreen(
     // Auto-focus once content loads so D-pad works immediately.
     LaunchedEffect(initialLoad, renderedItems.size, sortOptions.size, selectedSortIndex) {
         if (!initialLoad && !initialFocusHandled && (sortOptions.isNotEmpty() || renderedItems.isNotEmpty())) {
-            try {
-                if (isStreamingCatalogRail) {
-                    catalogSearchRequester.requestFocus()
-                } else if (renderedItems.isNotEmpty()) {
-                    firstItemFocusRequester.requestFocus()
-                } else if (sortOptions.isNotEmpty()) {
-                    sortToggleRequester.requestFocus()
+            val requester = when {
+                isProviderSearchRail -> catalogSearchRequester
+                renderedItems.isNotEmpty() -> firstItemFocusRequester
+                else -> sortToggleRequester
+            }
+            // Lazy posters attach after their parent has committed. A failed
+            // request must not mark entry complete and leave focus on the toolbar.
+            repeat(12) {
+                withFrameNanos { }
+                if (initialFocusHandled) return@LaunchedEffect
+                if (runCatching { requester.requestFocus() }.isSuccess) {
+                    initialFocusHandled = true
+                    return@LaunchedEffect
                 }
-                initialFocusHandled = true
-            } catch (_: IllegalStateException) { /* not yet attached */ }
+            }
         }
     }
 
@@ -1290,9 +1372,9 @@ internal fun TvSeeAllScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Obsidian),
+            .background(if (com.torve.android.ui.community.LocalPersonalAppearance.current.active) androidx.compose.ui.graphics.Color.Transparent else Obsidian),
     ) {
-        if (!cinematicBackgroundUrl.isNullOrBlank()) {
+        if (!com.torve.android.ui.community.LocalPersonalAppearance.current.active && !cinematicBackgroundUrl.isNullOrBlank()) {
             Crossfade(
                 targetState = cinematicBackgroundUrl,
                 label = "seeAllCinematicBackground",
@@ -1307,6 +1389,7 @@ internal fun TvSeeAllScreen(
                 )
             }
         }
+        if (!com.torve.android.ui.community.LocalPersonalAppearance.current.active) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1334,6 +1417,8 @@ internal fun TvSeeAllScreen(
                 ),
         )
 
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1344,6 +1429,7 @@ internal fun TvSeeAllScreen(
         val posterColumnsRequester = remember(screenId, "poster_columns") { FocusRequester() }
         val providerMovieRequester = remember(screenId, "provider_movie") { FocusRequester() }
         val providerSeriesRequester = remember(screenId, "provider_series") { FocusRequester() }
+        val providerMoreRequester = remember(screenId, "provider_more") { FocusRequester() }
 
         // Provider identity and its deliberately compact search control share one header row.
         if (isProviderSearchRail) {
@@ -1365,14 +1451,13 @@ internal fun TvSeeAllScreen(
                         .width(if (isNetflix) 176.dp else 220.dp)
                         .height(if (isNetflix) 53.dp else 66.dp),
                 )
-                if (isStreamingCatalogRail) {
-                    TvClickToEditSearchField(
+                TvClickToEditSearchField(
                         value = titleQuery,
                         onValueChange = {
                             providerControlsInteracted = true
                             titleQuery = it
                         },
-                        placeholder = "Search movies or series",
+                        placeholder = localizedUiText("Search $providerDisplayName"),
                         onNavigateDown = {
                             runCatching { providerMovieRequester.requestFocus() }
                             onContentFocused(providerMovieRequester)
@@ -1387,8 +1472,7 @@ internal fun TvSeeAllScreen(
                             .onFocusChanged {
                                 if (it.isFocused) onContentFocused(catalogSearchRequester)
                             },
-                    )
-                }
+                )
             }
         } else if (!isPersonCreditsRail) {
             Text(
@@ -1400,15 +1484,6 @@ internal fun TvSeeAllScreen(
             )
         }
 
-        val providerRegions = remember(providerDefaultRegion, isStreamingCatalogRail) {
-            if (isStreamingCatalogRail) emptyList() else {
-                listOfNotNull(providerDefaultRegion, "US", "DE", "GB", "CA", "AU", "AT", "CH", "FR")
-                    .distinct()
-            }
-        }
-        val providerRegionRequesters = remember(providerRegions) {
-            List(providerRegions.size) { FocusRequester() }
-        }
         val rememberedPosterRequester = lastFocusedKey?.let(focusRequesters::get)
         val afterFiltersRequester = when {
             rememberedPosterRequester != null -> rememberedPosterRequester
@@ -1461,18 +1536,19 @@ internal fun TvSeeAllScreen(
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(bottom = if (showFilters || showSortOptions) 10.dp else 16.dp),
+            modifier = Modifier.padding(bottom = if (showFilters || showSortOptions) 10.dp else 16.dp)
+                .horizontalScroll(rememberScrollState()).testTag("seeall.toolbar"),
         ) {
             if (isProviderSearchRail) {
                 TvSeeAllFilterChip(
-                    label = "Movies",
+                    label = localizedUiText("Movies"),
                     selected = providerContentType == "movie",
                     modifier = Modifier
                         .focusRequester(providerMovieRequester)
                         .focusProperties {
                             left = railFocusRequester
                             right = providerSeriesRequester
-                            if (isStreamingCatalogRail) up = catalogSearchRequester
+                            up = catalogSearchRequester
                             if (showFilters) {
                                 down = firstFilterRequester
                             } else {
@@ -1486,14 +1562,14 @@ internal fun TvSeeAllScreen(
                     },
                 )
                 TvSeeAllFilterChip(
-                    label = "Series",
+                    label = localizedUiText("Series"),
                     selected = providerContentType == "tv",
                     modifier = Modifier
                         .focusRequester(providerSeriesRequester)
                         .focusProperties {
                             left = providerMovieRequester
-                            right = providerRegionRequesters.firstOrNull() ?: filterToggleRequester
-                            if (isStreamingCatalogRail) up = catalogSearchRequester
+                            right = filterToggleRequester
+                            up = catalogSearchRequester
                             if (showFilters) {
                                 down = firstFilterRequester
                             } else {
@@ -1506,34 +1582,6 @@ internal fun TvSeeAllScreen(
                         providerContentType = "tv"
                     },
                 )
-                providerRegions.forEachIndexed { index, region ->
-                    val requester = providerRegionRequesters[index]
-                    TvSeeAllFilterChip(
-                        label = region,
-                        selected = region in selectedProviderRegions,
-                        modifier = Modifier
-                            .focusRequester(requester)
-                            .focusProperties {
-                                left = if (index == 0) providerSeriesRequester else providerRegionRequesters[index - 1]
-                                right = providerRegionRequesters.getOrNull(index + 1) ?: filterToggleRequester
-                                if (isStreamingCatalogRail) up = catalogSearchRequester
-                                if (showFilters) {
-                                    down = firstFilterRequester
-                                } else {
-                                    afterFiltersRequester?.let { down = it }
-                                }
-                            },
-                        onFocused = { onContentFocused(requester) },
-                        onClick = {
-                            providerControlsInteracted = true
-                            selectedProviderRegions = if (region in selectedProviderRegions) {
-                                selectedProviderRegions.minus(region).takeIf { it.isNotEmpty() } ?: selectedProviderRegions
-                            } else {
-                                selectedProviderRegions + region
-                            }
-                        },
-                    )
-                }
             }
             val hasFilterSelections = selectedGenreIds.isNotEmpty() ||
                 selectedStudioIds.isNotEmpty() ||
@@ -1541,19 +1589,19 @@ internal fun TvSeeAllScreen(
                 selectedMinRating != null ||
                 titleQuery.isNotBlank()
             TvSeeAllFilterChip(
-                label = "Filters",
+                label = localizedUiText("Filters"),
                 selected = showFilters,
                 modifier = Modifier
                     .focusRequester(filterToggleRequester)
                     .focusProperties {
                         left = if (isProviderSearchRail) {
-                            providerRegionRequesters.lastOrNull() ?: providerSeriesRequester
-                        } else if (isStreamingCatalogRail) {
+                            providerSeriesRequester
+                        } else if (isProviderSearchRail) {
                             catalogSearchRequester
                         } else {
                             railFocusRequester
                         }
-                        if (isStreamingCatalogRail) {
+                        if (isProviderSearchRail) {
                             up = catalogSearchRequester
                         }
                         right = sortToggleRequester
@@ -1575,14 +1623,14 @@ internal fun TvSeeAllScreen(
                 },
             )
             TvSeeAllFilterChip(
-                label = "Sort: ${sortOptions.getOrNull(selectedSortIndex)?.label ?: "Default"}",
+                label = localizedUiText("Sort: ${sortOptions.getOrNull(selectedSortIndex)?.label ?: "Default"}"),
                 selected = showSortOptions,
                 modifier = Modifier
                     .focusRequester(sortToggleRequester)
                     .focusProperties {
                         left = filterToggleRequester
                         right = if (hasFilterSelections) clearRequester else posterColumnsRequester
-                        if (isStreamingCatalogRail) up = catalogSearchRequester
+                        if (isProviderSearchRail) up = catalogSearchRequester
                         down = if (showSortOptions) {
                             sortRequesters.firstOrNull() ?: afterFiltersRequester ?: FocusRequester.Default
                         } else {
@@ -1599,13 +1647,13 @@ internal fun TvSeeAllScreen(
             )
             if (hasFilterSelections) {
                 TvSeeAllFilterChip(
-                    label = "Clear",
+                    label = localizedUiText("Clear"),
                     modifier = Modifier
                         .focusRequester(clearRequester)
                         .focusProperties {
                             left = sortToggleRequester
                             right = posterColumnsRequester
-                            if (isStreamingCatalogRail) up = catalogSearchRequester
+                            if (isProviderSearchRail) up = catalogSearchRequester
                             if (showFilters) {
                                 down = firstFilterRequester
                             } else {
@@ -1627,12 +1675,12 @@ internal fun TvSeeAllScreen(
                 )
             }
             TvSeeAllFilterChip(
-                label = "Posters: $posterColumns",
+                label = localizedUiText("Posters: $posterColumns"),
                 modifier = Modifier
                     .focusRequester(posterColumnsRequester)
                     .focusProperties {
                         left = if (hasFilterSelections) clearRequester else sortToggleRequester
-                        if (isStreamingCatalogRail) up = catalogSearchRequester
+                        if (isProviderSearchRail) up = catalogSearchRequester
                         if (showFilters) {
                             down = firstFilterRequester
                         } else {
@@ -1749,7 +1797,7 @@ internal fun TvSeeAllScreen(
         }
 
         when {
-            initialLoad -> {
+            initialLoad || (isProviderSearchRail && (titleQuery.trim() != providerTitleQuery || (loading && items.isEmpty()))) -> {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
@@ -1759,23 +1807,49 @@ internal fun TvSeeAllScreen(
             }
 
             items.isEmpty() -> {
-                Box(
+                Column(
                     modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 ) {
                     Text(
-                        text = if (isProviderSearchRail) {
+                        text = localizedUiText(if (isProviderSearchRail) {
                             "No ${if (providerContentType == "tv") "series" else "movies"} match these filters for $providerDisplayName."
                         } else {
                             stringResource(R.string.tv_no_data)
-                        },
+                        }),
                         style = MaterialTheme.typography.titleLarge,
                         color = Silver,
                     )
+                    if (isProviderSearchRail && providerTitleQuery.isNotBlank() && currentPage in 1 until totalPages) {
+                        TvSeeAllFilterChip(label = localizedUiText("Search more"),
+                            modifier = Modifier.focusRequester(providerMoreRequester),
+                            onFocused = { onContentFocused(providerMoreRequester) }, onClick = { providerLoadMoreNonce++ })
+                    }
                 }
             }
 
             else -> {
+                val focusedKey = focusedMediaItem?.seeAllStableKey()
+                val previewItem = renderedItems.firstOrNull { it.seeAllStableKey() == focusedKey }
+                    ?: focusedMediaItem ?: renderedItems.firstOrNull()
+                if (focusPreview) {
+                    com.torve.android.tv.components.TvFocusPreviewGrid(
+                        items = renderedItems, screenId = screenId, columns = posterColumns,
+                        railFocusRequester = railFocusRequester, entryRequester = firstItemFocusRequester,
+                        headerRequester = if (showFilters) firstFilterRequester else sortToggleRequester,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        onFirstContentRequester = { if (!isProviderSearchRail) onFirstContentRequester(it) },
+                        onContentFocused = onContentFocused, registerFocusHandle = registerFocusHandle,
+                        contextActions = contextMenuActionsForItem, onContextAction = onContextMenuAction,
+                        hero = { TvBrowsePreviewPanel(focusedItem = focusedMediaItem ?: previewItem,
+                            modifier = Modifier.fillMaxWidth().height(180.dp)) },
+                        onFocused = { item, index ->
+                            focusedMediaItem = item; lastFocusedIndex = index; lastFocusedKey = item.seeAllStableKey()
+                            posterBackTargetsFilters = isProviderSearchRail
+                            if (showFilters) showFilters = false
+                        }, onClick = onMediaClick)
+                } else
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -1791,12 +1865,6 @@ internal fun TvSeeAllScreen(
                                 .fillMaxSize(),
                         )
                     } else {
-                        val rawPreviewItem = focusedMediaItem ?: renderedItems.firstOrNull()
-                        val previewItem = rawPreviewItem?.let { item ->
-                            enrichedSeeAllItemsByKey[item.seeAllStableKey()]
-                                ?.let { item.mergeSeeAllEnrichedItem(it) }
-                                ?: item
-                        }
                         TvBrowsePreviewPanel(
                             focusedItem = previewItem,
                             modifier = Modifier
@@ -1841,11 +1909,14 @@ internal fun TvSeeAllScreen(
                                 externalRequester = baseRequester,
                             )
                             if (index == 0) {
-                                if (!isStreamingCatalogRail) onFirstContentRequester(requester)
+                                if (!isProviderSearchRail) onFirstContentRequester(requester)
                             }
 
                             SeeAllPosterCard(
                                 item = item,
+                                showRatings = showPosterRatings,
+                                maxPosterRatings = if (posterColumns >= 5) 1 else 2,
+                                ratingPrefs = settingsState.ratingPrefs,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(2f / 3f)
@@ -1873,9 +1944,17 @@ internal fun TvSeeAllScreen(
                                         ?: item
                                     lastFocusedIndex = index
                                     lastFocusedKey = itemKey
-                                    posterBackTargetsFilters = isStreamingCatalogRail
+                                    posterBackTargetsFilters = isProviderSearchRail
                                     if (showFilters) {
                                         showFilters = false
+                                    }
+                                },
+                                onContextMenu = {
+                                    val actions = contextMenuActionsForItem?.invoke(item, null).orEmpty()
+                                    if (actions.isNotEmpty()) {
+                                        focusRestoreController.markFocused(target)
+                                        posterMenuReturn = requester
+                                        posterMenu = com.torve.android.tv.components.TvMediaContextMenuState(item, null, null, actions)
                                     }
                                 },
                                 onClick = {
@@ -2067,7 +2146,7 @@ private fun TvPersonInfoPanel(
     }
 }
 
-private enum class TvSeeAllSortKey {
+internal enum class TvSeeAllSortKey {
     DEFAULT,
     RATING_DESC,
     TITLE_ASC,
@@ -2150,7 +2229,7 @@ private fun sortOptionsForRail(railKey: String): List<TvSeeAllSortOption> {
     }
     return listOf(
         TvSeeAllSortOption(TvSeeAllSortKey.DEFAULT, firstLabel),
-        TvSeeAllSortOption(TvSeeAllSortKey.RATING_DESC, "IMDb Rating"),
+        TvSeeAllSortOption(TvSeeAllSortKey.RATING_DESC, "Highest IMDb rating"),
         TvSeeAllSortOption(TvSeeAllSortKey.TITLE_ASC, "A-Z"),
         TvSeeAllSortOption(TvSeeAllSortKey.TITLE_DESC, "Z-A"),
         TvSeeAllSortOption(TvSeeAllSortKey.NEWEST_RELEASE, "Newest Release"),
@@ -2179,8 +2258,10 @@ private fun defaultSortKeyForRail(
         else -> sortOptions.firstOrNull()?.key ?: TvSeeAllSortKey.DEFAULT
     }
 
-private fun shouldUsePendingItemsForTvSeeAll(railKey: String): Boolean =
+internal fun shouldUsePendingItemsForTvSeeAll(railKey: String): Boolean =
     when {
+        railKey.startsWith("custom:") -> false
+        railKey.startsWith("addon:") -> false
         railKey.startsWith("trending_") -> false
         railKey.startsWith("popular_") -> false
         railKey.startsWith("top_rated_") -> false
@@ -2206,6 +2287,7 @@ private fun shouldRestoreTvSeeAllCache(
     entry: TvSeeAllCacheEntry,
 ): Boolean {
     if (entry.items.isEmpty()) return false
+    if (railKey.startsWith("custom:")) return false
     if (shouldUsePendingItemsForTvSeeAll(railKey)) return true
     if (railKey.startsWith("provider_") || railKey.startsWith("streaming_catalog_")) {
         return entry.currentPage > 1 || entry.items.size >= 40
@@ -2217,7 +2299,7 @@ private fun shouldRestoreTvSeeAllCache(
     return entry.currentPage > 1 || entry.items.size >= TV_SEE_ALL_INITIAL_TARGET_COUNT
 }
 
-private fun sortSeeAllItems(
+internal fun sortSeeAllItems(
     items: List<MediaItem>,
     sortKey: TvSeeAllSortKey,
 ): List<MediaItem> {
@@ -2306,7 +2388,7 @@ private fun List<MediaItem>.availableSeeAllStudios(): List<Pair<Int, String>> =
         .sortedByDescending { it.value }
         .map { it.key }
 
-private fun List<MediaItem>.filterSeeAllItems(
+internal fun List<MediaItem>.filterSeeAllItems(
     genreIds: Set<Int>,
     studioIds: Set<Int>,
     yearRanges: List<IntRange>,
@@ -2316,14 +2398,14 @@ private fun List<MediaItem>.filterSeeAllItems(
             (genreIds.isEmpty() || item.genreIds.any { it in genreIds } || item.genres.any { it.id in genreIds }) &&
             (studioIds.isEmpty() || item.studios.any { it.id in studioIds }) &&
             (yearRanges.isEmpty() || item.year?.let { year -> yearRanges.any { year in it } } == true) &&
-            (minRating == null || (item.rating ?: 0.0) >= minRating)
+            (minRating == null || (item.seeAllExternalRating10() ?: -1.0) >= minRating)
     }
 
 private fun MediaItem.seeAllExternalRating10(): Double? =
     ratings?.imdbScore
         ?.takeIf { it > 0f }
         ?.toDouble()
-        ?: rating?.takeIf { it > 0.0 }
+
 
 @Composable
 private fun TvSeeAllFilterRows(
@@ -2366,7 +2448,7 @@ private fun TvSeeAllFilterRows(
                 add(
                     TvSeeAllFilterGroup(
                         "rating",
-                        "TMDB rating",
+                        "Minimum IMDb rating",
                         ratingThresholds.map { it.toInt() to "${it.toInt()}+" },
                     ),
                 )
@@ -2399,7 +2481,7 @@ private fun TvSeeAllFilterRows(
         visualRows.forEachIndexed { rowIndex, row ->
             row.groupLabel?.let { label ->
                 Text(
-                    text = label,
+                    text = localizedUiText(label),
                     style = MaterialTheme.typography.labelMedium,
                     color = Silver,
                     fontWeight = FontWeight.Medium,
@@ -2454,7 +2536,8 @@ private fun TvSeeAllFilterRows(
     }
 }
 
-private fun MediaItem.seeAllStableKey(): String = "${type.name}:${tmdbId ?: id}"
+private fun MediaItem.seeAllStableKey(): String =
+    "${type.name}:${if (id.startsWith("trakt-calendar:")) id else tmdbId ?: id}"
 
 private fun genreLabelForId(id: Int): String? = when (id) {
     28 -> "Action"
@@ -2510,24 +2593,6 @@ private fun TvSeeAllFilterChip(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val backgroundColor by animateColorAsState(
-        targetValue = when {
-            focused && selected -> Amber.copy(alpha = 0.30f)
-            selected -> Amber.copy(alpha = 0.22f)
-            focused -> Graphite.copy(alpha = 0.95f)
-            else -> Charcoal.copy(alpha = 0.64f)
-        },
-        label = "tvSeeAllFilterBackground",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            focused && selected -> Snow
-            selected -> Amber
-            focused -> AmberLight
-            else -> Snow.copy(alpha = 0.10f)
-        },
-        label = "tvSeeAllFilterBorder",
-    )
     Box(
         modifier = modifier
             .height(30.dp)
@@ -2536,9 +2601,7 @@ private fun TvSeeAllFilterChip(
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
             }
-            .clip(RoundedCornerShape(999.dp))
-            .background(backgroundColor)
-            .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(999.dp))
+            .tvGlassControl(focused, selected, cornerRadius = 999.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -2548,7 +2611,7 @@ private fun TvSeeAllFilterChip(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = label,
+            text = localizedUiText(label),
             style = MaterialTheme.typography.labelMedium,
             color = if (focused && selected) Snow else if (selected) AmberLight else Snow,
             fontWeight = FontWeight.Medium,
@@ -2568,27 +2631,6 @@ private fun TvSeeAllSortButton(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val backgroundColor by animateColorAsState(
-        targetValue = when {
-            selected -> Amber
-            focused -> Graphite.copy(alpha = 0.95f)
-            else -> Charcoal.copy(alpha = 0.75f)
-        },
-        label = "tvSeeAllSortBackground",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = if (selected) Obsidian else Snow,
-        label = "tvSeeAllSortText",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            focused && selected -> Snow
-            focused -> AmberLight
-            selected -> Amber.copy(alpha = 0.72f)
-            else -> Snow.copy(alpha = 0.10f)
-        },
-        label = "tvSeeAllSortBorder",
-    )
 
     Box(
         modifier = modifier
@@ -2598,9 +2640,7 @@ private fun TvSeeAllSortButton(
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
             }
-            .clip(RoundedCornerShape(999.dp))
-            .background(backgroundColor)
-            .border(if (focused) 3.dp else 1.dp, borderColor, RoundedCornerShape(999.dp))
+            .tvGlassControl(focused, selected, cornerRadius = 999.dp, focusBorderWidth = 3.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -2610,9 +2650,9 @@ private fun TvSeeAllSortButton(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = label,
+            text = localizedUiText(label),
             style = MaterialTheme.typography.labelMedium,
-            color = contentColor,
+            color = Snow,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -2621,13 +2661,22 @@ private fun TvSeeAllSortButton(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun SeeAllPosterCard(
+internal fun SeeAllPosterCard(
     item: MediaItem,
+    showRatings: Boolean,
+    maxPosterRatings: Int,
+    ratingPrefs: RatingDisplayPrefs,
     modifier: Modifier,
     onFocused: () -> Unit,
     onClick: () -> Unit,
+    onContextMenu: (() -> Unit)? = null,
 ) {
+    if (item.catalogueNotice != null) {
+        com.torve.android.ui.community.CatalogueNoticeCard(item, modifier, onFocused)
+        return
+    }
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(targetValue = if (focused) 1.035f else 1f, label = "seeAllCardScale")
     val borderColor by animateColorAsState(
@@ -2645,7 +2694,14 @@ private fun SeeAllPosterCard(
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
             }
-            .clickable(
+            .onPreviewKeyEvent { event ->
+                if (event.key == Key.Menu && onContextMenu != null) {
+                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) onContextMenu()
+                    true
+                } else false
+            }
+            .combinedClickable(
+                onLongClick = onContextMenu,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
@@ -2656,7 +2712,7 @@ private fun SeeAllPosterCard(
             .background(baseColor)
             .border(if (focused) 3.dp else 1.dp, borderColor, RoundedCornerShape(16.dp)),
     ) {
-        val imageUrl = item.posterUrl ?: item.backdropUrl
+        val (imageUrl, artworkFailed) = com.torve.android.ui.community.stableArtwork(item, false)
         if (imageUrl.isNullOrBlank()) {
             Box(
                 modifier = Modifier
@@ -2678,11 +2734,14 @@ private fun SeeAllPosterCard(
         } else {
             AsyncImage(
                 model = imageUrl,
+                onError = { artworkFailed() },
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
         }
-
+        if (showRatings) {
+            TvPosterRatingPills(item, ratingPrefs, Modifier.align(Alignment.BottomStart).padding(start = 4.dp, bottom = 8.dp), maxRatings = maxPosterRatings)
+        }
     }
 }

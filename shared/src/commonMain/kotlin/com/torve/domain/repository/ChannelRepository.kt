@@ -7,6 +7,11 @@ import com.torve.domain.model.Channel
 import com.torve.domain.model.ChannelContentType
 import com.torve.domain.model.ChannelPlaylist
 
+data class PlaylistEditResult(val playlist: ChannelPlaylist, val sourceChanged: Boolean)
+
+/** Messages from playlist editing are safe to show alongside the form. */
+class PlaylistEditException(message: String) : IllegalArgumentException(message)
+
 /**
  * Download-phase progress report for M3U playlist fetching.
  *
@@ -38,6 +43,12 @@ data class VodCategoryTypeCount(
     val groupTitle: String,
     val contentType: ChannelContentType,
     val count: Long,
+    val countryTag: String? = null,
+)
+
+data class VodCountryFilter(
+    val countryTags: Set<String>,
+    val untaggedGroups: Set<String>,
 )
 
 data class ChannelPlaylistSummary(
@@ -90,6 +101,13 @@ interface ChannelRepository {
         epgUrl = epgUrl,
     )
     suspend fun removePlaylist(id: String)
+    suspend fun editPlaylist(
+        id: String,
+        name: String,
+        address: String,
+        username: String?,
+        newPassword: String?,
+    ): PlaylistEditResult = throw UnsupportedOperationException("Playlist editing is unavailable")
     /**
      * Adopt the account-synchronized ID for an equivalent local playlist while
      * preserving its catalog, EPG, favorites, selection and credentials.
@@ -121,6 +139,11 @@ interface ChannelRepository {
     suspend fun getChannelsByGroup(playlistId: String): Map<String, List<Channel>>
     suspend fun getEnrichedChannels(playlistId: String): List<EnrichedChannel>
     suspend fun searchChannels(query: String): List<Channel>
+    suspend fun searchLiveChannels(playlistId: String, query: String): List<Channel> =
+        searchChannels(query).filter {
+            it.playlistId == playlistId &&
+                (it.contentType == ChannelContentType.LIVE || it.contentType == ChannelContentType.UNKNOWN)
+        }
     suspend fun getEpg(playlistId: String): EpgData
     suspend fun getEpgLoadError(playlistId: String): String?
     suspend fun getProgrammes(channelId: String): List<EpgProgramme>
@@ -157,6 +180,14 @@ interface ChannelRepository {
         .toList()
 
     suspend fun getTotalChannelCount(playlistId: String): Long
+    suspend fun getVodChannelsForCountry(
+        playlistId: String,
+        type: ChannelContentType,
+        filter: VodCountryFilter,
+        groups: List<String> = emptyList(),
+        query: String? = null,
+        limit: Int,
+    ): List<Channel> = emptyList()
     suspend fun getVodSeriesEpisodes(channel: Channel): List<Channel> = emptyList()
     suspend fun resolveFirstVodSeriesEpisode(channel: Channel): Channel? = null
     fun syncHiddenChannelsToDb(hiddenIds: Set<String>)

@@ -1,5 +1,9 @@
 package com.torve.android.tv.components
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
+import com.torve.presentation.watching.forPresentation
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -8,6 +12,11 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,12 +37,18 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -46,6 +61,11 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,7 +91,10 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlin.math.roundToInt
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TvEpisodePicker(
     seasons: List<Season>,
@@ -81,7 +104,8 @@ fun TvEpisodePicker(
     seasonDetailError: String? = null,
     watchedEpisodes: Set<String>,
     watchProgress: WatchProgress?,
-    availableInJellyfinEpisodes: Set<Pair<Int, Int>> = emptySet(),
+    jellyfinCopies: com.torve.data.integrations.LibraryServerAvailability? = null,
+    embyCopies: com.torve.data.integrations.EmbyAvailability? = null,
     ratingPrefs: RatingDisplayPrefs = RatingDisplayPrefs(),
     seriesBackdropUrl: String? = null,
     seriesPosterUrl: String? = null,
@@ -98,6 +122,13 @@ fun TvEpisodePicker(
     preferredEpisode: Pair<Int, Int>? = null,
     restoreFocusEpisode: Pair<Int, Int>? = null,
     onEpisodeFocusRestored: () -> Unit = {},
+    isActive: Boolean = true,
+    heroFocusRequester: FocusRequester? = null,
+    onNavigateUpFromSeasonControls: (() -> Unit)? = null,
+    hideUnwatchedSpoilers: Boolean = false,
+    plexEpisodeAudio: Map<Int, List<String>?> = emptyMap(),
+    onSelectedSeasonRequester: (FocusRequester) -> Unit = {},
+    onSeasonControlsFocusChanged: (Boolean) -> Unit = {},
 ) {
     val seasonsLabel = stringResource(R.string.tv_episodes_title)
     val seasonNumbers = remember(seasons) {
@@ -111,10 +142,22 @@ fun TvEpisodePicker(
         ?.let { seasonRequesters[it] }
         ?: fallbackSeasonRequester
     val selectedSeasonRequester = seasonRequesters[selectedSeason] ?: firstSeasonRequester
+    androidx.compose.runtime.LaunchedEffect(selectedSeasonRequester) {
+        onSelectedSeasonRequester(selectedSeasonRequester)
+    }
     val retryEpisodeRequester = remember { FocusRequester() }
-    val seasonsListState = rememberLazyListState()
+    val seasonsScrollState = rememberScrollState()
+    var seasonsViewportWidth by remember { mutableIntStateOf(0) }
+    val seasonBounds = remember(seasonNumbers) { mutableStateMapOf<Int, SeasonControlBounds>() }
+    var watchedActionBounds by remember { mutableStateOf<SeasonControlBounds?>(null) }
     val episodesListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val markSeasonWatchedRequester = remember { FocusRequester() }
+    var watchedActionHasFocus by remember { mutableStateOf(false) }
+    var focusedSeasonNumber by remember { mutableStateOf<Int?>(null) }
+    var focusedEpisodeNumber by remember(selectedSeason) { mutableStateOf<Int?>(null) }
+    var pendingWatchedFocusRestore by remember { mutableStateOf<SeasonWatchedFocusRestore?>(null) }
+
     // Never render the previous season while a newly selected season is loading.
     val selectedSeasonDetail = seasonDetail?.takeIf { it.seasonNumber == selectedSeason }
     val episodeNumbers = remember(selectedSeason, selectedSeasonDetail?.episodes) {
@@ -154,22 +197,52 @@ fun TvEpisodePicker(
     }
     val selectedSeasonFullyWatched = selectedSeasonEpisodeCount > 0 &&
         selectedSeasonWatchedCount >= selectedSeasonEpisodeCount
-    androidx.compose.runtime.LaunchedEffect(selectedSeason, seasonNumbers) {
-        val selectedIndex = seasonNumbers.indexOf(selectedSeason).coerceAtLeast(0)
-        seasonsListState.scrollToItem(selectedIndex)
+
+    fun markSeasonWatched(season: Int, fromAction: Boolean) {
+        val count = if (season == selectedSeason) selectedSeasonEpisodeCount
+            else seasons.firstOrNull { it.seasonNumber == season }?.episodeCount ?: 0
+        if ((1..count).any { "s${season}e$it" !in watchedEpisodes }) {
+            pendingWatchedFocusRestore = SeasonWatchedFocusRestore(season, fromAction, watchedEpisodes)
+        }
+        onMarkSeasonWatched(season)
+    }
+    suspend fun revealSeasonControl(bounds: SeasonControlBounds) {
+        if (seasonsViewportWidth <= 0) return
+        val start = seasonsScrollState.value
+        val target = when {
+            bounds.start < start -> bounds.start
+            bounds.end > start + seasonsViewportWidth -> bounds.end - seasonsViewportWidth
+            else -> start
+        }.coerceIn(0, seasonsScrollState.maxValue)
+        if (target != start) seasonsScrollState.animateScrollTo(target)
+    }
+    androidx.compose.runtime.LaunchedEffect(selectedSeason, seasonNumbers, seasonBounds[selectedSeason], seasonsViewportWidth) {
+        if (watchedActionHasFocus || pendingWatchedFocusRestore != null) return@LaunchedEffect
+        // Selection keeps its current position. Reveal only the clipped edge.
+        seasonBounds[selectedSeason]?.let { revealSeasonControl(it) }
     }
     // Show the resolved resume/first-unwatched episode without stealing focus
     // from the detail page's current action.
     androidx.compose.runtime.LaunchedEffect(selectedSeason, preferredEpisodeNumber, episodeNumbers) {
+        // A new Watch now target must not scroll the returning/focused episode
+        // out of composition, including after a watched-state mutation.
+        if (restoreFocusEpisode != null || focusedEpisodeNumber != null) return@LaunchedEffect
         val preferredIndex = episodeNumbers.indexOf(preferredEpisodeNumber).takeIf { it >= 0 } ?: 0
-        episodesListState.scrollToItem(preferredIndex)
+        episodesListState.requestScrollToItem(preferredIndex)
     }
-    androidx.compose.runtime.LaunchedEffect(restoreFocusEpisode, selectedSeason, episodeNumbers) {
+    androidx.compose.runtime.LaunchedEffect(restoreFocusEpisode, selectedSeason, episodeNumbers, isLoadingSeasonDetail) {
+        if (isLoadingSeasonDetail) return@LaunchedEffect
         val episodeNumber = resolvedRestoreEpisodeNumber ?: return@LaunchedEffect
         val index = episodeNumbers.indexOf(episodeNumber)
         if (index < 0) return@LaunchedEffect
-
-        episodesListState.scrollToItem(index)
+        // A row from the previous season can retain its layout while loading.
+        // Wait for this season's item keys before scrolling the requested card.
+        snapshotFlow { episodesListState.layoutInfo }.first { layout ->
+            layout.totalItemsCount > index && layout.visibleItemsInfo.any {
+                (it.key as? String)?.startsWith("ep_${selectedSeason}_") == true
+            }
+        }
+        episodesListState.requestScrollToItem(index)
     }
     val composedEpisodeSnapshot = composedEpisodeNumbers.toSet()
     androidx.compose.runtime.LaunchedEffect(
@@ -177,7 +250,10 @@ fun TvEpisodePicker(
         selectedSeason,
         resolvedRestoreEpisodeNumber,
         composedEpisodeSnapshot,
+        isActive,
+        isLoadingSeasonDetail,
     ) {
+        if (!isActive || isLoadingSeasonDetail) return@LaunchedEffect
         val episodeNumber = resolvedRestoreEpisodeNumber ?: return@LaunchedEffect
         if (
             !isTvPlaybackEpisodeFocusTargetReady(
@@ -190,18 +266,45 @@ fun TvEpisodePicker(
             return@LaunchedEffect
         }
         val requester = episodeRequesters[episodeNumber] ?: return@LaunchedEffect
-        // Navigation can finish composing the Details route a frame before it
-        // is allowed to own focus. Retry until the parent clears the restore
-        // request from the episode card's onFocusChanged callback.
+        // Confirm focus after layout, then acknowledge once so remote input
+        // is immediately free to move away from the restored episode.
         repeat(24) {
+            withFrameNanos { }
             runCatching { requester.requestFocus() }
+            withFrameNanos { }
+            if (focusedEpisodeNumber == episodeNumber) {
+                onEpisodeFocusRestored()
+                return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay(32)
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(pendingWatchedFocusRestore, watchedEpisodes, isActive) {
+        val origin = pendingWatchedFocusRestore ?: return@LaunchedEffect
+        if (!isActive || watchedEpisodes == origin.watchedBefore) return@LaunchedEffect
+        val restoreAction = origin.fromAction && selectedSeason == origin.season
+        val bounds = if (restoreAction) watchedActionBounds else seasonBounds[origin.season]
+        if (bounds == null) {
+            pendingWatchedFocusRestore = null
+            return@LaunchedEffect
+        }
+        revealSeasonControl(bounds)
+        val requester = if (restoreAction) markSeasonWatchedRequester else seasonRequesters[origin.season]
+        repeat(24) {
+            withFrameNanos { }
+            requester?.let { runCatching { it.requestFocus() } }
+            withFrameNanos { }
+            if (if (restoreAction) watchedActionHasFocus else focusedSeasonNumber == origin.season) {
+                pendingWatchedFocusRestore = null
+                return@LaunchedEffect
+            }
             kotlinx.coroutines.delay(32)
         }
     }
     androidx.compose.runtime.LaunchedEffect(autoFocusFirstSeason) {
         if (autoFocusFirstSeason) {
             kotlinx.coroutines.delay(120)
-            runCatching { firstSeasonRequester.requestFocus() }
+            runCatching { selectedSeasonRequester.requestFocus() }
         }
     }
     fun requestEpisodeAreaFocus() {
@@ -221,10 +324,24 @@ fun TvEpisodePicker(
     }
     Column(
         verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key in listOf(
+                        Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown,
+                    )
+                ) {
+                    // An asynchronous watched update must not undo a newer
+                    // navigation choice made with the remote.
+                    pendingWatchedFocusRestore = null
+                }
+                false
+            },
     ) {
         Text(
-            text = seasonsLabel,
+            text = localizedUiText(if (selectedSeasonEpisodeCount > 0) {
+                "$seasonsLabel · S$selectedSeason · $selectedSeasonWatchedCount of $selectedSeasonEpisodeCount watched"
+            } else seasonsLabel),
             style = MaterialTheme.typography.headlineSmall,
             color = Snow,
             fontWeight = FontWeight.SemiBold,
@@ -232,53 +349,76 @@ fun TvEpisodePicker(
         )
 
         // Season tabs
-        LazyRow(
-            state = seasonsListState,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(end = 12.dp),
-        ) {
-            itemsIndexed(
-                items = seasons.filter { it.seasonNumber > 0 },
-                key = { _, s -> "season_${s.seasonNumber}" },
-            ) { index, season ->
-                val requester = seasonRequesters[season.seasonNumber] ?: fallbackSeasonRequester
-                TvSeasonChip(
-                    seasonNumber = season.seasonNumber,
-                    isSelected = season.seasonNumber == selectedSeason,
-                    modifier = Modifier
-                        .focusRequester(requester)
-                        .onPreviewKeyEvent { keyEvent ->
-                            if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionDown) {
-                                requestEpisodeAreaFocus()
-                                true
-                            } else false
-                        },
-                    onFocused = { onContentFocused(requester) },
-                    onClick = { onSeasonSelected(season.seasonNumber) },
-                    onLongClick = { onMarkSeasonWatched(season.seasonNumber) },
-                )
-            }
+        // This short control row stays composed so Up can always focus the
+        // selected season, even after horizontal or vertical scrolling.
+        CompositionLocalProvider(LocalBringIntoViewSpec provides TvSeasonRowEdgeScroll) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .onFocusChanged { onSeasonControlsFocusChanged(it.hasFocus) }
+                    .focusGroup()
+                    .onPreviewKeyEvent { event ->
+                        val navigateUp = onNavigateUpFromSeasonControls
+                        if (navigateUp == null || event.key != Key.DirectionUp) false
+                        else {
+                            if (event.type == KeyEventType.KeyDown) navigateUp()
+                            true
+                        }
+                    }
+                    .onSizeChanged { seasonsViewportWidth = it.width }
+                    .horizontalScroll(seasonsScrollState)
+                    .padding(end = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                seasons.filter { it.seasonNumber > 0 }.forEach { season -> key(season.seasonNumber) {
+                    val requester = seasonRequesters[season.seasonNumber] ?: fallbackSeasonRequester
+                    TvSeasonChip(
+                        seasonNumber = season.seasonNumber,
+                        isSelected = season.seasonNumber == selectedSeason,
+                        modifier = Modifier
+                            .onGloballyPositioned {
+                                val start = it.positionInParent().x.roundToInt()
+                                seasonBounds[season.seasonNumber] = SeasonControlBounds(start, start + it.size.width)
+                            }
+                            .focusRequester(requester)
+                            .focusProperties { up = heroFocusRequester ?: FocusRequester.Default }
+                            .onFocusChanged {
+                                if (it.isFocused) focusedSeasonNumber = season.seasonNumber
+                                else if (focusedSeasonNumber == season.seasonNumber) focusedSeasonNumber = null
+                            }
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionDown) {
+                                    requestEpisodeAreaFocus()
+                                    true
+                                } else false
+                            },
+                        onFocused = { onContentFocused(requester) },
+                        onClick = { onSeasonSelected(season.seasonNumber) },
+                        onLongClick = { markSeasonWatched(season.seasonNumber, fromAction = false) },
+                    )
+                } }
 
-            item(key = "season_action_separator_$selectedSeason") {
                 Spacer(Modifier.width(16.dp))
-            }
 
-            item(key = "mark_season_watched_$selectedSeason") {
-                val requester = remember("mark_season_watched_$selectedSeason") { FocusRequester() }
                 TvSeasonWatchedActionChip(
                     seasonNumber = selectedSeason,
                     isComplete = selectedSeasonFullyWatched,
                     enabled = selectedSeasonEpisodeCount > 0,
                     modifier = Modifier
-                        .focusRequester(requester)
+                        .onGloballyPositioned {
+                            val start = it.positionInParent().x.roundToInt()
+                            watchedActionBounds = SeasonControlBounds(start, start + it.size.width)
+                        }
+                        .focusRequester(markSeasonWatchedRequester)
+                        .focusProperties { up = heroFocusRequester ?: FocusRequester.Default }
+                        .onFocusChanged { watchedActionHasFocus = it.isFocused }
                         .onPreviewKeyEvent { keyEvent ->
                             if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionDown) {
                                 requestEpisodeAreaFocus()
                                 true
                             } else false
                         },
-                    onFocused = { onContentFocused(requester) },
-                    onClick = { onMarkSeasonWatched(selectedSeason) },
+                    onFocused = { onContentFocused(markSeasonWatchedRequester) },
+                    onClick = { markSeasonWatched(selectedSeason, fromAction = true) },
                 )
             }
         }
@@ -321,11 +461,13 @@ fun TvEpisodePicker(
                         }
 
                         TvEpisodeCard(
-                            episode = episode,
+                            episode = episode.forPresentation(hideUnwatchedSpoilers, isWatched),
                             seasonNumber = selectedSeason,
                             isWatched = isWatched,
-                            isAvailableInJellyfin =
-                                (selectedSeason to episode.episodeNumber) in availableInJellyfinEpisodes,
+                            isAvailableInJellyfin = jellyfinCopies?.contains(episodeKey),
+                            isAvailableInEmby = embyCopies?.episodeStatus(episodeKey),
+                            isAvailableInPlex = if (episode.episodeNumber in plexEpisodeAudio) plexEpisodeAudio[episode.episodeNumber] != null else null,
+                            plexAudio = plexEpisodeAudio[episode.episodeNumber].orEmpty(),
                             isResolving = resolvingEpisode == (selectedSeason to episode.episodeNumber),
                             progress = episodeProgress,
                             ratingPrefs = ratingPrefs,
@@ -338,10 +480,10 @@ fun TvEpisodePicker(
                                 .focusRequester(episodeRequester)
                                 .onFocusChanged { focusState ->
                                     if (focusState.isFocused) {
+                                        focusedEpisodeNumber = episode.episodeNumber
                                         onContentFocused(episodeRequester)
-                                        if (episode.episodeNumber == resolvedRestoreEpisodeNumber) {
-                                            onEpisodeFocusRestored()
-                                        }
+                                    } else if (focusedEpisodeNumber == episode.episodeNumber) {
+                                        focusedEpisodeNumber = null
                                     }
                                 }
                                 .focusProperties { up = selectedSeasonRequester },
@@ -352,8 +494,8 @@ fun TvEpisodePicker(
 
             seasonDetailError != null -> {
                 TvEpisodeEmptyState(
-                    title = "Couldn't load episodes.",
-                    subtitle = "Check the catalog source or try again.",
+                    title = localizedUiText("Couldn't load episodes."),
+                    subtitle = localizedUiText("Check the catalog source or try again."),
                     actionLabel = "Retry",
                     onAction = onRetrySeason,
                     actionFocusRequester = retryEpisodeRequester,
@@ -363,8 +505,8 @@ fun TvEpisodePicker(
 
             else -> {
                 TvEpisodeEmptyState(
-                    title = "Episode list unavailable.",
-                    subtitle = "This show was found, but the provider did not return episode metadata.",
+                    title = localizedUiText("Episode list unavailable."),
+                    subtitle = localizedUiText("This show was found, but the provider did not return episode metadata."),
                 )
             }
         }
@@ -384,27 +526,13 @@ private fun TvSeasonChip(
     var focused by remember { mutableStateOf(false) }
     var longPressHandled by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(targetValue = if (focused) 1.05f else 1f, label = "seasonScale")
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            focused -> AmberLight
-            isSelected -> Amber.copy(alpha = 0.67f)
-            else -> Steel.copy(alpha = 0.4f)
-        },
-        label = "seasonBorder",
-    )
-    val bgColor = when {
-        focused -> Gunmetal
-        isSelected -> Graphite
-        else -> Charcoal
-    }
 
     Box(
         modifier = modifier
+            .semantics { selected = isSelected }
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
-            .border(2.dp, borderColor, RoundedCornerShape(14.dp))
-            .clip(RoundedCornerShape(14.dp))
-            .background(bgColor)
+            .tvGlassControl(focused, selected = isSelected, cornerRadius = 14.dp)
             .onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
@@ -451,6 +579,24 @@ private fun TvSeasonChip(
     }
 }
 
+private data class SeasonWatchedFocusRestore(
+    val season: Int,
+    val fromAction: Boolean,
+    val watchedBefore: Set<String>,
+)
+
+private data class SeasonControlBounds(val start: Int, val end: Int)
+
+/** Keep visible pills still instead of applying the TV shell's centre pivot. */
+@OptIn(ExperimentalFoundationApi::class)
+private object TvSeasonRowEdgeScroll : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = when {
+        offset < 0f -> offset
+        offset + size > containerSize -> offset + size - containerSize
+        else -> 0f
+    }
+}
+
 @Composable
 private fun TvEpisodeSkeletonRow() {
     LazyRow(
@@ -476,7 +622,7 @@ private fun TvEpisodeSkeletonRow() {
                 verticalArrangement = Arrangement.Bottom,
             ) {
                 Text(
-                    text = "Loading episodes...",
+                    text = localizedUiText("Loading episodes..."),
                     style = MaterialTheme.typography.labelLarge,
                     color = Silver,
                     maxLines = 1,
@@ -533,7 +679,6 @@ private fun TvEpisodeEmptyState(
                         focused = it.isFocused
                         if (it.isFocused) onActionFocused?.invoke()
                     }
-                    .focusable()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -564,14 +709,6 @@ private fun TvSeasonWatchedActionChip(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(targetValue = if (focused) 1.04f else 1f, label = "seasonWatchedScale")
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            focused -> AmberLight
-            isComplete -> Amber.copy(alpha = 0.42f)
-            else -> Steel.copy(alpha = 0.4f)
-        },
-        label = "seasonWatchedBorder",
-    )
     val label = if (isComplete) {
         stringResource(R.string.tv_season_watched, seasonNumber)
     } else {
@@ -583,9 +720,7 @@ private fun TvSeasonWatchedActionChip(
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
             .focusProperties { canFocus = enabled }
-            .border(1.dp, borderColor, RoundedCornerShape(999.dp))
-            .clip(RoundedCornerShape(999.dp))
-            .background(if (focused) Amber.copy(alpha = 0.14f) else Charcoal.copy(alpha = 0.58f))
+            .tvGlassControl(focused, selected = isComplete, enabled = enabled, cornerRadius = 999.dp)
             .onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
@@ -601,7 +736,7 @@ private fun TvSeasonWatchedActionChip(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = label,
+            text = localizedUiText(label),
             style = MaterialTheme.typography.labelLarge,
             color = if (enabled || isComplete) Snow else Silver,
             fontWeight = if (isComplete) FontWeight.SemiBold else FontWeight.Normal,
@@ -615,7 +750,10 @@ private fun TvEpisodeCard(
     episode: Episode,
     seasonNumber: Int,
     isWatched: Boolean,
-    isAvailableInJellyfin: Boolean,
+    isAvailableInJellyfin: Boolean?,
+    isAvailableInEmby: Boolean? = null,
+    isAvailableInPlex: Boolean? = null,
+    plexAudio: List<String> = emptyList(),
     isResolving: Boolean,
     progress: Float?,
     ratingPrefs: RatingDisplayPrefs,
@@ -784,7 +922,7 @@ private fun TvEpisodeCard(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "S$seasonNumber E${episode.episodeNumber}  ${episode.name.ifBlank { "Episode ${episode.episodeNumber}" }}",
+                    text = localizedUiText("S$seasonNumber E${episode.episodeNumber}  ${episode.name.ifBlank { "Episode ${episode.episodeNumber}" }}"),
                     style = MaterialTheme.typography.titleSmall,
                     color = Snow,
                     maxLines = 1,
@@ -867,20 +1005,16 @@ private fun TvEpisodeCard(
             }
         }
 
-        if (isAvailableInJellyfin) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .background(Amber.copy(alpha = 0.88f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
+        if (isAvailableInJellyfin != null || isAvailableInPlex != null || isAvailableInEmby != null) {
+            Row(
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "In Jellyfin",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Obsidian,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                if (isAvailableInJellyfin != null) TvPlexBadge(isAvailableInJellyfin, compact = true, provider = "Jellyfin")
+                if (isAvailableInEmby != null) TvPlexBadge(isAvailableInEmby, compact = true, provider = "Emby")
+                if (isAvailableInPlex != null) TvPlexBadge(isAvailableInPlex, plexAudio, compact = true,
+                    maxFlags = if (isAvailableInJellyfin != null && isWatched) 2 else 3)
             }
         }
 
@@ -918,19 +1052,12 @@ private fun TvDownloadSeasonChip(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(targetValue = if (focused) 1.05f else 1f, label = "dlSeasonScale")
-    val borderColor by animateColorAsState(
-        targetValue = if (focused) AmberLight else Steel.copy(alpha = 0.4f),
-        label = "dlSeasonBorder",
-    )
-    val bgColor = if (focused) Gunmetal else Charcoal
 
     Row(
         modifier = modifier
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
-            .border(2.dp, borderColor, RoundedCornerShape(14.dp))
-            .clip(RoundedCornerShape(14.dp))
-            .background(bgColor)
+            .tvGlassControl(focused, selected = false, cornerRadius = 14.dp)
             .onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocused()

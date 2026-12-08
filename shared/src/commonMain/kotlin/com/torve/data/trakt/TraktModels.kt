@@ -311,6 +311,27 @@ data class TraktWatchedEpisode(
     @SerialName("last_watched_at") val lastWatchedAt: String = "",
 )
 
+/** A single show's watched set; an empty set is valid, a missing set is not. */
+@Serializable
+data class TraktShowWatchedProgress(
+    val seasons: List<TraktShowProgressSeason>,
+    @SerialName("last_watched_at") val lastWatchedAt: String? = null,
+    @SerialName("reset_at") val resetAt: String? = null,
+)
+
+@Serializable
+data class TraktShowProgressSeason(
+    val number: Int,
+    val episodes: List<TraktShowProgressEpisode>,
+)
+
+@Serializable
+data class TraktShowProgressEpisode(
+    val number: Int,
+    val completed: Boolean,
+    @SerialName("last_watched_at") val lastWatchedAt: String? = null,
+)
+
 // Public rating (no auth required — just trakt-api-key header)
 @Serializable
 data class TraktPublicRating(
@@ -318,7 +339,11 @@ data class TraktPublicRating(
     val votes: Int = 0,
 )
 
+@Serializable
+internal data class TraktExternalRatings(val imdb: TraktPublicRating? = null)
+
 // Calendar
+@Serializable
 data class TraktCalendarEpisode(
     val showTitle: String,
     val season: Int,

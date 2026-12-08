@@ -36,6 +36,9 @@ import com.torve.data.auth.AuthClient
 import com.torve.data.auth.DeviceRegistrationDto
 import com.torve.data.pairing.PairedDeviceDto
 import com.torve.data.pairing.PairingApi
+import com.torve.data.pairing.resolvePairedDevicePeers
+import com.torve.data.device.DeviceApi
+import com.torve.presentation.detail.PairedPlaybackSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -83,6 +86,7 @@ class SyncCoordinator(
     private val pairingApi: PairingApi,
     private val secureStorage: com.torve.domain.security.SecureStorage? = null,
     private val torveSyncApiClient: TorveSyncApiClient? = null,
+    private val deviceApi: DeviceApi? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val installationIdStore = InstallationIdStore(context)
@@ -94,12 +98,14 @@ class SyncCoordinator(
     private val serviceNameByInstallationId = mutableMapOf<String, String>()
     private val serviceByName = mutableMapOf<String, LanResolvedService>()
     @Volatile private var lanReady: Boolean = false
+    @Volatile private var playbackPeers = emptySet<String>()
     /** Per-pairing shared secrets for secure transfer. Key = installationId of peer. */
     private val pairingSecretByInstallationId = mutableMapOf<String, String>()
     /** Maps stale backend installation IDs to actual LAN-discovered IDs (for bridging). */
     private val lanInstallationIdByBackendId = mutableMapOf<String, String>()
     /** Replay protection: seen nonces per pairing. Bounded to last 100. */
     private val seenNonces = mutableSetOf<String>()
+    private val seenRemoteEvents = linkedMapOf<String, Long>()
     /** Pairing code currently active on this TV (for KDF binding on inbound claim). */
     @Volatile private var activePairingCodeForKdf: String? = null
     /** Pending confirmation state on TV side — awaiting phone_confirm before committing. */
@@ -163,6 +169,7 @@ class SyncCoordinator(
         val token = authClient.getValidAccessToken()
         val pendingPairing = readPendingPairing()
         if (authUser == null || token.isNullOrBlank()) {
+            playbackPeers = emptySet()
             clearPendingPairing()
             _state.value = _state.value.copy(
                 isLoading = false,
@@ -181,6 +188,10 @@ class SyncCoordinator(
             )
             return
         }
+        if (_state.value.userId != authUser.id) {
+            playbackPeers = emptySet()
+            _state.value = _state.value.copy(devices = emptyList())
+        }
         refreshKnownPeers()
         // Set authenticated state before pairing fetch so a parse/network error
         // does not leave the user appearing signed-out on the pairings screen.
@@ -191,9 +202,17 @@ class SyncCoordinator(
             profileName = authUser.displayName ?: authUser.email,
             deviceId = selfLanDeviceId(),
         )
-        val pairings = runCatching { pairingApi.listPairings(token).pairings.map { it.toSyncDevice() } }
+        val pairingRecords = runCatching { pairingApi.listPairings(token).pairings }
             .onFailure { Log.w(TAG, "loadDevices: listPairings failed — ${it.message}") }
             .getOrDefault(emptyList())
+        val pairings = pairingRecords.map { it.toSyncDevice() }
+        playbackPeers = deviceApi?.takeIf { pairingRecords.isNotEmpty() }?.let { api ->
+            runCatching {
+                resolvePairedDevicePeers(pairingRecords, api.getDevices(token).devices,
+                    authClient.currentDeviceRegistration().installation_id, authClient.getServerDeviceId())
+                    .flatMap { listOf(it.resolvedDeviceId(), it.resolvedInstallationId()) }.toSet()
+            }.getOrDefault(emptySet())
+        }.orEmpty()
         Log.d(TAG, "loadDevices: ${pairings.size} pairings loaded")
         // Code-based pairing is assumed available when authenticated.
         // If the server truly lacks these endpoints, createPairingCode / claimPairingCode
@@ -309,6 +328,23 @@ class SyncCoordinator(
         )
         val result = lanHttpClient.sendEvent(endpoint, event).getOrElse { return Result.failure(it) }
         return if (result.status == "ok") Result.success(eventId) else Result.failure(IllegalStateException(result.message ?: "Failed to send search push."))
+    }
+
+    suspend fun sendRemoteCommand(targetDeviceId: String, command: com.torve.android.sync.model.TorveRemoteCommand,
+        seekMs: Long = 10_000L): Result<Unit> = runCatching {
+        check(_state.value.isAuthenticated) { "Sign in before controlling a TV" }
+        val target = _state.value.devices.firstOrNull { it.id == targetDeviceId && it.revokedAt == null }
+            ?: error("This device is no longer paired")
+        val endpoint = resolveEndpoint(target.installationId) ?: error("Open Torve on the TV and connect both devices to the same Wi-Fi")
+        val resolvedId = synchronized(peerLock) { lanInstallationIdByBackendId[target.installationId] } ?: target.installationId
+        val secret = synchronized(peerLock) { pairingSecretByInstallationId[target.installationId] ?: pairingSecretByInstallationId[resolvedId] }
+            ?: error("Establish a secure channel for this TV first")
+        val id = UUID.randomUUID().toString()
+        val unsigned = com.torve.android.sync.model.SyncRemoteCommandPayload(command, installationId(), System.currentTimeMillis(), seekMs.coerceIn(1_000, 60_000))
+        val payload = unsigned.copy(proof = SecureTransferCrypto.computeConfirmation(secret, "torve-remote-v1", unsigned.transcript(id, resolvedId)))
+        val event = LanEventEnvelope(id, EVENT_REMOTE_COMMAND, _state.value.deviceId.orEmpty(), resolvedId, json.encodeToJsonElement(payload))
+        val response = lanHttpClient.sendEvent(endpoint, event).getOrThrow()
+        check(response.status == "ok") { response.message ?: "TV could not accept the command" }
     }
 
     suspend fun sendPlaybackIntent(targetDeviceId: String, contentId: String, providerTarget: String, positionMs: Long, mediaType: String? = null, audio: String? = null, subtitles: String? = null): Result<String> {
@@ -1142,9 +1178,25 @@ class SyncCoordinator(
         if (event.targetDeviceId != installationId()) {
             return LanStatusResponse(status = "ignored", message = "Not target device.")
         }
+        val extendedPlayback = event.eventType == EVENT_PLAYBACK_SOURCE_INTENT
+        val playback = event.eventType == EVENT_PLAYBACK_INTENT || extendedPlayback
+        if (playback) {
+            val sender = event.sourceDeviceId
+            val paired = _state.value.isAuthenticated && sender.isNotBlank() && (sender in playbackPeers || !extendedPlayback && synchronized(peerLock) {
+                _state.value.devices.any { device ->
+                    device.pairingState == "paired" && device.revokedAt == null && device.installationId != installationId() &&
+                        (sender == device.id || sender == device.installationId ||
+                            sender == lanInstallationIdByBackendId[device.installationId])
+                }
+            })
+            if (!paired) return LanStatusResponse(status = "denied", message = "This device is not paired with your TV.")
+            if (_inboundEvents.subscriptionCount.value == 0) {
+                return LanStatusResponse(status = "unavailable", message = "Open Torve on the TV and try again.")
+            }
+        }
         val gatedFeature = when (event.eventType) {
             EVENT_SEARCH_PUSH -> PremiumFeature.TV_PHONE_CONTINUATION
-            EVENT_PLAYBACK_INTENT -> PremiumFeature.TV_PHONE_CONTINUATION
+            EVENT_PLAYBACK_INTENT, EVENT_PLAYBACK_SOURCE_INTENT -> PremiumFeature.TV_PHONE_CONTINUATION
             EVENT_SECURE_SETUP_TRANSFER -> PremiumFeature.DEVICE_SYNC
             // EVENT_SETTINGS_PUSH is rejected unconditionally in the router below — no premium gate needed
             else -> null
@@ -1159,24 +1211,30 @@ class SyncCoordinator(
         }
         return runCatching {
             when (event.eventType) {
+                EVENT_REMOTE_COMMAND -> return handleRemoteCommand(event)
                 EVENT_SEARCH_PUSH -> {
                     val payload = json.decodeFromJsonElement<SyncSearchPushPayload>(event.payload)
                     _inboundEvents.tryEmit(SyncInboundEvent.SearchPush(query = payload.query, filters = payload.filters, issuedByDeviceId = payload.issuedByDeviceId ?: event.sourceDeviceId))
                     appendRecentEvent("search_received:${event.eventId}:${payload.query}")
                 }
-                EVENT_PLAYBACK_INTENT -> {
+                EVENT_PLAYBACK_INTENT, EVENT_PLAYBACK_SOURCE_INTENT -> {
                     val payload = json.decodeFromJsonElement<SyncPlaybackIntentPayload>(event.payload)
-                    _inboundEvents.tryEmit(
+                    val exact = event.eventType == EVENT_PLAYBACK_SOURCE_INTENT
+                    if (exact && (!PairedPlaybackSource.acceptsContentId(payload.contentId) ||
+                            (payload.providerTarget != "torve" && PairedPlaybackSource.decode(payload.providerTarget, payload.mediaType) == null))) {
+                        return LanStatusResponse(status = "bad_request", message = "Invalid playback request.")
+                    }
+                    if (!_inboundEvents.tryEmit(
                         SyncInboundEvent.PlaybackIntent(
                             contentId = payload.contentId,
-                            providerTarget = payload.providerTarget,
+                            providerTarget = if (exact) payload.providerTarget else "torve",
                             positionMs = payload.positionMs,
                             mediaType = payload.mediaType,
                             audio = payload.audio,
                             subtitles = payload.subtitles,
                             issuedByDeviceId = payload.issuedByDeviceId ?: event.sourceDeviceId,
                         ),
-                    )
+                    )) return LanStatusResponse(status = "busy", message = "The TV is busy. Try again.")
                     appendRecentEvent("playback_received:${event.eventId}:${payload.contentId}")
                 }
                 EVENT_SETTINGS_PUSH -> {
@@ -1192,6 +1250,35 @@ class SyncCoordinator(
             }
             LanStatusResponse(status = "ok")
         }.getOrElse { LanStatusResponse(status = "error", message = it.message ?: "Failed to decode event.") }
+    }
+
+    private fun handleRemoteCommand(event: LanEventEnvelope): LanStatusResponse {
+        val payload = runCatching { json.decodeFromJsonElement<com.torve.android.sync.model.SyncRemoteCommandPayload>(event.payload) }
+            .getOrNull() ?: return LanStatusResponse("rejected", "Invalid remote command")
+        val now = System.currentTimeMillis()
+        if (payload.issuedAtMs < now - 20_000L || payload.issuedAtMs > now + 5_000L || payload.seekMs !in 1_000L..60_000L)
+            return LanStatusResponse("rejected", "Remote command expired. Check device clocks.")
+        val secret = synchronized(peerLock) { pairingSecretByInstallationId[payload.senderInstallationId] }
+            ?: return LanStatusResponse("rejected", "Secure pairing is required")
+        if (_state.value.devices.any { it.revokedAt != null && (it.installationId == payload.senderInstallationId ||
+            synchronized(peerLock) { lanInstallationIdByBackendId[it.installationId] } == payload.senderInstallationId) })
+            return LanStatusResponse("rejected", "Pairing was revoked")
+        if (!runCatching { SecureTransferCrypto.verifyConfirmation(secret, "torve-remote-v1",
+                payload.transcript(event.eventId, event.targetDeviceId), payload.proof) }.getOrDefault(false))
+            return LanStatusResponse("rejected", "Remote command could not be verified")
+        if (!com.torve.android.remote.TorveRemoteInput.hasForegroundSurface())
+            return LanStatusResponse("unavailable", "Open Torve on the TV to use its remote")
+        synchronized(seenRemoteEvents) {
+            seenRemoteEvents.entries.removeAll { it.value < now - 25_000L }
+            if (seenRemoteEvents.containsKey(event.eventId)) return LanStatusResponse("ok")
+            if (seenRemoteEvents.size >= 256) return LanStatusResponse("busy", "Commands are arriving too quickly")
+            seenRemoteEvents[event.eventId] = now
+        }
+        if (!_inboundEvents.tryEmit(SyncInboundEvent.RemoteCommand(payload.command, payload.seekMs))) {
+            synchronized(seenRemoteEvents) { seenRemoteEvents.remove(event.eventId) }
+            return LanStatusResponse("busy", "TV is busy. Try again.")
+        }
+        return LanStatusResponse("ok")
     }
 
     /**
@@ -1465,7 +1552,9 @@ class SyncCoordinator(
     private companion object {
         const val TAG = "SyncCoordinator"
         const val EVENT_SEARCH_PUSH = "SEARCH_PUSH"
+        const val EVENT_REMOTE_COMMAND = "REMOTE_COMMAND"
         const val EVENT_PLAYBACK_INTENT = "PLAYBACK_INTENT"
+        const val EVENT_PLAYBACK_SOURCE_INTENT = "PLAYBACK_SOURCE_INTENT"
         const val EVENT_SETTINGS_PUSH = "SETTINGS_PUSH"
         const val EVENT_SECURE_SETUP_TRANSFER = "SECURE_SETUP_TRANSFER"
         const val PREFS_NAME = "torve_sync_local_state"

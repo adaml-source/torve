@@ -1,5 +1,6 @@
 package com.torve.android.ui.detail
 
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -31,7 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import com.torve.android.ui.components.MobileGlassTextField as OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -55,16 +57,23 @@ import com.torve.domain.model.Episode
 import com.torve.domain.model.MediaRatings
 import com.torve.domain.model.Season
 import com.torve.domain.model.withFallbackTmdbScore
+import com.torve.presentation.watching.forPresentation
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import java.time.format.FormatStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EpisodeSelector(
+internal fun EpisodeSelector(
     seasons: List<Season>,
     selectedSeason: Int,
     seasonDetail: Season?,
     isLoadingSeasonDetail: Boolean,
     watchedEpisodes: Set<String> = emptySet(),
-    availableInJellyfinEpisodes: Set<Pair<Int, Int>> = emptySet(),
+    jellyfinCopies: com.torve.data.integrations.LibraryServerAvailability? = null,
+    embyCopies: com.torve.data.integrations.EmbyAvailability? = null,
+    plexAvailability: Map<Int, PhonePlexAvailability> = emptyMap(),
     seriesRatings: MediaRatings? = null,
     onSeasonSelected: (Int) -> Unit,
     onEpisodePlay: (season: Int, episode: Int) -> Unit,
@@ -74,6 +83,8 @@ fun EpisodeSelector(
     onMarkSeasonWatched: (season: Int) -> Unit = {},
     onToggleEpisodeWatched: (season: Int, episode: Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
+    hideUnwatchedSpoilers: Boolean = false,
+    showDownloads: Boolean = true,
 ) {
     if (seasons.isEmpty()) return
 
@@ -81,12 +92,8 @@ fun EpisodeSelector(
     val filteredSeasons = seasons.filter { it.seasonNumber > 0 }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Text(
-            text = stringResource(R.string.settings_episodes),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
+        com.torve.android.ui.components.SectionHeader(stringResource(R.string.settings_episodes),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp))
         Spacer(Modifier.height(8.dp))
 
         // Season dropdown
@@ -159,7 +166,7 @@ fun EpisodeSelector(
         Spacer(Modifier.height(12.dp))
 
         // Download & Mark Watched buttons row
-        Row(
+        if (showDownloads) Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -170,9 +177,9 @@ fun EpisodeSelector(
             ) {
                 Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.episode_season, selectedSeason), style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.detail_download_season, selectedSeason), style = MaterialTheme.typography.labelMedium)
             }
-            if (filteredSeasons.size > 1) {
+            if (filteredSeasons.isNotEmpty()) {
                 OutlinedButton(
                     onClick = onDownloadAll,
                     modifier = Modifier.weight(1f),
@@ -180,7 +187,7 @@ fun EpisodeSelector(
                 ) {
                     Icon(Icons.Rounded.FileDownload, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.episode_all_seasons), style = MaterialTheme.typography.labelMedium)
+                    Text(stringResource(R.string.detail_download_show), style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -228,15 +235,16 @@ fun EpisodeSelector(
                     episodes.forEach { episode ->
                         val key = "s${selectedSeason}e${episode.episodeNumber}"
                         EpisodeCard(
-                            episode = episode,
+                            episode = episode.forPresentation(hideUnwatchedSpoilers, watchedEpisodes.contains(key)),
                             season = selectedSeason,
                             isWatched = watchedEpisodes.contains(key),
-                            isAvailableInJellyfin =
-                                (selectedSeason to episode.episodeNumber) in availableInJellyfinEpisodes,
+                            isAvailableInJellyfin = jellyfinCopies?.contains(key),
+                            isAvailableInEmby = embyCopies?.episodeStatus(key),
                             seriesRatings = seriesRatings,
                             onPlay = { onEpisodePlay(selectedSeason, episode.episodeNumber) },
-                            onDownload = { onEpisodeDownload(selectedSeason, episode.episodeNumber) },
+                            onDownload = if (showDownloads) ({ onEpisodeDownload(selectedSeason, episode.episodeNumber) }) else null,
                             onToggleWatched = { onToggleEpisodeWatched(selectedSeason, episode.episodeNumber) },
+                            plexAvailability = plexAvailability[episode.episodeNumber],
                         )
                     }
                 }
@@ -251,11 +259,13 @@ private fun EpisodeCard(
     episode: Episode,
     season: Int,
     isWatched: Boolean = false,
-    isAvailableInJellyfin: Boolean = false,
+    isAvailableInJellyfin: Boolean? = null,
+    isAvailableInEmby: Boolean? = null,
     seriesRatings: MediaRatings? = null,
     onPlay: () -> Unit,
-    onDownload: () -> Unit,
+    onDownload: (() -> Unit)?,
     onToggleWatched: () -> Unit = {},
+    plexAvailability: PhonePlexAvailability? = null,
 ) {
     Row(
         modifier = Modifier
@@ -295,6 +305,13 @@ private fun EpisodeCard(
                 modifier = Modifier.size(28.dp),
                 tint = Amber.copy(alpha = 0.9f),
             )
+            if (plexAvailability != null || isAvailableInJellyfin != null || isAvailableInEmby != null) {
+                Column(Modifier.align(Alignment.BottomStart).padding(4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (plexAvailability != null) PhonePlexBadge(plexAvailability)
+                    if (isAvailableInJellyfin != null) PhoneJellyfinBadge(isAvailableInJellyfin)
+                    if (isAvailableInEmby != null) PhoneEmbyBadge(isAvailableInEmby)
+                }
+            }
         }
 
         Spacer(Modifier.width(10.dp))
@@ -320,15 +337,6 @@ private fun EpisodeCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (isAvailableInJellyfin) {
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = "Available in Jellyfin",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Amber,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
             if (episode.overview.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
@@ -338,6 +346,11 @@ private fun EpisodeCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            val locale = LocalConfiguration.current.locales[0]
+            val airDate = remember(episode.airDate, locale) { phoneEpisodeDate(episode.airDate, locale) }
+            if (airDate != null) {
+                Text(airDate, style = MaterialTheme.typography.labelSmall, color = Torve.colors.textTertiary)
             }
             val episodeRatings = seriesRatings.withFallbackTmdbScore(episode.rating)
             if ((episode.runtime ?: 0) > 0 || episodeRatings != null) {
@@ -361,7 +374,7 @@ private fun EpisodeCard(
         }
 
         // Download button
-        IconButton(onClick = onDownload, modifier = Modifier.size(36.dp)) {
+        if (onDownload != null) IconButton(onClick = onDownload, modifier = Modifier.size(44.dp)) {
             Icon(
                 Icons.Rounded.Download,
                 contentDescription = stringResource(R.string.action_download),
@@ -369,6 +382,15 @@ private fun EpisodeCard(
                 modifier = Modifier.size(20.dp),
             )
         }
+    }
+}
+
+internal fun phoneEpisodeDate(value: String?, locale: java.util.Locale): String? {
+    val calendarDay = value?.take(10) ?: return null
+    return try {
+        LocalDate.parse(calendarDay).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
+    } catch (_: DateTimeParseException) {
+        null
     }
 }
 

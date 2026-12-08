@@ -84,6 +84,10 @@ data class MediaLifecycleEntry(
 interface MediaLifecycleService {
     suspend fun isConfigured(): Boolean
     suspend fun testConnection(serverUrl: String, apiKey: String): Boolean
+    suspend fun probeConnection(serverUrl: String, apiKey: String): ConnectionProbeResult =
+        if (testConnection(serverUrl, apiKey)) ConnectionProbeResult.CONNECTED else ConnectionProbeResult.UNKNOWN_FAILURE
+    /** Local readiness only; detail-page entry must not probe an unverified stack. */
+    suspend fun canAutomaticallyCheckStatus(mediaType: MediaType): Boolean = isConfigured()
     suspend fun getStatus(
         tmdbId: Int,
         mediaType: MediaType,

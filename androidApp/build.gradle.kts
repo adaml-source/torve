@@ -3,6 +3,13 @@ import java.io.FileInputStream
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 import org.gradle.api.tasks.bundling.Zip
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.android.build.api.instrumentation.InstrumentationParameters
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
 
 plugins {
     alias(libs.plugins.android.application)
@@ -10,6 +17,10 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.google.services)
     alias(libs.plugins.firebase.crashlytics)
+}
+
+dependencies {
+    implementation(libs.sqldelight.coroutines)
 }
 
 fun String.toBuildConfigStringLiteral(): String =
@@ -79,14 +90,14 @@ android {
     val baseVersionCode = providers.gradleProperty("torveUpdaterFixtureBaseVersionCode")
         .orNull
         ?.toIntOrNull()
-        ?: 145
+        ?: 254
 
     defaultConfig {
         applicationId = "com.torve.app"
         minSdk = 24
         targetSdk = 36
         versionCode = baseVersionCode
-        versionName = "1.3.18"
+        versionName = "1.8.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         multiDexEnabled = true
         multiDexKeepProguard = file("multidex-config.pro")
@@ -106,6 +117,7 @@ android {
         }
 
         buildConfigField("String", "BUILD_TIMESTAMP", "\"${System.currentTimeMillis()}\"")
+        buildConfigField("Boolean", "STARTUP_METRICS", "false")
         buildConfigField("String", "SYNC_BASE_URL", "\"https://api.torve.app\"")
         buildConfigField("String", "SYNC_WS_URL", "\"wss://api.torve.app/ws\"")
         buildConfigField("String", "PANDA_BASE_URL", "\"${pandaBaseUrl.get()}\"")
@@ -134,19 +146,31 @@ android {
         }
         create("mobile") {
             dimension = "formFactor"
+            versionName = "1.8.6"
             versionCode = 10000 + baseVersionCode
             buildConfigField("Boolean", "HAS_BILLING", "false")
             buildConfigField("Boolean", "SUPPORTS_TV_BILLING", "false")
         }
         create("tv") {
             dimension = "formFactor"
-            versionCode = 20000 + baseVersionCode
+            versionName = "1.8.6"
+            val tvBaseVersionCode = providers.gradleProperty("torveUpdaterFixtureBaseVersionCode")
+                .orNull?.toIntOrNull() ?: 277
+            versionCode = 20000 + tvBaseVersionCode
+            proguardFile("proguard-tv-rules.pro")
         }
     }
 
     buildFeatures {
+        resValues = true
         compose = true
         buildConfig = true
+    }
+
+    // TV instrumentation imports the TV-only source set; keep it out of phone test compilation.
+    sourceSets.configureEach {
+        if (name == "androidTestGoogleTv" || name == "androidTestAmazonTv")
+            kotlin.srcDir("src/androidTestTv/kotlin")
     }
 
     buildTypes {
@@ -171,6 +195,17 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+        }
+        create("performance") {
+            // Exercise the production optimizer/runtime while updating the same
+            // test installation, preserving its account, profile and catalogue.
+            initWith(getByName("release"))
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-performance"
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            matchingFallbacks += "release"
+            buildConfigField("Boolean", "STARTUP_METRICS", "true")
         }
     }
 
@@ -304,6 +339,7 @@ kotlin {
 
 dependencies {
     implementation(project(":shared"))
+    implementation(libs.kotlinx.datetime)
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 
     // Compose
@@ -323,6 +359,7 @@ dependencies {
     implementation(libs.navigation.compose)
 
     // Coil
+    implementation("com.google.mlkit:text-recognition:16.0.1") // bundled: no Play Services model download on Fire TV
     implementation(libs.coil.compose)
     implementation(libs.coil.network)
 
@@ -399,6 +436,8 @@ dependencies {
     // Google Play Integrity — Google flavor only. Used as a backend-verifiable
     // trust signal; failures never grant or block access locally.
     "googleImplementation"("com.google.android.play:integrity:1.4.0")
+    // Play owns update delivery and confirmation; never sideload APKs over a Play install.
+    "googleImplementation"("com.google.android.play:app-update:2.1.0")
 
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)
@@ -409,10 +448,65 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.ktor.mock)
+    testImplementation(libs.kotlinx.coroutines.test)
 
     // Android UI tests
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
+    androidTestImplementation("androidx.sqlite:sqlite-framework:2.4.0")
+    androidTestImplementation("androidx.room:room-runtime:2.6.1")
+    androidTestImplementation(libs.sqldelight.android)
+    androidTestImplementation(libs.ktor.mock)
+    androidTestImplementation(libs.ktor.content.negotiation)
+    androidTestImplementation(libs.ktor.serialization.json)
+}
+
+// WorkManager owns its Room database and exposes no SQLite factory in Configuration.
+// AGP dependency instrumentation applies the policy at the shared AndroidX query boundary,
+// including database-open callbacks and Room's background invalidation reader.
+abstract class BoundedSqliteCursorVisitorFactory : AsmClassVisitorFactory<InstrumentationParameters.None> {
+    override fun isInstrumentable(classData: ClassData): Boolean =
+        classData.className == "androidx.sqlite.db.framework.FrameworkSQLiteDatabase"
+
+    override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
+        object : ClassVisitor(Opcodes.ASM9, nextClassVisitor) {
+            private var queryMethods = 0
+            override fun visitMethod(access: Int, name: String, descriptor: String,
+                                     signature: String?, exceptions: Array<out String>?): MethodVisitor {
+                val method = super.visitMethod(access, name, descriptor, signature, exceptions)
+                if (name != "query" || !descriptor.endsWith(")Landroid/database/Cursor;")) return method
+                queryMethods++
+                return object : MethodVisitor(Opcodes.ASM9, method) {
+                    override fun visitInsn(opcode: Int) {
+                        if (opcode == Opcodes.ARETURN) {
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                "com/torve/platform/BoundedCursorOpenHelperKt", "boundSqliteCursor",
+                                "(Landroid/database/Cursor;)Landroid/database/Cursor;", false)
+                        }
+                        super.visitInsn(opcode)
+                    }
+                }
+            }
+            override fun visitEnd() {
+                check(queryMethods == 4) {
+                    "Expected four AndroidX SQLite query overloads, found $queryMethods"
+                }
+                super.visitEnd()
+            }
+        }
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        // Room/WorkManager must receive the same bounded windows as Torve's SQLDelight database.
+        variant.instrumentation.transformClassesWith(
+            BoundedSqliteCursorVisitorFactory::class.java,
+            com.android.build.api.instrumentation.InstrumentationScope.ALL,
+        ) {}
+        variant.resValues.put(variant.makeResValueKey("string", "tv_search_authority"),
+            com.android.build.api.variant.ResValue("${variant.applicationId.get()}.search", null))
+    }
 }

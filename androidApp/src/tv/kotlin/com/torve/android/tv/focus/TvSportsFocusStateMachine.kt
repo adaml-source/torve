@@ -15,6 +15,7 @@ internal enum class TvSportsTopAction(val actionId: String) {
     REFRESH("sports_refresh"),
     SEARCH("sports_search"),
     LIMIT("sports_limit"),
+    DATE_FILTER("sports_date_filter"),
     RETRY("sports_retry"),
 }
 
@@ -107,6 +108,14 @@ internal class TvSportsFocusStateMachine(initialCategoryId: String) {
 
     fun rememberedEventForSelectedCategory(): TvSportsRememberedEvent? =
         state.rememberedEventsByCategory[state.selectedCategoryId]
+
+    fun backToFilters(): TvSportsFocusTarget.Category? {
+        if (state.focusedRegion != TvSportsFocusRegion.EVENT_LIST &&
+            state.focusedRegion != TvSportsFocusRegion.SOURCE_LIST) return null
+        val categoryId = state.focusedCategoryId.takeIf(String::isNotBlank) ?: state.selectedCategoryId
+        markCategoryFocused(categoryId)
+        return TvSportsFocusTarget.Category(categoryId)
+    }
 
     /**
      * Returns a target only when the current event disappeared. Existing

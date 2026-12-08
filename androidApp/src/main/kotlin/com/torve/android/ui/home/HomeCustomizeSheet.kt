@@ -47,7 +47,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.torve.android.ui.system.TorveModalBottomSheet as ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -295,8 +295,10 @@ private fun SectionConfigRow(
 fun HomeSection.icon(): ImageVector = when (this) {
     HomeSection.SEARCH_BAR -> Icons.Rounded.Search
     HomeSection.HERO -> Icons.AutoMirrored.Rounded.FeaturedPlayList
+    HomeSection.SPORTS_REPLAYS -> Icons.Rounded.EmojiEvents
     HomeSection.ON_NOW -> Icons.Rounded.Tv
     HomeSection.CONTINUE_WATCHING -> Icons.Rounded.PlayCircleOutline
+    HomeSection.UP_NEXT -> Icons.Rounded.PlayCircleOutline
     HomeSection.UPCOMING_SCHEDULE -> Icons.Rounded.NewReleases
     HomeSection.WATCHLIST -> Icons.Rounded.BookmarkBorder
     HomeSection.WATCHLIST_MOVIES -> Icons.Rounded.Theaters

@@ -330,7 +330,7 @@ private fun TorveDatabase.copyEpgSnapshot(
         playlistId = source.row.id,
         generationId = sourceGeneration,
     ).executeAsList().forEach { row ->
-        torveQueries.insertEpgProgramme(
+        torveQueries.insertEpgProgrammeWithDetails(
             user_id = userId,
             playlist_id = winner.row.id,
             generation_id = winnerGeneration,
@@ -340,6 +340,8 @@ private fun TorveDatabase.copyEpgSnapshot(
             start_time = row.start_time,
             end_time = row.end_time,
             title = row.title,
+            sub_title = row.sub_title,
+            description = row.description,
         )
     }
     torveQueries.setPreference(

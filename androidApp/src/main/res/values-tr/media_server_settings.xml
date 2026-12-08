@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="seerr_sign_in_site">Seerr’da oturum aç</string>
+    <string name="seerr_sign_in_provider">%1$s ile oturum aç</string>
+    <string name="seerr_sign_in_email_help">Bu Seerr sitesi için e-posta adresini ve parolanı kullan.</string>
+    <string name="seerr_sign_in_provider_help">Bu sunucu için %1$s hesabını kullan.</string>
+    <string name="seerr_sign_in_open_failed">Plex oturum açma sayfası açılamadı.</string>
+    <string name="emby_phone_setup_description">Emby sunucu hesabınla oturum aç.</string>
+    <string name="plex_phone_setup_description">Kendi sunucularını ve seninle paylaşılanları bulmak için Plex’te oturum aç.</string>
+    <string name="jellyfin_disconnect_browsing_message">Bu işlem tarama bağlantısını kaldırır. Eşitlenen bağlantı Torve profilinden de kaldırılır.</string>
+</resources>

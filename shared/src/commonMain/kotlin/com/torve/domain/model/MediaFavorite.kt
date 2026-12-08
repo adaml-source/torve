@@ -34,7 +34,8 @@ fun MediaFavorite.canonicalMediaKey(): String {
 
 fun MediaFavorite.matchesMediaItemFavorite(item: MediaItem): Boolean {
     val itemKeys = setOf(item.favoriteMediaKey(), item.legacyFavoriteMediaKey())
-    return mediaKey in itemKeys || canonicalMediaKey() in itemKeys
+    return mediaKey in itemKeys || canonicalMediaKey() in itemKeys ||
+        (mediaType == item.type && imdbId?.matches(Regex("tt[0-9]+")) == true && imdbId == item.imdbId)
 }
 
 fun MediaItem.toMediaFavorite(

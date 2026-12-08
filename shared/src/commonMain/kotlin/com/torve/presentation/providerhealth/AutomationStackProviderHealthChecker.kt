@@ -6,7 +6,9 @@ import com.torve.domain.integrations.AutomationInstanceRepository
 import com.torve.domain.integrations.AutomationServiceType
 import com.torve.domain.providerhealth.ProviderHealthCategory
 import com.torve.domain.providerhealth.ProviderHealthEntry
+import com.torve.domain.providerhealth.ProviderHealthFailure
 import com.torve.domain.providerhealth.ProviderHealthStatus
+import kotlinx.coroutines.CancellationException
 
 /** Aggregate, read-only health check for direct Sonarr/Radarr/Prowlarr/Bazarr/Tdarr connections. */
 class AutomationStackProviderHealthChecker(
@@ -17,6 +19,7 @@ class AutomationStackProviderHealthChecker(
 
     override suspend fun check(): ProviderHealthEntry {
         val instances = runCatching { repository.list().filter { it.enabled } }.getOrElse {
+            if (it is CancellationException) throw it
             return base().copy(
                 status = ProviderHealthStatus.RED,
                 message = "Saved automation connections could not be read",
@@ -35,13 +38,19 @@ class AutomationStackProviderHealthChecker(
             val apiKey = if (instance.serviceType == AutomationServiceType.TDARR) {
                 ""
             } else {
-                runCatching { repository.apiKey(instance) }.getOrNull().orEmpty()
+                runCatching { repository.apiKey(instance) }.getOrElse {
+                    if (it is CancellationException) throw it
+                    null
+                }.orEmpty()
             }
             val health = if (instance.serviceType != AutomationServiceType.TDARR && apiKey.isBlank()) {
                 InstanceHealth.MISSING_CREDENTIAL
             } else {
                 when (runCatching { adminClient.testConnection(instance, apiKey) }
-                    .getOrDefault(AutomationConnectionResult.Unreachable)) {
+                    .getOrElse {
+                        if (it is CancellationException) throw it
+                        AutomationConnectionResult.Unreachable
+                    }) {
                     is AutomationConnectionResult.Connected -> InstanceHealth.CONNECTED
                     AutomationConnectionResult.Unauthorized -> InstanceHealth.UNAUTHORIZED
                     AutomationConnectionResult.Unreachable -> InstanceHealth.UNREACHABLE
@@ -56,11 +65,29 @@ class AutomationStackProviderHealthChecker(
             health == InstanceHealth.MISSING_CREDENTIAL || health == InstanceHealth.UNSUPPORTED
         }
         val failed = total - connected - incomplete
-        val attentionServices = results
-            .filter { (_, health) -> health != InstanceHealth.CONNECTED }
-            .map { (service, _) -> service.displayLabel() }
-            .distinct()
-            .joinToString(", ")
+        val problems = results.filter { (_, health) -> health != InstanceHealth.CONNECTED }
+        val reasons = problems.map { (_, health) -> when (health) {
+            InstanceHealth.UNAUTHORIZED -> ProviderHealthFailure.AUTH_REJECTED
+            InstanceHealth.UNREACHABLE -> ProviderHealthFailure.UNREACHABLE
+            else -> ProviderHealthFailure.SETUP_INCOMPLETE
+        } }.distinct()
+        val failure = reasons.singleOrNull() ?: ProviderHealthFailure.MIXED
+        val details = problems.groupBy { it.second }.entries.joinToString(" ") { (health, services) ->
+            val names = services.map { it.first.displayLabel() }.distinct().joinToString(", ")
+            when (health) {
+                InstanceHealth.UNAUTHORIZED -> "$names rejected credentials. Check the API key."
+                InstanceHealth.UNREACHABLE -> "Could not reach $names. Check the network or server address."
+                InstanceHealth.MISSING_CREDENTIAL -> "$names needs an API key."
+                InstanceHealth.UNSUPPORTED -> "$names needs a supported connection setup."
+                InstanceHealth.CONNECTED -> ""
+            }
+        }
+        val action = when (failure) {
+            ProviderHealthFailure.AUTH_REJECTED -> "Update credentials"
+            ProviderHealthFailure.UNREACHABLE -> "Try again"
+            ProviderHealthFailure.SETUP_INCOMPLETE -> "Finish setup"
+            ProviderHealthFailure.MIXED -> "Review connections"
+        }
 
         return when {
             connected == total -> base().copy(
@@ -69,18 +96,21 @@ class AutomationStackProviderHealthChecker(
             )
             connected > 0 -> base().copy(
                 status = ProviderHealthStatus.YELLOW,
-                message = "$connected of $total ARR services connected; check $attentionServices",
-                nextAction = "Review setup",
+                message = "$connected of $total ARR services connected. $details",
+                nextAction = action,
+                failure = failure,
             )
             failed > 0 -> base().copy(
                 status = ProviderHealthStatus.RED,
-                message = "ARR services unreachable or unauthorized: $attentionServices",
-                nextAction = "Check connections",
+                message = details,
+                nextAction = action,
+                failure = failure,
             )
             else -> base().copy(
                 status = ProviderHealthStatus.YELLOW,
-                message = "ARR services need setup: $attentionServices",
-                nextAction = "Finish setup",
+                message = details,
+                nextAction = action,
+                failure = failure,
             )
         }
     }

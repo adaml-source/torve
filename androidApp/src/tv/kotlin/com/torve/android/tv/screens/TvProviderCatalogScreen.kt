@@ -1,5 +1,8 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
+import com.torve.android.tv.components.tvGlassControl
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -315,10 +318,10 @@ internal fun TvProviderCatalogScreen(
             onContentFocused = onContentFocused,
             screenId = "provider_catalog_${providerId}_worldwide",
             loading = loading,
-            emptyMessage = when {
+            emptyMessage = localizedUiText(when {
                 loadFailed -> "Could not refresh $providerName right now."
                 else -> "No $providerName titles are available right now."
-            },
+            }),
             onMediaFocused = { focusedItem = it },
             onSeeAll = onSeeAll?.let { callback ->
                 { key, title ->
@@ -382,7 +385,7 @@ private fun TvProviderCatalogHero(
                     .height(if (service.tmdbProviderId == NETFLIX_TMDB_PROVIDER_ID) 50.dp else 62.dp),
             )
             TvProviderSearchButton(
-                label = "Search & filter $providerName",
+                label = localizedUiText("Search & filter $providerName"),
                 modifier = Modifier
                     .focusRequester(searchRequester)
                     .focusProperties {
@@ -428,7 +431,7 @@ private fun TvProviderCatalogHero(
                 )
             }
         } ?: Text(
-            text = "$providerName movies and series",
+            text = localizedUiText("$providerName movies and series"),
             style = MaterialTheme.typography.headlineSmall,
             color = Snow,
             fontWeight = FontWeight.SemiBold,
@@ -444,7 +447,6 @@ private fun TvProviderSearchButton(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(999.dp)
     Row(
         modifier = modifier
             .height(36.dp)
@@ -453,13 +455,7 @@ private fun TvProviderSearchButton(
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
             }
-            .clip(shape)
-            .background(if (focused) Graphite.copy(alpha = 0.96f) else Charcoal.copy(alpha = 0.72f))
-            .border(
-                width = if (focused) 2.dp else 1.dp,
-                color = if (focused) AmberLight else Snow.copy(alpha = 0.14f),
-                shape = shape,
-            )
+            .tvGlassControl(focused, cornerRadius = 999.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -471,7 +467,7 @@ private fun TvProviderSearchButton(
     ) {
         Icon(Icons.Default.Search, contentDescription = null, tint = if (focused) Amber else Snow)
         Text(
-            text = label,
+            text = localizedUiText(label),
             style = MaterialTheme.typography.labelLarge,
             color = Snow,
             fontWeight = FontWeight.Medium,

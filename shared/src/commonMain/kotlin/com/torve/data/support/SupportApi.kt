@@ -34,6 +34,7 @@ class SupportApi(
         report: String,
         platform: String,
         appVersion: String,
+        expectedUserId: String? = null,
     ): SupportBugReportSubmitResult {
         return submitBugReport(
             SupportBugReportPayload.minimal(
@@ -41,12 +42,13 @@ class SupportApi(
                 report = report,
                 platform = platform,
                 appVersion = appVersion,
-            ),
+            ), expectedUserId,
         )
     }
 
-    suspend fun submitBugReport(payload: SupportBugReportPayload): SupportBugReportSubmitResult {
-        val accessToken = authClient.getValidAccessToken()
+    suspend fun submitBugReport(payload: SupportBugReportPayload, expectedUserId: String? = null): SupportBugReportSubmitResult {
+        val accessToken = (if (expectedUserId == null) authClient.getValidAccessToken()
+            else authClient.getValidAccessTokenForUser(expectedUserId))
             ?: return SupportBugReportSubmitResult.Error("Sign in with a verified email to send reports.")
 
         return try {

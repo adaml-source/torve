@@ -1,5 +1,8 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
+import com.torve.android.tv.components.tvGlassControl
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
@@ -74,9 +77,10 @@ import com.torve.android.tv.components.TvMediaRails
 import com.torve.android.tv.components.TvRailsPresentationMode
 import com.torve.android.tv.components.rememberTvFocusMemory
 import com.torve.android.tv.components.tvExternalCardRatingPrefs
+import com.torve.android.tv.components.TvPosterRatingPills
+import com.torve.android.tv.settings.rememberTvPosterRatingsPreference
 import com.torve.android.tv.focus.TvScreenFocusHandle
 import com.torve.android.tv.nav.TvRoutes
-import com.torve.android.tv.toMediaItemOrNull
 import com.torve.android.ui.components.PreferredRatingPills
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.AmberLight
@@ -93,7 +97,6 @@ import com.torve.android.catalog.CatalogRailsBootstrapPayload
 import com.torve.android.catalog.CatalogRailsBootstrapRail
 import com.torve.android.catalog.PUBLIC_CATALOG_RAILS_USER_ID
 import com.torve.android.catalog.catalogRailsBootstrapKey
-import com.torve.android.tv.isTvCatalogProgress
 import com.torve.data.ai.KeywordSearchResult
 import com.torve.data.ai.KeywordSearchService
 import com.torve.data.auth.AuthClient
@@ -115,9 +118,9 @@ import com.torve.domain.repository.MetadataRepository
 import com.torve.domain.repository.DeviceLocalSettingsRepository
 import com.torve.data.mdblist.RatingsEnricher
 import com.torve.presentation.home.HomeViewModel
-import com.torve.presentation.home.UpcomingScheduleStatus
 import com.torve.presentation.settings.SettingsViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -137,7 +140,15 @@ private data class CatalogRailsUiState(
 )
 
 private object TvCatalogRailsSessionCache {
-    private val lastGoodStates = mutableMapOf<String, CatalogRailsUiState>()
+    private val lastGoodStates = linkedMapOf<String, CatalogRailsUiState>()
+    private val completed = linkedMapOf<String, Pair<Long, Set<String>>>()
+    fun recentCompleted(key: String): Set<String> = completed[key]?.takeIf {
+        android.os.SystemClock.elapsedRealtime() - it.first < 15 * 60_000
+    }?.second.orEmpty()
+    fun rowsCompleted(key: String, rows: Set<String>) {
+        completed[key] = android.os.SystemClock.elapsedRealtime() to rows
+        if (completed.size > 8) completed.remove(completed.keys.first())
+    }
 
     fun get(key: String): CatalogRailsUiState? =
         lastGoodStates[key]?.takeIf { it.rails.isNotEmpty() }
@@ -145,6 +156,7 @@ private object TvCatalogRailsSessionCache {
     fun put(key: String, state: CatalogRailsUiState) {
         if (state.rails.isNotEmpty()) {
             lastGoodStates[key] = state.copy(loading = false, error = null)
+            if (lastGoodStates.size > 8) lastGoodStates.remove(lastGoodStates.keys.first())
         }
     }
 }
@@ -156,23 +168,10 @@ private const val TV_CATALOG_TOP_RATED_PAGE_LIMIT = 3
 private const val TV_CATALOG_TOP_RATED_CANDIDATE_LIMIT = TV_CATALOG_RAIL_ITEM_LIMIT * 2
 private const val TV_CATALOG_MAX_CONCURRENT_RAIL_LOADS = 8
 private const val TV_CATALOG_INITIAL_RATING_ENRICH_LIMIT = 8
-private const val TV_CATALOG_INITIAL_RATING_ENRICH_DELAY_MS = 120L
+private const val TV_CATALOG_INITIAL_RATING_ENRICH_DELAY_MS = 1_200L
 private const val TV_CATALOG_FOCUSED_RATING_ENRICH_DELAY_MS = 500L
 private const val TV_CATALOG_TOP_RATED_BACKGROUND_DELAY_MS = 5_000L
-private const val TV_CATALOG_HERO_FOCUS_DEBOUNCE_MS = 140L
-private const val TV_CATALOG_TOP_RATED_MIN_RATING = 7.0
-private const val TV_CATALOG_TOP_RATED_MIN_VOTES = 200
-private const val TV_CATALOG_TOP_RATED_MIN_RT = 70
-private val TV_CATALOG_RAIL_RETRY_DELAYS_MS = listOf(0L, 2_500L, 5_000L, 10_000L, 20_000L)
-
-private data class GenreSpec(val id: Int, val label: String)
-
-private data class CatalogRailSpec(
-    val key: String,
-    val title: String,
-    val genreId: Int? = null,
-    val special: String? = null,
-)
+// No whole-page retry loop: refresh rows individually without hiding ready content.
 
 private data class CatalogSearchFilterGroup(
     val key: String,
@@ -244,24 +243,66 @@ internal fun TvCatalogRailsScreen(
     val ratingsEnricher: RatingsEnricher = koinInject()
     val keywordSearchService: KeywordSearchService = koinInject()
     val homeViewModel: HomeViewModel = koinInject()
+    val watchingViewModel: com.torve.presentation.watching.WatchingHubViewModel = koinInject()
     val settingsViewModel: SettingsViewModel = koinInject()
     val prefsRepo: com.torve.domain.repository.PreferencesRepository = koinInject()
     val secretStore: com.torve.domain.integrations.IntegrationSecretStore = koinInject()
     val homeState by homeViewModel.state.collectAsState()
+    val watchingState by watchingViewModel.state.collectAsState()
     val settingsState by settingsViewModel.state.collectAsState()
     val focusMemory = rememberTvFocusMemory()
+    if (!settingsState.tmdbCatalogueEnabled) {
+        val extensionRails = remember(homeState.addonShelves, mediaType) {
+            val type = if (mediaType == "movie") MediaType.MOVIE else MediaType.SERIES
+            homeState.addonShelves.mapNotNull { shelf ->
+                val items = shelf.items.filter { it.type == type }
+                items.takeIf { it.isNotEmpty() }?.let {
+                    TvContentRail(key = "addon:${shelf.id}", title = shelf.title, items = it)
+                }
+            }
+        }
+        if (extensionRails.isNotEmpty()) {
+            TvMediaRails(
+                rails = extensionRails,
+                railFocusRequester = railFocusRequester,
+                headerFocusRequester = headerFocusRequester,
+                onMediaClick = onMediaClick,
+                onFirstContentRequester = onFirstContentRequester,
+                onContentFocused = onContentFocused,
+                onMediaFocused = onMediaFocused,
+                onSeeAll = onSeeAll,
+                heroOverlay = heroOverlay,
+                shouldAutoFocus = shouldAutoFocus,
+                screenId = "extension_catalog_$mediaType",
+                focusMemory = focusMemory,
+                presentationMode = TvRailsPresentationMode.CatalogHero,
+                focusExclusive = true,
+                browseLayout = browseLayout,
+                progressResolver = progressResolver,
+                contextMenuActionsForItem = contextMenuActionsForItem,
+                onContextMenuAction = onContextMenuAction,
+                registerFocusHandle = registerFocusHandle,
+                autoFocusRequestNonce = autoFocusRequestNonce,
+            )
+            return
+        }
+        val entry = remember { FocusRequester() }
+        LaunchedEffect(shouldAutoFocus) {
+            onFirstContentRequester(entry)
+            if (shouldAutoFocus) { kotlinx.coroutines.delay(150); runCatching { entry.requestFocus() } }
+        }
+        com.torve.android.ui.community.ExtensionCatalogueHome(mediaType, onMediaClick, isTv = true,
+            entryFocus = entry, railFocus = railFocusRequester, requestEntryFocus = shouldAutoFocus, onEntryFocused = onContentFocused,
+            onFirstContentRequester = onFirstContentRequester)
+        return
+    }
+
     val isMovieCatalog = mediaType == "movie"
     val targetMediaType = if (isMovieCatalog) MediaType.MOVIE else MediaType.SERIES
     var searchActive by rememberSaveable(mediaType) { mutableStateOf(false) }
     var searchQuery by rememberSaveable(mediaType) { mutableStateOf("") }
     var restoreSearchEntryFocus by remember { mutableStateOf(false) }
     var appliedInitialSearchQuery by rememberSaveable(mediaType) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(isMovieCatalog, settingsState.traktConnected, settingsState.traktAccessToken) {
-        if (!isMovieCatalog && settingsState.traktConnected) {
-            homeViewModel.refreshUpcomingSchedule()
-        }
-    }
 
     LaunchedEffect(searchActive) {
         if (searchActive) {
@@ -277,225 +318,124 @@ internal fun TvCatalogRailsScreen(
         searchActive = true
     }
 
-    val trendingLabel = if (isMovieCatalog) {
-        stringResource(R.string.tv_section_trending_movies)
-    } else {
-        stringResource(R.string.tv_section_trending_shows)
-    }
-    val popularLabel = if (isMovieCatalog) {
-        stringResource(R.string.tv_section_popular_movies)
-    } else {
-        stringResource(R.string.tv_section_popular_shows)
-    }
-    val topRatedLabel = if (isMovieCatalog) {
-        stringResource(R.string.tv_section_top_rated_movies)
-    } else {
-        stringResource(R.string.tv_section_top_rated_shows)
-    }
+    val trendingLabel = stringResource(R.string.tv_catalog_trending)
+    val popularLabel = stringResource(R.string.tv_catalog_popular)
+    val topRatedLabel = stringResource(R.string.tv_catalog_top_rated)
+    val genreSpecs = remember(mediaType) { catalogDiscoveryGenres(mediaType) }
+    val familyControls: com.torve.data.profile.FamilyControls = koinInject()
+    val familyState by familyControls.state.collectAsState()
 
-    val genreSpecs = if (isMovieCatalog) {
-        listOf(
-            GenreSpec(28, "Action Movies"),
-            GenreSpec(12, "Adventure Movies"),
-            GenreSpec(53, "Thriller Movies"),
-            GenreSpec(35, "Comedy Movies"),
-            GenreSpec(18, "Drama Movies"),
-            GenreSpec(27, "Horror Movies"),
-            GenreSpec(80, "Crime Movies"),
-            GenreSpec(878, "Sci-Fi Movies"),
-            GenreSpec(14, "Fantasy Movies"),
-            GenreSpec(10749, "Romance Movies"),
-            GenreSpec(9648, "Mystery Movies"),
-            GenreSpec(16, "Animation Movies"),
-            GenreSpec(10751, "Family Movies"),
-            GenreSpec(99, "Documentaries"),
-            GenreSpec(36, "History Movies"),
-            GenreSpec(10752, "War Movies"),
-            GenreSpec(37, "Western Movies"),
-        )
-    } else {
-        listOf(
-            GenreSpec(18, "Drama Shows"),
-            GenreSpec(35, "Comedy Shows"),
-            GenreSpec(10759, stringResource(R.string.tv_genre_action_adventure)),
-            GenreSpec(80, "Crime Shows"),
-            GenreSpec(9648, "Mystery Shows"),
-            GenreSpec(10765, stringResource(R.string.tv_genre_sci_fi_fantasy)),
-            GenreSpec(10768, "War & Politics"),
-            GenreSpec(16, stringResource(R.string.tv_genre_animation)),
-            GenreSpec(10751, "Family Shows"),
-            GenreSpec(10762, "Kids Shows"),
-            GenreSpec(99, "Documentaries"),
-            GenreSpec(10764, "Reality Shows"),
-            GenreSpec(10766, "Soap Shows"),
-            GenreSpec(10767, "Talk Shows"),
-            GenreSpec(10763, "News Shows"),
-            GenreSpec(37, "Western Shows"),
-        )
+    val ids: com.torve.data.auth.UserIdProvider = koinInject()
+    val catalogOwner = ids.currentDataUserId()
+    val cacheKey = "catalog_${mediaType}_ios_rails_v6_${catalogOwner}_${settingsState.appLanguage.code}_${familyState.isKids}"
+    val specs = remember(mediaType, trendingLabel, popularLabel, topRatedLabel, familyState.isKids) {
+        catalogRailSpecs(mediaType, genreSpecs, trendingLabel, popularLabel, topRatedLabel, includeAdditionalRails = !familyState.isKids)
     }
-
-    val cacheKey = "catalog_${mediaType}_trusted_v4"
-    var uiState by remember {
-        mutableStateOf(
-            TvScreenCache.get<CatalogRailsUiState>(cacheKey)
-                ?.takeIf { it.rails.isNotEmpty() }
-                ?: TvCatalogRailsSessionCache.get(cacheKey)
-                ?: CatalogRailsUiState(),
-        )
-    }
-
-    LaunchedEffect(mediaType) {
-        if (uiState.rails.isNotEmpty()) {
-            TvCatalogRailsSessionCache.put(cacheKey, uiState)
-            return@LaunchedEffect
+    val homeSeed = remember(homeState.shelves, mediaType, specs) {
+        homeState.shelves.mapNotNull { shelf ->
+            val key = when (shelf.id) {
+                "trending-movies" -> if (isMovieCatalog) "trending_movie" else null
+                "trending-tv" -> if (!isMovieCatalog) "trending_tv" else null
+                "popular-movies" -> if (isMovieCatalog) "popular_movie" else null
+                "popular-tv" -> if (!isMovieCatalog) "popular_tv" else null
+                "upcoming" -> shelf.id.takeIf { isMovieCatalog && !familyState.isKids }
+                else -> null
+            } ?: return@mapNotNull null
+            val items = shelf.items.filter { it.type == targetMediaType }.take(24)
+            if (items.isEmpty()) null else TvContentRail(key,
+                specs.firstOrNull { it.key == key }?.title ?: shelf.title, items)
         }
-        var previousGoodState = uiState
-            .takeIf { it.rails.isNotEmpty() }
-            ?: TvScreenCache.get<CatalogRailsUiState>(cacheKey)
-                ?.takeIf { it.rails.isNotEmpty() }
+    }
+    var uiState by remember(cacheKey) {
+        mutableStateOf(TvScreenCache.get<CatalogRailsUiState>(cacheKey)
             ?: TvCatalogRailsSessionCache.get(cacheKey)
-        uiState = previousGoodState?.copy(loading = true, error = null)
-            ?: CatalogRailsUiState(loading = true)
-
-        suspend fun loadState(allowNetwork: Boolean): CatalogRailsUiState = withContext(Dispatchers.IO) {
-            loadCachedCatalogRails(
-                mediaType = mediaType,
-                genreSpecs = genreSpecs,
-                userId = authClient.getAuthenticatedUser()?.id,
-                localSettingsRepo = localSettingsRepo,
-                catalogTopCache = catalogTopCache,
-                metadataRepo = metadataRepo,
-                ratingsEnricher = ratingsEnricher,
-                trendingLabel = trendingLabel,
-                popularLabel = popularLabel,
-                topRatedLabel = topRatedLabel,
-                allowNetwork = allowNetwork,
-            )
-        }
-
-        if (previousGoodState == null) {
-            val cachedState = loadState(allowNetwork = false)
-            if (cachedState.rails.isNotEmpty()) {
-                previousGoodState = cachedState
-                uiState = cachedState.copy(loading = false, error = null)
-                TvScreenCache.put(cacheKey, uiState)
-                TvCatalogRailsSessionCache.put(cacheKey, uiState)
-                Log.i(
-                    "TvCatalogRails",
-                    "cached rails published mediaType=$mediaType rails=${uiState.rails.size}",
-                )
-            }
-        }
-
-        var lastState = CatalogRailsUiState(loading = true)
-        TV_CATALOG_RAIL_RETRY_DELAYS_MS.forEachIndexed { attempt, delayMs ->
-            if (delayMs > 0L) delay(delayMs)
-            val loadedState = loadState(allowNetwork = true)
-            if (loadedState.rails.isNotEmpty()) {
-                uiState = loadedState
-                TvScreenCache.put(cacheKey, loadedState)
-                TvCatalogRailsSessionCache.put(cacheKey, loadedState)
-                return@LaunchedEffect
-            }
-            lastState = loadedState
-            Log.i(
-                "TvCatalogRails",
-                "empty rails mediaType=$mediaType attempt=${attempt + 1}/${TV_CATALOG_RAIL_RETRY_DELAYS_MS.size} " +
-                    "error=${loadedState.error ?: "none"}",
-            )
-            if (previousGoodState == null && attempt < TV_CATALOG_RAIL_RETRY_DELAYS_MS.lastIndex) {
-                uiState = CatalogRailsUiState(loading = true)
-            }
-        }
-
-        val finalState = lastState.copy(
-            loading = false,
-            error = lastState.error ?: catalogContentLoadErrorMessage(mediaType),
-        )
-        if (previousGoodState != null) {
-            Log.w(
-                "TvCatalogRails",
-                "keeping previous non-empty rails after empty reload mediaType=$mediaType " +
-                    "previousRails=${previousGoodState.rails.size} error=${finalState.error ?: "none"}",
-            )
-            uiState = previousGoodState.copy(loading = false, error = null)
-            TvScreenCache.put(cacheKey, uiState)
-            TvCatalogRailsSessionCache.put(cacheKey, uiState)
-        } else {
-            uiState = finalState
-            // Do not cache empty/error catalog states. A transient TMDB,
-            // ratings, or bootstrap miss must not poison the Movies/Shows
-            // tab for the rest of the process while the hero cache survives.
+            ?: CatalogRailsUiState(loading = homeSeed.isEmpty(), rails = alignCatalogDiscoveryRails(homeSeed, specs)))
+    }
+    val catalogEnteredAt = remember(cacheKey) { android.os.SystemClock.elapsedRealtime() }
+    LaunchedEffect(cacheKey) {
+        Log.i("TvCatalogReady", "enter mediaType=$mediaType cachedRows=${uiState.rails.size}")
+    }
+    LaunchedEffect(cacheKey, uiState.rails.isNotEmpty()) {
+        if (uiState.rails.isNotEmpty()) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - catalogEnteredAt
+            Log.i("TvCatalogReady", "first_rows mediaType=$mediaType dataReadyMs=$elapsed rows=${uiState.rails.size}")
+            com.torve.android.debug.StartupMetrics.record("STARTUP catalog_${mediaType}_data_ready_ms=$elapsed")
         }
     }
-
-    /*
-        Disabled: screen-entry network loading belongs in CatalogWarmupWorker.
-        uiState = try {
-            val rails = coroutineScope {
-                val trendingDeferred = async { metadataRepo.getTrending(mediaType) }
-                val popularDeferred = async { metadataRepo.getPopular(mediaType) }
-                val topRatedDeferred = async { metadataRepo.getTopRated(mediaType) }
-
-                val genreDeferreds = genreSpecs.map { spec ->
-                    spec to async {
-                        try {
-                            metadataRepo.discover(
-                                type = mediaType,
-                                withGenres = spec.id.toString(),
-                            ).items.take(24)
-                        } catch (_: Throwable) {
-                            emptyList()
-                        }
-                    }
-                }
-
-                val trending = trendingDeferred.await().take(24)
-                val popular = popularDeferred.await().take(24)
-                val topRated = topRatedDeferred.await().take(24)
-
-                buildList {
-                    if (trending.isNotEmpty()) {
-                        add(TvContentRail("trending_$mediaType", trendingLabel, trending))
-                    }
-                    if (popular.isNotEmpty()) {
-                        add(TvContentRail("popular_$mediaType", popularLabel, popular))
-                    }
-                    if (topRated.isNotEmpty()) {
-                        add(TvContentRail("top_rated_$mediaType", topRatedLabel, topRated))
-                    }
-                    for ((spec, deferred) in genreDeferreds) {
-                        val items = deferred.await()
-                        if (items.isNotEmpty()) {
-                            add(
-                                TvContentRail(
-                                    key = "genre_${mediaType}_${spec.id}",
-                                    title = spec.label,
-                                    items = items,
-                                ),
-                            )
-                        }
-                    }
-                }.dedupeAcrossRails()
-                    .hydrateRailsFromRatingCache(ratingsEnricher)
+    fun publishReadyRows(incoming: List<TvContentRail>) {
+        if (ids.currentDataUserId() != catalogOwner || incoming.isEmpty()) return
+        val pending = incoming.firstOrNull { it.key.startsWith("top_rated_") }
+        val visible = incoming.finalizeCatalogRails(mediaType)
+        uiState = uiState.copy(rails = alignCatalogDiscoveryRails(mergeProgressiveCatalogRows(uiState.rails, visible) { it.key }, specs),
+            pendingTopRatedRail = pending ?: uiState.pendingTopRatedRail,
+            loading = uiState.rails.isEmpty() && visible.isEmpty(), error = null)
+        TvScreenCache.put(cacheKey, uiState)
+        TvCatalogRailsSessionCache.put(cacheKey, uiState)
+    }
+    // Home has already passed the current profile boundary. Reuse those posters on the first frame.
+    LaunchedEffect(cacheKey, homeSeed) {
+        publishReadyRows(homeSeed.filter { seed -> uiState.rails.none { it.key == seed.key } })
+    }
+    val fastCacheKey = catalogRailsBootstrapKey(catalogOwner, mediaType) + "_ios_rails_v3_${settingsState.appLanguage.code}_${familyState.isKids}"
+    // Disk reading and network requests run independently. A busy cache cannot hold up a network row.
+    LaunchedEffect(cacheKey) {
+        val saved = withContext(Dispatchers.IO) {
+            listOf(fastCacheKey, catalogRailsBootstrapKey(authClient.getAuthenticatedUser()?.id ?: PUBLIC_CATALOG_RAILS_USER_ID, mediaType),
+                catalogRailsBootstrapKey(PUBLIC_CATALOG_RAILS_USER_ID, mediaType)).distinct().firstNotNullOfOrNull { key ->
+                runCatching { localSettingsRepo.getString(key)?.let {
+                    CatalogRailsBootstrapJson.decodeFromString<CatalogRailsBootstrapPayload>(it)
+                }?.takeIf { it.mediaType == mediaType }?.let { payload ->
+                    if (key == fastCacheKey) payload else payload.copy(rails = payload.rails.filterNot { it.key.startsWith("top_rated_") })
+                } }.getOrNull()
             }
-            CatalogRailsUiState(loading = false, rails = rails).also { TvScreenCache.put(cacheKey, it) }
-        } catch (t: Throwable) {
-            CatalogRailsUiState(loading = false, error = catalogContentLoadErrorMessage(mediaType))
+        }
+        if (ids.currentDataUserId() == catalogOwner) publishReadyRows(saved?.rails.orEmpty().take(6).map {
+            TvContentRail(it.key, catalogRailTitle(it.key, mediaType, genreSpecs, trendingLabel, popularLabel, topRatedLabel), it.items.take(24))
+        }.filter { row -> uiState.rails.none { it.key == row.key } })
+    }
+    LaunchedEffect(cacheKey) {
+        var completedRows = TvCatalogRailsSessionCache.recentCompleted(cacheKey)
+        val wanted = specs.filterNot { it.key in completedRows }
+        // Queue every row. Each successful request publishes independently of focus and slower rows.
+        loadProgressiveCatalogRows(wanted, fetch = { spec ->
+            withContext(Dispatchers.IO) {
+                val items = loadCatalogRailItems(metadataRepo, mediaType, spec, firstPageOnly = true)
+                items.takeIf { it.isNotEmpty() }?.let { TvContentRail(spec.key, spec.title, it) }
+            }
+        }) { spec, row ->
+            if (ids.currentDataUserId() != catalogOwner) return@loadProgressiveCatalogRows
+            publishReadyRows(listOf(row))
+            completedRows = completedRows + spec.key
+            TvCatalogRailsSessionCache.rowsCompleted(cacheKey, completedRows)
+        }
+        if (ids.currentDataUserId() == catalogOwner) uiState = uiState.copy(loading = false,
+            error = if (uiState.rails.isEmpty()) catalogContentLoadErrorMessage(mediaType) else null)
+    }
+    // Store a small presentation, without repeatedly serializing the entire catalogue.
+    LaunchedEffect(cacheKey, uiState.rails) {
+        if (uiState.rails.isEmpty()) return@LaunchedEffect
+        delay(1_000)
+        val compact = uiState.rails.take(6).map { row -> CatalogRailsBootstrapRail(row.key, row.items.take(12).map {
+            it.copy(cast = emptyList(), seasons = emptyList(), overview = it.overview?.take(240))
+        }) }
+        withContext(Dispatchers.IO) {
+            if (ids.currentDataUserId() == catalogOwner) runCatching {
+                localSettingsRepo.setString(fastCacheKey, CatalogRailsBootstrapJson.encodeToString(CatalogRailsBootstrapPayload(
+                    System.currentTimeMillis(), mediaType, compact)))
+            }
         }
     }
-
-    */
 
     // Background ratings enrichment — populates SQLite cache for all rail items.
     // Same pattern as HomeViewModel.refreshRatings(). Runs once after rails load.
-    LaunchedEffect(cacheKey) {
+    LaunchedEffect(cacheKey, uiState.rails.isNotEmpty()) {
         if (uiState.rails.isEmpty()) return@LaunchedEffect
+        delay(1_200)
         val hydrated = withContext(Dispatchers.IO) {
             uiState.rails.hydrateRailsFromRatingCache(ratingsEnricher)
         }
         if (railsRatingsChanged(uiState.rails, hydrated)) {
-            uiState = uiState.copy(rails = hydrated)
+            uiState = uiState.copy(rails = mergeCatalogRatingItems(uiState.rails, hydrated.flatMap { it.items }))
             TvScreenCache.put(cacheKey, uiState)
             TvCatalogRailsSessionCache.put(cacheKey, uiState)
         }
@@ -505,7 +445,6 @@ internal fun TvCatalogRailsScreen(
         settingsState.ratingPrefs.tvExternalCardRatingPrefs()
     }
     var focusedCatalogRatingItem by remember(mediaType) { mutableStateOf<MediaItem?>(null) }
-    var pendingCatalogHeroItem by remember(mediaType) { mutableStateOf<MediaItem?>(null) }
     var attemptedCatalogRatingKeys by remember(mediaType, catalogRatingPrefs.enabledProviders) {
         mutableStateOf<Set<String>>(emptySet())
     }
@@ -515,23 +454,14 @@ internal fun TvCatalogRailsScreen(
     var initialCatalogRatingBatchAttempted by remember(mediaType, catalogRatingPrefs.enabledProviders) {
         mutableStateOf(false)
     }
-    var initialCatalogRatingBatchFinished by remember(mediaType, catalogRatingPrefs.enabledProviders) {
+    var initialCatalogRatingBatchFinished by rememberSaveable(mediaType, catalogRatingPrefs.enabledProviders) {
         mutableStateOf(false)
     }
     val onCatalogMediaFocused: (MediaItem) -> Unit = { item ->
         focusedCatalogRatingItem = item
-        pendingCatalogHeroItem = item
-    }
-    LaunchedEffect(
-        pendingCatalogHeroItem?.type,
-        pendingCatalogHeroItem?.id,
-        pendingCatalogHeroItem?.tmdbId,
-    ) {
-        val item = pendingCatalogHeroItem ?: return@LaunchedEffect
-        delay(TV_CATALOG_HERO_FOCUS_DEBOUNCE_MS)
-        if (pendingCatalogHeroItem?.ratingEnrichmentAttemptKey() == item.ratingEnrichmentAttemptKey()) {
-            onMediaFocused?.invoke(item)
-        }
+        // TvMediaRails already coalesces focus changes; a second debounce made
+        // cached title feedback lag behind the focused card.
+        onMediaFocused?.invoke(item)
     }
     val applyCatalogRatingUpdates: (List<MediaItem>) -> Unit = { enrichedItems ->
         if (enrichedItems.isNotEmpty()) {
@@ -556,7 +486,7 @@ internal fun TvCatalogRailsScreen(
         uiState.rails.isNotEmpty(),
         catalogRatingPrefs.enabledProviders,
     ) {
-        if (uiState.rails.isEmpty() || initialCatalogRatingBatchAttempted) return@LaunchedEffect
+        if (uiState.rails.isEmpty() || initialCatalogRatingBatchAttempted || initialCatalogRatingBatchFinished) return@LaunchedEffect
         initialCatalogRatingBatchAttempted = true
         try {
             delay(TV_CATALOG_INITIAL_RATING_ENRICH_DELAY_MS)
@@ -578,7 +508,9 @@ internal fun TvCatalogRailsScreen(
                     "displayable=${enriched.count { !it.needsCatalogCardRatingEnrichment(catalogRatingPrefs) }}",
             )
         } finally {
-            initialCatalogRatingBatchFinished = true
+            // A hidden tab cancels this effect. Retry on re-entry if its batch
+            // never completed, and avoid repeating completed batches each visit.
+            if (kotlinx.coroutines.currentCoroutineContext().isActive) initialCatalogRatingBatchFinished = true
         }
     }
 
@@ -634,12 +566,9 @@ internal fun TvCatalogRailsScreen(
             .firstOrNull()
         val existingVerifiedRail = uiState.rails.firstOrNull { it.key == pendingRail.key }
         val replacement = verifiedRail ?: existingVerifiedRail
-        val mergedRails = buildList {
-            addAll(uiState.rails.filterNot { it.key == pendingRail.key })
-            replacement?.let(::add)
-        }.sortedBy { catalogRailPriority(it.key) }
+        val mergedRails = mergeProgressiveCatalogRows(uiState.rails, listOfNotNull(replacement)) { it.key }
         uiState = uiState.copy(
-            rails = mergedRails,
+            rails = alignCatalogDiscoveryRails(mergedRails, specs),
             pendingTopRatedRail = null,
         )
         TvScreenCache.put(cacheKey, uiState)
@@ -651,11 +580,8 @@ internal fun TvCatalogRailsScreen(
         )
     }
 
-    val continueWatchingLabel = stringResource(
-        if (isMovieCatalog) R.string.tv_section_continue_watching_movies
-        else R.string.tv_section_continue_watching_shows,
-    )
-    var enrichedInjectedRailItems by remember(mediaType) {
+    val continueWatchingLabel = stringResource(R.string.tv_section_continue_watching)
+    var enrichedInjectedRailItems by remember(mediaType, catalogOwner) {
         mutableStateOf<Map<String, List<MediaItem>>>(emptyMap())
     }
     var attemptedInjectedRatingKeys by remember(mediaType, catalogRatingPrefs.enabledProviders) {
@@ -665,51 +591,22 @@ internal fun TvCatalogRailsScreen(
     val continueWatchingRail = remember(
         homeState.continueWatching,
         homeState.continueWatchingRatings,
+        watchingState.personalDataUserId,
+        watchingState.upNext,
+        watchingState.hiddenContinueWatchingKeys,
+        catalogOwner,
+        settingsState.showRemainingEpisodes,
         targetMediaType,
+        continueWatchingLabel,
     ) {
-        val items = homeState.continueWatching
-            .filter { it.mediaType == targetMediaType }
-            .sortedByDescending { it.updatedAt }
-            .mapNotNull { it.toMediaItemOrNull() }
-            .take(20)
-            .withEnrichedRatingsFrom(homeState.continueWatchingRatings)
-        if (items.isEmpty()) null
-        else TvContentRail(
-            key = "continue_watching_$mediaType",
-            title = continueWatchingLabel,
-            items = items,
-            cardStyle = TvCardStyle.BACKDROP,
-            progressByMediaId = homeState.continueWatching
-                .filter { it.isTvCatalogProgress() && it.mediaType == targetMediaType && it.progressPercent > 0f }
-                .associate { it.mediaId to it.progressPercent },
-        )
+        buildTvCatalogContinueWatchingRail(homeState, watchingState, catalogOwner, mediaType,
+            continueWatchingLabel, settingsState.showRemainingEpisodes)
     }
-    val upcomingScheduleRail = remember(
-        homeState.upcomingSchedule,
-        homeState.continueWatchingRatings,
-        targetMediaType,
-    ) {
-        if (targetMediaType != MediaType.SERIES) null
-        else {
-            val items = homeState.upcomingSchedule
-                .take(24)
-                .withEnrichedRatingsFrom(homeState.continueWatchingRatings)
-            if (items.isEmpty()) null
-            else TvContentRail(
-                key = "upcoming_schedule_tv",
-                title = "Upcoming Schedule",
-                items = items,
-                cardStyle = TvCardStyle.BACKDROP,
-            )
-        }
-    }
-
-    val injectedRails = remember(continueWatchingRail, upcomingScheduleRail) {
-        listOfNotNull(continueWatchingRail, upcomingScheduleRail)
-    }
+    val injectedRails = remember(continueWatchingRail) { listOfNotNull(continueWatchingRail) }
     val displayInjectedRails = remember(injectedRails, enrichedInjectedRailItems) {
         injectedRails.map { rail ->
-            enrichedInjectedRailItems[rail.key]?.let { items -> rail.copy(items = items) } ?: rail
+            // Enrichment supplies ratings, never an older membership/order snapshot.
+            mergeCatalogRatingItems(listOf(rail), enrichedInjectedRailItems[rail.key].orEmpty()).single()
         }
     }
 
@@ -761,11 +658,11 @@ internal fun TvCatalogRailsScreen(
         }
     }
 
-    val filteredRails = remember(uiState.rails, uiState.loading, maxContentRating, displayInjectedRails) {
+    val filteredRails = remember(uiState.rails, uiState.loading, maxContentRating, displayInjectedRails, specs) {
         val catalogRails = if (maxContentRating == null) {
-            uiState.rails
+            alignCatalogDiscoveryRails(uiState.rails, specs)
         } else {
-            uiState.rails.mapNotNull { rail ->
+            alignCatalogDiscoveryRails(uiState.rails, specs).mapNotNull { rail ->
                 val filtered = ParentalFilter.filter(rail.items, maxContentRating)
                 if (filtered.isEmpty()) null else rail.copy(items = filtered)
             }
@@ -792,7 +689,7 @@ internal fun TvCatalogRailsScreen(
         if (!searchActive && defaultHeroItem != null) {
             val heroRoute = if (mediaType == "movie") TvRoutes.MOVIES else TvRoutes.SHOWS
             TvScreenCache.put("featured:$heroRoute", defaultHeroItem)
-            onCatalogMediaFocused(defaultHeroItem)
+            onMediaFocused?.invoke(defaultHeroItem)
         }
     }
 
@@ -807,6 +704,8 @@ internal fun TvCatalogRailsScreen(
             initialQuery = searchQuery,
             initialFilterType = mediaType,
             instanceKey = "catalog_$mediaType",
+            contextMenuActionsForItem = contextMenuActionsForItem,
+            onContextMenuAction = onContextMenuAction,
             onFirstContentRequester = onFirstContentRequester,
             onContentFocused = onContentFocused,
             onMediaClick = onMediaClick,
@@ -834,28 +733,6 @@ internal fun TvCatalogRailsScreen(
         val searchTitle = stringResource(
             if (isMovieCatalog) R.string.tv_catalog_search_movies else R.string.tv_catalog_search_shows,
         )
-        val searchSubtitle = stringResource(
-            if (isMovieCatalog) {
-                R.string.tv_catalog_search_movies_subtitle
-            } else {
-                R.string.tv_catalog_search_shows_subtitle
-            },
-        )
-        val upcomingScheduleMessage = remember(
-            isMovieCatalog,
-            homeState.upcomingScheduleStatus,
-            homeState.upcomingSchedule.isNotEmpty(),
-        ) {
-            if (isMovieCatalog) {
-                null
-            } else {
-                tvUpcomingScheduleStatusMessage(
-                    status = homeState.upcomingScheduleStatus,
-                    hasUpcomingData = homeState.upcomingSchedule.isNotEmpty(),
-                    traktConnected = settingsState.traktConnected,
-                )
-            }
-        }
         TvMediaRails(
             rails = filteredRails,
             railFocusRequester = railFocusRequester,
@@ -875,40 +752,19 @@ internal fun TvCatalogRailsScreen(
             leadingContentFocusRequester = searchEntryRequester,
             leadingContentVisible = true,
             leadingContent = {
-                Column(
-                    modifier = Modifier
-                        .height(
-                            if (upcomingScheduleMessage != null) {
-                                124.dp
-                            } else {
-                                86.dp
-                            },
-                        )
-                        .padding(start = TV_PAGE_CONTENT_GUTTER, end = TV_PAGE_END_GUTTER),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TvCatalogSearchEntry(
-                        title = searchTitle,
-                        subtitle = searchSubtitle,
-                        icon = { Icon(Icons.Default.Search, contentDescription = null, tint = Amber) },
-                        modifier = Modifier
-                            .focusRequester(searchEntryRequester)
-                            .focusProperties {
-                                left = railFocusRequester
-                                headerFocusRequester?.let { up = it }
-                            },
-                        onFocused = {
-                            onClearMediaFocus?.invoke()
-                            onContentFocused(searchEntryRequester)
-                        },
-                        onClick = {
-                            searchActive = true
-                        },
-                    )
-                    upcomingScheduleMessage?.let { message ->
-                        TvUpcomingScheduleStatusBanner(message)
-                    }
-                }
+                TvCatalogBrowseHeader(
+                    genres = genreSpecs,
+                    entryRequester = searchEntryRequester,
+                    railRequester = railFocusRequester,
+                    headerRequester = headerFocusRequester,
+                    searchTitle = searchTitle,
+                    onFocused = { requester ->
+                        onClearMediaFocus?.invoke()
+                        onContentFocused(requester)
+                    },
+                    onSearch = { searchActive = true },
+                    onGenre = { genre -> onSeeAll?.invoke("genre_${mediaType}_${genre.id}", genre.label) },
+                )
             },
             shouldAutoFocus = shouldAutoFocus,
             browseLayout = browseLayout,
@@ -950,12 +806,12 @@ private fun TvCatalogSearchEntry(
     Row(
         modifier = modifier
             .width(width)
-            .height(70.dp)
+            .height(50.dp)
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(backgroundColor)
-            .border(if (focused) 4.dp else 1.dp, borderColor, RoundedCornerShape(18.dp))
+            .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(10.dp))
             .onFocusChanged {
                 focused = it.hasFocus
                 if (it.hasFocus) onFocused()
@@ -967,75 +823,19 @@ private fun TvCatalogSearchEntry(
                 onClick = onClick,
             )
             .focusable(enabled = enabled, interactionSource = interactionSource)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         icon()
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 color = if (enabled) Snow else Steel,
                 fontWeight = FontWeight.SemiBold,
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (enabled) Silver else Steel,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
-    }
-}
-
-private fun tvUpcomingScheduleStatusMessage(
-    status: UpcomingScheduleStatus,
-    hasUpcomingData: Boolean,
-    traktConnected: Boolean,
-): String? = when (status) {
-    UpcomingScheduleStatus.LOADING -> "Loading upcoming episodes"
-    UpcomingScheduleStatus.HAS_DATA -> null
-    UpcomingScheduleStatus.EMPTY_CONNECTED -> "No upcoming episodes found"
-    UpcomingScheduleStatus.DISCONNECTED -> if (traktConnected) {
-        "Calendar did not load. Reconnect Trakt in Settings."
-    } else {
-        "Connect Trakt calendar to see upcoming episodes"
-    }
-    UpcomingScheduleStatus.STALE -> if (hasUpcomingData) {
-        "Showing saved calendar data"
-    } else {
-        "Calendar did not load. Reconnect Trakt in Settings."
-    }
-    UpcomingScheduleStatus.RATE_LIMITED -> "Calendar is temporarily limited. Try again later."
-    UpcomingScheduleStatus.ERROR -> if (traktConnected) {
-        "Calendar did not load. Reconnect Trakt in Settings."
-    } else {
-        "Upcoming episodes are unavailable right now"
-    }
-}
-
-@Composable
-private fun TvUpcomingScheduleStatusBanner(message: String) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(30.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Charcoal.copy(alpha = 0.70f))
-            .border(1.dp, Steel.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.labelMedium,
-            color = Snow,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -1066,6 +866,7 @@ private fun TvCatalogContextualSearchSurface(
     onInitialFocusConsumed: () -> Unit,
 ) {
     val inputRequester = remember { FocusRequester() }
+    val showPosterRatings = rememberTvPosterRatingsPreference()
     val firstResultRequester = remember { FocusRequester() }
     val aiRequester = remember { FocusRequester() }
     val clearRequester = remember { FocusRequester() }
@@ -1332,7 +1133,7 @@ private fun TvCatalogContextualSearchSurface(
                 )
             }
             TvCatalogSearchChip(
-                text = if (showFilters) "Hide filters" else "Filters",
+                text = localizedUiText(if (showFilters) "Hide filters" else "Filters"),
                 selected = showFilters,
                 enabled = hasResults,
                 modifier = Modifier
@@ -1440,7 +1241,7 @@ private fun TvCatalogContextualSearchSurface(
 
             error != null -> {
                 Text(
-                    text = error,
+                    text = localizedUiText(error),
                     style = MaterialTheme.typography.bodyLarge,
                     color = Ruby.copy(alpha = 0.82f),
                 )
@@ -1449,13 +1250,13 @@ private fun TvCatalogContextualSearchSurface(
             hasResults -> {
                 if (aiTitle != null && searchMode == CatalogSearchMode.AI) {
                     Text(
-                        text = "AI results for $aiTitle",
+                        text = localizedUiText("AI results for $aiTitle"),
                         style = MaterialTheme.typography.titleMedium,
                         color = Amber,
                     )
                 } else if (aiFallback) {
                     Text(
-                        text = "AI search fell back to standard results",
+                        text = localizedUiText("AI search fell back to standard results"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = Silver,
                     )
@@ -1463,7 +1264,7 @@ private fun TvCatalogContextualSearchSurface(
 
                 if (!hasVisibleResults) {
                     Text(
-                        text = "No results match those filters.",
+                        text = localizedUiText("No results match those filters."),
                         style = MaterialTheme.typography.titleLarge,
                         color = Silver,
                     )
@@ -1485,6 +1286,8 @@ private fun TvCatalogContextualSearchSurface(
                             val activeRequester = if (index == 0) firstResultRequester else requester
                             TvCatalogSearchResultCard(
                                 item = item,
+                                showRatings = showPosterRatings,
+                                maxPosterRatings = if (resultsView.columns >= 5) 1 else 2,
                                 listStyle = resultsView == CatalogSearchResultsView.LIST,
                                 ratingPrefs = ratingPrefs,
                                 modifier = Modifier
@@ -1522,7 +1325,7 @@ private fun TvCatalogContextualSearchSurface(
 
             query.trim().length >= 2 -> {
                 Text(
-                    text = "No results found.",
+                    text = localizedUiText("No results found."),
                     style = MaterialTheme.typography.titleLarge,
                     color = Silver,
                 )
@@ -1604,7 +1407,7 @@ private fun TvCatalogSearchFilterRows(
         visualRows.forEachIndexed { rowIndex, row ->
             row.groupLabel?.let { label ->
                 Text(
-                    text = label,
+                    text = localizedUiText(label),
                     style = MaterialTheme.typography.labelMedium,
                     color = Silver,
                     fontWeight = FontWeight.Medium,
@@ -1777,27 +1580,10 @@ private fun TvCatalogSearchChip(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused && enabled) 1.04f else 1f, label = "catalogSearchChipScale")
-    val borderColor by animateColorAsState(
-        when {
-            selected && focused && enabled -> Snow
-            selected -> Amber
-            focused && enabled -> AmberLight
-            else -> Snow.copy(alpha = 0.10f)
-        },
-        label = "catalogSearchChipBorder",
-    )
     Box(
         modifier = modifier
             .scale(scale)
-            .clip(RoundedCornerShape(18.dp))
-            .background(
-                when {
-                    selected -> Amber.copy(alpha = 0.16f)
-                    focused && enabled -> Graphite.copy(alpha = 0.78f)
-                    else -> Charcoal.copy(alpha = 0.58f)
-                },
-            )
-            .border(if (focused && enabled) 2.dp else 1.dp, borderColor, RoundedCornerShape(18.dp))
+            .tvGlassControl(focused, selected, enabled, cornerRadius = 18.dp)
             .onFocusChanged {
                 focused = it.hasFocus
                 if (it.hasFocus) onFocused()
@@ -1828,27 +1614,10 @@ private fun TvCatalogSearchViewChip(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.04f else 1f, label = "catalogSearchViewChipScale")
-    val borderColor by animateColorAsState(
-        when {
-            selected && focused -> Snow
-            selected -> Amber
-            focused -> AmberLight
-            else -> Snow.copy(alpha = 0.10f)
-        },
-        label = "catalogSearchViewChipBorder",
-    )
     Box(
         modifier = modifier
             .scale(scale)
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                when {
-                    selected -> Amber.copy(alpha = 0.16f)
-                    focused -> Graphite.copy(alpha = 0.78f)
-                    else -> Charcoal.copy(alpha = 0.58f)
-                },
-            )
-            .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(16.dp))
+            .tvGlassControl(focused, selected, cornerRadius = 16.dp)
             .onFocusChanged {
                 focused = it.hasFocus
                 if (it.hasFocus) onFocused()
@@ -1919,6 +1688,8 @@ private fun CatalogSearchResultsViewIcon(
 @Composable
 private fun TvCatalogSearchResultCard(
     item: MediaItem,
+    showRatings: Boolean,
+    maxPosterRatings: Int,
     listStyle: Boolean,
     ratingPrefs: RatingDisplayPrefs,
     modifier: Modifier,
@@ -1980,7 +1751,7 @@ private fun TvCatalogSearchResultCard(
                             color = Silver,
                         )
                     }
-                    item.ratings.withFallbackTmdbScore(item.rating)?.let { ratings ->
+                    if (showRatings) item.ratings.withFallbackTmdbScore(item.rating)?.let { ratings ->
                         PreferredRatingPills(
                             ratings = ratings,
                             prefs = ratingPrefs.tvExternalCardRatingPrefs(),
@@ -2027,6 +1798,9 @@ private fun TvCatalogSearchResultCard(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
+                }
+                if (showRatings) {
+                    TvPosterRatingPills(item, ratingPrefs, Modifier.align(Alignment.BottomStart).padding(start = 4.dp, bottom = 8.dp), maxRatings = maxPosterRatings)
                 }
             }
         }
@@ -2204,10 +1978,6 @@ private fun List<TvContentRail>.finalizeCatalogRails(
         val selected = mutableListOf<MediaItem>()
 
         for (item in rail.items) {
-            if (!item.passesCatalogRailQuality(rail.key)) {
-                removedByQuality++
-                continue
-            }
             val identity = item.catalogDedupeIdentity()
             if (!locallySeen.add(identity)) {
                 removedByDedupe++
@@ -2249,7 +2019,7 @@ private fun catalogRailPriority(key: String): Int = when {
 private fun catalogRailTrustedSource(key: String): String = when {
     key.startsWith("trending_") -> "tmdb.trending"
     key.startsWith("popular_") -> "tmdb.popular"
-    key.startsWith("top_rated_") -> "external.imdb_rt"
+    key.startsWith("top_rated_") -> "tmdb.top_rated"
     key == "now-playing" -> "tmdb.now_playing"
     key == "upcoming" -> "tmdb.upcoming"
     key == "airing_today_tv" -> "tmdb.airing_today"
@@ -2281,19 +2051,6 @@ private fun String.normalizedCatalogTitle(): String {
         raw
     }
     return articleFixed.replace(Regex("[^a-z0-9]+"), "")
-}
-
-private fun MediaItem.passesCatalogRailQuality(railKey: String): Boolean {
-    if (!railKey.startsWith("top_rated_")) return true
-    val ratings = ratings ?: return false
-    val imdbScore = ratings.imdbScore?.toDouble()
-    val imdbVotes = ratings.imdbVotes ?: 0
-    val rtScore = ratings.rottenTomatoesScore
-    val passesImdb = imdbScore != null &&
-        imdbScore >= TV_CATALOG_TOP_RATED_MIN_RATING &&
-        imdbVotes >= TV_CATALOG_TOP_RATED_MIN_VOTES
-    val passesRt = rtScore != null && rtScore >= TV_CATALOG_TOP_RATED_MIN_RT
-    return passesImdb || passesRt
 }
 
 private fun MediaItem.passesCatalogRailCandidateQuality(railKey: String): Boolean {
@@ -2348,41 +2105,21 @@ private suspend fun loadLiveCatalogRails(
     rails
 }
 
-private fun catalogRailSpecs(
-    mediaType: String,
-    genreSpecs: List<GenreSpec>,
-    trendingLabel: String,
-    popularLabel: String,
-    topRatedLabel: String,
-): List<CatalogRailSpec> = buildList {
-    add(CatalogRailSpec(key = "trending_$mediaType", title = trendingLabel, special = "trending"))
-    add(CatalogRailSpec(key = "popular_$mediaType", title = popularLabel, special = "popular"))
-    add(CatalogRailSpec(key = "top_rated_$mediaType", title = topRatedLabel, special = "top_rated"))
-    if (mediaType == "movie") {
-        add(CatalogRailSpec(key = "now-playing", title = "Now Playing", special = "now_playing"))
-        add(CatalogRailSpec(key = "upcoming", title = "Upcoming", special = "upcoming"))
-    } else {
-        add(CatalogRailSpec(key = "airing_today_tv", title = "Airing Today", special = "airing_today"))
-    }
-    genreSpecs.forEach { spec ->
-        add(CatalogRailSpec(key = "genre_${mediaType}_${spec.id}", title = spec.label, genreId = spec.id))
-    }
-}
-
-private suspend fun loadCatalogRailItems(
+internal suspend fun loadCatalogRailItems(
     metadataRepo: MetadataRepository,
     mediaType: String,
     spec: CatalogRailSpec,
+    firstPageOnly: Boolean = false,
 ): List<MediaItem> {
     val items = mutableListOf<MediaItem>()
-    val pageLimit = catalogRailPageLimit(spec.key)
+    val pageLimit = if (firstPageOnly) 1 else catalogRailPageLimit(spec.key)
     val candidateLimit = catalogRailCandidateLimit(spec.key)
     for (page in 1..pageLimit) {
         val pageItems = runCatching {
             when (spec.special) {
                 "trending" -> metadataRepo.getTrending(mediaType, page)
                 "popular" -> metadataRepo.getPopular(mediaType, page)
-                "top_rated" -> metadataRepo.getPopular(mediaType, page)
+                "top_rated" -> metadataRepo.getTopRated(mediaType, page)
                 "now_playing" -> metadataRepo.getNowPlaying(page)
                 "upcoming" -> metadataRepo.getUpcoming(page)
                 "airing_today" -> metadataRepo.getAiringToday(page)
@@ -2394,6 +2131,7 @@ private suspend fun loadCatalogRailItems(
                 ).items
             }
         }.getOrElse {
+            if (it is kotlinx.coroutines.CancellationException) throw it
             loadCatalogRailFallbackItems(metadataRepo, mediaType, spec, page)
         }
         items += pageItems.filter { it.passesCatalogRailCandidateQuality(spec.key) }
@@ -2425,7 +2163,7 @@ private suspend fun loadCatalogRailFallbackItems(
             ).items
             "top_rated" -> metadataRepo.discover(
                 type = mediaType,
-                sortBy = "popularity.desc",
+                sortBy = "vote_average.desc",
                 page = page,
             ).items
             "airing_today" -> metadataRepo.discover(

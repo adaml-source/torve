@@ -1,5 +1,11 @@
 package com.torve.presentation.settings
 
+import com.torve.data.integrations.SeerrGuestProvider
+import com.torve.data.integrations.SeerrServerChoice
+import com.torve.data.integrations.SeerrServerLink
+import com.torve.data.integrations.SyncedSeerrServerLink
+import com.torve.data.integrations.libraryServerName
+import com.torve.data.integrations.normalizeLibraryServerUrl
 import com.torve.data.debrid.DebridUser
 import com.torve.data.debrid.DeviceCodeInfo
 import com.torve.data.kodi.KodiHost
@@ -39,6 +45,13 @@ enum class AppLanguage(val code: String, val displayName: String) {
 }
 
 data class SettingsUiState(
+    val personalDataUserId: String? = null,
+    val playbackSettingsLoaded: Boolean = false,
+    val optionalAppFeatures: OptionalAppFeatures = OptionalAppFeatures(),
+    val optionalAppFeaturesLoaded: Boolean = false,
+    val tmdbCatalogueEnabled: Boolean = false,
+    val tmdbEnrichmentEnabled: Boolean = false,
+    val tmdbExtensionsLoaded: Boolean = false,
     // Debrid
     val debridProvider: DebridServiceType = DebridServiceType.REAL_DEBRID,
     val debridApiKey: String = "",
@@ -78,6 +91,7 @@ data class SettingsUiState(
     val traktScrobbleEnabled: Boolean = true,
     val traktApiStatus: String? = null,
     val traktLastSyncTime: Long? = null,
+    val traktPendingWrites: Int = 0,
     val availabilityLastSyncTime: Long? = null,
     val libraryOverlayLastSyncTime: Long? = null,
     // SIMKL
@@ -103,6 +117,10 @@ data class SettingsUiState(
     val minQuality: StreamQuality = StreamQuality.SD_480P,
     val maxFileSizeMb: Int? = null,
     val minSourceSizePerHourMb: Int = 0,
+    val hideWatched: Boolean = false,
+    val excludeSeasonPacks: Boolean = false,
+    val matchFrameRate: Boolean = false,
+    val keepSubtitlesAboveControls: Boolean = true,
     val cachedOnly: Boolean = true,
     val hdrEnabled: Boolean = false,
     // Playback
@@ -136,6 +154,7 @@ data class SettingsUiState(
     val subtitlesEnabledByDefault: Boolean = false,
     val preferredSubtitleLanguage: String = "",
     val preferredAudioLanguage: String = "",
+    val allowSubtitleLanguageFallback: Boolean = false,
     val rememberVolume: Boolean = true,
     val lastVolume: Int = 100,
     val desktopPlaybackHotkeys: DesktopPlaybackHotkeys = DesktopPlaybackHotkeys(),
@@ -159,9 +178,15 @@ data class SettingsUiState(
     val kodiTestResult: Map<String, Boolean?> = emptyMap(),
     // Theme & Language
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themePreferenceLoaded: Boolean = false,
+    /** Vertical gap between Apple browsing rails; null preserves each platform's default. */
+    val railSpacingDp: Int? = null,
+    val showRemainingEpisodes: Boolean = true,
     val appLanguage: AppLanguage = AppLanguage.ENGLISH,
     // Home layout source ("SHARED_WITH_MOBILE" | "DESKTOP_OWN") — desktop-only toggle.
     val homeLayoutSource: String = "SHARED_WITH_MOBILE",
+    val moviesHeroEnabled: Boolean = true,
+    val showsHeroEnabled: Boolean = true,
     // LAN library serving (desktop-only). Off by default — server stays
     // unbound until the user opts in. When `lanServingBindToLan` is also
     // true the server binds to the wildcard address so peer devices on
@@ -189,6 +214,7 @@ data class SettingsUiState(
     val dedupeResults: Boolean = true,
     // OpenSubtitles
     val opensubtitlesApiKey: String = "",
+    val opensubtitlesAccountSynced: Boolean = false,
     // OMDB
     val omdbApiKey: String = "",
     val omdbValidating: Boolean = false,
@@ -197,20 +223,38 @@ data class SettingsUiState(
     val mdblistApiKey: String = "",
     // Integrations — Jellyfin
     val jellyfinServerUrl: String = "",
+    val savedJellyfinServerUrl: String? = null,
     val jellyfinApiKey: String = "",
     /** True only when a complete Jellyfin connection has been restored or tested successfully. */
     val jellyfinConnected: Boolean = false,
+    val jellyfinSaved: Boolean = false,
+    val jellyfinBusy: Boolean = false,
     val jellyfinStatusMessage: String? = null,
     val jellyfinProfiles: List<com.torve.data.integrations.JellyfinProfile> = emptyList(),
     val selectedJellyfinUserId: String? = null,
+    val jellyfinServers: List<com.torve.data.integrations.LibraryServer> = emptyList(),
+    val jellyfinServerRevision: Int = 0,
+    val jellyfinServerError: String? = null,
+    val embyServers: List<com.torve.data.integrations.LibraryServer> = emptyList(),
+    val embyConnectionRevision: Int = 0,
+    val embyBusy: Boolean = false,
+    val embyStatusMessage: String? = null,
     // Integrations — Plex
     val plexServerUrl: String = "",
     val plexAccessToken: String = "",
     val plexConnected: Boolean = false,
+    val plexServers: List<com.torve.data.integrations.PlexServer> = emptyList(),
+    val plexServerRevision: Int = 0,
+    val plexAccountConnected: Boolean = false,
+    val plexSignIn: com.torve.data.integrations.PlexAccountSignIn? = null,
+    val plexAccountMessage: String? = null,
     val plexLoading: Boolean = false,
     val plexError: String? = null,
     // Integrations - Seerr household request gateway
     val seerrServerUrl: String = "",
+    val seerrRequestSiteUrls: List<String> = emptyList(),
+    val seerrRequestSiteNames: Map<String, String> = emptyMap(),
+    val seerrRequestSiteLinks: Map<String, SyncedSeerrServerLink> = emptyMap(),
     val seerrApiKey: String = "",
     val seerrConnected: Boolean = false,
     val seerrLoading: Boolean = false,
@@ -223,6 +267,40 @@ data class SettingsUiState(
     val cardStylePresets: List<CardStylePreset> = emptyList(),
     val globalDefaultPresetId: String? = null,
 ) {
+    val embyServerUrl: String get() = embyServers.firstOrNull()?.url.orEmpty()
+    val jellyfinConfigured: Boolean get() = optionalAppFeatures.jellyfin && (jellyfinConnected || jellyfinServers.isNotEmpty())
+
+    val serverLibraries: List<com.torve.data.integrations.ServerLibraryConnection> get() = buildList {
+        plexServers.forEach { add(com.torve.data.integrations.ServerLibraryConnection("plex", it.url, it.name)) }
+        if (jellyfinConfigured) {
+            jellyfinServers.forEach { add(com.torve.data.integrations.ServerLibraryConnection("jellyfin", it.url, it.name)) }
+            (savedJellyfinServerUrl ?: jellyfinServerUrl.takeIf { jellyfinConnected })
+                ?.let(::normalizeLibraryServerUrl)?.let { url ->
+                    add(com.torve.data.integrations.ServerLibraryConnection("jellyfin", url, libraryServerName(url, "")))
+                }
+        }
+        embyServers.forEach { add(com.torve.data.integrations.ServerLibraryConnection("emby", it.url, it.name)) }
+    }.distinctBy { it.key }
+    val serverLibraryConfigured: Boolean get() = serverLibraries.isNotEmpty()
+
+    val seerrServerChoices: List<SeerrServerChoice> get() = buildList {
+        for (server in plexServers) {
+            add(SeerrServerChoice(SeerrServerLink(SeerrGuestProvider.PLEX, server.url), server.name))
+        }
+        for (server in jellyfinServers) {
+            add(SeerrServerChoice(SeerrServerLink(SeerrGuestProvider.JELLYFIN, server.url), server.name))
+        }
+        savedJellyfinServerUrl?.let(::normalizeLibraryServerUrl)?.let { url ->
+            add(SeerrServerChoice(SeerrServerLink(SeerrGuestProvider.JELLYFIN, url), libraryServerName(url, "")))
+        }
+        for (server in embyServers) {
+            add(SeerrServerChoice(SeerrServerLink(SeerrGuestProvider.EMBY, server.url), server.name))
+        }
+    }.distinctBy { it.link }
+
+    val seerrRequestDestinationNames: Map<String, String> get() =
+        seerrRequestSiteNames + seerrRequestSiteLinks.mapValues { (_, link) -> link.label }
+
     val activeAiApiKey: String get() = when (aiProvider) {
         AiProvider.CLAUDE -> claudeApiKey
         AiProvider.CHATGPT -> chatGptApiKey

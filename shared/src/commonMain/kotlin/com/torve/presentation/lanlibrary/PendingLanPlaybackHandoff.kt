@@ -1,5 +1,6 @@
 package com.torve.presentation.lanlibrary
 
+import com.torve.data.integrations.PlexPlaybackFallback
 import com.torve.domain.lanlibrary.PlaybackRoute
 
 /**
@@ -28,18 +29,22 @@ import com.torve.domain.lanlibrary.PlaybackRoute
  */
 object PendingLanPlaybackHandoff {
 
-    private data class StagedHeaders(val url: String, val headers: Map<String, String>)
+    private data class StagedHeaders(val url: String, val source: LanPlaybackSource, val exactUrl: Boolean = false)
 
     private var staged: StagedHeaders? = null
 
     /** Stage [route]'s headers for the next [consumeFor] whose URL matches. */
     fun stage(route: PlaybackRoute.LanDesktopStream) {
-        staged = StagedHeaders(route.url, route.headers)
+        staged = StagedHeaders(route.url, LanPlaybackSource(route.headers))
     }
 
     /** Stage authenticated Jellyfin headers without exposing the API key in the URL. */
     fun stage(route: PlaybackRoute.JellyfinStream) {
-        staged = StagedHeaders(route.url, route.headers)
+        staged = StagedHeaders(route.url, LanPlaybackSource(route.headers))
+    }
+
+    internal fun stageExact(url: String, headers: Map<String, String>, nativeFallback: PlexPlaybackFallback? = null) {
+        staged = StagedHeaders(url, LanPlaybackSource(headers, nativeFallback), exactUrl = true)
     }
 
     /**
@@ -47,12 +52,18 @@ object PendingLanPlaybackHandoff {
      * headers and clear the holder. Returns null otherwise — the player
      * proceeds with no LAN headers, which is correct for non-LAN routes.
      */
-    fun consumeFor(playbackUrl: String): Map<String, String>? {
+    fun consumeFor(playbackUrl: String): Map<String, String>? = consumeSource(playbackUrl)?.headers
+
+    internal fun consumeSource(playbackUrl: String): LanPlaybackSource? {
         val pending = staged ?: return null
-        if (!playbackUrl.startsWith(pending.url) && pending.url != playbackUrl) return null
+        if (pending.exactUrl && playbackUrl != pending.url) return null
+        if (!pending.exactUrl && !playbackUrl.startsWith(pending.url)) return null
         staged = null
-        return pending.headers
+        return pending.source
     }
+
+    /** Metadata inspection must leave the player's one-shot credentials intact. */
+    fun peekFor(playbackUrl: String): Map<String, String>? = staged?.takeIf { it.url == playbackUrl }?.source?.headers
 
     /** Test-only: clear any staged route. */
     internal fun clearForTest() {
@@ -60,5 +71,7 @@ object PendingLanPlaybackHandoff {
     }
 
     /** Test-only: peek without consuming. */
-    internal fun peekForTest(): Pair<String, Map<String, String>>? = staged?.let { it.url to it.headers }
+    internal fun peekForTest(): Pair<String, Map<String, String>>? = staged?.let { it.url to it.source.headers }
 }
+
+class LanPlaybackSource internal constructor(val headers: Map<String, String>, val nativeFallback: PlexPlaybackFallback? = null)

@@ -36,6 +36,21 @@ internal fun TraktWatchedShowResponse.latestEpisodeMarker(): TraktWatchedEpisode
             .thenBy { it.episode },
     )
 
+internal fun TraktShowWatchedProgress.episodeMarkers(): List<TraktWatchedEpisodeMarker> {
+    val resetAtMs = resetAt.toEpochMillisecondsOrNull()
+    return seasons.flatMap { season ->
+        if (season.number < 0) return@flatMap emptyList()
+        season.episodes.mapNotNull { episode ->
+            if (episode.number <= 0 || !episode.completed) return@mapNotNull null
+            val watchedAtMs = episode.lastWatchedAt.toEpochMillisecondsOrNull()
+                ?: lastWatchedAt.toEpochMillisecondsOrNull()
+                ?: return@mapNotNull null
+            if (resetAtMs != null && watchedAtMs < resetAtMs) return@mapNotNull null
+            TraktWatchedEpisodeMarker(season.number, episode.number, watchedAtMs)
+        }
+    }
+}
+
 internal fun traktWatchedHistoryId(
     showIdentity: String,
     season: Int,

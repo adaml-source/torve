@@ -1,15 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Torve</string>
+    <string name="jellyfin_available">Auf Jellyfin verfügbar</string>
+    <string name="emby_available">Auf Emby verfügbar</string>
+    <string name="emby_unavailable">Auf Emby nicht verfügbar</string>
+    <string name="jellyfin_unavailable">Auf Jellyfin nicht verfügbar</string>
+    <string name="seerr_guest_request_details">Die Audiosprachen hängen von den Servereinstellungen ab. Seerr kann eine Genehmigung verlangen.</string>
+    <string name="search_ai_toggle">KI-Suche</string>
+    <string name="search_ai_submit">Suchen</string>
+    <string name="search_ai_hint">"Beschreibe eine Geschichte, Stimmung, ein Genre oder eine Person und tippe auf Suchen."</string>
+    <string name="search_ai_placeholder">Was möchtest du ansehen?</string>
+    <string name="playback_audio_language">"Bevorzugte Audiosprache"</string>
+    <string name="playback_language_interface">"App-Sprache"</string>
+    <string name="playback_language_subtitle_fallback">"Passende Untertitel einschließen"</string>
+    <string name="playback_language_subtitle_description">Auch Quellen mit Untertiteln in der gewählten Sprache anzeigen, wenn die Audiosprache fehlt. Diese Untertitel werden automatisch ausgewählt.</string>
+    <string name="source_language_any">"Beliebige Sprache"</string>
+    <string name="source_language_setting">Einstellung · %1$s</string>
+    <string name="source_language_use_setting">Wiedergabeeinstellung verwenden</string>
+    <string name="source_language_audio_only">Audiohinweise oder geprüfte Spuren. Quellenhinweise sind keine bestätigten Audiospuren.</string>
+    <string name="source_language_audio_or_subtitles">Audio oder Untertitel in der gewählten Sprache.</string>
+    <string name="source_tracks_checking">Audio- und Untertitelspuren werden geprüft…</string>
+    <string name="source_tracks_more">Weitere Quellen prüfen</string>
+    <string name="source_tracks_retry">Fehlgeschlagene Prüfungen wiederholen</string>
+    <string name="source_language_no_match">Keine passenden Quellen. Alle Sprachen wählen, um unbekannte Spuren anzuzeigen, oder weitere Quellen prüfen.</string>
+    <string name="source_audio_label">Audio: %1$s</string>
+    <string name="source_subtitle_label">Untertitel: %1$s</string>
+    <string name="source_tracks_verified">Dateispuren geprüft</string>
+    <string name="source_tracks_hint">Quellenangaben · Spuren nicht geprüft</string>
+    <string name="app_name">"Torve"</string>
     <string name="widget_description">Zeigt deine Weiterschauen-Liste</string>
     <string name="widget_name">Weiterschauen</string>
 
     <!-- Navigation -->
-    <string name="nav_home">Startseite</string>
+    <string name="nav_home">"Home"</string>
     <string name="nav_movies">Filme</string>
     <string name="nav_tv_shows">Serien</string>
     <string name="nav_channels">Kanäle</string>
-    <string name="nav_watchlist">Merkliste</string>
+    <string name="nav_watchlist">"Watchlist"</string>
     <string name="nav_settings">Einstellungen</string>
 
     <!-- Common -->
@@ -21,7 +47,7 @@
     <string name="common_retry">Wiederholen</string>
     <string name="common_close">Schließen</string>
     <string name="common_back">Zurück</string>
-    <string name="common_play">Abspielen</string>
+    <string name="common_play">"Wiedergeben"</string>
     <string name="common_pause">Pause</string>
     <string name="common_delete">Löschen</string>
     <string name="common_remove">Entfernen</string>
@@ -40,11 +66,11 @@
     <string name="home_recommended">Empfohlen für dich</string>
     <string name="home_see_all">ALLE ANZEIGEN →</string>
     <string name="home_in_watchlist">In Merkliste</string>
-    <string name="home_watchlist">Merkliste</string>
+    <string name="home_watchlist">"Watchlist"</string>
 
     <!-- Detail -->
     <string name="detail_resolving">Wird aufgelöst…</string>
-    <string name="detail_watchlist">Merkliste</string>
+    <string name="detail_watchlist">"Watchlist"</string>
     <string name="detail_in_watchlist">In Merkliste</string>
     <string name="detail_watched">Gesehen</string>
     <string name="detail_unwatched">Nicht gesehen</string>
@@ -68,18 +94,18 @@
     <!-- Settings -->
     <string name="settings_title">Einstellungen</string>
     <string name="settings_profiles">Profile</string>
-    <string name="settings_subscription">Account access</string>
+    <string name="settings_subscription">"Kontozugriff"</string>
     <string name="settings_downloads">Downloads</string>
     <string name="settings_calendar">Kalender</string>
     <string name="settings_provider">Anbieter</string>
     <string name="settings_connected">Verbunden</string>
-    <string name="settings_premium_until">Full access enabled</string>
-    <string name="settings_subscription_card_title">Account access</string>
-    <string name="settings_subscription_upgrade_cta">Free software</string>
-    <string name="settings_subscription_manage_cta">Account settings</string>
-    <string name="settings_subscription_signed_out_prompt">Sign in to manage your account on this device.</string>
+    <string name="settings_premium_until">"Vollzugriff aktiviert"</string>
+    <string name="settings_subscription_card_title">"Kontozugriff"</string>
+    <string name="settings_subscription_upgrade_cta">"Freie Software"</string>
+    <string name="settings_subscription_manage_cta">"Kontoeinstellungen"</string>
+    <string name="settings_subscription_signed_out_prompt">"Melde dich an, um dein Konto auf diesem Gerät zu verwalten."</string>
     <string name="settings_subscription_sign_in_cta">Anmelden oder Konto erstellen</string>
-    <string name="paywall_sign_in_action_hint">Sign in to continue</string>
+    <string name="paywall_sign_in_action_hint">"Anmelden und fortfahren"</string>
     <string name="paywall_lifetime_upgrade_hint">Torve is free software. No subscriptions. No paid tiers.</string>
     <string name="paywall_upgrade_to_lifetime">Continue</string>
     <string name="settings_go_to">Gehe zu:</string>
@@ -95,7 +121,7 @@
     <string name="settings_scrobble">Scrobble</string>
     <string name="settings_scrobble_desc">Automatisch verfolgen, was du schaust</string>
     <string name="settings_api_status">API: %1$s</string>
-    <string name="settings_simkl">SIMKL</string>
+    <string name="settings_simkl">"SIMKL"</string>
     <string name="settings_connect_simkl">SIMKL verbinden</string>
     <string name="settings_live_tv">Kanäle</string>
     <string name="settings_channels_count">%1$d Kanäle</string>
@@ -151,29 +177,29 @@
 
     <!-- Paywall -->
     <string name="paywall_title">Torve is free software</string>
-    <string name="paywall_lifetime_active">Full access enabled</string>
-    <string name="paywall_full_access">You have full access to all features.</string>
-    <string name="paywall_free_status">Free software</string>
-    <string name="paywall_have_code">No code required</string>
-    <string name="paywall_enter_code">No code required</string>
+    <string name="paywall_lifetime_active">"Vollzugriff aktiviert"</string>
+    <string name="paywall_full_access">"Du hast vollen Zugriff auf alle Funktionen."</string>
+    <string name="paywall_free_status">"Freie Software"</string>
+    <string name="paywall_have_code">"Kein Code erforderlich"</string>
+    <string name="paywall_enter_code">"Kein Code erforderlich"</string>
     <string name="paywall_redeem">Continue</string>
-    <string name="paywall_redeem_success">This feature is available to everyone.</string>
-    <string name="paywall_purchase_cancelled">No purchase required.</string>
-    <string name="paywall_managed_through">No billing is required.</string>
-    <string name="purchase_received_title">Access refresh received</string>
+    <string name="paywall_redeem_success">"Diese Funktion ist für alle verfügbar."</string>
+    <string name="paywall_purchase_cancelled">"Kein Kauf erforderlich."</string>
+    <string name="paywall_managed_through">"Keine Abrechnung erforderlich."</string>
+    <string name="purchase_received_title">"Zugriffsaktualisierung empfangen"</string>
     <string name="purchase_sign_in_required_title">Anmeldung erforderlich</string>
-    <string name="purchase_verified_title">Access verified</string>
-    <string name="purchase_restored_title">Access refreshed</string>
-    <string name="purchase_nothing_to_restore_title">No restore needed</string>
-    <string name="purchase_conflict_title">Account mismatch</string>
-    <string name="purchase_premium_monthly">Free access</string>
-    <string name="purchase_premium_lifetime">Free access</string>
-    <string name="purchase_premium_generic">Full access</string>
-    <string name="premium_gate_pair_devices">Pairing devices is available to everyone.</string>
-    <string name="premium_gate_manage_paired">Managing paired devices is available to everyone.</string>
-    <string name="premium_gate_sync_devices">Device sync is available to everyone.</string>
-    <string name="premium_gate_continue_playback">Continue playback is available to everyone.</string>
-    <string name="premium_gate_stream_playback">Stream playback is available to everyone.</string>
+    <string name="purchase_verified_title">"Zugriff bestätigt"</string>
+    <string name="purchase_restored_title">"Zugriff aktualisiert"</string>
+    <string name="purchase_nothing_to_restore_title">"Keine Wiederherstellung erforderlich"</string>
+    <string name="purchase_conflict_title">"Konto stimmt nicht überein"</string>
+    <string name="purchase_premium_monthly">"Kostenloser Zugriff"</string>
+    <string name="purchase_premium_lifetime">"Kostenloser Zugriff"</string>
+    <string name="purchase_premium_generic">"Vollzugriff"</string>
+    <string name="premium_gate_pair_devices">"Das Koppeln von Geräten ist für alle verfügbar."</string>
+    <string name="premium_gate_manage_paired">"Das Verwalten gekoppelter Geräte ist für alle verfügbar."</string>
+    <string name="premium_gate_sync_devices">"Die Gerätesynchronisierung ist für alle verfügbar."</string>
+    <string name="premium_gate_continue_playback">"Das Fortsetzen der Wiedergabe ist für alle verfügbar."</string>
+    <string name="premium_gate_stream_playback">"Die Stream-Wiedergabe ist für alle verfügbar."</string>
     <string name="premium_gate_generic">%1$s is available to everyone.</string>
     <string name="login_reset_password">Passwort zurücksetzen</string>
     <string name="login_forgot_password">Passwort vergessen?</string>
@@ -190,24 +216,24 @@
     <string name="verify_check">Prüfen</string>
     <string name="verify_resend">Erneut senden</string>
     <string name="paywall_unlock">Torve is free software</string>
-    <string name="paywall_subtitle">No subscriptions. No paid tiers.</string>
-    <string name="paywall_free">Free software</string>
-    <string name="paywall_pro">All features</string>
+    <string name="paywall_subtitle">"Keine Abonnements. Keine kostenpflichtigen Stufen."</string>
+    <string name="paywall_free">"Freie Software"</string>
+    <string name="paywall_pro">"Alle Funktionen"</string>
     <string name="paywall_multi_cloud">Cloud-Dienste</string>
     <string name="paywall_search_browse">Suchen &amp; Stöbern</string>
     <string name="paywall_channels">Kanäle</string>
-    <string name="paywall_trakt_simkl">Trakt &amp; SIMKL Sync</string>
+    <string name="paywall_trakt_simkl">"Trakt- und SIMKL-Synchronisierung"</string>
     <string name="paywall_ai_search">KI-Suche</string>
     <string name="paywall_rating_pills">Bewertungsindikatoren</string>
     <string name="paywall_custom_home">Benutzerdefinierte Startseite</string>
     <string name="paywall_advanced_filters">Erweiterte Filter</string>
-    <string name="paywall_lifetime">Full access</string>
-    <string name="paywall_price">No purchase required</string>
+    <string name="paywall_lifetime">"Vollzugriff"</string>
+    <string name="paywall_price">"Kein Kauf erforderlich"</string>
     <string name="paywall_price_loading">Available</string>
-    <string name="paywall_one_time">No purchase required</string>
+    <string name="paywall_one_time">"Kein Kauf erforderlich"</string>
     <string name="paywall_best_value">Included</string>
     <string name="paywall_get_lifetime">Continue</string>
-    <string name="paywall_restore">No restore needed</string>
+    <string name="paywall_restore">"Keine Wiederherstellung erforderlich"</string>
 
     <!-- Catalog -->
     <string name="catalog_failed_to_load">Laden fehlgeschlagen</string>
@@ -243,7 +269,7 @@
     <string name="download_paused">Pausiert</string>
     <string name="download_completed">Abgeschlossen</string>
     <string name="download_failed">Fehlgeschlagen</string>
-    <string name="download_resume">Fortsetzen</string>
+    <string name="download_resume">"Fortsetzen"</string>
 
     <!-- Stream Actions -->
     <string name="action_play_in_torve">In Torve abspielen</string>
@@ -255,12 +281,15 @@
     <string name="action_stream_actions">Stream-Aktionen</string>
 
     <!-- Stream Picker -->
-    <string name="picker_select_stream">Stream auswählen</string>
+    <string name="picker_select_stream">"Quelle wählen"</string>
     <string name="picker_cached">Gecacht</string>
     <string name="picker_streams_found">%1$d Streams gefunden</string>
+    <string name="picker_source_score">Bewertung %1$d</string>
+    <string name="picker_download_result">%1$s herunterladen</string>
+    <string name="picker_track_hint">Quellenhinweis</string>
 
     <!-- Watchlist -->
-    <string name="watchlist_title">Merkliste</string>
+    <string name="watchlist_title">"Watchlist"</string>
     <string name="watchlist_all">Alle</string>
     <string name="watchlist_movies">Filme</string>
     <string name="watchlist_tv_shows">Serien</string>
@@ -306,6 +335,7 @@
 
     <!-- Integrations Screen -->
     <string name="integrations_title">Integrationen</string>
+    <string name="extension_already_installed">Bereits installiert</string>
     <string name="integrations_subtitle">Verbinde externe Dienste, um deine Bibliothek und Fortschritte zu synchronisieren.</string>
     <string name="integrations_omdb_desc">Kostenloser API-Schlüssel für IMDb-, Rotten Tomatoes- und Metacritic-Bewertungen. Hol dir deinen auf omdbapi.com</string>
     <string name="integrations_omdb_hint">Hole dir einen kostenlosen Schlüssel auf omdbapi.com (1.000 Anfragen/Tag).</string>
@@ -333,7 +363,7 @@
     <string name="integrations_open_browser">Im Browser öffnen</string>
 
     <!-- MDBList Screen -->
-    <string name="mdblist_title">MDBList</string>
+    <string name="mdblist_title">"MDBList"</string>
     <string name="mdblist_api_key_hint">Hole dir deinen kostenlosen API-Schlüssel auf mdblist.com/preferences</string>
     <string name="mdblist_enter_key">MDBList API-Schlüssel eingeben</string>
     <string name="mdblist_saved">Gespeichert</string>
@@ -447,7 +477,7 @@
     <string name="manage_panda_manage">Verwalten</string>
 
     <!-- Panda Native Setup -->
-    <string name="panda_setup_title">Panda einrichten</string>
+    <string name="panda_setup_title">"Streamingquellen einrichten"</string>
     <string name="panda_setup_provider_title">Anbieter auswählen</string>
     <string name="panda_setup_provider_desc">Wähle den Debrid-Dienst, den Torve verwenden soll.</string>
     <string name="panda_setup_auth_title">%1$s verbinden</string>
@@ -485,11 +515,11 @@
     <string name="panda_language_any">Beliebig</string>
 
     <!-- Panda Usenet Setup -->
-    <string name="panda_setup_usenet_title">Usenet</string>
+    <string name="panda_setup_usenet_title">"Usenet"</string>
     <string name="panda_setup_usenet_desc">Usenet für zusätzliche Streaming-Quellen konfigurieren. Easynews bietet die einfachste Einrichtung mit direktem HTTP-Streaming.</string>
     <string name="panda_setup_usenet_enable">Usenet aktivieren</string>
     <string name="panda_setup_usenet_provider">Usenet-Anbieter</string>
-    <string name="panda_setup_usenet_easynews">Easynews</string>
+    <string name="panda_setup_usenet_easynews">"Easynews"</string>
     <string name="panda_setup_usenet_easynews_desc">Direktes HTTP-Streaming mit integrierter Suche. Kein Indexer erforderlich.</string>
     <string name="panda_setup_usenet_generic">Generisches NNTP</string>
     <string name="panda_setup_usenet_generic_desc">Jeder Usenet-Anbieter. Erfordert einen NZB-Indexer und Download-Client.</string>
@@ -499,7 +529,7 @@
     <string name="panda_setup_usenet_password">Passwort</string>
     <string name="panda_setup_usenet_ssl">SSL verwenden</string>
     <string name="panda_setup_usenet_connections">Verbindungen</string>
-    <string name="panda_setup_usenet_indexer">NZB-Indexer</string>
+    <string name="panda_setup_usenet_indexer">"NZB-Indexer"</string>
     <string name="panda_setup_usenet_indexer_key">Indexer-API-Schlüssel</string>
     <string name="panda_setup_usenet_indexer_url">Benutzerdefinierte Indexer-URL</string>
     <string name="panda_setup_usenet_client">Download-Client</string>
@@ -515,8 +545,8 @@
     <string name="panda_setup_usenet_client_pass">Client-Passwort</string>
     <string name="panda_setup_usenet_client_key">Client-API-Schlüssel</string>
     <string name="panda_setup_usenet_add_indexer">Weiteren Indexer hinzufügen</string>
-    <string name="panda_setup_review_usenet">Usenet</string>
-    <string name="panda_setup_review_indexer">NZB-Indexer</string>
+    <string name="panda_setup_review_usenet">"Usenet"</string>
+    <string name="panda_setup_review_indexer">"NZB-Indexer"</string>
     <string name="panda_setup_review_client">Download-Client</string>
 
     <!-- Category Manager Sheet -->
@@ -543,10 +573,10 @@
     <string name="common_next">Weiter</string>
     <string name="common_skip">Überspringen</string>
     <string name="common_save">Speichern</string>
-    <string name="common_rename">Umbenennen</string>
+    <string name="common_rename">"Umbenennen"</string>
     <string name="common_duplicate">Duplizieren</string>
     <string name="common_reset">Zurücksetzen</string>
-    <string name="common_loading">Wird geladen…</string>
+    <string name="common_loading">"Wird geladen…"</string>
     <string name="common_play_now">Jetzt abspielen</string>
     <string name="common_sort_by">Sortieren nach</string>
     <string name="common_view_details">Details anzeigen</string>
@@ -557,7 +587,7 @@
     <string name="login_email">E-Mail</string>
     <string name="login_password">Passwort</string>
     <string name="login_create_account">Konto erstellen</string>
-    <string name="login_sign_in">Anmelden</string>
+    <string name="login_sign_in">"Anmelden"</string>
     <string name="login_switch_to_signin">Bereits ein Konto? Anmelden</string>
     <string name="login_switch_to_register">Noch kein Konto? Registrieren</string>
     <string name="login_skip">Vorerst überspringen</string>
@@ -574,7 +604,7 @@
 
     <!-- Card Style -->
     <string name="card_style_title">Kartenstil</string>
-    <string name="card_style_preset">Voreinstellung</string>
+    <string name="card_style_preset">"Voreinstellung"</string>
     <string name="card_style_default_suffix">%1$s (Standard)</string>
     <string name="card_style_set_default">Als Standard festlegen</string>
     <string name="card_style_save_as_preset">Als Voreinstellung speichern</string>
@@ -593,7 +623,7 @@
     <!-- Player Extended -->
     <string name="player_next_season">Nächste Staffel</string>
     <string name="player_next_episode">Nächste Folge</string>
-    <string name="player_audio_delay">Audio-Verzögerung</string>
+    <string name="player_audio_delay">"Audioverzögerung"</string>
     <string name="player_audio_delay_value">Verzögerung: %1$d ms</string>
 
     <!-- Download Extended -->
@@ -809,7 +839,7 @@
     <string name="tv_hero_subtitle_search">Finde etwas zum Anschauen</string>
     <string name="tv_hero_subtitle_library">Deine gespeicherten Titel</string>
     <string name="tv_hero_subtitle_settings">Passe dein Erlebnis an</string>
-    <string name="tv_action_play">Abspielen</string>
+    <string name="tv_action_play">"Wiedergeben"</string>
     <string name="tv_action_details">Details</string>
     <string name="tv_action_add_watchlist">Zur Merkliste</string>
     <string name="tv_action_remove_watchlist">Von Merkliste entfernen</string>
@@ -827,7 +857,7 @@
     <string name="tv_genre_drama">Drama</string>
     <string name="tv_genre_animation">Animation</string>
     <string name="tv_genre_action_adventure">Action &amp; Abenteuer</string>
-    <string name="tv_genre_sci_fi_fantasy">Sci-Fi &amp; Fantasy</string>
+    <string name="tv_genre_sci_fi_fantasy">"Science-Fiction und Fantasy"</string>
     <string name="tv_genre_crime">Krimi</string>
     <string name="tv_episodes_title">Episoden</string>
     <string name="tv_no_episodes">Keine Episoden verfügbar</string>
@@ -836,7 +866,7 @@
     <string name="tv_settings_section_account">Konto</string>
     <string name="tv_settings_section_app">App</string>
     <string name="tv_settings_section_about">Über</string>
-    <string name="tv_settings_trakt">Trakt</string>
+    <string name="tv_settings_trakt">"Trakt"</string>
     <string name="tv_settings_phone_pairing">Handy-Kopplung</string>
     <string name="tv_settings_language">Sprache</string>
     <string name="tv_settings_playback_quality">Wiedergabequalität</string>
@@ -864,7 +894,7 @@
     <string name="tv_settings_category_about">Info</string>
     <string name="tv_settings_paired_devices">Gekoppelte Geräte</string>
     <string name="tv_settings_activated_devices">Aktivierte Geräte</string>
-    <string name="tv_settings_activated_devices_subtitle">Manage registered devices on this account.</string>
+    <string name="tv_settings_activated_devices_subtitle">"Verwalte die für dieses Konto registrierten Geräte."</string>
     <string name="tv_settings_section_quality">Qualität</string>
     <string name="tv_settings_section_quality_desc">Mindest- und Höchstqualität für Streams wählen.</string>
     <string name="tv_settings_section_playback_behavior">Wiedergabeverhalten</string>
@@ -889,7 +919,7 @@
     <string name="tv_settings_select_language">Sprache wählen</string>
 
     <!-- Library tabs -->
-    <string name="tv_library_tab_watchlist">Merkliste</string>
+    <string name="tv_library_tab_watchlist">"Watchlist"</string>
     <string name="tv_library_tab_downloads">Downloads</string>
     <string name="tv_library_tab_recordings">Aufnahmen</string>
     <string name="tv_library_no_downloads">Noch keine Downloads</string>
@@ -909,7 +939,7 @@
     <!-- Channel redesign -->
     <string name="tv_iptv_all_channels">Alle Sender</string>
     <string name="tv_iptv_channels_count">%d Sender</string>
-    <string name="tv_iptv_now_playing">Läuft gerade</string>
+    <string name="tv_iptv_now_playing">"Jetzt im Kino"</string>
     <string name="tv_iptv_no_channels_in_group">Keine Sender in dieser Gruppe</string>
 
     <!-- TV Settings: Poster Titles -->
@@ -952,7 +982,7 @@
     <string name="tv_settings_mode_ios_desc">Kopple dein iPhone, um Einstellungen zu synchronisieren</string>
     <string name="tv_settings_mode_tv_only">Nur TV — keine Handy-App</string>
     <string name="tv_settings_mode_tv_only_desc">Alles direkt auf deinem TV einrichten</string>
-    <string name="tv_settings_simkl">SIMKL</string>
+    <string name="tv_settings_simkl">"SIMKL"</string>
     <string name="tv_settings_sync_note">Um das Home-Layout, Kartenstile und Bewertungsquellen anzupassen — konfiguriere in der App und tippe auf Sync.</string>
 
     <!-- TV Detail -->
@@ -971,22 +1001,22 @@
 
     <!-- TV Settings: Integrations -->
     <string name="tv_settings_section_integrations">Integrationen</string>
-    <string name="tv_settings_omdb">OMDB</string>
+    <string name="tv_settings_omdb">"OMDB"</string>
     <string name="tv_settings_omdb_api_key">OMDB-API-Schlüssel</string>
     <string name="tv_settings_omdb_test">OMDB testen</string>
-    <string name="tv_settings_mdblist">MDBList</string>
+    <string name="tv_settings_mdblist">"MDBList"</string>
     <string name="tv_settings_mdblist_api_key">MDBList-API-Schlüssel</string>
-    <string name="tv_settings_jellyfin">Jellyfin</string>
+    <string name="tv_settings_jellyfin">"Jellyfin"</string>
     <string name="tv_settings_jellyfin_url">Jellyfin-Server-URL</string>
     <string name="tv_settings_jellyfin_api_key">Jellyfin-API-Schlüssel</string>
     <string name="tv_settings_jellyfin_test">Jellyfin testen</string>
-    <string name="tv_settings_plex">Plex</string>
+    <string name="tv_settings_plex">"Plex"</string>
     <string name="tv_settings_plex_url">Plex-Server-URL</string>
     <string name="tv_settings_plex_token">Plex-Zugangstoken</string>
     <string name="tv_settings_plex_test">Plex testen</string>
-    <string name="tv_settings_kodi">Kodi</string>
+    <string name="tv_settings_kodi">"Kodi"</string>
     <string name="tv_settings_kodi_name">Name</string>
-    <string name="tv_settings_kodi_ip">Host / IP</string>
+    <string name="tv_settings_kodi_ip">"Hostname / IP-Adresse"</string>
     <string name="tv_settings_kodi_port">Port</string>
     <string name="tv_settings_kodi_add">Kodi-Host hinzufügen</string>
     <string name="tv_settings_kodi_test">Testen</string>
@@ -1029,6 +1059,7 @@
     <!-- TV Ratings Settings -->
     <string name="tv_ratings_title">Bewertungsanbieter</string>
     <string name="tv_ratings_show_on_detail">Bewertungen auf Detailseite anzeigen</string>
+    <string name="tv_ratings_show_on_posters">Bewertungen auf Postern anzeigen</string>
     <string name="tv_ratings_show_torve_score">Torve-Bewertung anzeigen</string>
     <string name="tv_ratings_section_sources">Bewertungsquellen</string>
     <string name="tv_ratings_max_on_cards">Max. Bewertungen auf Karten</string>
@@ -1107,11 +1138,11 @@
     <string name="tv_settings_section_profile_signin">Profil &amp; Anmeldung</string>
 
     <!-- Missing keys (Part 1) -->
-    <string name="watchlist_jellyfin">Jellyfin</string>
+    <string name="watchlist_jellyfin">"Jellyfin"</string>
     <string name="jellyfin_library_empty">Keine Einträge auf deinem Jellyfin-Server gefunden</string>
     <string name="jellyfin_not_connected">Verbinde deinen Jellyfin-Server unter Einstellungen → Integrationen</string>
     <string name="tv_settings_cat_account">Konto</string>
-    <string name="tv_settings_cat_account_sub">Sign in and devices</string>
+    <string name="tv_settings_cat_account_sub">"Anmeldung und Geräte"</string>
     <string name="tv_settings_cat_playback">Wiedergabe</string>
     <string name="tv_settings_cat_playback_sub">Qualität &amp; Autoplay</string>
     <string name="tv_settings_cat_appearance">Darstellung</string>
@@ -1123,7 +1154,7 @@
     <string name="tv_settings_cat_advanced">Erweitert</string>
     <string name="tv_settings_cat_about">Über</string>
     <string name="tv_settings_cat_about_sub">Version &amp; Rechtliches</string>
-    <string name="tv_settings_subscription">Account access</string>
+    <string name="tv_settings_subscription">"Kontozugriff"</string>
     <string name="tv_settings_legal">Rechtliches</string>
     <string name="tv_settings_legal_subtitle">Datenschutz &amp; Nutzungsbedingungen</string>
     <string name="tv_settings_stats">Statistiken</string>
@@ -1161,7 +1192,7 @@
     <string name="devices_unpair">Entkoppeln</string>
     <!-- Manage Devices -->
     <string name="manage_devices_title">Geräte verwalten</string>
-    <string name="manage_devices_limit_info">Your account can be active on up to %d devices at a time for security and sync integrity.</string>
+    <string name="manage_devices_limit_info">"Für Sicherheit und zuverlässige Synchronisierung kann dein Konto auf bis zu %d Geräten gleichzeitig aktiv sein."</string>
     <string name="manage_devices_count">%1$d von %2$d Geräten aktiv</string>
     <string name="manage_devices_remove_info">Das Entfernen eines Geräts gibt einen Platz für ein anderes Gerät frei.</string>
     <string name="manage_devices_inactive_info">Inaktive Geräte werden nach längerer Inaktivität möglicherweise automatisch entfernt.</string>
@@ -1170,13 +1201,13 @@
     <string name="manage_devices_removed">Entfernt</string>
     <string name="manage_devices_remove_cd">Gerät entfernen</string>
     <string name="manage_devices_remove_title">Gerät entfernen</string>
-    <string name="manage_devices_remove_confirm">Remove "%s" from your account? This frees a device registration.</string>
+    <string name="manage_devices_remove_confirm">"„%s“ aus deinem Konto entfernen? Dadurch wird eine Geräteregistrierung frei."</string>
     <!-- Device Limit -->
     <string name="device_limit_title">Gerätelimit erreicht</string>
-    <string name="device_limit_message">Your account is already active on %d devices. Remove one device to register this device.</string>
+    <string name="device_limit_message">"Dein Konto ist bereits auf %d Geräten aktiv. Entferne ein Gerät, um dieses Gerät zu registrieren."</string>
     <string name="device_limit_active_devices">Aktive Geräte</string>
     <string name="device_limit_activate_hint">Um dieses Gerät zu aktivieren, entferne eines von deinem Konto.</string>
-    <string name="device_limit_remove_confirm">Remove "%s"? This frees a device registration for your current device.</string>
+    <string name="device_limit_remove_confirm">"„%s“ entfernen? Dadurch wird eine Registrierung für dein aktuelles Gerät frei."</string>
     <string name="device_limit_remove_activate">Entfernen &amp; Aktivieren</string>
     <!-- Stats -->
     <string name="stats_top_genres">Top-Genres</string>
@@ -1194,14 +1225,14 @@
     <string name="profile_stats">Statistiken</string>
     <string name="profile_stats_sub">Deine Wiedergabeaktivität</string>
     <string name="profile_channels">Kanäle</string>
-    <string name="profile_subscription">Account access</string>
-    <string name="profile_subscription_sub">Manage your account</string>
+    <string name="profile_subscription">"Kontozugriff"</string>
+    <string name="profile_subscription_sub">"Konto verwalten"</string>
     <string name="profile_profiles">Profile</string>
     <string name="profile_profiles_sub">Profile wechseln oder verwalten</string>
     <string name="profile_settings">Einstellungen</string>
     <string name="profile_settings_sub">Konten, Qualität, Darstellung</string>
     <!-- Settings Sections -->
-    <string name="settings_sign_in_manage">Sign in to manage your account and devices.</string>
+    <string name="settings_sign_in_manage">"Melde dich an, um dein Konto und deine Geräte zu verwalten."</string>
     <string name="settings_sign_in_create">Anmelden / Konto erstellen</string>
     <string name="settings_content_management">Inhaltsverwaltung</string>
     <string name="settings_home_layout">Startseiten-Layout</string>
@@ -1220,17 +1251,17 @@
     <string name="settings_ratings_sub">Bewertungspillen aus mehreren Quellen</string>
     <string name="settings_integrations">Integrationen</string>
     <string name="settings_integrations_sub">Trakt, SIMKL, Jellyfin, Plex</string>
-    <string name="settings_kodi_desc">Configure Kodi hosts and remote control integration.</string>
+    <string name="settings_kodi_desc">"Richte Kodi-Geräte und die Fernsteuerung ein."</string>
     <string name="settings_ai_features">KI-Funktionen</string>
     <string name="settings_backup">Sicherung</string>
     <string name="settings_account_sync">Kontosynchronisierung</string>
-    <string name="settings_account_sync_desc">Manage pairings and signed-in devices. Shared settings sync through your account.</string>
+    <string name="settings_account_sync_desc">"Verwalte Kopplungen und angemeldete Geräte. Gemeinsame Einstellungen werden über dein Konto synchronisiert."</string>
     <string name="settings_manage_devices">Geräte verwalten</string>
     <string name="settings_diagnostics">Diagnose</string>
     <string name="settings_report_issue">Problem melden</string>
     <string name="bug_report_title">Problem melden</string>
-    <string name="bug_report_subtitle">Send a redacted report directly to Torve support. Pasted logs are scrubbed before sending.</string>
-    <string name="bug_report_tv_subtitle">Send a redacted report directly to Torve support. No email or share app is required.</string>
+    <string name="bug_report_subtitle">"Sende einen bereinigten Bericht direkt an den Torve-Support. Eingefügte Protokolle werden vor dem Senden von vertraulichen Daten bereinigt."</string>
+    <string name="bug_report_tv_subtitle">"Sende einen bereinigten Bericht direkt an den Torve-Support. Eine E-Mail- oder Teilen-App ist nicht erforderlich."</string>
     <string name="bug_report_tv_settings_subtitle">Bereinigten Diagnosebericht für den Support erstellen</string>
     <string name="bug_report_issue_type">Problemtyp</string>
     <string name="bug_report_type_playback">Wiedergabe</string>
@@ -1275,7 +1306,7 @@
     <string name="player_switched_source">Zu einer stabileren Quelle gewechselt</string>
     <string name="player_resume_title">Wiedergabe fortsetzen</string>
     <string name="player_resume_message">Ab %s fortsetzen oder von vorne beginnen?</string>
-    <string name="player_resume">Fortsetzen</string>
+    <string name="player_resume">"Fortsetzen"</string>
     <string name="player_start_over">Von vorne</string>
     <string name="player_cast_cd">Übertragen</string>
     <string name="player_create_profile_first">Erstelle ein lokales Profil, um die Wiedergabe zu übertragen</string>
@@ -1336,8 +1367,8 @@
     <string name="notif_episodes_and_more">%1$s und %2$d weitere</string>
     <!-- Premium -->
     <string name="premium_locked">Gesperrt</string>
-    <string name="premium_requires_lifetime">Available to everyone</string>
-    <string name="premium_unlock_with_lifetime">Available to everyone</string>
+    <string name="premium_requires_lifetime">"Für alle verfügbar"</string>
+    <string name="premium_unlock_with_lifetime">"Für alle verfügbar"</string>
     <string name="premium_benefit_watchlist">Merkliste und Favoriten</string>
     <string name="premium_benefit_integrations">Trakt-, Simkl-, Jellyfin-, Plex- und Kodi-Integrationen</string>
     <string name="premium_benefit_pairing">Telefon-Kopplung und geräteübergreifende Synchronisierung</string>
@@ -1353,7 +1384,7 @@
     <string name="premium_view_details">Details ansehen</string>
     <string name="premium_basic_search">Einfache Suche</string>
     <string name="premium_about_legal">Über und Rechtliches</string>
-    <string name="premium_purchase_screen">Free software info</string>
+    <string name="premium_purchase_screen">"Informationen zur freien Software"</string>
     <string name="premium_app_preview">App-Vorschau</string>
     <string name="premium_trailer_playback">Trailer abspielen</string>
     <string name="premium_account_setup">Kontoeinrichtung</string>
@@ -1400,29 +1431,29 @@
     <string name="premium_downloads">Downloads</string>
     <!-- TV Settings additional -->
     <string name="tv_settings_channels_locked_title">Kanäle</string>
-    <string name="tv_settings_premium_channels">Channel management</string>
+    <string name="tv_settings_premium_channels">"Senderverwaltung"</string>
     <string name="tv_settings_connections_locked_title">Verbindungen</string>
-    <string name="tv_settings_connections_locked_desc">Link cloud and metadata providers.</string>
+    <string name="tv_settings_connections_locked_desc">"Verbinde Cloud- und Metadatenanbieter."</string>
     <string name="tv_settings_premium_connections">Connections</string>
     <string name="tv_settings_advanced_locked_title">Erweitert</string>
-    <string name="tv_settings_advanced_locked_desc">Metadata providers, integrations, and diagnostics are available to everyone.</string>
-    <string name="tv_settings_premium_advanced">Advanced tools</string>
+    <string name="tv_settings_advanced_locked_desc">"Metadatenanbieter, Integrationen und Diagnosefunktionen sind für alle verfügbar."</string>
+    <string name="tv_settings_premium_advanced">"Erweiterte Werkzeuge"</string>
     <string name="tv_settings_pairing_desc">Geräte für Steuerung/Sitzungsverknüpfung koppeln und angemeldete Geräte verwalten.</string>
     <string name="tv_settings_pair_device">Gerät koppeln</string>
     <string name="tv_settings_paired_count_one">%d gekoppeltes Gerät in diesem Konto</string>
     <string name="tv_settings_paired_count_other">%d gekoppelte Geräte in diesem Konto</string>
     <string name="tv_settings_no_paired_yet">Noch keine gekoppelten Geräte</string>
     <string name="tv_manage_activated_title">Aktivierte Geräte</string>
-    <string name="tv_manage_activated_desc">Registered devices on this account.</string>
+    <string name="tv_manage_activated_desc">"Registrierte Geräte dieses Kontos."</string>
     <string name="tv_manage_active_count">%1$d von %2$d aktiv</string>
     <string name="tv_manage_no_activated">Keine aktivierten Geräte gefunden.</string>
-    <string name="tv_manage_revoke_info">Revoking removes access for that device. Removing clears the device record.</string>
+    <string name="tv_manage_revoke_info">"Beim Widerrufen verliert das Gerät den Zugriff. Beim Entfernen wird sein Geräteeintrag gelöscht."</string>
     <string name="tv_manage_paired_title">Gekoppelte Geräte</string>
     <string name="tv_manage_paired_desc">Geräte, die für Steuerung und Wiedergabeübergabe mit diesem TV/Konto gekoppelt sind.</string>
     <string name="tv_manage_no_paired">Keine gekoppelten Geräte gefunden.</string>
     <string name="tv_manage_unpair_info">Entkoppeln trennt nur Steuerung und Wiedergabeübergabe. Einstellungen werden über die Kontoanmeldung synchronisiert.</string>
     <string name="tv_manage_device_limit_title">Gerätelimit erreicht</string>
-    <string name="tv_manage_device_limit_desc">Your account is already active on %d devices. Remove one device to register this device.</string>
+    <string name="tv_manage_device_limit_desc">"Dein Konto ist bereits auf %d Geräten aktiv. Entferne ein Gerät, um dieses Gerät zu registrieren."</string>
     <string name="tv_manage_current_device">AKTUELLES GERÄT</string>
     <string name="tv_manage_this_tv">DIESER TV</string>
     <string name="tv_manage_this_device">DIESES GERÄT</string>
@@ -1443,13 +1474,13 @@
     <string name="tv_settings_confirm_password">Passwort bestätigen</string>
     <string name="tv_settings_forgot_password">Passwort vergessen?</string>
     <string name="tv_settings_forgot_password_desc">Link zum Zurücksetzen des Passworts an deine E-Mail senden</string>
-    <string name="tv_settings_subscription_title">Account access</string>
+    <string name="tv_settings_subscription_title">"Kontozugriff"</string>
     <string name="tv_settings_subscription_desc">Torve is free software. No subscriptions. No paid tiers.</string>
-    <string name="tv_settings_lifetime_access">Full access</string>
+    <string name="tv_settings_lifetime_access">"Vollzugriff"</string>
     <string name="tv_settings_retry_verification">Verifizierung wiederholen</string>
-    <string name="tv_settings_retry_verification_desc">Refresh account access for this device.</string>
-    <string name="tv_settings_restore_purchase">No restore needed</string>
-    <string name="tv_settings_restore_purchase_desc">No purchase restore is required for access.</string>
+    <string name="tv_settings_retry_verification_desc">"Aktualisiere den Kontozugriff für dieses Gerät."</string>
+    <string name="tv_settings_restore_purchase">"Keine Wiederherstellung erforderlich"</string>
+    <string name="tv_settings_restore_purchase_desc">"Für den Zugriff müssen keine Käufe wiederhergestellt werden."</string>
     <string name="tv_settings_linked_services">Verknüpfte Dienste</string>
     <string name="tv_settings_linked_services_desc">Aktueller Kontoverknüpfungsstatus deines gekoppelten Telefons.</string>
     <string name="tv_settings_metadata_providers">Metadatenanbieter</string>
@@ -1485,7 +1516,7 @@
     <string name="tv_library_downloaded_shows">Heruntergeladene Serien</string>
     <string name="tv_iptv_open_settings">Einstellungen öffnen</string>
     <string name="tv_home_layout_instructions">OK zum Aktivieren/Deaktivieren. RECHTS zum Verschieben, HOCH/RUNTER zum Sortieren, LINKS zum Beenden.</string>
-    <string name="tv_settings_sign_in_share">Sign in to sync account devices.</string>
+    <string name="tv_settings_sign_in_share">"Melde dich an, um die Geräte deines Kontos zu synchronisieren."</string>
     <string name="storage_how_title">Wie Zugangsdaten gespeichert werden</string>
     <string name="storage_how_body">Wähle, ob Integrationen in deinem Torve-Konto gespeichert oder nur auf diesem Gerät behalten werden sollen.</string>
     <string name="storage_how_options">• Torve-Konto (empfohlen) — Stellt diese Integration wieder her, wenn du dich auf einem anderen Gerät anmeldest.\n• Nur dieses Gerät — Behält diese Integration lokal und synchronisiert nicht.</string>
@@ -1553,8 +1584,8 @@
     <string name="tv_auth_no_account">Noch kein Konto?</string>
     <string name="tv_auth_switch_login">Zur Anmeldung wechseln</string>
     <string name="tv_auth_switch_signup">Zur Registrierung wechseln</string>
-    <string name="tv_premium_needs_activation">Full access is enabled. This device needs registration.</string>
-    <string name="tv_premium_check_access">Refresh this device account access.</string>
+    <string name="tv_premium_needs_activation">"Vollzugriff ist aktiviert. Dieses Gerät muss registriert werden."</string>
+    <string name="tv_premium_check_access">"Aktualisiere den Kontozugriff für dieses Gerät."</string>
     <string name="tv_menu_playback_info">Wiedergabe-Info</string>
     <string name="tv_menu_decoder_info">Decoder-Info</string>
     <string name="tv_menu_channel_list">Kanalliste</string>
@@ -1592,46 +1623,46 @@
     <string name="tv_settings_delete_account_title">Konto löschen?</string>
     <string name="tv_settings_delete_account_body">Dies löscht dein Torve-Konto und zugehörige Daten dauerhaft. Diese Aktion kann nicht rückgängig gemacht werden.</string>
     <string name="paywall_upgrade_title">Torve is free software</string>
-    <string name="paywall_upgrade_subtitle">No subscriptions. No paid tiers.</string>
+    <string name="paywall_upgrade_subtitle">"Keine Abonnements. Keine kostenpflichtigen Stufen."</string>
     <string name="paywall_stream_playback">Wiedergabe</string>
     <string name="paywall_downloads">Offline-Zugang</string>
     <string name="paywall_monthly_title">Available</string>
-    <string name="paywall_monthly_description">Available to everyone.</string>
-    <string name="paywall_lifetime_title">All features</string>
-    <string name="paywall_lifetime_description">No purchase required.</string>
-    <string name="paywall_one_time_label">No billing</string>
-    <string name="paywall_recurring_label">No billing</string>
+    <string name="paywall_monthly_description">"Für alle verfügbar."</string>
+    <string name="paywall_lifetime_title">"Alle Funktionen"</string>
+    <string name="paywall_lifetime_description">"Kein Kauf erforderlich."</string>
+    <string name="paywall_one_time_label">"Keine Abrechnung"</string>
+    <string name="paywall_recurring_label">"Keine Abrechnung"</string>
     <string name="paywall_choose_monthly">Continue</string>
     <string name="paywall_choose_lifetime">Continue</string>
-    <string name="paywall_retry_verification">Refresh access</string>
+    <string name="paywall_retry_verification">"Zugriff aktualisieren"</string>
     <string name="premium_refresh_access">Zugang aktualisieren</string>
-    <string name="paywall_needs_verification_title">Verify your email to use Torve on this device</string>
-    <string name="paywall_needs_verification_body">Verify your email to keep your account secure on this device.</string>
-    <string name="paywall_needs_verification_action_send">Send verification email</string>
-    <string name="paywall_needs_verification_action_refresh">Already verified - refresh</string>
-    <string name="paywall_marketplace_copy">No billing is required.</string>
-    <string name="paywall_refund_copy">No purchase is required.</string>
+    <string name="paywall_needs_verification_title">"Bestätige deine E-Mail-Adresse, um Torve auf diesem Gerät zu verwenden"</string>
+    <string name="paywall_needs_verification_body">"Bestätige deine E-Mail-Adresse, um dein Konto auf diesem Gerät abzusichern."</string>
+    <string name="paywall_needs_verification_action_send">"Bestätigungs-E-Mail senden"</string>
+    <string name="paywall_needs_verification_action_refresh">"Bereits bestätigt – aktualisieren"</string>
+    <string name="paywall_marketplace_copy">"Keine Abrechnung erforderlich."</string>
+    <string name="paywall_refund_copy">"Kein Kauf erforderlich."</string>
     <string name="purchase_received_message">%1$s No purchase is required for access.</string>
-    <string name="purchase_received_default">Purchase state is historical and does not affect access.</string>
-    <string name="purchase_verification_not_finished_title">Access refresh pending</string>
-    <string name="purchase_verification_not_finished_message">No purchase verification is required for access.</string>
-    <string name="purchase_service_unavailable_title">Access service unavailable</string>
+    <string name="purchase_received_default">"Der Kaufstatus gehört zum bisherigen Abrechnungssystem und hat keinen Einfluss auf den Zugriff."</string>
+    <string name="purchase_verification_not_finished_title">"Zugriffsaktualisierung ausstehend"</string>
+    <string name="purchase_verification_not_finished_message">"Für den Zugriff ist keine Kaufprüfung erforderlich."</string>
+    <string name="purchase_service_unavailable_title">"Zugriffsdienst nicht verfügbar"</string>
     <string name="purchase_service_unavailable_retry">Torve cannot reach the access service right now. Refresh again shortly.</string>
-    <string name="purchase_service_unavailable_restore">No purchase restore is required for access.</string>
-    <string name="purchase_sign_in_amazon_restore">Sign in to Torve before refreshing access on this device.</string>
-    <string name="purchase_sign_in_buy">Sign in to Torve before continuing on this device.</string>
+    <string name="purchase_service_unavailable_restore">"Für den Zugriff müssen keine Käufe wiederhergestellt werden."</string>
+    <string name="purchase_sign_in_amazon_restore">"Melde dich bei Torve an, bevor du den Zugriff auf diesem Gerät aktualisierst."</string>
+    <string name="purchase_sign_in_buy">"Melde dich bei Torve an, bevor du auf diesem Gerät fortfährst."</string>
     <string name="purchase_sign_in_restore">Sign in to Torve before refreshing access from %1$s on this device.</string>
-    <string name="purchase_conflict_message">This historical purchase record is linked to a different Torve account. Sign in with the original account or contact support.</string>
-    <string name="purchase_nothing_to_restore_amazon">No Amazon purchase record was found for this Torve account. Access is not affected.</string>
+    <string name="purchase_conflict_message">"Dieser frühere Kauf ist mit einem anderen Torve-Konto verknüpft. Melde dich mit dem ursprünglichen Konto an oder wende dich an den Support."</string>
+    <string name="purchase_nothing_to_restore_amazon">"Für dieses Torve-Konto wurde kein Amazon-Kauf gefunden. Der Zugriff wird dadurch nicht beeinträchtigt."</string>
     <string name="purchase_nothing_to_restore_store">No purchase record was found for this Torve account on %1$s. Access is not affected.</string>
-    <string name="purchase_active_on_device">Full access is enabled on this device.</string>
-    <string name="purchase_active_until">Full access is enabled on this device.</string>
-    <string name="purchase_needs_device_slot">This account has full access, but this device still needs registration.</string>
-    <string name="purchase_restored_active">Full access is enabled on this device.</string>
-    <string name="purchase_restored_active_until">Full access is enabled on this device.</string>
-    <string name="purchase_restored_needs_slot">This account has full access, but this device still needs registration.</string>
-    <string name="purchase_google_verify_failed">Google Play purchase state does not affect access.</string>
-    <string name="purchase_apple_verify_failed">Apple purchase state does not affect access.</string>
+    <string name="purchase_active_on_device">"Vollzugriff ist auf diesem Gerät aktiviert."</string>
+    <string name="purchase_active_until">"Vollzugriff ist auf diesem Gerät aktiviert."</string>
+    <string name="purchase_needs_device_slot">"Dieses Konto hat Vollzugriff. Dieses Gerät muss noch registriert werden."</string>
+    <string name="purchase_restored_active">"Vollzugriff ist auf diesem Gerät aktiviert."</string>
+    <string name="purchase_restored_active_until">"Vollzugriff ist auf diesem Gerät aktiviert."</string>
+    <string name="purchase_restored_needs_slot">"Dieses Konto hat Vollzugriff. Dieses Gerät muss noch registriert werden."</string>
+    <string name="purchase_google_verify_failed">"Der Google-Play-Kaufstatus hat keinen Einfluss auf den Zugriff."</string>
+    <string name="purchase_apple_verify_failed">"Der Apple-Kaufstatus hat keinen Einfluss auf den Zugriff."</string>
     <string name="purchase_store_restore_failed">%1$s access refresh could not be completed. Try again after signing in.</string>
     <string name="login_reset_sent">Falls diese E-Mail existiert, wird ein Link zum Zurücksetzen gesendet.</string>
     <string name="login_account_created">Konto erstellt! Bitte überprüfe deine E-Mail, um deine Adresse zu bestätigen.</string>
@@ -1658,7 +1689,7 @@
     <string name="setup_cloud_desc">Verbinde deinen Streaming-Optimierungsdienst für schnellere Wiedergabe.</string>
     <string name="setup_panda_title">Empfohlene Einrichtung</string>
     <string name="setup_panda_desc">Verbinde Debrid oder Usenet und wähle die gewünschte Qualität in einem geführten Ablauf.</string>
-    <string name="setup_panda_open_setup">Streaming-Quellen einrichten</string>
+    <string name="setup_panda_open_setup">"Streamingquellen einrichten"</string>
     <string name="setup_panda_advanced">Erweiterte manuelle Einrichtung</string>
     <string name="setup_panda_advanced_desc">Nutze hier weiterhin die direkte Provider- und API-Key-Einrichtung, wenn du maximale manuelle Kontrolle möchtest.</string>
     <string name="legal_document_loading">Dokument wird geladen…</string>
@@ -1675,7 +1706,7 @@
     <string name="tv_iptv_empty">Keine Kanäle verfügbar. Füge eine Quelle in den Einstellungen hinzu.</string>
     <string name="tv_iptv_no_playlists_subtitle">Füge eine Kanalquelle auf deinem Handy hinzu und synchronisiere dann zum TV</string>
     <string name="tv_library_recordings_coming_soon">Aufnahmen — demnächst</string>
-    <string name="tv_settings_monthly_access">Full access</string>
+    <string name="tv_settings_monthly_access">"Vollzugriff"</string>
     <string name="tv_settings_external_addons">Externe Erweiterungen</string>
     <string name="tv_settings_external_addons_desc">Optionale Erweiterungsquellen installieren und verwalten.</string>
     <string name="tv_settings_content_sources_desc">Quellen und Feeds, die von deiner Bibliothek verwendet werden.</string>
@@ -1692,9 +1723,9 @@
     <string name="tv_settings_document_error_body">Die Online-Kopie und das mitgelieferte Fallback-Dokument waren beide nicht verfügbar.</string>
     <string name="tv_iptv_loading_epg">Programmguide wird geladen…</string>
     <string name="tv_iptv_epg_not_configured">Programmguide nicht konfiguriert. Öffne Einstellungen &gt; Kanäle, um eine Programmdaten-URL hinzuzufügen.</string>
-    <string name="settings_cloud_desc">Connect streaming optimization services.</string>
+    <string name="settings_cloud_desc">"Verbinde Dienste zur Streaming-Optimierung."</string>
     <string name="settings_addons_title">Erweiterungen &amp; Medienquellen</string>
-    <string name="settings_channels_desc">Manage channel sources and persistent favorites.</string>
+    <string name="settings_channels_desc">"Verwalte Senderquellen und gespeicherte Favoriten."</string>
     <string name="channels_add_playlist_start">Füge eine Kanalquelle hinzu, um zu starten</string>
     <string name="channels_movies_xtream">Filme erfordern eine kompatible Kanalquelle mit Dienstanmeldung</string>
     <string name="channels_series_xtream">Serien erfordern eine kompatible Kanalquelle mit Dienstanmeldung</string>
@@ -1715,7 +1746,7 @@
     <string name="tv_settings_no_addons">Keine Erweiterungen installiert</string>
     <string name="tv_settings_addon_install_url">Erweiterungs-URL</string>
     <string name="tv_settings_addon_install">Erweiterung installieren</string>
-    <string name="tv_settings_channels_locked_desc">Save sources, visibility, and channel management.</string>
+    <string name="tv_settings_channels_locked_desc">"Speichere Quellen, Sichtbarkeit und Senderverwaltung."</string>
     <string name="tv_live_playlists">Quellen</string>
     <string name="premium_addon_management">Erweiterungsverwaltung</string>
     <string name="tv_settings_cat_advanced_sub">API-Schlüssel &amp; Erweiterungen</string>
@@ -1724,24 +1755,24 @@
     <string name="settings_manage_devices_locked">Geräte verwalten (Gesperrt)</string>
     <string name="settings_paired_count_one">%1$d gekoppeltes Gerät</string>
     <string name="settings_paired_count_other">%1$d gekoppelte Geräte</string>
-    <string name="settings_ai_locked_desc">Connect AI providers and API keys.</string>
+    <string name="settings_ai_locked_desc">"Verbinde KI-Anbieter und API-Schlüssel."</string>
     <string name="access_free_label">Kostenlos</string>
     <string name="access_free_helper">Torve is free software. No subscriptions. No paid tiers.</string>
-    <string name="access_monthly_active_until">Full access enabled.</string>
-    <string name="access_monthly_active">Full access enabled</string>
-    <string name="access_lifetime_active">Full access enabled</string>
-    <string name="access_premium_active">Full access enabled</string>
-    <string name="access_monthly_on_account">Full access on account</string>
-    <string name="access_lifetime_on_account">Full access on account</string>
-    <string name="access_premium_on_account">Full access on account</string>
-    <string name="access_monthly_active_device">Full access is enabled on this device.</string>
-    <string name="access_monthly_active_device_no_date">Full access is enabled on this device.</string>
-    <string name="access_lifetime_active_device">Full access is enabled on this device.</string>
-    <string name="access_premium_active_device">Full access is enabled on this device.</string>
-    <string name="access_monthly_on_account_helper">Full access is enabled on your account.</string>
-    <string name="access_monthly_on_account_helper_no_date">Full access is enabled on your account.</string>
-    <string name="access_lifetime_on_account_helper">Full access is enabled on your account. %1$s</string>
-    <string name="access_premium_on_account_helper">Full access is enabled on your account. %1$s</string>
+    <string name="access_monthly_active_until">"Vollzugriff aktiviert."</string>
+    <string name="access_monthly_active">"Vollzugriff aktiviert"</string>
+    <string name="access_lifetime_active">"Vollzugriff aktiviert"</string>
+    <string name="access_premium_active">"Vollzugriff aktiviert"</string>
+    <string name="access_monthly_on_account">"Vollzugriff für das Konto"</string>
+    <string name="access_lifetime_on_account">"Vollzugriff für das Konto"</string>
+    <string name="access_premium_on_account">"Vollzugriff für das Konto"</string>
+    <string name="access_monthly_active_device">"Vollzugriff ist auf diesem Gerät aktiviert."</string>
+    <string name="access_monthly_active_device_no_date">"Vollzugriff ist auf diesem Gerät aktiviert."</string>
+    <string name="access_lifetime_active_device">"Vollzugriff ist auf diesem Gerät aktiviert."</string>
+    <string name="access_premium_active_device">"Vollzugriff ist auf diesem Gerät aktiviert."</string>
+    <string name="access_monthly_on_account_helper">"Vollzugriff ist für dein Konto aktiviert."</string>
+    <string name="access_monthly_on_account_helper_no_date">"Vollzugriff ist für dein Konto aktiviert."</string>
+    <string name="access_lifetime_on_account_helper">"Vollzugriff ist für dein Konto aktiviert. %1$s"</string>
+    <string name="access_premium_on_account_helper">"Vollzugriff ist für dein Konto aktiviert. %1$s"</string>
     <string name="access_device_needs_slot">Dieses Gerät benötigt einen verfügbaren Aktivierungsplatz.</string>
     <string name="access_device_needs_activation">Dieses Gerät muss aktiviert werden.</string>
     <string name="help_body">Umfangreiche Hilfe und Dokumentation steht registrierten und angemeldeten Nutzern auf torve.app in allen unterstützten Sprachen zur Verfügung.</string>
@@ -1750,7 +1781,7 @@
     <string name="help_support_label">Weitere Hilfe benötigt?</string>
     <string name="help_support_email">support@torve.app</string>
     <string name="help_support_body">Kontaktiere uns unter</string>
-    <string name="stream_preparing_title">Stream wird vorbereitet</string>
+    <string name="stream_preparing_title">"Stream wird vorbereitet"</string>
     <string name="stream_preparing_body">%1$s lädt diese Veröffentlichung aus dem Usenet. Das dauert normalerweise ein bis zwei Minuten.</string>
     <string name="stream_preparing_elapsed">Warte %1$s</string>
     <string name="stream_preparing_subnote">Wir starten die Wiedergabe automatisch, sobald sie bereit ist. Du kannst den Bildschirm verlassen — dein Platz wird gehalten.</string>
@@ -1765,7 +1796,7 @@
     <string name="usenet_playback_link_expired">Wiedergabelink abgelaufen, wird aktualisiert</string>
 
     <!-- NzbDAV integration card -->
-    <string name="integrations_nzbdav_title">NzbDAV</string>
+    <string name="integrations_nzbdav_title">"NzbDAV"</string>
     <string name="integrations_nzbdav_desc">Torve nutzt deine NzbDAV-Instanz, um Usenet-Quellen zu streamen. Die Verbindung wird vom Torve-Backend verwaltet.</string>
     <string name="integrations_nzbdav_base_url">Basis-URL</string>
     <string name="integrations_nzbdav_api_key">API-Schlüssel</string>
@@ -1794,7 +1825,7 @@
     <string name="tv_settings_import_setup_subtitle">Empfange Anbieter, IPTV, Panda und Integrations-Zugangsdaten von einem Telefon oder Desktop, der bereits funktioniert.</string>
     <string name="recovery_card_title">Einrichtung von einem anderen Gerät wiederherstellen</string>
     <string name="recovery_card_body">Übertrage verschlüsselte Zugangsdaten von einem Gerät, das bereits funktioniert. Schneller, als alles per Hand neu einzugeben.</string>
-    <string name="recovery_card_action_receive">Zugangsdaten empfangen</string>
+    <string name="recovery_card_action_receive">"Zugangsdaten empfangen"</string>
     <string name="credential_transfer_nudge_go_to_settings">Zu Einstellungen</string>
     <string name="recovery_card_action_manual">Manuell einrichten</string>
     <string name="recovery_card_summary_format">%1$d Anbieter-Kategorien ohne lokale Zugangsdaten.</string>
@@ -1850,11 +1881,11 @@
     <string name="error_not_logged_in">Bitte melde dich an, um fortzufahren.</string>
     <string name="error_unauthorized">Deine Sitzung ist abgelaufen. Bitte melde dich erneut an.</string>
     <string name="error_session_expired">Deine Sitzung ist abgelaufen. Bitte melde dich erneut an.</string>
-    <string name="error_no_entitlement">This feature is available to everyone.</string>
-    <string name="error_premium_required">This feature is available to everyone.</string>
-    <string name="error_billing_unavailable">Billing is deprecated and not required for access.</string>
-    <string name="error_billing_init_failed">Store billing is deprecated and not required for access.</string>
-    <string name="error_purchase_failed">Purchase state does not affect access.</string>
+    <string name="error_no_entitlement">"Diese Funktion ist für alle verfügbar."</string>
+    <string name="error_premium_required">"Diese Funktion ist für alle verfügbar."</string>
+    <string name="error_billing_unavailable">"Die Abrechnung wird nicht mehr verwendet und ist für den Zugriff nicht erforderlich."</string>
+    <string name="error_billing_init_failed">"Die Store-Abrechnung wird nicht mehr verwendet und ist für den Zugriff nicht erforderlich."</string>
+    <string name="error_purchase_failed">"Der Kaufstatus hat keinen Einfluss auf den Zugriff."</string>
     <string name="error_product_not_available">Dieses Produkt ist derzeit nicht verfügbar.</string>
     <string name="error_already_owned">Du besitzt dieses Produkt bereits.</string>
     <string name="error_network_failure">Verbindung fehlgeschlagen. Bitte prüfe deine Internetverbindung.</string>
@@ -1896,14 +1927,14 @@
     <string name="filter_from">Von</string>
     <string name="filter_to">Bis</string>
     <string name="filter_any">Alle</string>
-    <string name="verify_gate_title">E-Mail bestätigen</string>
+    <string name="verify_gate_title">"E-Mail-Adresse bestätigen"</string>
     <string name="verify_gate_body_no_email">Bestätige deine E-Mail, bevor du Quellen einrichtest.</string>
     <string name="verify_gate_body_email">Wir haben einen Bestätigungslink an %1$s gesendet. Bestätige ihn und fahre dann mit der Einrichtung fort.</string>
     <string name="verify_gate_confirmed">Ich habe meine E-Mail bestätigt</string>
     <string name="verify_gate_send_again">E-Mail erneut senden</string>
     <string name="verify_gate_next">Als Nächstes: Wähle, wie du schauen möchtest. Verbinde Debrid oder Usenet, füge IPTV für Live-TV hinzu oder verbinde Plex/Jellyfin.</string>
-    <string name="verify_gate_different_account">Anderes Konto verwenden</string>
-    <string name="panda_setup_nudge_title">Streaming-Quellen einrichten</string>
+    <string name="verify_gate_different_account">"Anderes Konto verwenden"</string>
+    <string name="panda_setup_nudge_title">"Streamingquellen einrichten"</string>
     <string name="panda_setup_nudge_body">Der einfachste Weg, Torves Kern-Quellensuche zu aktivieren — ein geführter Assistent richtet Debrid + Usenet für dich ein.</string>
     <string name="voice_input_no_input">Keine Spracheingabe erkannt</string>
     <string name="voice_input_unavailable">Spracheingabe ist auf diesem Gerät nicht verfügbar</string>
@@ -1918,7 +1949,7 @@
     <string name="sign_in_tv_code_label">TV-Anmeldecode</string>
     <string name="sign_in_tv_submit">Diesen TV anmelden</string>
     <string name="settings_sign_in_tv_with_phone">TV mit diesem Telefon anmelden</string>
-    <string name="transfer_receive_title">Zugangsdaten empfangen</string>
+    <string name="transfer_receive_title">"Zugangsdaten empfangen"</string>
     <string name="transfer_send_title">Zugangsdaten senden</string>
     <string name="transfer_preparing_handshake">Einmalige Verbindung wird vorbereitet…</string>
     <string name="transfer_generating">Wird erstellt…</string>
@@ -2012,7 +2043,7 @@
     <string name="transfer_auto_import_unavailable_body">%1$s Verwende das Einfügefeld unten.</string>
     <string name="transfer_category_debrid">Debrid</string>
     <string name="transfer_category_debrid_desc">Real-Debrid, AllDebrid, Premiumize, TorBox und RD-OAuth-Tokens.</string>
-    <string name="transfer_category_iptv">IPTV</string>
+    <string name="transfer_category_iptv">"IPTV"</string>
     <string name="transfer_category_iptv_desc">Xtream- und M3U-Playlists mit Zugangsdaten.</string>
     <string name="transfer_category_plex_jellyfin">Plex / Jellyfin</string>
     <string name="transfer_category_plex_jellyfin_desc">Plex-Token und Jellyfin-API-Schlüssel sowie Server-URLs.</string>
@@ -2136,7 +2167,7 @@
     <string name="tv_settings_see_all_poster_columns_value">%1$d Poster pro Zeile</string>
     <string name="tv_iptv_sign_in_title">Anmelden, um Kanäle wiederherzustellen</string>
     <string name="tv_iptv_sign_in_subtitle">Dieser Fernseher ist nicht angemeldet. Melde dich an, um deine gespeicherten Kanalquellen sicher wiederherzustellen.</string>
-    <string name="tv_iptv_sign_in_action">Anmelden</string>
+    <string name="tv_iptv_sign_in_action">"Anmelden"</string>
     <string name="tv_iptv_sync_sources">Quellen synchronisieren</string>
     <string name="tv_iptv_manage_sources">Quellen verwalten</string>
     <string name="manage_devices_limit_loading">Gerätelimit deines Kontos wird geprüft…</string>
@@ -2185,8 +2216,8 @@
     <string name="integrations_automation_default">Als Standard für diesen Dienst und diese Qualität verwenden</string>
     <string name="integrations_tdarr_read_only_probe">Tdarr verwendet seinen dokumentierten schreibgeschützten Serverstatus-Endpunkt. Es ist kein API-Schlüssel erforderlich.</string>
     <string name="integrations_save_test">Speichern und testen</string>
-    <string name="detail_add_to_library">In meine Bibliothek herunterladen</string>
-    <string name="detail_add_season_to_library">Staffel %1$d überwachen und herunterladen</string>
+    <string name="detail_add_to_library">Zur Mediathek hinzufügen</string>
+    <string name="detail_add_season_to_library">Staffel %1$d zur Mediathek hinzufügen</string>
     <string name="detail_library_request_pending">Wartet auf Genehmigung</string>
     <string name="detail_library_request_approved">Anfrage genehmigt</string>
     <string name="detail_library_request_processing">Bibliothekskopie wird vorbereitet</string>
@@ -2232,4 +2263,174 @@
     <string name="tv_settings_check_for_updates_up_to_date">Torve ist auf dem neuesten Stand</string>
     <string name="tv_settings_check_for_updates_failed">Der Release-Server konnte nicht geprüft werden. Prüfe das Netzwerk und versuche es erneut.</string>
     <string name="tv_settings_check_for_updates_available">Torve %1$s ist verfügbar — auswählen, um Downloader zu öffnen</string>
+    <!-- Playback priority, explicit library actions, and connection repair. -->
+    <string name="product_more">Mehr</string>
+    <string name="home_clear_search">Suche löschen</string>
+    <string name="detail_watch_now">Jetzt ansehen</string>
+    <string name="detail_resume_episode">Fortsetzen · S%1$02dE%2$02d</string>
+    <string name="detail_watch_episode">Ansehen · S%1$02dE%2$02d</string>
+    <string name="detail_resume_position">Ab %1$s fortsetzen</string>
+    <string name="detail_mark_show_watched">Serie als gesehen markieren</string>
+    <string name="detail_clear_show_history">Serienverlauf löschen</string>
+    <string name="detail_mark_movie_watched">Film als gesehen markieren</string>
+    <string name="detail_mark_movie_unwatched">Film als ungesehen markieren</string>
+    <string name="detail_confirm_show_watched">Dies ändert den Wiedergabeverlauf der gesamten Serie. Einzelne Folgen können in der Folgenliste geändert werden.</string>
+    <string name="detail_confirm_clear_history">Dies entfernt den Wiedergabeverlauf der gesamten Serie. Merkliste und Favoriten bleiben gespeichert.</string>
+    <string name="detail_confirm_movie_watched">Diesen Film als gesehen markieren?</string>
+    <string name="detail_confirm_movie_unwatched">Den Gesehen-Status dieses Films entfernen?</string>
+    <string name="detail_your_rating">Deine Bewertung</string>
+    <string name="detail_remove_rating">Bewertung entfernen</string>
+    <string name="detail_rated_value">Deine Bewertung · %1$d/10</string>
+    <string name="repair_title">Status &amp; Reparatur</string>
+    <string name="repair_open_settings">Einstellungen öffnen</string>
+    <string name="repair_refresh_all">Alle prüfen</string>
+    <string name="repair_no_connections">Verbinde die Dienste, die du nutzt. Optionale Dienste müssen nicht verbunden sein.</string>
+    <string name="repair_connection_summary">%1$d verbunden · %2$d benötigen Aufmerksamkeit</string>
+    <string name="repair_available_connections">Verfügbare Verbindungen (%1$d)</string>
+    <string name="repair_check_again">Erneut prüfen</string>
+    <string name="repair_connected">Verbunden</string>
+    <string name="repair_setup_incomplete">Einrichtung unvollständig</string>
+    <string name="repair_unverified">Noch nicht geprüft</string>
+    <string name="repair_not_connected">Nicht verbunden</string>
+    <string name="repair_auth_rejected">Anmeldung abgelehnt</string>
+    <string name="repair_unreachable">Server nicht erreichbar</string>
+    <string name="repair_check_failed">Verbindung konnte nicht geprüft werden</string>
+    <string name="repair_checking">Wird geprüft…</string>
+    <string name="repair_update_credentials">Zugangsdaten aktualisieren</string>
+    <string name="repair_finish_setup">Einrichtung abschließen</string>
+    <string name="repair_review_connections">Verbindungen prüfen</string>
+    <string name="repair_connect">Verbinden</string>
+    <string name="repair_try_again">Erneut versuchen</string>
+    <string name="repair_diagnostics">Diagnose</string>
+    <string name="repair_connection_settings">Verbindungseinstellungen · %1$s</string>
+
+    <string name="gap_home_returning_title">Mit deinen Serien starten</string>
+    <string name="gap_home_returning_detail">Zeigt die nächsten Folgen vor den Empfehlungen. Ausgeblendete Reihen bleiben ausgeblendet.</string>
+    <string name="gap_home_more_shows">Alle %1$d Serien anzeigen</string>
+    <string name="gap_library_filter">Sortieren und filtern</string>
+    <string name="gap_library_filters_active">%1$d aktive Filter</string>
+    <string name="gap_connections_title">Verbindungen</string>
+    <string name="gap_connections_detail">Verbindungen prüfen, einrichten und synchronisieren – an einem Ort.</string>
+    <string name="gap_connections_services">Deine Dienste</string>
+    <string name="gap_connections_sync">Wiedergabeverlauf synchronisieren</string>
+    <string name="gap_connections_workflows">Was deine Einrichtung unterstützt</string>
+    <string name="gap_check_connections">Verbindungen prüfen</string>
+
+    <string name="gap_files_title">Dateien</string>
+    <string name="gap_files_description">Videos auf deinem NAS oder WebDAV durchsuchen und abspielen.</string>
+    <string name="gap_files_connection">Verbindung</string>
+    <string name="gap_files_connect">WebDAV verbinden</string>
+    <string name="gap_files_restricted">Dateien ohne Altersfreigabe sind in diesem eingeschränkten Profil nicht verfügbar.</string>
+    <string name="gap_files_auth_error">Der Server hat die Anmeldung abgelehnt. Prüfe die Zugangsdaten.</string>
+    <string name="gap_files_address_error">Prüfe die WebDAV-Ordneradresse und die Serverkonfiguration.</string>
+    <string name="gap_files_network_error">Diese Verbindung ist nicht erreichbar. Versuche es erneut.</string>
+    <string name="gap_files_empty">Keine Videos oder Unterordner in diesem Ordner.</string>
+    <string name="gap_files_not_connected">Verbinde einen WebDAV-Ordner, um deine Videos zu durchsuchen.</string>
+    <string name="gap_files_device_scope">Zugangsdaten bleiben für das aktive Profil auf diesem Gerät.</string>
+    <string name="gap_files_address">Ordneradresse</string>
+    <string name="gap_files_username">Benutzername</string>
+    <string name="gap_files_password">Passwort</string>
+    <string name="gap_files_disconnect">Trennen</string>
+    <string name="gap_files_resume">Bei %1$s fortsetzen</string>
+    <string name="gap_refresh">Aktualisieren</string>
+
+    <string name="gap_recommendation_options">Empfehlungsoptionen</string>
+    <string name="gap_recommendation_hide">Kein Interesse</string>
+    <string name="gap_recommendation_hide_detail">Diese Empfehlung für das aktive Profil ausblenden.</string>
+    <string name="gap_recommendation_reset">Ausgeblendete Empfehlungen zurücksetzen</string>
+    <string name="gap_recommendation_reset_detail">Zuvor ausgeblendete Titel wieder zulassen.</string>
+    <string name="gap_recommendation_watched">Weil du %1$s gesehen hast</string>
+    <string name="gap_recommendation_saved">Weil du %1$s gespeichert hast</string>
+    <string name="gap_recommendation_like">Weil du %1$s magst</string>
+    <string name="gap_recommendation_genre">Beliebt in %1$s</string>
+    <string name="gap_recommendation_rated">Sehr gut bewertet</string>
+    <string name="gap_remote_title">Fernbedienung</string>
+    <string name="gap_remote_detail">TV oder Kodi im selben WLAN steuern.</string>
+    <string name="gap_remote_choose">Gerät auswählen</string>
+    <string name="gap_remote_sending">Anfrage wird gesendet…</string>
+    <string name="gap_remote_select">Gekoppelten TV oder eingerichtetes Kodi auswählen</string>
+    <string name="gap_remote_kodi">Kodi-Steuerung · gleiches WLAN erforderlich</string>
+    <string name="gap_remote_ready">Sichere Verbindung bereit</string>
+    <string name="gap_remote_open">Torve am TV öffnen, dann verbinden</string>
+    <string name="gap_remote_connect">Mit TV verbinden</string>
+    <string name="gap_remote_empty">Ersten TV koppeln</string>
+    <string name="gap_remote_empty_detail">TV unter Geräte koppeln oder Kodi unter Verbindungen hinzufügen.</string>
+    <string name="gap_remote_devices">Geräte öffnen</string>
+    <string name="gap_remote_up">Nach oben</string>
+    <string name="gap_remote_down">Nach unten</string>
+    <string name="gap_remote_left">Nach links</string>
+    <string name="gap_remote_right">Nach rechts</string>
+    <string name="gap_remote_back">Zurück</string>
+    <string name="gap_remote_home">"Home"</string>
+    <string name="gap_remote_menu">Menü</string>
+    <string name="gap_remote_rewind">Zurückspulen</string>
+    <string name="gap_remote_forward">Vorspulen</string>
+    <string name="gap_remote_play">Wiedergabe / Pause</string>
+    <string name="gap_remote_stop">Wiedergabe stoppen</string>
+    <string name="gap_remote_seek">Spulschritt: %1$d Sekunden</string>
+    <string name="gap_remote_manage">Gekoppelte Geräte verwalten</string>
+    <string name="gap_remote_paired">Gekoppelter TV</string>
+    <string name="gap_remote_failed">Das Gerät antwortet nicht. Torve oder Kodi im selben WLAN öffnen und erneut verbinden.</string>
+    <string name="gap_remote_connect_failed">Verbindung fehlgeschlagen. Torve am TV öffnen und dasselbe WLAN verwenden.</string>
+    <string name="gap_alerts_schedule">Android prüft regelmäßig bei verfügbarer Verbindung; Energiesparregeln können Hinweise verzögern.</string>
+    <string name="gap_alerts_check">Episodenhinweise jetzt prüfen</string>
+    <string name="gap_alerts_last">Letzte abgeschlossene Prüfung: %1$s</string>
+    <string name="gap_alerts_never">Noch keine abgeschlossene Hintergrundprüfung</string>
+
+    <!-- Google Play update delivery -->
+    <string name="play_update_settings">App-Updates</string>
+    <string name="play_update_available">Ein Torve-Update ist verfügbar</string>
+    <string name="play_update_available_body">Hol dir die neuesten Verbesserungen über Google Play. Während des Downloads kannst du Torve weiter nutzen.</string>
+    <string name="play_update_ready">Torve kann jetzt aktualisiert werden</string>
+    <string name="play_update_ready_body">Starte Torve neu, wenn du das heruntergeladene Update installieren möchtest.</string>
+    <string name="play_update_later">Später</string>
+    <string name="play_update_action">Aktualisieren</string>
+    <string name="play_update_restart">Neustarten &amp; aktualisieren</string>
+    <string name="play_update_check">Nach Updates suchen</string>
+    <string name="play_update_checking">Google Play wird geprüft…</string>
+    <string name="play_update_current">Du hast die neueste für dich verfügbare Version auf Google Play.</string>
+    <string name="play_update_downloading">Dein Update wird im Hintergrund heruntergeladen…</string>
+    <string name="play_update_installing">Dein Update wird installiert…</string>
+    <string name="play_update_check_failed">Google Play konnte nicht geprüft werden. Versuche es erneut, wenn eine Verbindung besteht.</string>
+    <string name="play_update_check_description">Updates werden beim Öffnen von Torve und regelmäßig im Hintergrund geprüft.</string>
+    <string name="play_update_notifications_description">Aktiviere Update-Benachrichtigungen, um auch bei geschlossener App von neuen Versionen zu erfahren. Hinweise erscheinen außerdem in der App.</string>
+    <string name="play_update_enable_notifications">Update-Benachrichtigungen aktivieren</string>
+    <string name="panda_field_edit">Zum Bearbeiten auswählen</string>
+    <string name="panda_connections_title">Verbindungen</string>
+    <string name="detail_watch_more_services">%1$s · +%2$d weitere</string>
+    <string name="detail_watch_unavailable">Verfügbarkeit nicht abrufbar</string>
+    <string name="detail_watch_expanded">Ausgeklappt</string>
+    <string name="detail_watch_collapsed">Eingeklappt</string>
+    <string name="detail_watch_on_tmdb">Optionen auf TMDB ansehen</string>
+    <string name="detail_watch_attribution">Verfügbarkeit: TMDB / JustWatch</string>
+    <string name="detail_watch_subscription">Abonnement</string>
+    <string name="detail_watch_rent">Leihen</string>
+    <string name="detail_watch_buy">Kaufen</string>
+    <string name="detail_watch_free">Kostenlos</string>
+    <string name="detail_watch_ads">Mit Werbung</string>
+    <string name="detail_library_help">Über Mediathek-Anfragen</string>
+    <string name="detail_library_not_in_library">Nicht in der Mediathek</string>
+    <string name="tv_action_remove_continue">Aus „Weiterschauen“ entfernen</string>
+    <string name="tv_action_restore_continue">In „Weiterschauen“ anzeigen</string>
+    <string name="tv_continue_removed">Aus „Weiterschauen“ entfernt. Verlauf und Wiedergabeposition bleiben gespeichert.</string>
+    <string name="tv_continue_restored">Wird wieder in „Weiterschauen“ angezeigt, wenn noch ungesehene Folgen vorhanden sind.</string>
+    <string name="tv_continue_update_failed">„Weiterschauen“ konnte nicht aktualisiert werden. Bitte erneut versuchen.</string>
+    <string name="continue_watching_manage">Weiterschauen verwalten</string>
+    <string name="continue_watching_history_kept">Verlauf und Wiedergabeposition bleiben gespeichert. Du kannst den Titel über seine Detailseite wieder hinzufügen.</string>
+    <string name="nav_media_servers">Medienserver</string>
+    <string name="detail_download_source">Downloadquelle auswählen</string>
+    <string name="detail_download_browse_sources">Erweiterungsquellen durchsuchen</string>
+    <string name="detail_download_episode">S%1$d E%2$d herunterladen</string>
+    <string name="detail_download_season">Staffel %1$d herunterladen</string>
+    <string name="detail_download_show">Ganze Serie herunterladen</string>
+    <string name="detail_download_no_sources">Keine Downloadquellen verfügbar.</string>
+    <string name="detail_download_insufficient_space">Nicht genug freier Speicherplatz.</string>
+    <string name="detail_download_already_saved">Bereits in Downloads.</string>
+    <string name="detail_download_batch_scope">Verfügbare Folgen aus dieser Erweiterung werden zur Warteschlange hinzugefügt.</string>
+    <string name="detail_download_batch_result">%1$d von %2$d Folgen zur Warteschlange hinzugefügt. Vorhandene Downloads bleiben erhalten.</string>
+    <string name="detail_download_preparing">Downloads werden vorbereitet…</string>
+    <string name="download_delete_active_title">Unfertige Downloads löschen</string>
+    <string name="download_delete_active_desc">Die ausgewählten Downloads werden gestoppt und ihre Teildateien entfernt.</string>
+    <string name="download_delete_active_action">Auswahl löschen (%1$d)</string>
+    <string name="download_active_episode_label">S%1$d F%2$d</string>
 </resources>

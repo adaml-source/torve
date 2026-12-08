@@ -1,8 +1,12 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
+import com.torve.android.tv.components.tvGlassControl
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,8 +25,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -48,6 +54,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvGuideProgrammeActionOverlay(
     channel: Channel,
@@ -57,9 +64,14 @@ internal fun TvGuideProgrammeActionOverlay(
     onStartFromBeginning: () -> Unit,
     onRecord: (() -> Unit)? = null,
     onDismiss: () -> Unit,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
+    onSearchChannels: (() -> Unit)? = null,
 ) {
     val firstFocusRequester = remember { FocusRequester() }
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val display = remember(channel) { tvChannelPresentation(channel) }
+    val nowMs = System.currentTimeMillis()
 
     BackHandler(onBack = onDismiss)
     LaunchedEffect(channel.url, programme?.startTime) {
@@ -79,7 +91,7 @@ internal fun TvGuideProgrammeActionOverlay(
             .onPreviewKeyEvent { event ->
                 if (
                     event.type == KeyEventType.KeyDown &&
-                    (event.key == Key.Back || event.key == Key.Menu)
+                    event.key == Key.Menu
                 ) {
                     onDismiss()
                     true
@@ -93,11 +105,13 @@ internal fun TvGuideProgrammeActionOverlay(
             modifier = Modifier
                 .width(620.dp)
                 .background(Obsidian.copy(alpha = 0.98f), RoundedCornerShape(24.dp))
+                .focusProperties { exit = { FocusRequester.Cancel } }
+                .focusGroup()
                 .padding(horizontal = 28.dp, vertical = 26.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = programme?.title?.takeIf { it.isNotBlank() } ?: channel.name,
+                text = programme?.title?.takeIf { it.isNotBlank() } ?: display.title,
                 color = Snow,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
@@ -105,12 +119,15 @@ internal fun TvGuideProgrammeActionOverlay(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = buildList {
-                    add(channel.name)
+                text = localizedUiText(buildList {
+                    if (programme != null) add(display.title)
                     programme?.let {
                         add("${timeFormat.format(Date(it.startTime))}–${timeFormat.format(Date(it.endTime))}")
+                        add(when { it.startTime > nowMs -> "Upcoming"; it.endTime <= nowMs -> "Finished"; else -> "On now" })
                     }
-                }.joinToString("  •  "),
+                    if (programme == null && display.status.label.isNotBlank()) add(display.status.label)
+                    display.detail?.let(::add)
+                }.joinToString("  •  ")),
                 color = Silver,
                 fontSize = 14.sp,
                 maxLines = 1,
@@ -131,7 +148,7 @@ internal fun TvGuideProgrammeActionOverlay(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 GuideActionButton(
-                    label = "Watch live",
+                    label = localizedUiText(if (programme?.startTime?.let { it > nowMs } == true) "Watch channel live" else "Watch channel"),
                     modifier = Modifier
                         .weight(1f)
                         .then(
@@ -142,7 +159,7 @@ internal fun TvGuideProgrammeActionOverlay(
                 )
                 if (canStartFromBeginning) {
                     GuideActionButton(
-                        label = "Start from beginning",
+                        label = localizedUiText(if (programme?.endTime?.let { it <= nowMs } == true) "Play replay" else "Start from beginning"),
                         modifier = Modifier
                             .weight(1.35f)
                             .focusRequester(firstFocusRequester),
@@ -151,14 +168,28 @@ internal fun TvGuideProgrammeActionOverlay(
                 }
                 onRecord?.let { record ->
                     GuideActionButton(
-                        label = "Record",
+                        label = localizedUiText("Record"),
                         modifier = Modifier.weight(1f),
                         onClick = record,
                     )
                 }
             }
+            onToggleFavorite?.let { toggle ->
+                GuideActionButton(
+                    label = localizedUiText(if (isFavorite) "Remove from Favorites" else "Add to Favorites"),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = toggle,
+                )
+            }
+            onSearchChannels?.let { search ->
+                GuideActionButton(
+                    label = localizedUiText("Search channels"),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = search,
+                )
+            }
             Text(
-                text = "Press Menu or Back to close",
+                text = localizedUiText("Press Menu or Back to close"),
                 color = Silver.copy(alpha = 0.78f),
                 fontSize = 12.sp,
             )
@@ -176,11 +207,12 @@ private fun GuideActionButton(
     val shape = RoundedCornerShape(14.dp)
     Surface(
         onClick = onClick,
-        modifier = modifier.onFocusChanged { focused = it.isFocused },
+        modifier = modifier.tvGlassControl(focused, cornerRadius = 14.dp).onFocusChanged { focused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = Graphite,
-            focusedContainerColor = Amber.copy(alpha = 0.28f),
+            containerColor = Color.Transparent,
+            focusedContainerColor = Color.Transparent,
+            disabledContainerColor = Color.Transparent,
         ),
         border = ClickableSurfaceDefaults.border(
             focusedBorder = androidx.tv.material3.Border(
@@ -196,7 +228,7 @@ private fun GuideActionButton(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = label,
+                text = localizedUiText(label),
                 color = if (focused) Snow else Snow.copy(alpha = 0.92f),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,

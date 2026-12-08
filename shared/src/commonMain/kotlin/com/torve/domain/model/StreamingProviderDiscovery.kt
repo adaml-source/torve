@@ -53,7 +53,8 @@ fun resolveStreamingProviderIds(
     }
 }
 
+private val streamingProviderPunctuation = Regex("[^a-z0-9]")
 private fun normalizeStreamingProviderName(value: String): String =
     value.lowercase()
         .replace("+", "plus")
-        .replace(Regex("[^a-z0-9]"), "")
+        .replace(streamingProviderPunctuation, "")

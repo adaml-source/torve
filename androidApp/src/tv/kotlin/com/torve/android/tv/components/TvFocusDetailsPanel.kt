@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -75,7 +77,9 @@ import com.torve.domain.model.allowsTmdbRatingProvider
 import com.torve.domain.model.deriveProvidersToRender
 import com.torve.domain.model.hasAnyEnabledDisplayValue
 import com.torve.domain.model.extractTmdbIdOrNull
+import com.torve.domain.model.extractImdbIdOrNull
 import com.torve.domain.model.hasRichExternalRating
+import com.torve.domain.model.withSelectedImdbRating
 import com.torve.domain.model.withFallbackTmdbScore
 import com.torve.domain.repository.MetadataRepository
 import com.torve.android.ui.components.getRatingValue
@@ -87,18 +91,51 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
-/** App-lifetime enriched item cache — survives all recomposition/navigation.
- *  SnapshotStateMap so Compose observes reads and recomposes when entries are added. */
-private val enrichedItemCache = androidx.compose.runtime.mutableStateMapOf<String, MediaItem>()
+/** Each title has its own observable cell. A rating arriving for one title must
+ * not invalidate every poster, rail and the root hero at once. Missing entries
+ * also have cells so their first enrichment remains observable. */
+private class TvPreviewItemCache {
+    private val cells = java.util.concurrent.ConcurrentHashMap<String, androidx.compose.runtime.MutableState<MediaItem?>>()
+    private fun cell(key: String) = cells.getOrPut(key) { mutableStateOf(null) }
+    operator fun get(key: String): MediaItem? = cell(key).value
+    operator fun set(key: String, value: MediaItem) { cell(key).value = value }
+    val size: Int get() = cells.size
+    val keys: Set<String> get() = cells.keys
+    fun remove(key: String) { cells.remove(key) }
+}
+private val enrichedItemCache = TvPreviewItemCache()
+// Saved rows and slower catalogue responses may still contain an older IMDb
+// pair. Keep the focused lookup authoritative across all preview aliases.
+// Plain immutable values here: the existing preview cells publish changes.
+// Creating a second set of snapshot cells while catalogue work is running can
+// expose a cell to a composition whose snapshot predates that cell.
+private val focusedImdbCache = java.util.concurrent.ConcurrentHashMap<String, MediaItem>()
+
+internal fun cacheTvFocusedImdbRefresh(item: MediaItem) {
+    if (item.ratings?.imdbScore == null) return
+    previewCacheKeys(item).forEach { focusedImdbCache[it] = item }
+    while (focusedImdbCache.size > 2048) focusedImdbCache.keys.firstOrNull()?.let(focusedImdbCache::remove)
+    cacheTvBrowsePreviewEnrichedItem(item)
+}
 
 internal fun tvBrowsePreviewEnrichedItemKey(item: MediaItem): String =
     "${item.type}:${item.tmdbId ?: item.id}"
 
 internal fun cacheTvBrowsePreviewEnrichedItem(item: MediaItem) {
-    val key = tvBrowsePreviewEnrichedItemKey(item)
-    val existing = enrichedItemCache[key]
-    enrichedItemCache[key] = existing?.mergeWithRicherPreviewItem(item) ?: item
+    val keys = previewCacheKeys(item)
+    val existing = keys.firstNotNullOfOrNull { enrichedItemCache[it] }
+    val merged = withFocusedTvImdb(existing?.mergeWithRicherPreviewItem(item) ?: item)
+    (keys + previewCacheKeys(merged)).distinct().forEach { key ->
+        if (enrichedItemCache[key] != merged) enrichedItemCache[key] = merged
+    }
+    while (enrichedItemCache.size > 2048) enrichedItemCache.keys.firstOrNull()?.let(enrichedItemCache::remove)
 }
+
+private fun previewCacheKeys(item: MediaItem): List<String> = buildList {
+    add("${item.type}:${item.id}")
+    item.tvPreviewTmdbId()?.let { add("${item.type}:$it") }
+    (item.imdbId ?: item.id.extractImdbIdOrNull())?.let { add("${item.type}:$it") }
+}.distinct()
 
 /**
  * Returns the richest already-cached preview representation for [item].
@@ -108,32 +145,43 @@ internal fun cacheTvBrowsePreviewEnrichedItem(item: MediaItem) {
  * IMDb and other external ratings consistent without issuing a second request.
  */
 internal fun withCachedTvBrowsePreviewEnrichment(item: MediaItem): MediaItem {
-    val cached = enrichedItemCache[tvBrowsePreviewEnrichedItemKey(item)] ?: return item
-    return item.mergeWithRicherPreviewItem(cached)
+    val keys = previewCacheKeys(item)
+    val cached = keys.firstNotNullOfOrNull { enrichedItemCache[it] }
+    val merged = cached?.let { item.mergeWithRicherPreviewItem(it) } ?: item
+    return withFocusedTvImdb(merged.withSelectedImdbRating(item))
+}
+
+private fun withFocusedTvImdb(item: MediaItem): MediaItem {
+    val current = previewCacheKeys(item).firstNotNullOfOrNull { focusedImdbCache[it] } ?: return item
+    return item.withSelectedImdbRating(current)
 }
 
 private fun MediaItem.mergeWithRicherPreviewItem(other: MediaItem): MediaItem =
     copy(
         tmdbId = tmdbId ?: other.tmdbId,
         imdbId = imdbId ?: other.imdbId,
-        overview = overview ?: other.overview,
+        overview = overview?.takeIf { it.isNotBlank() } ?: other.overview,
         genres = genres.ifEmpty { other.genres },
         year = year ?: other.year,
         runtime = runtime ?: other.runtime,
         ratings = ratings.preferRichRatings(other.ratings),
-        logoUrl = logoUrl ?: other.logoUrl,
-        posterUrl = posterUrl ?: other.posterUrl,
-        backdropUrl = backdropUrl ?: other.backdropUrl,
+        logoUrl = logoUrl?.takeIf { it.isNotBlank() } ?: other.logoUrl,
+        titlelessBackdropUrl = titlelessBackdropUrl?.takeIf { it.isNotBlank() } ?: other.titlelessBackdropUrl,
+        posterUrl = com.torve.android.ui.community.preferUsableArtwork(posterUrl, other.posterUrl),
+        backdropUrl = com.torve.android.ui.community.preferUsableArtwork(backdropUrl, other.backdropUrl),
+        isStubDetail = isStubDetail && (other.isStubDetail || other.posterUrl.isNullOrBlank()),
         cast = if (cast.isNotEmpty()) cast else other.cast,
     )
 
 private fun MediaRatings?.preferRichRatings(other: MediaRatings?): MediaRatings? =
-    when {
-        this.hasRichExternalRating() -> this
-        other.hasRichExternalRating() -> other
-        this != null -> this
-        else -> other
-    }
+    if (this == null) other else if (other == null) this else copy(
+        imdbScore = other.imdbScore ?: imdbScore, imdbVotes = other.imdbVotes ?: imdbVotes,
+        rottenTomatoesScore = other.rottenTomatoesScore ?: rottenTomatoesScore,
+        rtAudienceScore = other.rtAudienceScore ?: rtAudienceScore,
+        tmdbScore = other.tmdbScore ?: tmdbScore, metacriticScore = other.metacriticScore ?: metacriticScore,
+        letterboxdScore = other.letterboxdScore ?: letterboxdScore, traktScore = other.traktScore ?: traktScore,
+        mdblistScore = other.mdblistScore ?: mdblistScore, malScore = other.malScore ?: malScore,
+    )
 
 private fun MediaItem.upcomingScheduleDateTime(): String? {
     if (!id.startsWith("trakt-calendar:")) return null
@@ -169,18 +217,8 @@ fun TvFocusDetailsPanel(
     val settingsViewModel: SettingsViewModel = koinInject()
     val settingsState by settingsViewModel.state.collectAsState()
     var lastResolvedLogoUrl by remember { mutableStateOf<String?>(null) }
-    val requestedItem = focusedItem
-    val requestedItemKey = requestedItem?.let { "${it.type}:${it.tmdbId ?: it.id}" }
-    var displayedFocusedItem by remember { mutableStateOf(focusedItem) }
-
-    LaunchedEffect(requestedItemKey) {
-        if (requestedItem == null) {
-            displayedFocusedItem = null
-            return@LaunchedEffect
-        }
-        delay(220L)
-        displayedFocusedItem = requestedItem
-    }
+    // Render focus and cached data immediately; only background lookups debounce.
+    val displayedFocusedItem = focusedItem
 
     LaunchedEffect(displayedFocusedItem?.logoUrl) {
         val resolved = displayedFocusedItem?.logoUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
@@ -281,7 +319,7 @@ fun TvFocusDetailsPanel(
                 val cached = enrichedItemCache[itemKey]
                 val base = if (cached != null) {
                     item.copy(
-                        ratings = cached.ratings ?: item.ratings,
+                        ratings = item.ratings.preferRichRatings(cached.ratings),
                         overview = item.overview ?: cached.overview,
                         genres = item.genres.ifEmpty { cached.genres },
                         year = item.year ?: cached.year,
@@ -290,9 +328,9 @@ fun TvFocusDetailsPanel(
                         posterUrl = item.posterUrl ?: cached.posterUrl,
                         backdropUrl = item.backdropUrl ?: cached.backdropUrl,
                         cast = if (item.cast.isNotEmpty()) item.cast else cached.cast,
-                    )
+                    ).withSelectedImdbRating(item)
                 } else item
-                val displayItem = base.let { b ->
+                val displayItem = withCachedTvBrowsePreviewEnrichment(base).let { b ->
                     val latestLogo = item.logoUrl?.takeIf { it.isNotBlank() } ?: b.logoUrl
                     if (latestLogo != b.logoUrl) b.copy(logoUrl = latestLogo) else b
                 }
@@ -331,23 +369,10 @@ fun TvBrowsePreviewPanel(
         targetValue = if (focused) Amber.copy(alpha = 0.92f) else Steel.copy(alpha = 0.34f),
         label = "browsePreviewBorder",
     )
-    val requestedSourceItem = focusedItem
-    val requestedSourceKey = requestedSourceItem?.let { tvBrowsePreviewEnrichedItemKey(it) }
-    var debouncedSourceItem by remember { mutableStateOf(focusedItem) }
     val resolvedLogoLookupKeys = remember { mutableStateMapOf<String, Boolean>() }
-
-    LaunchedEffect(requestedSourceKey) {
-        if (requestedSourceItem == null) {
-            debouncedSourceItem = null
-            return@LaunchedEffect
-        }
-        delay(240L)
-        debouncedSourceItem = requestedSourceItem
-    }
-
-    val sourceItem = debouncedSourceItem
+    val sourceItem = focusedItem
     val sourceKey = sourceItem?.let { tvBrowsePreviewEnrichedItemKey(it) }
-    val item = sourceItem?.let(::withCachedTvBrowsePreviewEnrichment)
+    val item = sourceItem?.let { withCachedTvBrowsePreviewEnrichment(it).withSelectedImdbRating(it) }
     val artworkLookupPending = item != null &&
         item.logoUrl.isNullOrBlank() &&
         (item.tmdbId != null || item.id.extractTmdbIdOrNull() != null) &&
@@ -408,7 +433,7 @@ fun TvBrowsePreviewPanel(
             logoUrl = cached?.logoUrl ?: base.logoUrl,
             posterUrl = base.posterUrl ?: detail.posterUrl,
             backdropUrl = base.backdropUrl ?: detail.backdropUrl,
-        )
+        ).withSelectedImdbRating(base)
         if (base.ratings.hasRichExternalRating() && !detail.ratings.hasRichExternalRating()) {
             Log.d("TvSeeAllRatings", "see_all_preview_preserved_rich_ratings key=$key")
         } else if (!merged.ratings.hasRichExternalRating()) {
@@ -532,7 +557,7 @@ fun TvBrowsePreviewPanel(
                     )
                 } else {
                     Text(
-                        text = "Focus a title",
+                        text = localizedUiText("Focus a title"),
                         style = MaterialTheme.typography.headlineSmall,
                         color = Snow,
                         fontWeight = FontWeight.Bold,
@@ -908,7 +933,7 @@ private fun MetadataBlock(item: MediaItem) {
         if (statusText != null) {
             Spacer(Modifier.height(4.dp))
             Text(
-                text = statusText,
+                text = localizedUiText(statusText),
                 style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
                 color = Amber.copy(alpha = 0.85f),
             )
@@ -923,7 +948,7 @@ private fun CastStrip(cast: List<CastMember>) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = "Cast",
+            text = localizedUiText("Cast"),
             style = MaterialTheme.typography.labelLarge,
             color = Silver,
             fontWeight = FontWeight.SemiBold,

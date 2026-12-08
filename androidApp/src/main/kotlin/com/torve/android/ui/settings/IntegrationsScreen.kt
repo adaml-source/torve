@@ -1,5 +1,7 @@
 package com.torve.android.ui.settings
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -22,6 +24,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -31,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Card
@@ -48,10 +56,17 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.torve.android.ui.community.PhoneGroupedSettingsMenu
+import com.torve.android.ui.community.SettingsMenuEntry
+import com.torve.android.ui.community.SettingsMenus
+import com.torve.android.ui.community.parityLabel
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +90,9 @@ import com.torve.android.ui.theme.Obsidian
 import com.torve.android.ui.theme.Ruby
 import androidx.compose.ui.res.stringResource
 import com.torve.android.R
+import com.torve.data.auth.UserIdProvider
+import com.torve.data.auth.withPersonalDataScope
+import com.torve.data.subtitles.OpenSubtitlesClient
 import com.torve.domain.integrations.IntegrationSecretKey
 import com.torve.domain.integrations.IntegrationSecretStore
 import com.torve.domain.integrations.AutomationInstanceRole
@@ -91,19 +109,31 @@ import com.torve.presentation.usenet.NzbdavTestResult
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun IntegrationsScreen(
     onBack: () -> Unit,
     onAutomationAdminClick: () -> Unit = {},
+    initialService: String = "",
     viewModel: SettingsViewModel = koinInject(),
     automationViewModel: AutomationSettingsViewModel = koinInject(),
 ) {
     val state by viewModel.state.collectAsState()
     val automationState by automationViewModel.state.collectAsState()
-    val readiness = remember(state, automationState.instances) {
-        buildIntegrationReadinessSummary(state, automationState.instances)
+    val health: com.torve.presentation.providerhealth.ProviderHealthCoordinator = koinInject()
+    val healthEntries by health.entries.collectAsState()
+    val readiness = remember(state, automationState.instances, healthEntries) {
+        buildIntegrationReadinessSummary(state, automationState.instances, healthEntries)
     }
     val context = LocalContext.current
+    val integrationScroll = rememberScrollState()
+    val serviceNames = remember { linkedMapOf("debrid" to "Streaming services", "omdb" to "OMDb", "trakt" to "Trakt", "simkl" to "SIMKL", "seerr" to "Seerr", "automation" to "Library automation", "jellyfin" to "Jellyfin", "plex" to "Plex", "emby" to "Emby", "nzbdav" to "NzbDAV", "opensubtitles" to "OpenSubtitles") }
+    var selectedService by rememberSaveable(initialService) { mutableStateOf(initialService.takeIf { it in serviceNames }.orEmpty()) }
+    var serviceNode by rememberSaveable { mutableStateOf<String?>(null) }
+    fun goBack() { if (initialService.isBlank() && selectedService.isNotBlank()) selectedService = "" else onBack() }
+    BackHandler(onBack = ::goBack)
+    fun repairAnchor(service: String) = Modifier
+    LaunchedEffect(selectedService) { integrationScroll.scrollTo(0) }
     val secretStore: IntegrationSecretStore = koinInject()
     val authClient: com.torve.data.auth.AuthClient = koinInject()
     val authUser by authClient.authUserFlow.collectAsState()
@@ -113,22 +143,31 @@ fun IntegrationsScreen(
         else com.torve.domain.integrations.IntegrationStorageMode.DEVICE_ONLY
     var omdbStorageMode by remember(defaultStorageMode) { mutableStateOf(defaultStorageMode) }
     var jellyfinStorageMode by remember(defaultStorageMode) { mutableStateOf(defaultStorageMode) }
-    var plexStorageMode by remember(defaultStorageMode) { mutableStateOf(defaultStorageMode) }
     var seerrStorageMode by remember(defaultStorageMode) { mutableStateOf(defaultStorageMode) }
 
-    LaunchedEffect(Unit) {
-        secretStore.get(IntegrationSecretKey.JELLYFIN_API_KEY)?.let { stored ->
-            viewModel.setJellyfinApiKey(stored)
-            jellyfinStorageMode =
-                secretStore.getStorageMode(IntegrationSecretKey.JELLYFIN_API_KEY)
+    LaunchedEffect(selectedService) {
+        when (selectedService) {
+            "jellyfin" -> {
+                secretStore.get(IntegrationSecretKey.JELLYFIN_API_KEY)?.let { stored ->
+                    viewModel.setJellyfinApiKey(stored)
+                    jellyfinStorageMode = secretStore.getStorageMode(IntegrationSecretKey.JELLYFIN_API_KEY)
+                }
+                viewModel.loadJellyfinProfiles()
+            }
+            "plex" -> secretStore.get(IntegrationSecretKey.PLEX_ACCESS_TOKEN)?.let(viewModel::setPlexAccessToken)
+            "seerr" -> secretStore.get(IntegrationSecretKey.SEERR_API_KEY)?.let(viewModel::updateSeerrApiKeyInput)
         }
-        viewModel.loadJellyfinProfiles()
-        secretStore.get(IntegrationSecretKey.PLEX_ACCESS_TOKEN)?.let { stored ->
-            viewModel.setPlexAccessToken(stored)
+    }
+    if (selectedService.isBlank()) {
+        fun supported(items: List<SettingsMenuEntry>): List<SettingsMenuEntry> = items.mapNotNull { item ->
+            if (item.children.isEmpty()) item.takeIf { it.id in serviceNames }
+            else supported(item.children).takeIf { it.isNotEmpty() }?.let { item.copy(children = it) }
         }
-        secretStore.get(IntegrationSecretKey.SEERR_API_KEY)?.let { stored ->
-            viewModel.updateSeerrApiKeyInput(stored)
+        val entries = remember { supported(SettingsMenus.sources()) }
+        PhoneGroupedSettingsMenu(entries, localizedUiText("Sources & services"), serviceNode, { serviceNode = it }, onBack) { action ->
+            selectedService = if (action == "Connections") "debrid" else action.lowercase()
         }
+        return
     }
 
     Column(
@@ -137,35 +176,40 @@ fun IntegrationsScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(integrationScroll),
     ) {
-        BackButton(onClick = onBack)
+        BackButton(onClick = ::goBack)
         Spacer(Modifier.height(8.dp))
         Text(
-            stringResource(R.string.integrations_title),
+            localizedUiText(serviceNames.getValue(selectedService)),
             style = MaterialTheme.typography.titleLarge,
-            color = Snow,
+            color = MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.height(8.dp))
-        com.torve.android.ui.components.StorageModeExplainer()
+        var showStorageHelp by rememberSaveable(selectedService) { mutableStateOf(false) }
+        TextButton(onClick = { showStorageHelp = !showStorageHelp }) {
+            Text(stringResource(R.string.storage_how_title) + if (showStorageHelp) " ▴" else " ▾")
+        }
+        if (showStorageHelp) com.torve.android.ui.components.StorageModeExplainer()
         Spacer(Modifier.height(4.dp))
         Text(
             stringResource(R.string.integrations_subtitle),
             style = MaterialTheme.typography.bodySmall,
-            color = Silver,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         Spacer(Modifier.height(16.dp))
 
-        IntegrationReadinessCard(readiness)
 
         Spacer(Modifier.height(16.dp))
 
+        if (selectedService == "debrid") {
         // ── Debrid ──────────────────────────────────────────────────────────
         IntegrationCard(
-            title = "Debrid",
-            description = "Stream torrents instantly via Real-Debrid, AllDebrid, Premiumize, or TorBox.",
+            title = localizedUiText("Debrid"),
+            modifier = repairAnchor("debrid"),
+            description = localizedUiText("Stream torrents instantly via Real-Debrid, AllDebrid, Premiumize, or TorBox."),
         ) {
             when {
                 state.debridConnected && state.debridDeviceCode == null -> {
@@ -185,7 +229,7 @@ fun IntegrationsScreen(
                     )
                     state.debridUser?.expiresAt?.let { exp ->
                         Spacer(Modifier.height(2.dp))
-                        Text("Premium until $exp", color = Silver, style = MaterialTheme.typography.bodySmall)
+                        Text(localizedUiText("Premium until $exp"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -193,20 +237,20 @@ fun IntegrationsScreen(
                             onClick = { viewModel.disconnectDebrid() },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Ruby),
                             modifier = Modifier.weight(1f),
-                        ) { Text("Disconnect") }
+                        ) { Text(localizedUiText("Disconnect")) }
                         Button(
                             onClick = { viewModel.startDebridDeviceAuth() },
                             colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian),
                             modifier = Modifier.weight(1f),
-                        ) { Text("Re-authenticate") }
+                        ) { Text(localizedUiText("Re-authenticate")) }
                     }
                 }
                 state.debridDeviceCode != null -> {
                     // Device auth in progress
                     val code = state.debridDeviceCode!!
                     Text(
-                        "Visit the link below and enter the code to connect:",
-                        color = Silver,
+                        localizedUiText("Visit the link below and enter the code to connect:"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -215,8 +259,8 @@ fun IntegrationsScreen(
                     OutlinedButton(
                         onClick = { viewModel.disconnectDebrid() },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Silver),
-                    ) { Text("Cancel") }
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                    ) { Text(localizedUiText("Cancel")) }
                 }
                 else -> {
                     // Not connected: provider picker + connect button
@@ -239,7 +283,7 @@ fun IntegrationsScreen(
                                 onClick = { viewModel.setDebridProvider(provider) },
                                 colors = RadioButtonDefaults.colors(selectedColor = Amber),
                             )
-                            Text(label, color = Snow, style = MaterialTheme.typography.bodyMedium)
+                            Text(localizedUiText(label), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                     state.debridError?.let { err ->
@@ -257,7 +301,7 @@ fun IntegrationsScreen(
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Obsidian)
                             Spacer(Modifier.width(8.dp))
                         }
-                        Text("Connect via device code")
+                        Text(localizedUiText("Connect via device code"))
                     }
                 }
             }
@@ -265,9 +309,11 @@ fun IntegrationsScreen(
 
         Spacer(Modifier.height(12.dp))
 
+        }
+        if (selectedService == "omdb") {
         // ── OMDB ──
         IntegrationCard(
-            title = "OMDB",
+            title = localizedUiText("OMDB"),
             description = stringResource(R.string.integrations_omdb_desc),
         ) {
             IntegrationTextField(
@@ -320,21 +366,24 @@ fun IntegrationsScreen(
             Spacer(Modifier.height(4.dp))
             Text(
                 stringResource(R.string.integrations_omdb_hint),
-                color = Silver.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 style = MaterialTheme.typography.bodySmall,
             )
         }
 
         Spacer(Modifier.height(12.dp))
 
+        }
+        if (selectedService == "trakt") {
         // ── Trakt ──
         IntegrationCard(
-            title = "Trakt",
+            title = localizedUiText("Trakt"),
+            modifier = repairAnchor("trakt"),
             description = stringResource(R.string.integrations_trakt_desc),
         ) {
             Text(
                 if (state.traktConnected) stringResource(R.string.integrations_status_connected) else stringResource(R.string.integrations_status_not_connected),
-                color = if (state.traktConnected) Snow else Silver,
+                color = if (state.traktConnected) Snow else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
             state.traktLastSyncTime?.let { lastSync ->
@@ -342,7 +391,7 @@ fun IntegrationsScreen(
                 Text(
                     stringResource(R.string.integrations_last_sync, java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.getDefault())
                         .format(java.util.Date(lastSync))),
-                    color = Silver,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -363,7 +412,7 @@ fun IntegrationsScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             stringResource(R.string.settings_waiting_auth),
-                            color = Silver,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -400,21 +449,24 @@ fun IntegrationsScreen(
                     Spacer(Modifier.weight(1f))
                     OutlinedButton(
                         onClick = { viewModel.disconnectTrakt() },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Silver),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                     ) { Text(stringResource(R.string.common_disconnect)) }
                 }
             }
             state.traktError?.let {
                 Spacer(Modifier.height(6.dp))
-                Text(it, color = Silver, style = MaterialTheme.typography.bodySmall)
+                Text(localizedUiText(it), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
 
         Spacer(Modifier.height(12.dp))
 
+        }
+        if (selectedService == "simkl") {
         // ── SIMKL ──
         IntegrationCard(
-            title = "SIMKL",
+            title = localizedUiText("SIMKL"),
+            modifier = repairAnchor("simkl"),
             description = stringResource(R.string.integrations_simkl_desc),
         ) {
             val simklUser = state.simklUser
@@ -425,7 +477,7 @@ fun IntegrationsScreen(
             }
             Text(
                 simklStatus,
-                color = if (state.simklUser != null) Snow else Silver,
+                color = if (state.simklUser != null) Snow else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
             state.simklDeviceCode?.let { code ->
@@ -445,21 +497,37 @@ fun IntegrationsScreen(
                 } else {
                     OutlinedButton(
                         onClick = { viewModel.disconnectSimkl() },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Silver),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                     ) { Text(stringResource(R.string.common_disconnect)) }
                 }
             }
             state.simklError?.let {
                 Spacer(Modifier.height(6.dp))
-                Text(it, color = Silver, style = MaterialTheme.typography.bodySmall)
+                Text(localizedUiText(it), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
 
         Spacer(Modifier.height(12.dp))
 
-        // ── Jellyfin ──
+        }
+        if (selectedService == "emby") {
+            IntegrationCard(title = "Emby", description = stringResource(R.string.emby_phone_setup_description)) {
+                EmbyConnectionFields(state, viewModel)
+            }
+        }
+        if (selectedService == "seerr") {
+        val family: com.torve.data.profile.FamilyControls = koinInject()
+        val familyAccess by family.state.collectAsState()
+        if (familyAccess.loaded && !familyAccess.isKids && !familyAccess.needsUnlock) {
+            state.personalDataUserId?.let { owner ->
+                SeerrRequestSites(owner, state, viewModel::saveSeerrRequestSite,
+                    viewModel::updateSeerrRequestSite, viewModel::setSeerrRequestSiteLink)
+                Spacer(Modifier.height(12.dp))
+            }
+        }
         IntegrationCard(
             title = stringResource(R.string.integrations_seerr_title),
+            modifier = repairAnchor("seerr"),
             description = stringResource(R.string.integrations_seerr_desc),
         ) {
             IntegrationTextField(
@@ -502,7 +570,7 @@ fun IntegrationsScreen(
                 OutlinedButton(
                     onClick = viewModel::disconnectSeerr,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Silver),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                 ) {
                     Text(stringResource(R.string.common_disconnect))
                 }
@@ -510,8 +578,8 @@ fun IntegrationsScreen(
             state.seerrStatusMessage?.let { message ->
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    message,
-                    color = if (state.seerrConnected) Emerald else Silver,
+                    localizedUiText(message),
+                    color = if (state.seerrConnected) Emerald else MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -519,8 +587,11 @@ fun IntegrationsScreen(
 
         Spacer(Modifier.height(12.dp))
 
+        }
+        if (selectedService == "automation") {
         IntegrationCard(
             title = stringResource(R.string.integrations_automation_title),
+            modifier = repairAnchor("automation"),
             description = stringResource(R.string.integrations_automation_desc),
         ) {
             Button(
@@ -529,7 +600,7 @@ fun IntegrationsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian),
             ) {
-                Text("Open administration dashboard")
+                Text(localizedUiText("Open administration dashboard"))
             }
             Spacer(Modifier.height(8.dp))
             Text(
@@ -542,24 +613,24 @@ fun IntegrationsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Gunmetal, RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(instance.name, color = Snow, fontWeight = FontWeight.SemiBold)
+                        Text(instance.name, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
                         val supportsQualityRole = instance.serviceType == AutomationServiceType.SONARR ||
                             instance.serviceType == AutomationServiceType.RADARR
                         Text(
-                            buildString {
+                            localizedUiText(buildString {
                                 append(instance.serviceType.name.lowercase().replaceFirstChar { it.uppercase() })
                                 if (supportsQualityRole) {
                                     append(" · ")
                                     append(if (instance.role == AutomationInstanceRole.UHD) "4K" else "Standard")
                                     if (instance.isDefault) append(" · Default")
                                 }
-                            },
-                            color = Silver,
+                            }),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -573,7 +644,7 @@ fun IntegrationsScreen(
             }
 
             Spacer(Modifier.height(10.dp))
-            Text(stringResource(R.string.integrations_automation_service), color = Silver)
+            Text(stringResource(R.string.integrations_automation_service), color = MaterialTheme.colorScheme.onSurfaceVariant)
             AutomationServiceType.entries.forEach { type ->
                 Row(
                     modifier = Modifier
@@ -588,7 +659,7 @@ fun IntegrationsScreen(
                         onClick = { automationViewModel.selectService(type) },
                         colors = RadioButtonDefaults.colors(selectedColor = Amber),
                     )
-                    Text(type.name.lowercase().replaceFirstChar { it.uppercase() }, color = Snow)
+                    Text(type.name.lowercase().replaceFirstChar { it.uppercase() }, color = MaterialTheme.colorScheme.onSurface)
                 }
             }
             IntegrationTextField(
@@ -606,7 +677,7 @@ fun IntegrationsScreen(
             if (automationState.serviceType == AutomationServiceType.TDARR) {
                 Text(
                     stringResource(R.string.integrations_tdarr_read_only_probe),
-                    color = Silver,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
             } else {
@@ -621,7 +692,7 @@ fun IntegrationsScreen(
                 automationState.serviceType == AutomationServiceType.RADARR
             if (supportsQualityRole) {
                 Spacer(Modifier.height(8.dp))
-                Text(stringResource(R.string.integrations_automation_role), color = Silver)
+                Text(stringResource(R.string.integrations_automation_role), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 AutomationInstanceRole.entries.forEach { role ->
                     Row(
                         modifier = Modifier
@@ -642,7 +713,7 @@ fun IntegrationsScreen(
                             } else {
                                 stringResource(R.string.integrations_automation_standard)
                             },
-                            color = Snow,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }
@@ -659,7 +730,7 @@ fun IntegrationsScreen(
                         onClick = { automationViewModel.setDefault(!automationState.isDefault) },
                         colors = RadioButtonDefaults.colors(selectedColor = Amber),
                     )
-                    Text(stringResource(R.string.integrations_automation_default), color = Snow)
+                    Text(stringResource(R.string.integrations_automation_default), color = MaterialTheme.colorScheme.onSurface)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -683,20 +754,30 @@ fun IntegrationsScreen(
             }
             automationState.message?.let {
                 Spacer(Modifier.height(6.dp))
-                Text(it, color = Emerald, style = MaterialTheme.typography.bodySmall)
+                Text(localizedUiText(it), color = Emerald, style = MaterialTheme.typography.bodySmall)
             }
             automationState.error?.let {
                 Spacer(Modifier.height(6.dp))
-                Text(it, color = Ruby, style = MaterialTheme.typography.bodySmall)
+                Text(localizedUiText(it), color = Ruby, style = MaterialTheme.typography.bodySmall)
             }
         }
 
         Spacer(Modifier.height(12.dp))
 
+        }
+        if (selectedService == "jellyfin") {
+        var confirmingJellyfinDisconnect by remember(state.personalDataUserId) { mutableStateOf(false) }
         IntegrationCard(
-            title = "Jellyfin",
+            title = localizedUiText("Jellyfin"),
+            modifier = repairAnchor("jellyfin"),
             description = stringResource(R.string.integrations_jellyfin_desc),
         ) {
+            JellyfinServerSettings(state, viewModel)
+            Spacer(Modifier.height(12.dp))
+            Text(parityLabel("Jellyfin browsing and account connection"), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(if (state.jellyfinConnected) R.string.integrations_status_connected else R.string.integrations_status_not_connected),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
             IntegrationTextField(
                 label = stringResource(R.string.integrations_server_url),
                 value = state.jellyfinServerUrl,
@@ -717,142 +798,106 @@ fun IntegrationsScreen(
             )
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
-                onClick = {
-                    viewModel.saveAndTestJellyfinConnection(jellyfinStorageMode)
-                },
-                modifier = Modifier.fillMaxWidth(),
+                onClick = { viewModel.saveAndTestJellyfinConnection(jellyfinStorageMode) },
+                enabled = !state.jellyfinBusy && state.jellyfinServerUrl.isNotBlank() && state.jellyfinApiKey.isNotBlank(),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Amber),
             ) {
-                Text(stringResource(R.string.integrations_test_connection))
+                Text(if (state.jellyfinBusy) parityLabel("Working…") else stringResource(R.string.integrations_save_test))
             }
             state.jellyfinStatusMessage?.let {
                 Spacer(Modifier.height(6.dp))
-                Text(it, color = Silver, style = MaterialTheme.typography.bodySmall)
+                Text(localizedUiText(it), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+
+            if (state.jellyfinSaved) {
+                TextButton(enabled = !state.jellyfinBusy, onClick = { confirmingJellyfinDisconnect = true }) {
+                    Text(parityLabel("Remove browsing connection"))
+                }
             }
 
             // Profile selector (visible after successful connection)
             if (state.jellyfinProfiles.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
-                Text(stringResource(R.string.integrations_user_profile), color = Snow, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.integrations_user_profile), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(4.dp))
-                state.jellyfinProfiles.forEach { profile ->
+                val profiles = listOf(null to parityLabel("All users")) + state.jellyfinProfiles.map { profile ->
+                    profile.id to (profile.name + if (profile.isAdmin) " (" + stringResource(R.string.integrations_admin) + ")" else "")
+                }
+                profiles.forEach { (id, name) ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { viewModel.selectJellyfinProfile(profile.id) }
+                            .clickable { viewModel.selectJellyfinProfile(id) }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(
-                            selected = state.selectedJellyfinUserId == profile.id,
-                            onClick = { viewModel.selectJellyfinProfile(profile.id) },
+                            selected = state.selectedJellyfinUserId == id,
+                            onClick = { viewModel.selectJellyfinProfile(id) },
                             colors = RadioButtonDefaults.colors(selectedColor = Amber, unselectedColor = Silver),
                         )
                         Text(
-                            text = profile.name + if (profile.isAdmin) " (" + stringResource(R.string.integrations_admin) + ")" else "",
-                            color = Snow,
+                            text = name,
+                            color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
                 }
             }
         }
-
-        Spacer(Modifier.height(12.dp))
-
-        // ── Plex ──
-        IntegrationCard(
-            title = "Plex",
-            description = stringResource(R.string.integrations_plex_desc),
-        ) {
-            IntegrationTextField(
-                label = stringResource(R.string.integrations_plex_url_hint),
-                value = state.plexServerUrl,
-                onValueChange = viewModel::setPlexServerUrl,
-            )
-            Spacer(Modifier.height(8.dp))
-            IntegrationTextField(
-                label = stringResource(R.string.integrations_access_token),
-                value = state.plexAccessToken,
-                onValueChange = { viewModel.updatePlexAccessTokenInput(it) },
-                isSensitive = true,
-            )
-            Spacer(Modifier.height(4.dp))
-            com.torve.android.ui.components.StorageModeSelector(
-                selected = plexStorageMode,
-                onModeSelected = { plexStorageMode = it },
-                isSignedIn = authUser != null,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                stringResource(R.string.integrations_plex_token_hint),
-                color = Silver.copy(alpha = 0.6f),
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Spacer(Modifier.height(8.dp))
-            Button(
-                onClick = {
-                    viewModel.saveAndConnectPlex()
-                    if (plexStorageMode == com.torve.domain.integrations.IntegrationStorageMode.ACCOUNT) {
-                        scope.launch {
-                            accountSessionCoordinator.saveIntegrationToBackend(
-                                integrationType = "PLEX_ACCESS_TOKEN",
-                                credentials = mapOf("access_token" to state.plexAccessToken),
-                                displayIdentifier = "Plex",
-                                config = mapOf("server_url" to state.plexServerUrl),
-                            )
-                        }
+        if (confirmingJellyfinDisconnect) {
+            AlertDialog(
+                onDismissRequest = { confirmingJellyfinDisconnect = false },
+                title = { Text(parityLabel("Remove browsing connection")) },
+                text = { Text(stringResource(R.string.jellyfin_disconnect_browsing_message)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmingJellyfinDisconnect = false
+                        viewModel.disconnectJellyfin()
+                    }) { Text(stringResource(R.string.common_disconnect)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmingJellyfinDisconnect = false }) {
+                        Text(stringResource(R.string.common_cancel))
                     }
                 },
-                enabled = state.plexAccessToken.isNotBlank(),
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian),
-            ) {
-                Text(stringResource(R.string.integrations_save_connect))
-            }
-            Spacer(Modifier.height(8.dp))
-
-            if (state.plexConnected) {
-                Text(
-                    stringResource(R.string.integrations_status_connected),
-                    color = Snow,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.height(4.dp))
-            }
-
-            state.plexError?.let {
-                Text(it, color = Silver, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(4.dp))
-            }
-
-            Row {
-                if (!state.plexConnected) {
-                    Button(
-                        onClick = { viewModel.testPlexConnection() },
-                        colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian),
-                    ) { Text(if (state.plexLoading) stringResource(R.string.integrations_testing) else stringResource(R.string.common_connect)) }
-                } else {
-                    Button(
-                        onClick = { viewModel.testPlexConnection() },
-                        colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian),
-                    ) { Text(stringResource(R.string.integrations_test_connection)) }
-                    Spacer(Modifier.weight(1f))
-                    OutlinedButton(
-                        onClick = { viewModel.disconnectPlex() },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Silver),
-                    ) { Text(stringResource(R.string.common_disconnect)) }
-                }
-            }
+            )
         }
 
         Spacer(Modifier.height(12.dp))
 
+        }
+        if (selectedService == "plex") {
+            IntegrationCard(
+                title = localizedUiText("Plex"),
+                modifier = repairAnchor("plex"),
+                description = stringResource(R.string.plex_phone_setup_description),
+            ) { PlexServerSettings(state, viewModel) }
+            Spacer(Modifier.height(12.dp))
+        }
+        if (selectedService == "nzbdav") {
         // ── NzbDAV ──
         // Backend-managed integration. The app never talks to the user's
         // NzbDAV instance directly — base URL + API key are forwarded to
         // the Torve backend which owns the connection.
-        NzbdavSetupSection()
+        NzbdavSetupSection()        }
+
+        if (selectedService == "opensubtitles") {
+            val subtitles: OpenSubtitlesClient = koinInject()
+            val users: UserIdProvider = koinInject()
+            IntegrationCard(title = localizedUiText("OpenSubtitles"), description = localizedUiText("Subtitle service API key")) {
+                key(state.personalDataUserId) {
+                    MobileOpenSubtitlesSettings(
+                        saved = state.opensubtitlesApiKey.isNotBlank(),
+                        synced = state.opensubtitlesAccountSynced,
+                        saveKey = viewModel::saveOpenSubtitlesApiKey,
+                        testKey = { users.withPersonalDataScope { testMobileOpenSubtitlesKey(subtitles) } },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(110.dp))
+
     }
 }
 
@@ -930,13 +975,13 @@ private fun NzbdavSetupSection(
                 onClick = { vm.remove() },
                 enabled = state.status !is NzbdavStatus.NotConfigured &&
                     !state.isRemoving && !state.isSaving && !state.isTesting,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Silver),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
             ) {
                 if (state.isRemoving) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp,
-                        color = Silver,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.width(6.dp))
                 }
@@ -1008,18 +1053,18 @@ private fun DeviceCodeSection(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Gunmetal, RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Column {
-            Text(stringResource(R.string.integrations_your_code), style = MaterialTheme.typography.bodySmall, color = Silver)
+            Text(stringResource(R.string.integrations_your_code), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 text = userCode,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-                color = Snow,
+                color = MaterialTheme.colorScheme.onSurface,
                 letterSpacing = MaterialTheme.typography.titleLarge.letterSpacing,
             )
         }
@@ -1063,21 +1108,21 @@ private fun DeviceCodeSection(
 private fun IntegrationReadinessCard(summary: IntegrationReadinessSummary) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Gunmetal),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Your media setup",
-                color = Snow,
+                text = localizedUiText("Your media setup"),
+                color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "See what is ready before opening individual connection settings.",
-                color = Silver,
+                text = localizedUiText("See what is ready before opening individual connection settings."),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
             summary.items.forEach { item ->
@@ -1089,13 +1134,13 @@ private fun IntegrationReadinessCard(summary: IntegrationReadinessSummary) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = item.title,
-                            color = Snow,
+                            color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             text = item.detail,
-                            color = Silver,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -1119,16 +1164,17 @@ private fun IntegrationReadinessCard(summary: IntegrationReadinessSummary) {
 private fun IntegrationCard(
     title: String,
     description: String,
+    modifier: Modifier = Modifier,
     content: @Composable (() -> Unit)? = null,
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Charcoal),
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(Modifier.padding(14.dp)) {
-            Text(title, color = Snow, fontWeight = FontWeight.SemiBold)
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
-            Text(description, color = Silver, style = MaterialTheme.typography.bodySmall)
+            Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             if (content != null) {
                 Spacer(Modifier.height(10.dp))
                 content()
@@ -1147,13 +1193,13 @@ private fun IntegrationTextField(
     var revealed by remember { mutableStateOf(false) }
     val peekTransformation = com.torve.android.ui.components.rememberPeekPasswordTransformation(value)
     Column {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = Torve.colors.textSecondary)
+        Text(localizedUiText(label), style = MaterialTheme.typography.bodySmall, color = Torve.colors.textSecondary)
         Spacer(Modifier.height(4.dp))
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Snow),
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = SolidColor(Amber),
             visualTransformation = if (isSensitive && !revealed) peekTransformation else VisualTransformation.None,
             keyboardOptions = if (isSensitive) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
@@ -1162,13 +1208,13 @@ private fun IntegrationTextField(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Gunmetal, RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
                         .padding(start = 12.dp, end = if (isSensitive) 4.dp else 12.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(modifier = Modifier.weight(1f)) {
                         if (value.isBlank()) {
-                            Text(label, color = Torve.colors.textHint, style = MaterialTheme.typography.bodySmall)
+                            Text(localizedUiText(label), color = Torve.colors.textHint, style = MaterialTheme.typography.bodySmall)
                         }
                         inner()
                     }
@@ -1176,8 +1222,8 @@ private fun IntegrationTextField(
                         IconButton(onClick = { revealed = !revealed }, modifier = Modifier.size(32.dp)) {
                             Icon(
                                 imageVector = if (revealed) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = if (revealed) "Hide" else "Show",
-                                tint = Silver,
+                                contentDescription = localizedUiText(if (revealed) "Hide" else "Show"),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp),
                             )
                         }

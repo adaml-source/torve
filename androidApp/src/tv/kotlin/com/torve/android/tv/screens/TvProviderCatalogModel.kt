@@ -2,6 +2,15 @@ package com.torve.android.tv.screens
 
 import com.torve.android.tv.components.TvContentRail
 import com.torve.domain.model.MediaItem
+import com.torve.domain.model.StreamingProviderCandidate
+import com.torve.domain.model.resolveStreamingProviderIds
+
+internal fun tvTitleIsOnProvider(
+    providerName: String, providerId: Int, defaultRegion: String, titleProviders: List<StreamingProviderCandidate>,
+): Boolean {
+    val matchingIds = resolveStreamingProviderIds(providerName, providerId, defaultRegion, titleProviders)
+    return titleProviders.any { it.id in matchingIds }
+}
 
 internal enum class TvProviderCatalogBucket {
     POPULAR_MOVIES,

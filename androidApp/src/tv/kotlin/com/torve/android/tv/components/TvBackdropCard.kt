@@ -4,11 +4,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,9 +33,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,7 +48,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.torve.android.R
-import com.torve.android.ui.components.PreferredRatingPills
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.AmberLight
 import com.torve.android.ui.theme.Obsidian
@@ -50,7 +55,6 @@ import com.torve.android.ui.theme.Silver
 import com.torve.android.ui.theme.Snow
 import com.torve.domain.model.RatingDisplayPrefs
 import com.torve.domain.model.MediaItem
-import com.torve.domain.model.withFallbackTmdbScore
 
 private const val TV_BACKDROP_WATCHED_THRESHOLD = 0.9f
 
@@ -68,6 +72,7 @@ private fun MediaItem.upcomingScheduleMetadata(): String? {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun TvBackdropCard(
     item: MediaItem,
@@ -79,9 +84,16 @@ fun TvBackdropCard(
     showTitles: Boolean = true,
     showTmdbRating: Boolean = true,
     ratingPrefs: RatingDisplayPrefs,
+    showRatings: Boolean = true,
+    onContextMenuRequested: ((Rect?) -> Unit)? = null,
 ) {
+    if (item.catalogueNotice != null) {
+        com.torve.android.ui.community.CatalogueNoticeCard(item, modifier.width(width), onFocused)
+        return
+    }
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(targetValue = if (focused) 1.05f else 1f, label = "backdropScale")
+    var anchorBounds by remember { mutableStateOf<Rect?>(null) }
+    val scale by animateFloatAsState(targetValue = if (focused) 1.025f else 1f, label = "backdropScale")
     val borderColor by animateColorAsState(
         targetValue = if (focused) AmberLight else Color.Transparent,
         label = "backdropBorder",
@@ -91,17 +103,29 @@ fun TvBackdropCard(
 
     Column(
         modifier = modifier
+            .testTag("catalog_backdrop_card:${item.id}")
             .width(width)
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
+            .onGloballyPositioned { anchorBounds = it.boundsInWindow() }
             .onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
             }
-            .clickable(
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown || onContextMenuRequested == null) return@onPreviewKeyEvent false
+                val longCenter = (event.key == Key.DirectionCenter || event.key == Key.Enter) &&
+                    event.nativeKeyEvent.repeatCount > 0
+                if (event.key == Key.Menu || longCenter) {
+                    onContextMenuRequested(anchorBounds)
+                    true
+                } else false
+            }
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onClick,
+                onClick = { if (!com.torve.android.ui.community.CommunityNotices.handle(item)) onClick() },
+                onLongClick = onContextMenuRequested?.let { request -> { request(anchorBounds) } },
             ),
         verticalArrangement = Arrangement.spacedBy(if (showTitles) 7.dp else 0.dp),
     ) {
@@ -123,7 +147,7 @@ fun TvBackdropCard(
                 .border(width = 2.dp, color = borderColor, shape = RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp)),
         ) {
-            val imageUrl = item.backdropUrl ?: item.posterUrl
+            val (imageUrl, artworkFailed) = com.torve.android.ui.community.stableArtwork(item, true)
             if (imageUrl.isNullOrBlank()) {
                 // Fallback: dark card with title centered when no image is available.
                 Box(
@@ -145,9 +169,18 @@ fun TvBackdropCard(
             } else {
                 AsyncImage(
                     model = imageUrl,
+                    onError = { artworkFailed() },
+                    onSuccess = { com.torve.android.debug.StartupMetrics.posterReady() },
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            if (showRatings && !showTitles) {
+                TvPosterRatingPills(
+                    item, ratingPrefs,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(start = 4.dp, bottom = 8.dp),
                 )
             }
 
@@ -200,38 +233,29 @@ fun TvBackdropCard(
                     .padding(horizontal = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Snow,
-                    minLines = 2,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                val subtitle = buildString {
-                    val scheduleMetadata = item.upcomingScheduleMetadata()
-                    if (scheduleMetadata != null) {
-                        append(scheduleMetadata)
-                    } else {
-                        item.year?.let { append(it) }
-                    }
-                    if (focused && showTmdbRating && item.rating != null) {
-                        if (isNotBlank()) append("  ")
-                        append(String.format("%.1f", item.rating))
-                    }
-                }
-                if (subtitle.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().testTag("backdrop_caption:${item.id}"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = subtitle,
+                        text = item.title,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Snow,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (showRatings) TvPosterRatingPills(item, ratingPrefs)
+                }
+                item.upcomingScheduleMetadata()?.let { schedule ->
+                    Text(
+                        text = schedule,
                         style = MaterialTheme.typography.labelSmall,
                         color = Silver,
-                    )
-                }
-                item.ratings.withFallbackTmdbScore(item.rating)?.let { ratings ->
-                    PreferredRatingPills(
-                        ratings = ratings,
-                        prefs = ratingPrefs.tvExternalCardRatingPrefs(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

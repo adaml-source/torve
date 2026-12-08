@@ -1,5 +1,7 @@
 package com.torve.android.ui.channels
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,13 +23,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.torve.android.ui.components.MobileGlassIconButton as IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -60,7 +61,6 @@ fun ChannelsLiveContent(
     onSearchQueryChange: (String) -> Unit,
     onClearSearch: () -> Unit,
     onToggleViewMode: () -> Unit,
-    onFilterClick: () -> Unit,
     onChannelPlay: (Channel) -> Unit,
     onChannelFavorite: (Channel) -> Unit,
     modifier: Modifier = Modifier,
@@ -86,7 +86,6 @@ fun ChannelsLiveContent(
             onSearchQueryChange = onSearchQueryChange,
             onClearSearch = onClearSearch,
             onToggleViewMode = onToggleViewMode,
-            onFilterClick = onFilterClick,
         )
         if (isLoading) {
             LinearProgressIndicator(
@@ -137,77 +136,22 @@ private fun ChannelsSearchActions(
     onSearchQueryChange: (String) -> Unit,
     onClearSearch: () -> Unit,
     onToggleViewMode: () -> Unit,
-    onFilterClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Torve.colors.inputBackground)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        ) {
-            BasicTextField(
-                value = searchQuery,
-                onValueChange = onSearchQueryChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = Torve.colors.textPrimary),
-                cursorBrush = SolidColor(Amber),
-                modifier = Modifier.fillMaxWidth(),
-                decorationBox = { innerTextField ->
-                    Box {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                "Search channels...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Torve.colors.textHint,
-                            )
-                        }
-                        innerTextField()
-                    }
-                },
-            )
-            if (searchQuery.isNotEmpty()) {
-                IconButton(
-                    onClick = onClearSearch,
-                    modifier = Modifier.align(Alignment.CenterEnd).size(20.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.common_clear),
-                        tint = Torve.colors.textTertiary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            } else {
-                Icon(
-                    Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = Torve.colors.textTertiary,
-                    modifier = Modifier.align(Alignment.CenterEnd).size(16.dp),
-                )
-            }
-        }
-        IconButton(onClick = onToggleViewMode, modifier = Modifier.size(36.dp)) {
+        com.torve.android.ui.product.MobileSearchField(searchQuery, onSearchQueryChange, onClearSearch,
+            {}, emptyList(), {}, modifier = Modifier.weight(1f), placeholder = localizedUiText("Search channels"))
+        IconButton(onClick = onToggleViewMode, modifier = Modifier.size(48.dp)) {
             Icon(
                 if (viewMode == ChannelsViewMode.LIST) {
                     Icons.Rounded.GridView
                 } else {
                     Icons.AutoMirrored.Rounded.ViewList
                 },
-                contentDescription = "Toggle channel layout",
-                tint = Torve.colors.textSecondary,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        IconButton(onClick = onFilterClick, modifier = Modifier.size(36.dp)) {
-            Icon(
-                Icons.Rounded.FilterList,
-                contentDescription = "Filter and sort channels",
+                contentDescription = localizedUiText("Toggle channel layout"),
                 tint = Torve.colors.textSecondary,
                 modifier = Modifier.size(20.dp),
             )
@@ -230,7 +174,7 @@ private fun ChannelsSearchResults(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        "No channels found",
+                        localizedUiText("No channels found"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = Torve.colors.textTertiary,
                     )
@@ -263,12 +207,12 @@ private fun ChannelsPortraitBrowser(
     LazyColumn(modifier = modifier.fillMaxWidth()) {
         if (recentChannels.isNotEmpty()) {
             item(key = "recent_channels") {
-                QuickChannelRail("Recently watched", recentChannels, onChannelPlay, onChannelFavorite)
+                QuickChannelRail(localizedUiText("Recently watched"), recentChannels, onChannelPlay, onChannelFavorite)
             }
         }
         if (favoriteChannels.isNotEmpty()) {
             item(key = "favorite_channels") {
-                QuickChannelRail("Favourites", favoriteChannels, onChannelPlay, onChannelFavorite)
+                QuickChannelRail(localizedUiText("Favourites"), favoriteChannels, onChannelPlay, onChannelFavorite)
             }
         }
         categories.forEach { category ->
@@ -359,12 +303,12 @@ private fun ChannelsLandscapeBrowser(
         LazyColumn(modifier = Modifier.weight(1f).fillMaxSize()) {
             if (recentChannels.isNotEmpty()) {
                 item(key = "wide_recent") {
-                    QuickChannelRail("Recently watched", recentChannels, onChannelPlay, onChannelFavorite)
+                    QuickChannelRail(localizedUiText("Recently watched"), recentChannels, onChannelPlay, onChannelFavorite)
                 }
             }
             if (favoriteChannels.isNotEmpty()) {
                 item(key = "wide_favorites") {
-                    QuickChannelRail("Favourites", favoriteChannels, onChannelPlay, onChannelFavorite)
+                    QuickChannelRail(localizedUiText("Favourites"), favoriteChannels, onChannelPlay, onChannelFavorite)
                 }
             }
             val expanded = categories.filter { it.name in expandedCategories }
@@ -375,7 +319,7 @@ private fun ChannelsLandscapeBrowser(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            "Choose a category",
+                            localizedUiText("Choose a category"),
                             style = MaterialTheme.typography.titleMedium,
                             color = Torve.colors.textTertiary,
                         )

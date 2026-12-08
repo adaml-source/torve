@@ -36,10 +36,20 @@ object TvRoutes {
     const val HOME_LAYOUT = "tv_home_layout"
     const val RATINGS_SETTINGS = "tv_ratings_settings"
     const val WATCH_STATS = "tv_watch_stats"
+    const val WATCHING_HUB = "tv_watching_hub"
+    const val FILES = "tv_files"
+    const val PROFILES = "tv_profiles"
+    const val CATALOG_GROUPS = "tv_catalog_groups"
+    const val CATALOG_GROUP = "tv_catalog_group/{groupId}"
+    fun catalogGroup(id: String) = "tv_catalog_group/${Uri.encode(id)}"
+    const val TRAKT_LISTS = "tv_trakt_lists?type={type}&id={id}"
+    fun traktLists(type: String = "", id: Int = 0) = "tv_trakt_lists?type=$type&id=$id"
     const val DEVICE_LIMIT_REACHED = "tv_device_limit_reached"
     const val PANDA_SETUP = "tv_panda_setup"
     const val AUTOMATION_ADMIN = "tv_automation_admin"
     const val AUTOMATION_CONNECTIONS = "tv_automation_connections"
+    fun automationConnections(attentionTarget: String): String =
+        "$AUTOMATION_CONNECTIONS?attention=${Uri.encode(attentionTarget)}"
 
     const val SEE_ALL = "tv_see_all/{railKey}/{mediaType}/{title}"
     fun seeAll(railKey: String, mediaType: String, title: String): String {
@@ -51,15 +61,19 @@ object TvRoutes {
         return "tv_vod_series_details/${Uri.encode(cacheKey)}"
     }
 
-    const val DETAILS = "tv_details/{type}/{id}?autoPlay={autoPlay}&handoffPositionMs={handoffPositionMs}&focusEpisodes={focusEpisodes}"
+    const val DETAILS = "tv_details/{type}/{id}?autoPlay={autoPlay}&handoffPositionMs={handoffPositionMs}&focusEpisodes={focusEpisodes}&season={season}&episode={episode}&extension={extension}&handoffSourceKey={handoffSourceKey}"
     fun details(
         type: String,
         id: Int,
         autoPlay: Boolean = false,
         handoffPositionMs: Long = 0L,
         focusEpisodes: Boolean = false,
+        season: Int = -1,
+        episode: Int = -1,
+        handoffSourceKey: String? = null,
     ): String {
-        return "tv_details/$type/$id?autoPlay=$autoPlay&handoffPositionMs=$handoffPositionMs&focusEpisodes=$focusEpisodes"
+        val route = "tv_details/$type/$id?autoPlay=$autoPlay&handoffPositionMs=$handoffPositionMs&focusEpisodes=$focusEpisodes&season=$season&episode=$episode"
+        return if (handoffSourceKey == null) route else "$route&handoffSourceKey=${Uri.encode(handoffSourceKey)}"
     }
 
     const val LIVE_PLAYER =
@@ -89,7 +103,7 @@ object TvRoutes {
             "&seasonNumber={seasonNumber}&episodeNumber={episodeNumber}" +
             "&showTmdbId={showTmdbId}&showImdbId={showImdbId}&fallbackUrl={fallbackUrl}" +
             "&startPositionMs={startPositionMs}&autoSourceSelection={autoSourceSelection}" +
-            "&episodeName={episodeName}"
+            "&episodeName={episodeName}&restoreVodPoster={restoreVodPoster}"
 
     fun player(
         url: String,
@@ -106,6 +120,7 @@ object TvRoutes {
         showImdbId: String? = null,
         startPositionMs: Long = 0L,
         autoSourceSelection: Boolean = false,
+        restoreVodPoster: Boolean = false,
     ): String {
         return "tv_player?url=${Uri.encode(url)}" +
             "&title=${Uri.encode(title)}" +
@@ -120,7 +135,7 @@ object TvRoutes {
             "&fallbackUrl=${Uri.encode(fallbackUrl)}" +
             "&startPositionMs=$startPositionMs" +
             "&autoSourceSelection=$autoSourceSelection" +
-            "&episodeName=${Uri.encode(episodeName)}"
+            "&episodeName=${Uri.encode(episodeName)}&restoreVodPoster=$restoreVodPoster"
     }
 }
 
@@ -130,8 +145,7 @@ val tvTopDestinations = listOf(
     TvTopDestination(TvRoutes.SHOWS, R.string.nav_tv_shows, Icons.Filled.Tv),
     TvTopDestination(TvRoutes.SEARCH, R.string.tv_nav_search, Icons.Filled.Search),
     TvTopDestination(TvRoutes.IPTV, R.string.tv_nav_iptv, Icons.Filled.LiveTv),
-    TvTopDestination(TvRoutes.SPORTS, R.string.tv_nav_sports, Icons.Filled.SportsSoccer),
-    TvTopDestination(TvRoutes.JELLYFIN, R.string.watchlist_jellyfin, Icons.Filled.VideoLibrary),
+    TvTopDestination(TvRoutes.JELLYFIN, R.string.nav_media_servers, Icons.Filled.VideoLibrary),
     TvTopDestination(TvRoutes.LIBRARY, R.string.tv_nav_library, Icons.Filled.Bookmark),
     TvTopDestination(TvRoutes.SETTINGS, R.string.tv_nav_settings, Icons.Filled.Settings),
 )

@@ -30,12 +30,13 @@ internal object TvImagePrefetcher {
         screenName: String,
         rails: List<TvContentRail>,
         maxItems: Int = 36,
-    ) {
-        val items = rails
-            .flatMap { rail -> rail.items.take(12) }
+    ): () -> Unit {
+        val items = rails.asSequence()
+            .flatMap { rail -> rail.items.asSequence().take(12) }
             .distinctBy { it.tvImagePrefetchKey() }
             .take(maxItems)
-        prefetchMediaItems(context, screenName, items, maxImages = maxItems + 4)
+            .toList()
+        return prefetchMediaItems(context, screenName, items, maxImages = maxItems + 4)
     }
 
     fun prefetchMediaItems(
@@ -44,11 +45,13 @@ internal object TvImagePrefetcher {
         items: List<MediaItem>,
         maxImages: Int = 48,
         includeHeroCandidates: Boolean = true,
-    ) {
+        heroCandidateCount: Int = 2,
+    ): () -> Unit {
         val images = sequence {
             if (includeHeroCandidates) {
-                items.take(2).forEach { item ->
-                    item.backdropUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                items.take(heroCandidateCount.coerceIn(0, 3)).forEach { item ->
+                    (item.titlelessBackdropUrl?.takeIf { it.isNotBlank() } ?: item.backdropUrl)
+                        ?.takeIf { it.isNotBlank() }?.let { url ->
                         yield(PrefetchImage(url, HERO_PREFETCH_WIDTH_PX, HERO_PREFETCH_HEIGHT_PX))
                     }
                     item.logoUrl?.takeIf { it.isNotBlank() }?.let { url ->
@@ -65,10 +68,10 @@ internal object TvImagePrefetcher {
             .distinctBy { it.url }
             .take(maxImages)
             .toList()
-        prefetchImages(context, screenName, images)
+        return prefetchImages(context, screenName, images)
     }
 
-    private fun prefetchImages(context: Context, screenName: String, images: List<PrefetchImage>) {
+    private fun prefetchImages(context: Context, screenName: String, images: List<PrefetchImage>): () -> Unit {
         val now = System.currentTimeMillis()
         val toPrefetch = synchronized(lock) {
             recentUrls.entries.removeAll { now - it.value > RECENT_URL_TTL_MS }
@@ -88,10 +91,10 @@ internal object TvImagePrefetcher {
                 }
             }
         }
-        if (toPrefetch.isEmpty()) return
+        if (toPrefetch.isEmpty()) return {}
         Log.d("TvImagePrefetch", "image_prefetch_batch_size screen=$screenName size=${toPrefetch.size}")
         val loader = context.imageLoader
-        toPrefetch.forEach { image ->
+        val requests = toPrefetch.map { image ->
             Log.d("TvImagePrefetch", "image_prefetch_requested screen=$screenName")
             loader.enqueue(
                 ImageRequest.Builder(context)
@@ -101,6 +104,16 @@ internal object TvImagePrefetcher {
                     .diskCacheKey(image.url)
                     .build(),
             )
+        }
+        return {
+            requests.forEach { it.dispose() }
+            // Cancelled work must be eligible again when the user returns.
+            // Completed images remain in Coil's memory/disk cache.
+            synchronized(lock) {
+                toPrefetch.forEach { image ->
+                    if (recentUrls[image.url] == now) recentUrls.remove(image.url)
+                }
+            }
         }
     }
 

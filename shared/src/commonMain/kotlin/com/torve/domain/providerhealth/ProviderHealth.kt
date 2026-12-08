@@ -46,6 +46,15 @@ enum class ProviderHealthStatus {
     UNKNOWN,
 }
 
+/** A verified failure reason. Older cached entries may have no reason. */
+@Serializable
+enum class ProviderHealthFailure {
+    AUTH_REJECTED,
+    UNREACHABLE,
+    SETUP_INCOMPLETE,
+    MIXED,
+}
+
 /**
  * One row in the provider health table. Designed to round-trip through
  * [com.torve.domain.repository.PreferencesRepository] as JSON so a fresh
@@ -72,4 +81,6 @@ data class ProviderHealthEntry(
      * an inline action button with this label.
      */
     val nextAction: String? = null,
+    /** Derived from a service response, never guessed from its display message. */
+    val failure: ProviderHealthFailure? = null,
 )

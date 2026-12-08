@@ -6,6 +6,8 @@ internal enum class TvLibraryTab {
     REQUESTS,
     VOD,
     DOWNLOADS,
+    CONTINUE,
+    HISTORY,
 }
 
 /**
@@ -13,10 +15,15 @@ internal enum class TvLibraryTab {
  * click-focus behavior can be regression-tested.
  */
 internal object TvLibraryFocusPolicy {
+    fun tabsForFeatures(features: com.torve.presentation.settings.OptionalAppFeatures, loaded: Boolean = true): List<TvLibraryTab> = visibleTabs
+    fun restoreTab(key: String, tabs: List<TvLibraryTab>): TvLibraryTab =
+        tabs.firstOrNull { it.name == key } ?: TvLibraryTab.WATCHLIST
+    fun restoreCanonicalTab(index: Int, tabs: List<TvLibraryTab>): TvLibraryTab = restoreTab(tabAt(index).name, tabs)
     val visibleTabs = listOf(
         TvLibraryTab.WATCHLIST,
         TvLibraryTab.FAVORITES,
-        TvLibraryTab.REQUESTS,
+        TvLibraryTab.CONTINUE,
+        TvLibraryTab.HISTORY,
         TvLibraryTab.VOD,
     )
 

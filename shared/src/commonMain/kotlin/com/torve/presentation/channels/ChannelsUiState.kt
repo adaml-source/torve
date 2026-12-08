@@ -71,6 +71,7 @@ data class ChannelsUiState(
     val expandedVodCategories: Set<String> = emptySet(),
     val isLoading: Boolean = false,
     val isLoadingChannels: Boolean = false,
+    val isSyncingSavedPlaylists: Boolean = false,
     val isAddingPlaylist: Boolean = false,
     val addPlaylistProgress: PlaylistAddProgress? = null,
     val isCheckingEpg: Boolean = false,

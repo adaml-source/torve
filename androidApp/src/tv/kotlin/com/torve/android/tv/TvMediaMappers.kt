@@ -6,9 +6,10 @@ import com.torve.domain.model.WatchProgress
 import com.torve.domain.model.WatchlistItem
 import com.torve.domain.model.extractImdbIdOrNull
 import com.torve.domain.model.extractTmdbIdOrNull
+import com.torve.domain.model.isCatalogPlaybackIdentity
 
 fun WatchProgress.isTvCatalogProgress(): Boolean =
-    !mediaId.startsWith("sports:", ignoreCase = true)
+    mediaId.isCatalogPlaybackIdentity()
 
 internal fun preferredTvPosterUrl(posterUrl: String?, backdropUrl: String?): String? =
     posterUrl?.takeIf { it.isNotBlank() }

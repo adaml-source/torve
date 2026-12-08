@@ -31,6 +31,8 @@ object NzbBrowseStateHolder {
         val scrollOffset: Int = 0,
         val selectedCategories: Set<String> = emptySet(),
         val selectedSportBucket: String? = null,
+        val selectedSportsDateMode: String? = null,
+        val sportsRefreshedAtByScope: Map<String, Long> = emptyMap(),
         val selectedLanguages: Set<String> = emptySet(),
         /** Sports refresh work is scoped so one category never locks another. */
         val activeRefreshScopes: Set<String> = emptySet(),

@@ -62,6 +62,7 @@ import com.torve.data.ratings.OmdbClient
 import com.torve.data.simkl.SimklClient
 import com.torve.data.metadata.MetadataRepositoryImpl
 import com.torve.data.metadata.TmdbApiClient
+import com.torve.data.metadata.tmdbExtensionSelection
 import com.torve.data.network.HttpClientFactory
 import com.torve.data.progress.PreferencesRepositoryImpl
 import com.torve.data.progress.WatchProgressRepositoryImpl
@@ -96,6 +97,7 @@ import com.torve.domain.repository.MediaFavoritesRepository
 import com.torve.domain.repository.ProfileRepository
 import com.torve.domain.repository.ShelfConfigRepository
 import com.torve.domain.repository.PreferencesRepository
+import com.torve.presentation.settings.isHealthProviderEnabled
 import com.torve.domain.repository.StreamRepository
 import com.torve.domain.repository.SubscriptionRepository
 import com.torve.domain.repository.WatchHistoryRepository
@@ -153,6 +155,7 @@ val sharedModule = module {
     single { TorveDatabase(get()) }
 
     // TMDB
+    single { com.torve.data.metadata.TmdbUserCredentials(get()) { get<com.torve.data.auth.UserIdProvider>().currentDataUserId() } }
     single {
         val localSettings = get<DeviceLocalSettingsRepository>()
         val rawLang = kotlinx.coroutines.runBlocking { localSettings.getString("app_language") }
@@ -164,20 +167,59 @@ val sharedModule = module {
             }
         }
         torveVerboseLog { "TMDB_INIT rawLang=$rawLang initialLang=$initialLang" }
-        TmdbApiClient(get(named("tmdbHttpClient"))).also {
+        TmdbApiClient(get(named("tmdbHttpClient")), apiKeyProvider = {
+            get<com.torve.data.metadata.TmdbUserCredentials>().read() ?: com.torve.data.metadata.tmdbApiKey()
+        }, requestAllowed = { endpoint ->
+            val ageLookup = endpoint.matches(Regex("^/(movie/[1-9][0-9]*/release_dates|tv/[1-9][0-9]*/content_ratings|find/tt[0-9]+)$"))
+            (ageLookup && get<com.torve.data.profile.FamilyControls>().state.value.contentRestricted) ||
+                get<PreferencesRepository>().tmdbExtensionSelection().permits(endpoint)
+        }).also {
             it.contentLanguage = initialLang
         }
     }
-    single<MetadataRepository> { MetadataRepositoryImpl(get()) }
+    single { com.torve.data.metadata.ExtensionMetadataRepository(get(), get(),
+        owner = { get<UserIdProvider>().currentDataUserId() }, language = { get<TmdbApiClient>().resolvedContentLanguage() },
+        personalTmdbImdbId = { item ->
+            val id = item.tmdbId
+            if (!com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly || id == null ||
+                get<com.torve.data.metadata.TmdbUserCredentials>().read() == null) null
+            else {
+                val personal = get<TmdbApiClient>(named("personalAiTmdbApi"))
+                (if (item.type == com.torve.domain.model.MediaType.MOVIE) personal.getMovieExternalIds(id)
+                else personal.getTvExternalIds(id)).imdbId
+            }
+        }) }
+    single<MetadataRepository> {
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) get<com.torve.data.metadata.ExtensionMetadataRepository>()
+        else MetadataRepositoryImpl(get(), family = get())
+    }
+    single { com.torve.data.metadata.LocalizedMediaRepository(get(), presentations = get<MetadataRepository>(), enrichmentAllowed = {
+        get<PreferencesRepository>().tmdbExtensionSelection().enrichment
+    }) }
     single<AvailabilityProvider> { TmdbAvailabilityProvider(get()) }
     single<AvailabilityRepository> { AvailabilityRepositoryImpl(get(), get(), get()) }
 
     // AI
     single { AiSuggestClient(get()) }
     single { KeywordSearchService(get(), get()) }
+    single(named("personalAiTmdbApi")) {
+        TmdbApiClient(
+            HttpClientFactory.createTmdb(logRequests = false),
+            apiKeyProvider = { get<com.torve.data.metadata.TmdbUserCredentials>().read().orEmpty() },
+            requestAllowed = {
+                com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly &&
+                    get<com.torve.data.metadata.TmdbUserCredentials>().read() != null
+            },
+            allowPersonalCatalogueOnApple = true,
+        )
+    }
+    single<MetadataRepository>(named("personalAiCatalogue")) {
+        MetadataRepositoryImpl(get(named("personalAiTmdbApi")), family = get())
+    }
 
     // Stremio Addons
-    single { StremioAddonClient(get(), get()) }
+    single { StremioAddonClient(get(), get(), family = get(),
+        nativeCatalogueLanguage = { get<TmdbApiClient>().resolvedContentLanguage() }) }
 
     single {
         AccelerationApi(
@@ -186,6 +228,7 @@ val sharedModule = module {
             json = get(),
             baseUrlProvider = { com.torve.data.auth.AuthClient.DEFAULT_BASE_URL },
             channelProvider = get(),
+            parentGrantProvider = { get<com.torve.data.profile.FamilyControls>().parentGrant() },
         )
     }
 
@@ -226,34 +269,52 @@ val sharedModule = module {
     }
 
     // Library Overlay (Jellyfin + Plex → composite router)
-    single { JellyfinLibraryOverlayService(get(), get(), get()) }
+    single { JellyfinLibraryOverlayService(get(), get(), get(), family = get()) }
+    single { com.torve.data.integrations.EmbyLibrary(get(), get(), get(), get(), get()) }
     single { PlexLibraryOverlayService(get(), get(), get()) }
+    single { com.torve.data.integrations.PlexAccountConnection(get(), get(), get(), get(), get(), get()) }
+    single { com.torve.data.integrations.ServerLibrary(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), plexAccount = get(), ratings = get(), ratingKeys = get()) }
+    single<com.torve.data.integrations.ServerLibraryBrowser> { get<com.torve.data.integrations.ServerLibrary>() }
+    single { com.torve.data.integrations.SeerrGuestRequests(get(), get(), get(), get()) }
     single<LibraryOverlayService> { CompositeLibraryOverlayService(get(), get(), get(), get()) }
     single<com.torve.domain.integrations.MediaLifecycleService> {
         com.torve.data.integrations.SeerrMediaLifecycleService(get(), get(), get())
     }
+    single { com.torve.presentation.library.LibraryRequestMonitor(get(), get(), get()) }
     single<com.torve.domain.integrations.AutomationInstanceRepository> {
         com.torve.data.integrations.PrefsAutomationInstanceRepository(get(), get())
     }
     single<com.torve.data.integrations.AutomationAdminClient> {
-        com.torve.data.integrations.ServarrAdminClient(get())
+        com.torve.data.integrations.ServarrAdminClient(get(), get())
     }
-    single { com.torve.data.integrations.AutomationAccountSyncService(get(), get(), get()) }
+    single { com.torve.data.integrations.AutomationAccountSyncService(get(), get(), get(), userIds = get()) }
 
     // Trakt
     single<TraktAuthScopeProvider> { PersistedTraktAuthScopeProvider(get()) }
     single { TraktClient(get(), get(), authScopeProvider = get()) }
+    single { com.torve.presentation.detail.ContentCommunity(get(), get(), get()) }
+    single { com.torve.presentation.detail.CommunityModeration(get(), get(), get(), get(), get()) }
     single { TraktTokenStore(get(), get()) }
-    single { TraktAuthorizedApi(get(), get(), authScopeProvider = get()) }
-    single<TraktSyncRepository> { TraktSyncRepositoryImpl(get(), get(), get(), get()) }
+    single { com.torve.data.profile.SharedTraktConnection(get(), get(), get(), get()) }
+    single { TraktAuthorizedApi(get(), get(), authScopeProvider = get(),
+        personalScopeProvider = { get<UserIdProvider>().currentDataUserId() },
+        calendarPreferences = get(), calendarUserIds = get(),
+        accountTokens = { get<com.torve.data.profile.SharedTraktConnection>().latest() },
+        publishTokens = { old, next -> get<com.torve.data.profile.SharedTraktConnection>().publish(old, next) }) }
+    single<TraktSyncRepository> { TraktSyncRepositoryImpl(get(), get(), get(), get(),
+        ownerScopeProvider = { get<UserIdProvider>().currentDataUserId() }) }
     factory { TraktScrobbler(get(), get()) }
 
+    single { com.torve.data.trakt.SearchListsRepository(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    factory { com.torve.presentation.search.SearchCollectionsViewModel(get(), get(), get(), get(), get(), get(), get()) }
+
     // SIMKL
-    single { SimklClient(get()) }
+    single { com.torve.data.simkl.SimklMutationJournal(get(), get(), get()) }
+    single { SimklClient(get(), get()) }
 
     // MDBList
     single { MdbListApi(get()) }
-    single { MdbListRepository(get(), get()) }
+    single { MdbListRepository(get(), get(), get()) }
     single { RatingsCacheRepository(get()) }
 
     // OMDB + Ratings
@@ -265,7 +326,14 @@ val sharedModule = module {
             accessTokenProvider = { get<com.torve.data.auth.AuthClient>().getValidAccessToken() },
         )
     }
-    single { RatingsEnricher(get(), get(), get(), get(), get(), get()) }
+    single { com.torve.data.ratings.CinemetaImdbRatingsApi(get()) }
+    single {
+        val extensions = get<com.torve.data.metadata.ExtensionMetadataRepository>()
+        val trakt = get<TraktClient>()
+        RatingsEnricher(get(), get(), trakt, get(), get(), get(), get(),
+            installedImdbRating = extensions::installedImdbRating,
+            externalImdbRating = trakt::getExternalImdbRating)
+    }
 
     // Catalog top-cache: pre-paginated top-1000 per genre (movie/tv).
     single { com.torve.data.catalog.CatalogTopCacheRepository(get(), get()) }
@@ -279,6 +347,7 @@ val sharedModule = module {
     single { KodiClient(get()) }
 
     // Auth & Entitlements
+    single { com.torve.data.device.DeviceActivityApi(get(), get()) }
     single {
         val baseUrlProvider = { com.torve.data.auth.AuthClient.DEFAULT_BASE_URL }
         AuthClient(
@@ -315,6 +384,11 @@ val sharedModule = module {
             httpClient = get(),
             baseUrlProvider = { com.torve.data.auth.AuthClient.DEFAULT_BASE_URL },
             installationIdProvider = { get<com.torve.domain.device.DeviceIdProvider>().getDeviceId() },
+            integrityMonitor = com.torve.data.security.PlayIntegrityMonitor(
+                httpClient = get(),
+                baseUrlProvider = { com.torve.data.auth.AuthClient.DEFAULT_BASE_URL },
+                preferences = get(),
+            ),
         )
     }
     single {
@@ -328,7 +402,7 @@ val sharedModule = module {
     // Parsers
     single { M3uParser() }
     single { EpgParser() }
-    single { CatchupResolver() }
+    single { CatchupResolver { from, to -> get<com.torve.data.profile.FamilyControls>().inheritPlayback(from, to) } }
 
     // Xtream Codes
     single { XtreamClient(get(), get()) }
@@ -359,7 +433,8 @@ val sharedModule = module {
             httpClient = get(),
             telemetry = get(),
             preferencesRepository = get(),
-            subscriptionRepository = get(),
+            subscriptionRepository = get(), family = get(),
+            configuredUsenet = get(),
         )
     }
     single {
@@ -372,13 +447,36 @@ val sharedModule = module {
     // User ID provider for DB scoping. Uses a lazy AuthClient lookup so it can be
     // wired into PreferencesRepositoryImpl without forming a circular dependency
     // (AuthClient itself depends on DeviceLocalSettingsRepository).
-    single { UserIdProvider { get() } }
+    single { com.torve.data.profile.ProfileReadCache(get()) }
+    single {
+        val profiles: com.torve.data.profile.ProfileReadCache = get()
+        UserIdProvider(activeProfileIdProvider = profiles::activeProfileId, authClientProvider = { get() })
+    }
+    single { com.torve.data.simkl.SimklSyncService(get(), get(), get(), get(), get(), get()) }
+    single {
+        val metadata: MetadataRepository = get()
+        val prefs: PreferencesRepository = get()
+        val addons: AddonRepository = get()
+        val client: StremioAddonClient = get()
+        com.torve.presentation.watching.WatchingHubViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
+            ratingsEnricher = getOrNull(), integrationSecretStore = getOrNull(), family = get(), showMetadata = { seed ->
+                val selection = prefs.tmdbExtensionSelection()
+                com.torve.presentation.watching.resolveWatchingMetadata(seed, addons.getEnabledAddons(),
+                    fetchMeta = { addon, type, id -> kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                        client.fetchMeta(addon.manifestUrl.removeSuffix("/manifest.json").trimEnd('/'), type, id).meta
+                    } }, tmdbAllowed = selection.catalogue || selection.enrichment, fetchTmdb = { item ->
+                        val id = item.tmdbId ?: item.imdbId?.let { metadata.findByImdbId(it, "tv")?.tmdbId }
+                        id?.let { metadata.getDetail("tv", it) }
+                    })
+            })
+    }
+    factory { com.torve.presentation.lists.TraktListsViewModel(get(), get(), get()) }
 
     // Watch Progress
     single<WatchProgressRepository> { WatchProgressRepositoryImpl(get(), get(), get(), get(), get(), get(), get()) }
     single { WatchStatsEngine() }
     single<WatchStatsRepository> { WatchStatsRepositoryImpl(get(), get(), get(), get(), get()) }
-    single { WatchSessionRecorder(get(), currentUserId = { get<UserIdProvider>().currentUserId() }) }
+    single { WatchSessionRecorder(get(), currentUserId = { get<UserIdProvider>().currentDataUserId() }) }
     single<PlaybackSegmentRepository> { PlaybackSegmentRepositoryImpl(get(), get()) }
     single { IntroDbSegmentMarkerProvider(httpClient = get()) }
     single { SkipDbSegmentMarkerProvider(httpClient = get()) }
@@ -394,6 +492,9 @@ val sharedModule = module {
         )
     }
 
+    single { com.torve.data.replays.WebReplayCatalogue.create(getKoin()) }
+    single { com.torve.data.replays.ReplayPlaybackStore.create(getKoin()) }
+
     // Preferences / Settings sync
     single<DeviceLocalSettingsRepository> { PreferencesRepositoryImpl(get(), get()) }
     single { MutableContentChannelProvider() }
@@ -403,10 +504,15 @@ val sharedModule = module {
             get(),
             baseUrlProvider = { com.torve.data.auth.AuthClient.DEFAULT_BASE_URL },
             channelProvider = get(),
+            parentGrantProvider = { get<com.torve.data.profile.FamilyControls>().parentGrant() },
+            profileIdProvider = { get<UserIdProvider>().currentProfileId() },
             installationIdProvider = { get<com.torve.domain.device.DeviceIdProvider>().getDeviceId() },
         )
     }
-    single<AccountSettingsRepository> { AccountSettingsRepositoryImpl(get(), get(), get(), get()) }
+    single<AccountSettingsRepository> {
+        val users = get<UserIdProvider>()
+        AccountSettingsRepositoryImpl(get(), get(), get(), get(), users::currentProfileId)
+    }
     single<MediaFavoritesRemoteDataSource> {
         MediaFavoritesApi(
             get(),
@@ -418,6 +524,7 @@ val sharedModule = module {
     single<MediaFavoritesRepository> { MediaFavoritesRepositoryImpl(get(), get(), get(), get()) }
     single<PreferencesRepository> { AccountAwarePreferencesRepository(get(), get(), get()) }
     single { SettingsRefreshNotifier() }
+    single { com.torve.data.catalog.CatalogGroupRepository(get(), get()) }
     single { DeviceRegistrationNotifier() }
     single { AddonPolicyRepository(get(), get()) }
     single {
@@ -447,10 +554,11 @@ val sharedModule = module {
             invalidationCoordinator = get(),
         )
     }
-    single { ContentPolicyFilter() }
+    single { com.torve.presentation.catalog.WatchedDiscoveryFilter(get(), get(), get(), get(), get(), get()) }
+    single { ContentPolicyFilter(get(), get()) }
 
     // Addon Repository
-    single<AddonRepository> { AddonRepositoryImpl(get(), get(), get(), get()) }
+    single<AddonRepository> { AddonRepositoryImpl(get(), get(), get(), get(), family = get()) }
     single {
         AddonSyncService(
             accessTokenProvider = { get<AuthClient>().getValidAccessToken() },
@@ -464,10 +572,10 @@ val sharedModule = module {
     }
 
     // Channel Repository
-    single<ChannelRepository> { ChannelRepositoryImpl(get(), get(), get(), get(), get(), get(), get(), get()) }
+    single<ChannelRepository> { com.torve.data.profile.FamilyChannelRepository(ChannelRepositoryImpl(get(), get(), get(), get(), get(), get(), get(), get(), get()), get()) }
 
     // Download Repository
-    single<DownloadRepository> { DownloadRepositoryImpl(get(), get()) }
+    single<DownloadRepository> { DownloadRepositoryImpl(get(), get(), family = get()) }
 
     // Bulk Download Manager
     single { BulkDownloadManager(get(), get(), get(), get()) }
@@ -476,7 +584,34 @@ val sharedModule = module {
     single { DownloadCatalogueBuilder() }
 
     // Profile Repository
-    single<ProfileRepository> { ProfileRepositoryImpl(get(), get()) }
+    single { com.torve.data.profile.HouseholdSyncService(get(), get(), get(), get(), get()) }
+    single {
+        val auth: com.torve.data.auth.AuthClient = get()
+        val ids: com.torve.data.auth.UserIdProvider = get()
+        val household: com.torve.data.profile.HouseholdSyncService = get()
+        com.torve.data.profile.CloudLibraryBackups(get(), object : com.torve.data.profile.CloudBackupIdentity {
+            override fun account() = ids.currentUserIdOrNull()
+            override fun dataOwner() = ids.currentDataUserId()
+            override suspend fun token(expectedAccount: String) = auth.getValidAccessTokenForUser(expectedAccount)
+        }, object : com.torve.data.profile.CloudBackupPayloads {
+            override suspend fun export(expectedAccount: String) = household.exportLibraryBackup(expectedAccount)
+            override suspend fun restore(payload: String, expectedAccount: String) = household.restoreLibraryBackup(payload, expectedAccount)
+        })
+    }
+
+    single<com.torve.data.profile.FamilyPolicyRemote> { com.torve.data.profile.FamilyPolicyApi(get(), get(), { AuthClient.DEFAULT_BASE_URL }, { get<com.torve.domain.device.DeviceIdProvider>().getDeviceId() }) }
+    single { com.torve.data.profile.FamilyControls(get(), get(), get<UserIdProvider>(), get(), lookup = { item ->
+        val proof = get<TmdbApiClient>().familyCertificationProof(item)
+        proof.first?.let { get<com.torve.data.profile.FamilyControls>().rememberCanonicalIdentity(item, it) }
+        proof.second
+    }, profileRatingLimit = {
+        val ids = get<UserIdProvider>()
+        get<com.torve.data.profile.ProfileReadCache>().ratingLimit(ids.currentUserId(), ids.currentProfileId())
+    }, remote = get(), verifyAccount = { email, password ->
+        val auth = get<AuthClient>()
+        if (auth.login(email, password).success) auth.authUserFlow.value?.id else null
+    }) }
+    single<ProfileRepository> { ProfileRepositoryImpl(get(), get(), get(), syncProvider = { get() }, familyProvider = { get() }, restoreConnections = { get<AccountSessionCoordinator>().onProfileChanged() }) }
 
     // Shelf Config Repository
     single<ShelfConfigRepository> { ShelfConfigRepositoryImpl(get(), get()) }
@@ -507,13 +642,19 @@ val sharedModule = module {
     // HttpClient — single() is fine.
     single { com.torve.data.usenet.NewznabClient(httpClient = get()) }
     single { com.torve.data.usenet.TorBoxUsenetClient(httpClient = get()) }
+    single { com.torve.data.usenet.AccountUsenetSourceSettings(
+        session = { get<com.torve.presentation.session.AccountSessionCoordinator>() }, api = get(), ids = get()) }
+    single { com.torve.data.usenet.ConfiguredUsenetSources(
+        newznab = get(), torbox = get(),
+        readSettings = { get<com.torve.data.usenet.AccountUsenetSourceSettings>().read() },
+        currentOwner = { get<UserIdProvider>().currentDataUserId() }) }
     factory {
         com.torve.presentation.pairing.TvPairingSignInViewModel(
             pairingApi = get(),
             authClient = get(),
         )
     }
-    single { AccountSessionCoordinator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { AccountSessionCoordinator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), userIdProvider = get(), householdSyncProvider = { get() }, familyControlsProvider = { get() }) }
 
     // Provider-health primitives. Repository hydrates from prefs on first
     // load; the coordinator holds in-memory checker registrations and is
@@ -521,7 +662,13 @@ val sharedModule = module {
     single<com.torve.domain.providerhealth.ProviderHealthRepository> {
         com.torve.data.providerhealth.PrefsBackedProviderHealthRepository(get())
     }
-    single { com.torve.presentation.providerhealth.ProviderHealthCoordinator(get()) }
+    single {
+        val featurePrefs = get<PreferencesRepository>()
+        val featureHealth = get<com.torve.domain.providerhealth.ProviderHealthRepository>()
+        com.torve.presentation.providerhealth.ProviderHealthCoordinator(get(),
+            isProviderEnabled = { key -> featurePrefs.isHealthProviderEnabled(key,
+                featureHealth.entries.value.firstOrNull { it.providerKey == key }?.category) })
+    }
     // Auto-rerun every checker when SettingsRefreshNotifier ticks
     // (Panda save success, Debrid token rotation, etc.). Both Desktop
     // and Android init launch a single long-running collector.
@@ -533,7 +680,7 @@ val sharedModule = module {
     }
     single { com.torve.presentation.setup.SetupIntentsViewModel(get()) }
 
-    // ── Credential-first setup wizard (Prompt 7B) ─────────────────
+    // â”€â”€ Credential-first setup wizard (Prompt 7B) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // The four IntentValidators delegate to existing clients/state
     // singletons so the wizard's verdict matches what the rest of the
     // app sees. Validators are bound as singles so platform code can
@@ -730,7 +877,7 @@ val sharedModule = module {
     // launch from a search result. Aggregator fans out in parallel and
     // caches results in-process so re-renders stay cheap.
     single { com.torve.data.sourceavailability.LocalDownloadSourceAvailabilityProvider(get()) }
-    single { com.torve.data.sourceavailability.PlexSourceAvailabilityProvider(get(), get(), get()) }
+    single { com.torve.data.sourceavailability.PlexSourceAvailabilityProvider(get()) }
     single { com.torve.data.sourceavailability.JellyfinSourceAvailabilityProvider(get(), get(), get()) }
     // Shared resolver: tmdbId → imdb id. Cached per-process by
     // MetadataRepository — calls TMDB only when the imdb id isn't in
@@ -808,7 +955,7 @@ val sharedModule = module {
         )
     }
 
-    // ── IPTV recording / EPG correction (Prompt 10 / 10B) ───────
+    // â”€â”€ IPTV recording / EPG correction (Prompt 10 / 10B) â”€â”€â”€â”€â”€â”€â”€
     // Repository binding lives per-platform (desktop uses
     // FileBackedRecordingRepository); shared keeps the scheduler
     // single + presentation VMs + the EPG correction repo.
@@ -875,7 +1022,7 @@ val sharedModule = module {
         )
     }
 
-    // ── LAN hub registry (Prompt 9 / 9B) ─────────────────────────
+    // â”€â”€ LAN hub registry (Prompt 9 / 9B) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Backend-assisted discovery + secret fetch. Shared between desktop
     // (publisher) and TV / mobile (consumer). Defensive: every call
     // degrades gracefully on a missing backend.
@@ -900,7 +1047,7 @@ val sharedModule = module {
         )
     }
 
-    // ── TV-Home outcome aggregator + one-click router (Prompt 11B) ──
+    // â”€â”€ TV-Home outcome aggregator + one-click router (Prompt 11B) â”€â”€
     // Consumed by the Android TV layer. Pure presentation — no Compose
     // deps so the wiring stays unit-testable.
     single {
@@ -918,14 +1065,16 @@ val sharedModule = module {
     }
 
     // Use Cases
-    factory { GetRecommendationsUseCase(get(), get()) }
+    factory { GetRecommendationsUseCase(get(), get(), get(), get(), get(), get()) }
     factory { MoodMatcher(get()) }
 
-    // ViewModels — singletons share state across screens (e.g. TvRoot ↔ TvIptvScreen).
+    // ViewModels — singletons share state across screens (e.g. TvRoot â†” TvIptvScreen).
     // The database is pre-warmed on a background thread in TorveApp.onCreate so the
     // first koinInject() doesn't block the main thread with schema DDL.
-    single { HomeViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { HomeViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), searchLists = get()) }
     single {
+        val personalCatalogue = if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly)
+            get<MetadataRepository>(named("personalAiCatalogue")) else null
         SearchViewModel(
             metadataRepo = get(),
             prefsRepo = get(),
@@ -935,6 +1084,18 @@ val sharedModule = module {
             ratingsEnricher = get(),
             integrationSecretStore = get(),
             profileRepository = get(),
+            aiResolver = com.torve.presentation.search.ConfiguredSearchAiResolver(
+                get(), get(), get(),
+                personalCatalogueSearch = personalCatalogue?.let { KeywordSearchService(get(), it) },
+                personalCatalogueConfigured = {
+                    val configured = get<com.torve.data.metadata.TmdbUserCredentials>().read() != null
+                    if (configured) {
+                        get<TmdbApiClient>(named("personalAiTmdbApi")).contentLanguage = get<TmdbApiClient>().contentLanguage
+                    }
+                    configured
+                },
+            ),
+            personalAiCatalogue = personalCatalogue,
         )
     }
     factory {
@@ -946,20 +1107,33 @@ val sharedModule = module {
             usenetJobPoller = get(),
             telemetry = get(),
             watchStateRemoteSource = getOrNull(),
+            sourceTrackInspector = getOrNull(),
+            libraryRequestMonitor = getOrNull(),
             watchSessionRecorder = get(),
             mediaLifecycleService = getOrNull(),
             profileRepository = get(),
-        )
+        ).also { vm ->
+            // Every platform uses the same saved accounts and stream preferences.
+            // Resolve lazily so constructing a detail screen cannot create a cycle.
+            vm.setSettingsProvider { get<SettingsViewModel>() }
+        }
     }
-    factoryOf(::PersonViewModel)
+    factory { com.torve.presentation.library.ServerLibraryViewModel(get(), get(), get(), get()) }
+    factory { PersonViewModel(get(), get(), get(), get(), family = get()) }
     single {
         SettingsViewModel(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             get(),
             mediaLifecycleService = getOrNull(),
+            simklSyncService = get(),
+            configuredUsenet = get(),
+            embyLibrary = get(),
+            householdSync = get(),
+            plexAccount = get(),
         ).also { vm ->
             // Wire integration save callback — breaks circular dep by using lazy resolution.
+            vm.onOptionalFeaturesChanged = { get<com.torve.presentation.providerhealth.ProviderHealthCoordinator>().reconcileDisabledProviders() }
             vm.onIntegrationSaved = { type, credential, label, config ->
                 get<AccountSessionCoordinator>().saveIntegrationToBackend(type, credential, label, config)
             }
@@ -994,6 +1168,7 @@ val sharedModule = module {
         com.torve.presentation.panda.PandaSetupViewModel(
             get(), get(), get(), get(), get(), get(), get(), get(),
             configStateStore = get(),
+            userIdProvider = get(),
         )
     }
     // NzbDAV / Usenet-resolver data layer. Talks only to the Torve backend;
@@ -1005,6 +1180,7 @@ val sharedModule = module {
             authClient = get(),
             baseUrlProvider = { com.torve.data.auth.AuthClient.DEFAULT_BASE_URL },
             installationIdProvider = { get<com.torve.domain.device.DeviceIdProvider>().getDeviceId() },
+            parentGrantProvider = { get<com.torve.data.profile.FamilyControls>().parentGrant() },
         )
     }
     factory {
@@ -1068,19 +1244,22 @@ val sharedModule = module {
             // build time + emit health to drive the stale banner.
             epgCorrectionRepository = get(),
             epgCorrectionViewModel = get(),
-            stateRelay = get(),
+            stateRelay = get(), family = get(),
         )
     }
     factory {
         CalendarViewModel(
             traktApi = get(),
             tokenStore = get(),
-            prefsRepo = get(),
+            prefsRepo = get(), family = get(),
         )
     }
-    factory { DownloadViewModel(get(), contentPolicyRepository = get(), contentPolicyFilter = ContentPolicyFilter()) }
-    factory { DownloadCatalogueViewModel(get(), get(), get(), get(), contentPolicyRepository = get(), contentPolicyFilter = ContentPolicyFilter()) }
-    factory { ProfileViewModel(profileRepo = get()) }
+    factory { DownloadViewModel(get(), contentPolicyRepository = get(), contentPolicyFilter = get()) }
+    factory { DownloadCatalogueViewModel(get(), get(), get(), get(), contentPolicyRepository = get(), contentPolicyFilter = get()) }
+    factory { ProfileViewModel(profileRepo = get(), family = get()) }
+    single { com.torve.data.profile.FamilySourceProvisioner(get(), get(), get(), get()) }
+    single { com.torve.data.profile.ProfileConnectionCopier(get(), get(), get(), get(), get(), get()) }
+    factory { com.torve.presentation.profile.FamilyControlsViewModel(get(), get(), { MetadataRepositoryImpl(get<TmdbApiClient>()) }, { get() }, { get() }, { get() }, provisionSources = { id, rules -> get<com.torve.data.profile.FamilySourceProvisioner>().provision(id, rules) }, copier = get(), syncProfiles = { get<com.torve.data.profile.HouseholdSyncService>().refresh(force = true) }) }
     // Singleton so NavGraph, PaywallScreen, and all other screens share
     // the same premium state — avoids stale locks after purchase/login.
     single {
@@ -1116,19 +1295,29 @@ val sharedModule = module {
             invalidationCoordinator = get(),
             ratingsEnricher = getOrNull(),
             integrationSecretStore = getOrNull(),
-            traktApi = getOrNull(),
+            traktApi = getOrNull(), searchLists = get(),
+            addonCatalogPage = { shelfId, offset ->
+                get<com.torve.data.addon.CatalogAggregator>().shelfPage(
+                    get<com.torve.domain.repository.AddonRepository>().getInstalledAddons(), shelfId, offset)
+            },
+            extensionGenrePage = { type, key, offset ->
+                get<com.torve.data.metadata.ExtensionMetadataRepository>().genrePage(type, key, offset)
+            },
         )
     }
     factory { SensitiveMaterialSettingsViewModel(get()) }
     // One paged library cache is shared by TV/mobile surfaces. Recreating this
     // per composition can download the same large Jellyfin library repeatedly.
-    single { com.torve.presentation.jellyfin.JellyfinBrowserViewModel(get(), get()) }
+    single { com.torve.presentation.jellyfin.JellyfinBrowserViewModel(get(), get(), family = get()) }
     factory {
         com.torve.presentation.library.PermanentLibraryViewModel(
             lifecycleService = get(),
             instanceRepository = get(),
             adminClient = get(),
             telemetry = get(),
+            metadataRepository = get(),
+            requestMonitor = get(),
+            featurePreferences = get(),
         )
     }
 }

@@ -1,5 +1,7 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.focusable
@@ -229,7 +231,7 @@ internal fun TvVodSeriesDetailsScreen(
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 Text(
-                    text = "Episodes",
+                    text = localizedUiText("Episodes"),
                     style = MaterialTheme.typography.headlineMedium,
                     color = Snow,
                     fontWeight = FontWeight.Bold,
@@ -263,7 +265,7 @@ internal fun TvVodSeriesDetailsScreen(
 
                     error != null -> {
                         Text(
-                            text = error.orEmpty(),
+                            text = localizedUiText(error.orEmpty()),
                             style = MaterialTheme.typography.titleLarge,
                             color = Silver,
                         )
@@ -338,7 +340,7 @@ private fun TvVodSeriesSeasonChip(
             .padding(horizontal = 18.dp, vertical = 10.dp),
     ) {
         Text(
-            text = "Season $season",
+            text = localizedUiText("Season $season"),
             style = MaterialTheme.typography.titleSmall,
             color = if (focused || selected) Snow else Silver,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -361,8 +363,8 @@ private fun TvVodSeriesEpisodeRow(
     val plot = episode.kodiProps["vod_episode_plot"]
     val rating = episode.kodiProps["vod_episode_rating"]?.toDoubleOrNull()
     val durationMinutes = episode.duration.takeIf { it > 0 }?.let { it / 60 }
-    val watched = watchedFromHistory || progress?.progressPercent?.let { it >= 0.85f } == true
-    val inProgress = progress?.progressPercent?.let { it > 0.02f && it < 0.85f } == true
+    val watched = watchedFromHistory || progress?.isWatched() == true
+    val inProgress = !watched && progress?.let { it.progressPercent > 0.02f } == true
 
     Row(
         modifier = modifier

@@ -1,5 +1,8 @@
 package com.torve.android.ui.detail
 
+import com.torve.android.ui.community.parityLabel as localizedUiText
+
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -20,25 +23,29 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import com.torve.presentation.detail.primaryPlaybackTarget
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.Button
+import com.torve.android.ui.components.MobileGlassButton as Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,9 +54,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.torve.android.ui.components.MobileGlassIconButton as IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.torve.android.ui.components.MobileGlassOutlinedButton as OutlinedButton
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,6 +76,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
@@ -77,16 +85,15 @@ import com.torve.android.device.DeviceFormFactor
 import com.torve.android.premium.AccessTier
 import com.torve.android.premium.PremiumAccess
 import com.torve.android.premium.PremiumFeature
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import com.torve.android.ui.components.CastAvatar
 import com.torve.android.ui.components.CardSize
 import com.torve.android.ui.components.FloatingBackButton
@@ -101,7 +108,6 @@ import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.Silver
 import com.torve.android.ui.theme.Graphite
 import com.torve.android.ui.theme.Gunmetal
-import com.torve.android.ui.theme.HeroGradient
 import com.torve.android.ui.theme.Obsidian
 import com.torve.android.ui.theme.Ruby
 import com.torve.android.ui.theme.Snow
@@ -110,7 +116,11 @@ import com.torve.domain.model.CandidateProvenanceKind
 import org.koin.compose.koinInject
 import com.torve.android.download.DownloadWorker
 import com.torve.data.download.BulkDownloadManager
+import com.torve.data.download.EpisodeTarget
 import com.torve.data.integrations.JellyfinLibraryOverlayService
+import com.torve.data.auth.withPersonalDataScope
+import com.torve.data.integrations.LibraryServerPlayback
+import com.torve.data.integrations.PlexMediaPlayback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import android.content.Intent
@@ -123,15 +133,15 @@ import com.torve.domain.model.MediaType
 import com.torve.domain.model.canResolveStreams
 import com.torve.domain.model.favoriteMediaKey
 import com.torve.domain.model.AvailabilityOffer
-import com.torve.domain.model.AvailabilityOfferType
-import com.torve.domain.integrations.MediaLifecycleState
-import com.torve.domain.integrations.MediaLifecycleStatus
 import com.torve.domain.model.hasAnyEnabledDisplayValue
 import com.torve.domain.model.resolveCardStyle
 import com.torve.domain.model.calculateTorveScore
 import com.torve.domain.model.withFallbackTmdbScore
 import com.torve.android.player.DeviceCodecProbe
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeoutOrNull
 import com.torve.domain.lanlibrary.NetworkMode
 import com.torve.domain.lanlibrary.PlaybackRoute
 import com.torve.domain.repository.DownloadRepository
@@ -143,6 +153,7 @@ import com.torve.presentation.detail.StreamFilterUiText
 import com.torve.presentation.download.DownloadViewModel
 import com.torve.presentation.lanlibrary.LanLibraryConsumer
 import com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff
+import com.torve.android.files.PendingAuthenticatedPlayback
 import com.torve.presentation.settings.SettingsViewModel
 import com.torve.presentation.tvhome.DetailSourcePickerLookup
 import com.torve.presentation.tvhome.TvDetailsSourcePickerStateBuilder
@@ -151,6 +162,7 @@ import com.torve.presentation.watchlist.containsMedia
 import com.torve.presentation.watchlist.isMutatingMedia
 import com.torve.presentation.watchlist.WatchlistViewModel
 import com.torve.domain.repository.MetadataRepository
+import androidx.compose.material.icons.rounded.PlaylistAdd
 import com.torve.util.FormatUtil
 import org.koin.compose.koinInject
 
@@ -159,6 +171,8 @@ import org.koin.compose.koinInject
 fun DetailScreen(
     type: String,
     id: Int,
+    extensionSeedJson: String? = null,
+    detailSelection: MediaItem? = null,
     accessTier: AccessTier = AccessTier.FREE,
     onLockedFeatureClick: (PremiumFeature) -> Unit = {},
     onPlayClick: (url: String, fallbackUrl: String, season: Int?, episode: Int?, imdbId: String?, autoSourceSelection: Boolean) -> Unit,
@@ -166,7 +180,13 @@ fun DetailScreen(
     onMediaClick: (MediaItem) -> Unit,
     onPersonClick: ((Int) -> Unit)? = null,
     onSettingsClick: (() -> Unit)? = null,
+    onSeerrSetup: (() -> Unit)? = null,
+    onDevicesClick: (() -> Unit)? = null,
+    onCollectionsClick: ((MediaItem) -> Unit)? = null,
     onOpenAddonCatalog: (() -> Unit)? = null,
+    onOpenTraktLists: (() -> Unit)? = null,
+    initialSeason: Int? = null,
+    initialEpisode: Int? = null,
     viewModel: DetailViewModel = koinInject(),
     settingsViewModel: SettingsViewModel = koinInject(),
     downloadViewModel: DownloadViewModel = koinInject(),
@@ -197,6 +217,23 @@ fun DetailScreen(
         com.torve.android.ui.components.ContentLaunchArtworkStore.clear()
     }
     val settingsState by settingsViewModel.state.collectAsState()
+    val plex = rememberPhonePlexConnection(settingsViewModel)
+    val plexDetail = rememberPhonePlexDetail(plex, state.mediaItem, state.selectedSeason, state.seasonDetail)
+    val plexPrimary = state.primaryPlaybackTarget
+    val plexTarget = state.mediaItem?.plexPlaybackTarget(plexPrimary.season, plexPrimary.episode)
+    val plexPlayback = rememberPlexPlaybackSelection(plex, plexTarget, plexDetail.match != null) {
+        state.mediaItem?.let { plex?.playbackOptions(it, plexDetail.match, plexTarget?.season, plexTarget?.episode) }.orEmpty()
+    }
+    val family: com.torve.data.profile.FamilyControls = koinInject()
+    val familyAccess by family.state.collectAsState()
+    val libraryAccess = familyAccess.loaded && !familyAccess.isKids && !familyAccess.needsUnlock
+    val embyLibrary: com.torve.data.integrations.EmbyLibrary = koinInject()
+    val emby = rememberEmbyAvailability(embyLibrary, settingsState, state.mediaItem, libraryAccess)
+    val users: com.torve.data.auth.UserIdProvider = koinInject()
+    val jellyfinCopies = rememberJellyfinDetailAvailability(jellyfinLibrary, state.mediaItem, settingsState,
+        libraryAccess, state.mediaLifecycleStatus?.state)
+    val seerrAllowed = libraryAccess && settingsState.personalDataUserId != null
+    var seerrRequestSeason by remember(type, id, settingsState.personalDataUserId, seerrAllowed) { mutableStateOf<Int?>(null) }
     val runtimeFilterFeedbackEnabled = true
     val watchlistState by watchlistViewModel.state.collectAsState()
     val favoritesState by mediaFavoritesRepository.state.collectAsState()
@@ -204,9 +241,9 @@ fun DetailScreen(
     val hasEnabledStreamAddon = remember(addonState.addons) {
         addonState.addons.any { addon -> addon.canResolveStreams() }
     }
-    // The addon VM is loaded on this screen and is the freshest local source
-    // of truth. Settings can initialize before startup addon sync completes.
-    val canPlayStreams = settingsState.connectedDebridProviders.isNotEmpty() || hasEnabledStreamAddon
+    // Settings also includes standalone saved Usenet connections. Keep the
+    // fresh addon state while startup account sync is still completing.
+    val canPlayStreams = settingsState.canPlayStreams || hasEnabledStreamAddon
     val isLocked: (PremiumFeature) -> Boolean = remember(accessTier) {
         { feature -> PremiumAccess.isPremiumLocked(feature, accessTier) }
     }
@@ -217,19 +254,98 @@ fun DetailScreen(
     val traktListLocked = isLocked(PremiumFeature.TRAKT_LIST_MANAGER)
     val chooseSourceLocked = isLocked(PremiumFeature.CHOOSE_SOURCE_PREMIUM)
     var showActionSheet by remember { mutableStateOf(false) }
+    var requestPlaybackOptions by remember(type, id) { mutableStateOf(false) }
     var resolvedUrl by remember { mutableStateOf("") }
     var resolvedUrlIsTemporary by remember { mutableStateOf(false) }
     var showTrailer by remember { mutableStateOf(false) }
+    val trailerOrientation = rememberTrailerOrientation()
+    var pendingWatchedChange by remember(type, id) { mutableStateOf<Boolean?>(null) }
+    var showRatingDialog by remember(type, id) { mutableStateOf(false) }
     var sourcePickerState by remember { mutableStateOf<TvSourcePickerState?>(null) }
+    var sourcePickerPlex by remember(plex) { mutableStateOf<List<PlexMediaPlayback>>(emptyList()) }
+    var sourcePickerServers by remember(settingsState.personalDataUserId, settingsState.jellyfinServerRevision,
+        settingsState.embyConnectionRevision) { mutableStateOf<List<LibraryServerPlayback>>(emptyList()) }
+
+    var openingSources by remember { mutableStateOf(false) }
     var sourcePickerSeason by remember { mutableStateOf<Int?>(null) }
     var sourcePickerEpisode by remember { mutableStateOf<Int?>(null) }
-    var jellyfinAvailableEpisodes by remember(type, id) {
-        mutableStateOf<Set<Pair<Int, Int>>>(emptySet())
-    }
-    // Tracks whether the current stream resolution is for download (not playback)
-    var pendingEpisodeDownload by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     val context = LocalContext.current
     val isTvDevice = remember(context) { DeviceFormFactor.isTv(context) }
+    val canDownload = !isTvDevice && libraryAccess
+    val enabledDownloadAddons = addonState.addons.filter { it.canResolveStreams() }
+    var showDownloadScope by remember(type, id, settingsState.personalDataUserId) { mutableStateOf(false) }
+    var downloadTarget by remember(type, id, settingsState.personalDataUserId) { mutableStateOf<DetailDownloadTarget?>(null) }
+    var downloadSourcePicker by remember(type, id, settingsState.personalDataUserId) { mutableStateOf(false) }
+    var preparingSourceDownload by remember(type, id, settingsState.personalDataUserId) { mutableStateOf(false) }
+
+    fun downloadSource(stream: com.torve.data.addon.ParsedStream) {
+        val item = state.mediaItem ?: return
+        if (!canDownload || preparingSourceDownload) return
+        val season = state.streamContextSeason
+        val episode = state.streamContextEpisode
+        val target = if (season != null && episode != null) EpisodeTarget(season, episode) else null
+        preparingSourceDownload = true
+        coroutineScope.launch {
+            val message = try {
+                users.withPersonalDataScope {
+                    val result = withTimeoutOrNull(40_000L) {
+                        bulkDownloadManager.enqueueSource(item, target, stream, settingsViewModel.getDebridProvider(),
+                            settingsViewModel.getDebridApiKey())
+                    }
+                    if (result == null) R.string.error_download_failed else {
+                        DownloadWorker.enqueue(context.applicationContext, result)
+                        downloadViewModel.loadDownloads()
+                        R.string.action_download_queued
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { R.string.error_download_failed }
+            finally { preparingSourceDownload = false }
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    val syncCoordinator: com.torve.android.sync.SyncCoordinator = koinInject()
+    val syncState by syncCoordinator.state.collectAsState()
+    var showTvPicker by remember(type, id) { mutableStateOf(false) }
+    var tvHandoffBusy by remember(type, id) { mutableStateOf(false) }
+    val tvTargets = remember(syncState.devices, syncState.deviceId) {
+        syncCoordinator.targetDevices().filter { it.deviceType.contains("tv", ignoreCase = true) }
+    }
+    if (showTvPicker) com.torve.android.ui.sync.SyncDevicePickerDialog(
+        title = stringResource(R.string.detail_play_on_tv),
+        devices = tvTargets,
+        onSelectDevice = { device ->
+            val item = state.mediaItem
+            val tmdbId = item?.tmdbId?.takeIf { it > 0 } ?: id.takeIf { it > 0 }
+            showTvPicker = false
+            if (item != null && tmdbId != null && !tvHandoffBusy) coroutineScope.launch {
+                tvHandoffBusy = true
+                try {
+                    val result = syncCoordinator.sendPlaybackIntent(
+                        targetDeviceId = device.id, contentId = tmdbId.toString(), providerTarget = "torve",
+                        // The paired TV selects its own next episode. Do not apply a
+                        // phone episode's resume offset to a different TV episode.
+                        positionMs = if (item.type == MediaType.MOVIE) state.primaryPlaybackTarget.positionMs ?: 0L else 0L,
+                        mediaType = if (item.type == MediaType.SERIES) "tv" else "movie",
+                    )
+                    android.widget.Toast.makeText(context,
+                        if (result.isSuccess) context.getString(R.string.player_sent_to, device.deviceName)
+                        else result.exceptionOrNull()?.message ?: context.getString(R.string.player_cannot_handoff),
+                        android.widget.Toast.LENGTH_LONG).show()
+                } finally { tvHandoffBusy = false }
+            }
+        },
+        onDismiss = { showTvPicker = false },
+        onManageDevices = onDevicesClick ?: onSettingsClick,
+    )
+
+    fun launchPlayback(url: String, fallback: String, season: Int?, episode: Int?, imdbId: String?, autoSource: Boolean) {
+        com.torve.android.ui.player.PlaybackMetadataStore.stage(org.koin.java.KoinJavaComponent.getKoin().get<com.torve.data.auth.UserIdProvider>().currentDataUserId(), viewModel.state.value)
+        viewModel.onPlaybackLaunched(season, episode)
+        showActionSheet = false
+        resolvedUrl = ""
+        onPlayClick(url, fallback, season, episode, imdbId, autoSource)
+    }
 
     LaunchedEffect(state.mediaItem, state.similar) {
         state.mediaItem?.let { item ->
@@ -241,37 +357,110 @@ fun DetailScreen(
         }
     }
 
-    fun openSourcePickerOrProvider(season: Int? = null, episode: Int? = null) {
+    fun playPlex(route: PlexMediaPlayback, item: MediaItem, season: Int?, episode: Int?): Boolean {
+        if (plex?.stage(route) != true) return false
+        viewModel.cancelSourceLookup()
+        requestPlaybackOptions = false
+        sourcePickerState = null
+        sourcePickerPlex = emptyList()
+        sourcePickerServers = emptyList()
+        launchPlayback(route.url, "", season, episode, item.imdbId, false)
+        return true
+    }
+
+    suspend fun playEmby(item: MediaItem, season: Int?, episode: Int?): Boolean {
+        val route = try {
+            embyLibrary.playback(item, season, episode)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        if (!embyLibrary.allowed() || route.owner != users.currentDataUserId() || viewModel.state.value.mediaItem?.id != item.id) return false
+        viewModel.cancelSourceLookup()
+        sourcePickerState = null
+        sourcePickerPlex = emptyList()
+        sourcePickerServers = emptyList()
+        requestPlaybackOptions = false
+        PendingAuthenticatedPlayback.stage(route.url, route.owner, route.headers)
+        launchPlayback(route.url, "", season, episode, item.imdbId, false)
+        return true
+    }
+
+    fun openSourcePickerOrProvider(season: Int? = null, episode: Int? = null, preferPlex: Boolean = true) {
         val item = state.mediaItem ?: return
+        if (openingSources) return
         if (season != null && episode != null) {
             viewModel.selectEpisodeForPlayback(season, episode)
         }
+        openingSources = true
+        val owner = users.currentDataUserId()
         coroutineScope.launch {
-            val picker = buildMobileDetailPickerState(
-                item = item,
-                seasonNumber = season,
-                episodeNumber = episode,
-                downloadRepository = downloadRepository,
-                jellyfinLibrary = jellyfinLibrary,
-                lanLibraryConsumer = lanLibraryConsumer,
-                networkMonitor = networkMonitor,
-                wifiOnlyForLan = settingsState.lanPlaybackWifiOnly,
-            )
-            val hasDirectSource = picker.options.any { opt ->
-                opt.route is PlaybackRoute.LocalFile ||
-                    opt.route is PlaybackRoute.JellyfinStream ||
-                    opt.route is PlaybackRoute.LanDesktopStream
-            }
-            if (!hasDirectSource) {
-                if (canPlayStreams) {
-                    viewModel.fetchStreams(season = season, episode = episode)
-                } else {
-                    onOpenAddonCatalog?.invoke()
+            try {
+                val playbackTarget = item.plexPlaybackTarget(season, episode)
+                val choice = plexPlayback.choiceFor(playbackTarget).takeIf { preferPlex }
+                if (choice != null) {
+                    val route = plex?.playbackWithTracks(choice)
+                    val now = viewModel.state.value
+                    val target = now.primaryPlaybackTarget
+                    if (now.mediaItem?.plexPlaybackTarget(target.season, target.episode) != playbackTarget || plex?.isCurrent() != true) return@launch
+                    if (route == null || !playPlex(route, item, season, episode)) {
+                        android.widget.Toast.makeText(context, "Couldn’t play the selected Plex version.", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                    return@launch
                 }
-            } else {
-                sourcePickerSeason = season
-                sourcePickerEpisode = episode
-                sourcePickerState = picker
+                val knownPlexStatus = if (item.type == MediaType.SERIES && season == state.selectedSeason) {
+                    plexDetail.episodes[episode] ?: plexDetail.title?.takeUnless { it.available }
+                } else if (item.type == MediaType.MOVIE) plexDetail.title else null
+                val cached = plexPlayback.sources.takeIf { plexPlayback.matches(playbackTarget) && it.isNotEmpty() && plex?.isCurrent() == true }
+                val plexRoutes = cached ?: if ((!preferPlex || knownPlexStatus?.available != false) && !item.isContentPlaceholder && !item.isStubDetail &&
+                    item.catalogueNotice == null && (item.type != MediaType.SERIES || (season != null && episode != null))) {
+                    plex?.playbackOptions(item, plexDetail.match, season, episode).orEmpty()
+                } else emptyList()
+                val plexRoute = plexRoutes.singleOrNull()
+                if (users.currentDataUserId() != owner || viewModel.state.value.mediaItem?.id != item.id) return@launch
+                if (plex?.isCurrent() == true) plexPlayback.updateSources(playbackTarget, plexRoutes)
+                if (preferPlex && plexRoute != null && playPlex(plexRoute, item, season, episode)) return@launch
+                val serverRoutes = if (!preferPlex && libraryAccess) users.withPersonalDataScope {
+                    jellyfinLibrary.serverPlaybackOptions(item, season, episode) +
+                        embyLibrary.serverPlaybackOptions(item, season, episode)
+                } else emptyList()
+                val picker = buildMobileDetailPickerState(
+                    item = item,
+                    seasonNumber = season,
+                    episodeNumber = episode,
+                    downloadRepository = downloadRepository,
+                    jellyfinLibrary = jellyfinLibrary,
+                    lanLibraryConsumer = lanLibraryConsumer,
+                    networkMonitor = networkMonitor,
+                    wifiOnlyForLan = settingsState.lanPlaybackWifiOnly,
+                    includeJellyfin = preferPlex && libraryAccess && settingsState.jellyfinConfigured,
+                )
+                if (users.currentDataUserId() != owner || viewModel.state.value.mediaItem?.id != item.id) return@launch
+                val currentPlexRoutes = plexRoutes.takeIf { plex?.isCurrent() == true }.orEmpty()
+                val hasDirectSource = currentPlexRoutes.isNotEmpty() || serverRoutes.isNotEmpty() || picker.options.any { opt ->
+                    opt.route is PlaybackRoute.LocalFile ||
+                        opt.route is PlaybackRoute.JellyfinStream ||
+                        opt.route is PlaybackRoute.LanDesktopStream
+                }
+                if (!hasDirectSource) {
+                    val embyAvailable = if (item.type == MediaType.SERIES) "s${season}e$episode" in emby?.episodeKeys.orEmpty()
+                        else emby?.titleAvailable == true
+                    if (preferPlex && embyAvailable && playEmby(item, season, episode)) return@launch
+                    if (canPlayStreams) {
+                        viewModel.fetchStreams(season = season, episode = episode)
+                    } else {
+                        onOpenAddonCatalog?.invoke()
+                    }
+                } else {
+                    sourcePickerSeason = season
+                    sourcePickerEpisode = episode
+                    sourcePickerPlex = currentPlexRoutes
+                    sourcePickerServers = serverRoutes
+                    sourcePickerState = picker
+                }
+            } finally {
+                openingSources = false
             }
         }
     }
@@ -288,20 +477,24 @@ fun DetailScreen(
         viewModel.setSettingsProvider { settingsViewModel }
         viewModel.setDeviceCodecCaps(DeviceCodecProbe.probe())
     }
-    LaunchedEffect(type, id) {
-        if (id <= 0) {
-            onBack()
-            return@LaunchedEffect
-        }
-        viewModel.loadDetail(type, id)
-    }
-
-    LaunchedEffect(state.mediaItem?.tmdbId, state.mediaLifecycleStatus?.state) {
-        val media = state.mediaItem
-        jellyfinAvailableEpisodes = if (media?.type == MediaType.SERIES && media.tmdbId != null) {
-            runCatching { jellyfinLibrary.findAvailableEpisodes(media.tmdbId!!) }.getOrDefault(emptySet())
+    LaunchedEffect(type, id, extensionSeedJson) {
+        if (extensionSeedJson != null) {
+            val seed = com.torve.presentation.apple.AppleCatalogueDetail.decode(extensionSeedJson)
+            if (viewModel.state.value.mediaItem?.id != seed.id) {
+                val features = com.torve.presentation.apple.AppleNativeFeatures(org.koin.mp.KoinPlatform.getKoin())
+                val full = features.catalogueDetail(extensionSeedJson, settingsState.appLanguage.code)
+                viewModel.loadExtensionDetailFromSelection(full, seed)
+            }
         } else {
-            emptySet()
+            viewModel.ensureDetailLoadedFromSelection(type, id, detailSelection)
+        }
+    }
+    var episodeEntryApplied by androidx.compose.runtime.saveable.rememberSaveable(type, id, initialSeason, initialEpisode) { mutableStateOf(false) }
+    LaunchedEffect(state.mediaItem?.tmdbId, state.isLoading, initialSeason, initialEpisode) {
+        if (!episodeEntryApplied && !state.isLoading && state.mediaItem?.tmdbId == id && initialSeason != null && initialEpisode != null) {
+            episodeEntryApplied = true
+            viewModel.selectEpisodeForPlayback(initialSeason, initialEpisode, pinPlaybackTarget = true)
+            viewModel.loadSeasonDetail(id, initialSeason)
         }
     }
 
@@ -311,9 +504,10 @@ fun DetailScreen(
         var resumeCount = 0
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.restoreSourcesAfterPlayback()
                 // Skip the initial resume — loadDetail already handles it.
                 if (resumeCount++ > 0) {
-                    viewModel.refreshWatchState()
+                    viewModel.resumeDetail()
                     viewModel.refreshMediaLifecycleStatus()
                 }
             }
@@ -341,7 +535,7 @@ fun DetailScreen(
     LaunchedEffect(state.usenetPlaybackIntent) {
         val intent = state.usenetPlaybackIntent ?: return@LaunchedEffect
         val item = state.mediaItem
-        onPlayClick(
+        launchPlayback(
             /* url = */ intent.url,
             /* fallbackUrl = */ "",
             /* season = */ state.streamContextSeason,
@@ -378,41 +572,12 @@ fun DetailScreen(
             resolvedUrlIsTemporary = resolved.isTemporary
             viewModel.clearResolvedStream()
 
-            // If this resolution was triggered by an episode download button,
-            // enqueue the download directly instead of showing the action sheet.
-            val dlTarget = pendingEpisodeDownload
-            if (dlTarget != null) {
-                val item = state.mediaItem
-                android.util.Log.w(
-                    "DetailScreen",
-                    "pendingEpisodeDownload resolved: hasItem=${item != null} urlConfigured=${url.isNotBlank()}",
-                )
-                if (item != null) {
-                    val (s, e) = dlTarget
-                    val dlTitle = "${item.title} S${s.toString().padStart(2, '0')}E${e.toString().padStart(2, '0')}"
-                    android.util.Log.w("DetailScreen", "Calling downloadViewModel.enqueueDownload for $dlTitle")
-                    downloadViewModel.enqueueDownload(
-                        com.torve.domain.model.Download(
-                            id = "${item.tmdbId}_${s}_${e}_${System.currentTimeMillis()}",
-                            mediaId = item.tmdbId.toString(),
-                            mediaType = item.type,
-                            title = dlTitle,
-                            posterUrl = item.posterUrl,
-                            streamUrl = url,
-                            status = com.torve.domain.model.DownloadStatus.PENDING,
-                            seasonNumber = s,
-                            episodeNumber = e,
-                        ),
-                    )
-                    android.widget.Toast.makeText(
-                        context,
-                        context.getString(R.string.notif_download_started) + ": $dlTitle",
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
-                }
-                pendingEpisodeDownload = null
-            } else {
+            if (requestPlaybackOptions) {
+                requestPlaybackOptions = false
                 showActionSheet = true
+            } else {
+                launchPlayback(url, fallback, state.streamContextSeason, state.streamContextEpisode,
+                    state.mediaItem?.imdbId, resolved.isTemporary)
             }
         }
     }
@@ -423,8 +588,11 @@ fun DetailScreen(
         globalDefaultPresetId = settingsState.globalDefaultPresetId,
     )
     val detailScrollState = rememberScrollState()
-    val compactBackThresholdPx = with(LocalDensity.current) { 80.dp.toPx() }
-    val useCompactBackButton = detailScrollState.value >= compactBackThresholdPx
+    val reduceArtworkMotion = com.torve.android.tv.settings.rememberTvReduceMotionPreference()
+    val heroHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.34f).coerceIn(180.dp, 330.dp)
+    var primaryActionAboveViewport by remember(type, id) { mutableStateOf(false) }
+    LaunchedEffect(state.returnToPrimaryRequestId) { if (state.returnToPrimaryRequestId > 0) detailScrollState.scrollTo(0) }
+
 
     CompositionLocalProvider(
         LocalCardStyle provides defaultCardStyle,
@@ -477,52 +645,52 @@ fun DetailScreen(
                 val detailRatings = remember(item.ratings, item.rating) {
                     item.ratings.withFallbackTmdbScore(item.rating)
                 }
-                val hasRenderableDetailProviders = remember(detailRatings, settingsState.ratingPrefs) {
-                    detailRatings?.hasAnyEnabledDisplayValue(settingsState.ratingPrefs) == true
-                }
-                val torveDetailScore = remember(detailRatings, settingsState.ratingPrefs) {
-                    detailRatings?.takeIf { settingsState.ratingPrefs.showTorveScoreOnDetailPage }
-                        ?.let { calculateTorveScore(it, settingsState.ratingPrefs.torveWeights) }
+                val artworkUrl = if (item.isContentPlaceholder) null else item.titlelessBackdropUrl ?: item.backdropUrl ?: item.posterUrl
+                val useArtworkColors = !com.torve.android.ui.community.LocalPersonalAppearance.current.active
+                var artworkColors by remember(artworkUrl) { mutableStateOf<DetailArtworkColors?>(null) }
+                if (useArtworkColors) {
+                    DetailArtworkBackground(MaterialTheme.colorScheme.background, artworkColors, Modifier.matchParentSize())
                 }
 
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(detailScrollState),
+                        .verticalScroll(detailScrollState)
+                        .navigationBarsPadding(),
                 ) {
                     // ── Immersive Backdrop ──
-                    // Taller than before, deeper gradient, content overlaid
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(360.dp),
+                            .height(heroHeight),
                     ) {
-                        // Content-policy hardening: never request real artwork for locked items
-                        val detailImageModel = if (item.isContentPlaceholder || item.isStubDetail) null
-                            else item.backdropUrl ?: item.posterUrl
-                        AsyncImage(
-                            model = detailImageModel,
-                            contentDescription = if (item.isContentPlaceholder || item.isStubDetail) null else item.title,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Brush.verticalGradient(HeroGradient)),
+                        DetailArtwork(
+                            url = artworkUrl,
+                            modifier = Modifier.matchParentSize(),
+                            gradualFade = !isTvDevice,
+                            artworkLayer = {
+                                if (!isTvDevice) {
+                                    val scroll = detailScrollState.value.toFloat()
+                                    val motionEnabled = !reduceArtworkMotion && (android.os.Build.VERSION.SDK_INT < 26 ||
+                                        android.animation.ValueAnimator.areAnimatorsEnabled())
+                                    translationY = phoneDetailArtworkOffset(scroll, size.height, motionEnabled)
+                                    alpha = phoneDetailArtworkOpacity(scroll, size.height)
+                                }
+                            },
+                            onColors = if (useArtworkColors) { colors -> artworkColors = colors } else null,
                         )
 
+                        Box(Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp, vertical = 10.dp)) {
+                            com.torve.android.ui.product.ArtworkTitle(item, logoUrl = cinematicLogoUrl, onDarkArtwork = false)
+                        }
                         // Back button removed — floating version below
                     }
 
                     // ── Content Section ──
-                    Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    Column(modifier = Modifier.align(Alignment.CenterHorizontally)
+                        .widthIn(max = 960.dp).fillMaxWidth().padding(horizontal = 20.dp)) {
                         // Title
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.displaySmall,
-                            color = Snow,
-                        )
+
 
                         // LAN-library presence pill (Prompt 9C). Hidden
                         // when no desktop hub on the same account is
@@ -533,89 +701,40 @@ fun DetailScreen(
                             modifier = Modifier.padding(top = 6.dp),
                         )
 
-                        if (state.isInLibrary) {
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier
-                                    .background(Graphite, RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                        Spacer(Modifier.height(8.dp))
+
+                        // Tagline
+                        item.tagline?.let { tagline ->
+                            if (tagline.isNotBlank()) {
+                                Spacer(Modifier.height(20.dp))
                                 Text(
-                                    text = stringResource(R.string.detail_in_library),
-                                    color = Amber,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
+                                    text = tagline,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontStyle = FontStyle.Italic,
                                 )
                             }
                         }
+
+
+
+                        MobileDetailMetadata(item, detailRatings, settingsState.ratingPrefs, plexDetail.title,
+                            jellyfinCopies?.titleAvailable, emby?.titleStatus)
 
                         Spacer(Modifier.height(8.dp))
 
-                        // Metadata row — year • runtime • rating
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            item.year?.let {
-                                MetadataText(it.toString())
-                            }
-                            item.runtime?.let { runtime ->
-                                if (runtime > 0) {
-                                    MetadataText("•")
-                                    MetadataText(FormatUtil.formatRuntime(runtime))
-                                }
-                            }
-                            torveDetailScore?.let {
-                                MetadataText("•")
-                                Text(
-                                    text = "Torve ${"%.0f".format(it)}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Amber,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-
-                        // Genre pills
                         if (item.genres.isNotEmpty()) {
-                            Spacer(Modifier.height(12.dp))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                item.genres.forEach { genre ->
-                                    GenrePill(genre.name)
-                                }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                item.genres.forEach { genre -> GenrePill(genre.name) }
                             }
                         }
-
-                        // Multi-source rating pills
-                        if (settingsState.ratingPrefs.showRatingsOnDetailPage && detailRatings != null) {
-                            if (hasRenderableDetailProviders) {
-                                Spacer(Modifier.height(12.dp))
-                                MultiRatingPills(
-                                    ratings = detailRatings,
-                                    prefs = settingsState.ratingPrefs.copy(
-                                        maxRatingsOnCard = settingsState.ratingPrefs.enabledProviders.size.coerceAtLeast(1),
-                                    ),
-                                )
-                                Spacer(Modifier.height(10.dp))
-                            }
-                            if (hasRenderableDetailProviders || torveDetailScore != null) {
-                                DetailRatingsAttribution(
-                                    ratings = detailRatings,
-                                    prefs = settingsState.ratingPrefs,
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.height(20.dp))
-
                         // ── Action Buttons ──
-                        if (item.imdbId != null) {
-                            // Play button — full width, amber, prominent
+                        Spacer(Modifier.height(12.dp))
+                        if (item.id.isNotBlank()) {
+                            val primaryPlayback: @Composable RowScope.() -> Unit = {
                             Button(
+                                accented = true,
                                 onClick = {
                                     if (streamPlaybackLocked) {
                                         onLockedFeatureClick(PremiumFeature.STREAM_PLAYBACK)
@@ -623,8 +742,8 @@ fun DetailScreen(
                                         // Always probe local download, Jellyfin, and LAN before
                                         // falling back to an online stream provider.
                                         if (item.type == MediaType.SERIES) {
-                                            val ctxS = state.streamContextSeason
-                                            val ctxE = state.streamContextEpisode
+                                            val ctxS = state.streamContextSeason ?: state.nextEpisode?.season
+                                            val ctxE = state.streamContextEpisode ?: state.nextEpisode?.episode
                                             if (ctxS != null && ctxE != null) {
                                                 openSourcePickerOrProvider(ctxS, ctxE)
                                             } else {
@@ -636,21 +755,23 @@ fun DetailScreen(
                                     }
                                 },
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(52.dp),
-                                enabled = !state.isLoadingStreams && !state.isResolving,
+                                    .weight(1f)
+                                    .height(48.dp).testTag("detail_primary_play")
+                                    .onGloballyPositioned { primaryActionAboveViewport = it.boundsInRoot().bottom <= 0f },
+                                enabled = !state.isLoadingStreams && !state.isResolving && !openingSources,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Amber,
-                                    contentColor = Obsidian,
+                                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = .18f),
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
                                     disabledContainerColor = Amber.copy(alpha = 0.4f),
                                 ),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(24.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             ) {
-                                if (state.isLoadingStreams || state.isResolving) {
+                                if (state.isLoadingStreams || state.isResolving || openingSources) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(20.dp),
                                         strokeWidth = 2.dp,
-                                        color = Obsidian,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text(
@@ -665,57 +786,14 @@ fun DetailScreen(
                                         modifier = Modifier.size(22.dp),
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    val primaryPlayLabel = state.primaryPlayLabel
-                                    val playLabel = when {
-                                        streamPlaybackLocked -> stringResource(R.string.premium_unlock_with_lifetime)
-                                        item.type == MediaType.SERIES && state.streamContextSeason != null && state.streamContextEpisode != null ->
-                                            "Watch now · S${state.streamContextSeason.toString().padStart(2, '0')}E${state.streamContextEpisode.toString().padStart(2, '0')}"
-                                        primaryPlayLabel.equals("Play", ignoreCase = true) -> "Watch now"
-                                        primaryPlayLabel.startsWith("Resume", ignoreCase = true) -> "Watch now · $primaryPlayLabel"
-                                        else -> primaryPlayLabel
-                                    }
-                                    Text(
-                                        playLabel,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                    )
+                                    val playLabel = if (streamPlaybackLocked) {
+                                        stringResource(R.string.premium_unlock_with_lifetime)
+                                    } else detailPlaybackLabel(state)
+                                    DetailPlaybackButtonLabel(playLabel)
                                 }
                             }
 
-                            MediaLifecycleAction(
-                                status = state.mediaLifecycleStatus,
-                                isLoading = state.isLoadingMediaLifecycle,
-                                error = state.mediaLifecycleError,
-                                message = state.mediaLifecycleMessage,
-                                selectedSeason = state.selectedSeason,
-                                isSeries = item.type == MediaType.SERIES,
-                                onRequest = { viewModel.requestPermanentCopy() },
-                                onRetry = viewModel::retryMediaLifecycleRequest,
-                                onDeleteRequest = viewModel::deleteMediaLifecycleRequest,
-                                onRefresh = viewModel::refreshMediaLifecycleStatus,
-                            )
-
-                            // Watch Trailer button
-                            state.mediaItem?.trailerKey?.let {
-                                Spacer(Modifier.height(10.dp))
-                                OutlinedButton(
-                                    onClick = { showTrailer = true },
-                                    modifier = Modifier.fillMaxWidth().height(44.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Movie,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        stringResource(R.string.detail_watch_trailer),
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
-                                }
                             }
-
                             if (state.isLoadingStreams || state.isResolving || state.streams.isNotEmpty()) {
                                 Spacer(Modifier.height(10.dp))
                                 DetailPlaybackReadinessCard(
@@ -805,17 +883,34 @@ fun DetailScreen(
                                     ),
                                 )
 
+                                if (item.type == MediaType.MOVIE) onCollectionsClick?.let { open ->
+                                    add(DetailSecondaryActionSpec(
+                                        label = stringResource(R.string.detail_explore_collections),
+                                        icon = Icons.Rounded.CollectionsBookmark,
+                                        containerColor = Graphite,
+                                        contentColor = Snow,
+                                        testTag = "detail_collections",
+                                        onClick = { open(item) },
+                                    ))
+                                }
+
                                 if (settingsState.traktConnected) {
+                                    if (onOpenTraktLists != null) add(DetailSecondaryActionSpec(
+                                        label = "Trakt lists", icon = Icons.Rounded.PlaylistAdd,
+                                        containerColor = Graphite, contentColor = Snow,
+                                        onClick = { if (traktListLocked) onLockedFeatureClick(PremiumFeature.TRAKT_LIST_MANAGER) else onOpenTraktLists() },
+                                    ))
                                     add(
                                         DetailSecondaryActionSpec(
                                             label = when {
                                                 watchedStatusLocked -> stringResource(R.string.premium_unlock_with_lifetime)
-                                                state.isMarkedWatched -> stringResource(R.string.detail_unwatched)
-                                                else -> stringResource(R.string.detail_watched)
+                                                item.type == MediaType.SERIES -> stringResource(R.string.detail_mark_show_watched)
+                                                state.isMarkedWatched -> stringResource(R.string.detail_mark_movie_unwatched)
+                                                else -> stringResource(R.string.detail_mark_movie_watched)
                                             },
                                             icon = when {
                                                 watchedStatusLocked -> Icons.Rounded.Lock
-                                                state.isMarkedWatched -> Icons.Rounded.VisibilityOff
+                                                state.isMarkedWatched && item.type != MediaType.SERIES -> Icons.Rounded.VisibilityOff
                                                 else -> Icons.Rounded.Visibility
                                             },
                                             containerColor = if (watchedStatusLocked) Amber.copy(alpha = 0.2f) else Graphite,
@@ -824,18 +919,28 @@ fun DetailScreen(
                                                 if (watchedStatusLocked) {
                                                     onLockedFeatureClick(PremiumFeature.WATCHED_STATUS_EDIT)
                                                 } else {
-                                                    if (state.isMarkedWatched) viewModel.markUnwatched()
-                                                    else viewModel.markWatched()
+                                                    pendingWatchedChange = item.type == MediaType.SERIES || !state.isMarkedWatched
                                                 }
                                             },
                                         ),
                                     )
+                                    if (item.type == MediaType.SERIES && (state.isMarkedWatched || state.watchedEpisodes.isNotEmpty())) {
+                                        add(DetailSecondaryActionSpec(
+                                            label = stringResource(R.string.detail_clear_show_history),
+                                            icon = if (watchedStatusLocked) Icons.Rounded.Lock else Icons.Rounded.VisibilityOff,
+                                            containerColor = Graphite, contentColor = Snow,
+                                            onClick = {
+                                                if (watchedStatusLocked) onLockedFeatureClick(PremiumFeature.WATCHED_STATUS_EDIT)
+                                                else pendingWatchedChange = false
+                                            },
+                                        ))
+                                    }
                                     add(
                                         DetailSecondaryActionSpec(
                                             label = if (traktListLocked) {
                                                 stringResource(R.string.premium_unlock_with_lifetime)
                                             } else {
-                                                state.userRating?.let { "Rated $it/10" } ?: "Rate"
+                                                state.userRating?.let { stringResource(R.string.detail_rated_value, it) } ?: stringResource(R.string.detail_your_rating)
                                             },
                                             icon = if (traktListLocked) Icons.Rounded.Lock else Icons.Rounded.Star,
                                             containerColor = when {
@@ -852,22 +957,75 @@ fun DetailScreen(
                                                 if (traktListLocked) {
                                                     onLockedFeatureClick(PremiumFeature.TRAKT_LIST_MANAGER)
                                                 } else {
-                                                    val next = when (val current = state.userRating) {
-                                                        null -> 7
-                                                        10 -> null
-                                                        else -> current + 1
-                                                    }
-                                                    viewModel.setUserRating(next)
+                                                    showRatingDialog = true
                                                 }
                                             },
                                         ),
                                     )
                                 }
                             }
-                            DetailSecondaryActionsGrid(
-                                actions = secondaryActions,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            val playbackOptions = DetailSecondaryActionSpec(
+                                label = "Playback options", icon = Icons.Rounded.PlayArrow,
+                                containerColor = Graphite, contentColor = Snow,
+                                onClick = { requestPlaybackOptions = true; openSourcePickerOrProvider(state.primaryPlaybackTarget.season, state.primaryPlaybackTarget.episode, preferPlex = false) })
+                            val renderSecondaryActions: @Composable (List<DetailSecondaryActionSpec>) -> Unit = { libraryActions ->
+                                val target = state.primaryPlaybackTarget
+                                val embyAvailable = if (item.type == MediaType.SERIES) {
+                                    "s${target.season}e${target.episode}" in emby?.episodeKeys.orEmpty()
+                                } else emby?.titleAvailable == true
+                                val embyAction = if (embyAvailable) listOf(DetailSecondaryActionSpec(
+                                    "Watch on Emby", Icons.Rounded.PlayArrow, Graphite, Snow, enabled = !openingSources,
+                                    onClick = {
+                                        openingSources = true
+                                        coroutineScope.launch {
+                                            try {
+                                                if (!playEmby(item, target.season, target.episode)) {
+                                                    android.widget.Toast.makeText(context, "Couldn’t play this video from Emby.",
+                                                        android.widget.Toast.LENGTH_LONG).show()
+                                                }
+                                            } finally { openingSources = false }
+                                        }
+                                    },
+                                )) else emptyList()
+                                val guestAction = if (seerrAllowed && !item.isContentPlaceholder && !item.isStubDetail &&
+                                    item.catalogueNotice == null && settingsState.seerrRequestSiteUrls.isNotEmpty()) {
+                                    listOf(DetailSecondaryActionSpec("Request from Seerr", Icons.Rounded.PlaylistAdd, Graphite, Snow,
+                                        onClick = { seerrRequestSeason = state.selectedSeason }))
+                                } else emptyList()
+                                DetailSecondaryActions(
+                                    title = item.title,
+                                    primaryContent = primaryPlayback,
+                                    watchlistAction = secondaryActions.firstOrNull(),
+                                    onPlayOnTv = if (!isTvDevice && (item.tmdbId ?: id) > 0 && !tvHandoffBusy) ({
+                                        syncCoordinator.refreshDevices()
+                                        showTvPicker = true
+                                    }) else null,
+                                    actions = libraryActions + guestAction + embyAction + secondaryActions + playbackOptions,
+                                    onTrailer = if (item.trailerKey != null) ({ showTrailer = true }) else null,
+                                    onDownload = if (canDownload && !item.isStubDetail && !item.isContentPlaceholder) ({
+                                        if (item.type == MediaType.SERIES) showDownloadScope = true
+                                        else downloadTarget = DetailDownloadTarget()
+                                    }) else null,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    libraryStatus = state,
+                                )
+                            }
+                            if (settingsState.optionalAppFeaturesLoaded && settingsState.optionalAppFeatures.arrStack) {
+                                DetailLibraryActions(
+                                    state = state,
+                                    isSeries = item.type == MediaType.SERIES,
+                                    onRequest = { season -> viewModel.requestPermanentCopy(seasons = season?.let(::listOf)) },
+                                    onRetry = viewModel::retryMediaLifecycleRequest,
+                                    onDeleteRequest = viewModel::deleteMediaLifecycleRequest,
+                                    onRefresh = { viewModel.refreshMediaLifecycleStatus(force = true) },
+                                    content = renderSecondaryActions,
+                                )
+                            } else {
+                                renderSecondaryActions(emptyList())
+                            }
+
+                            if (!streamPlaybackLocked) PlexPlaybackControls(plexPlayback, tv = false, modifier = Modifier.padding(top = 16.dp))
+                            com.torve.android.ui.home.ContinueWatchingManagementButton(item)
 
                             // Errors
                             StreamFilterUiText.visibleErrorMessage(
@@ -927,8 +1085,12 @@ fun DetailScreen(
                             }
                         }
 
+                        Spacer(Modifier.height(16.dp))
+                        com.torve.android.ui.community.FullSynopsis(item)
+
                         Spacer(Modifier.height(20.dp))
                         WhereToWatchSection(
+                            contentKey = "$type:$id",
                             offers = state.availability?.offers.orEmpty(),
                             isLoading = state.isLoadingAvailability,
                             error = com.torve.android.error.resolveErrorKey(context, state.availabilityError)
@@ -944,32 +1106,6 @@ fun DetailScreen(
                             },
                         )
 
-                        // Tagline
-                        item.tagline?.let { tagline ->
-                            if (tagline.isNotBlank()) {
-                                Spacer(Modifier.height(20.dp))
-                                Text(
-                                    text = "\"$tagline\"",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = Amber.copy(alpha = 0.8f),
-                                    fontStyle = FontStyle.Italic,
-                                )
-                            }
-                        }
-
-                        // Overview
-                        item.overview?.let { overview ->
-                            if (overview.isNotBlank()) {
-                                Spacer(Modifier.height(16.dp))
-                                Text(
-                                    text = overview,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Torve.colors.textSecondary,
-                                    lineHeight = MaterialTheme.typography.bodyMedium.lineHeight,
-                                )
-                            }
-                        }
-
                         // ── Director ──
                         item.director?.let { director ->
                             Spacer(Modifier.height(16.dp))
@@ -980,13 +1116,14 @@ fun DetailScreen(
                                     color = Torve.colors.textTertiary,
                                     fontWeight = FontWeight.Medium,
                                 )
+                                Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = director,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = Amber,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = if (item.directorId != null && onPersonClick != null) {
-                                        Modifier.clickable { onPersonClick(item.directorId!!) }
+                                        Modifier.clickable { viewModel.leaveDetail(); onPersonClick(item.directorId!!) }
                                     } else {
                                         Modifier
                                     },
@@ -999,7 +1136,7 @@ fun DetailScreen(
                             Spacer(Modifier.height(12.dp))
                             Column {
                                 Text(
-                                    text = "Downloading ${bulkProgress.currentEpisodeLabel} (${bulkProgress.completedEpisodes}/${bulkProgress.totalEpisodes})",
+                                    text = localizedUiText("Downloading ${bulkProgress.currentEpisodeLabel} (${bulkProgress.completedEpisodes}/${bulkProgress.totalEpisodes})"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Amber,
                                 )
@@ -1017,67 +1154,27 @@ fun DetailScreen(
                         if (item.type == MediaType.SERIES && item.seasons.isNotEmpty()) {
                             Spacer(Modifier.height(24.dp))
                             EpisodeSelector(
+                                hideUnwatchedSpoilers = state.hideUnwatchedSpoilers,
                                 seasons = item.seasons,
                                 selectedSeason = state.selectedSeason,
                                 seasonDetail = state.seasonDetail,
                                 isLoadingSeasonDetail = state.isLoadingSeasonDetail,
                                 watchedEpisodes = state.watchedEpisodes,
-                                availableInJellyfinEpisodes = jellyfinAvailableEpisodes,
+                                jellyfinCopies = jellyfinCopies,
+                                embyCopies = emby,
+                                plexAvailability = plexDetail.episodes,
                                 seriesRatings = item.ratings.withFallbackTmdbScore(item.rating),
                                 onSeasonSelected = { seasonNum ->
-                                    item.tmdbId?.let { tvId ->
-                                        viewModel.loadSeasonDetail(tvId, seasonNum)
-                                    }
+                                    if (extensionSeedJson != null) viewModel.selectExtensionSeason(seasonNum)
+                                    else item.tmdbId?.let { viewModel.loadSeasonDetail(it, seasonNum) }
                                 },
                                 onEpisodePlay = { season, episode ->
                                     openSourcePickerOrProvider(season, episode)
                                 },
-                                onEpisodeDownload = { season, episode ->
-                                    if (settingsState.connectedDebridProviders.isNotEmpty()) {
-                                        pendingEpisodeDownload = season to episode
-                                        viewModel.fetchStreams(season = season, episode = episode)
-                                    }
-                                },
-                                onDownloadSeason = { season ->
-                                    if (settingsState.connectedDebridProviders.isNotEmpty()) {
-                                        val media = state.mediaItem ?: return@EpisodeSelector
-                                        val seasonObj = media.seasons.find { it.seasonNumber == season }
-                                        val epCount = seasonObj?.episodeCount ?: return@EpisodeSelector
-                                        coroutineScope.launch {
-                                            val episodes = bulkDownloadManager.buildSeasonTargets(season, epCount)
-                                            val ids = bulkDownloadManager.enqueueBulk(
-                                                mediaItem = media,
-                                                episodes = episodes,
-                                                debridProvider = settingsViewModel.getDebridProvider(),
-                                                debridApiKey = settingsViewModel.getDebridApiKey(),
-                                                debridAccounts = settingsViewModel.getDebridAccounts(),
-                                                preferences = settingsViewModel.buildStreamPreferences(),
-                                                deviceCaps = DeviceCodecProbe.probe(),
-                                            )
-                                            ids.forEach { DownloadWorker.enqueue(context, it) }
-                                            downloadViewModel.loadDownloads()
-                                        }
-                                    }
-                                },
-                                onDownloadAll = {
-                                    if (settingsState.connectedDebridProviders.isNotEmpty()) {
-                                        val media = state.mediaItem ?: return@EpisodeSelector
-                                        coroutineScope.launch {
-                                            val episodes = bulkDownloadManager.buildAllSeasonsTargets(media)
-                                            val ids = bulkDownloadManager.enqueueBulk(
-                                                mediaItem = media,
-                                                episodes = episodes,
-                                                debridProvider = settingsViewModel.getDebridProvider(),
-                                                debridApiKey = settingsViewModel.getDebridApiKey(),
-                                                debridAccounts = settingsViewModel.getDebridAccounts(),
-                                                preferences = settingsViewModel.buildStreamPreferences(),
-                                                deviceCaps = DeviceCodecProbe.probe(),
-                                            )
-                                            ids.forEach { DownloadWorker.enqueue(context, it) }
-                                            downloadViewModel.loadDownloads()
-                                        }
-                                    }
-                                },
+                                showDownloads = canDownload,
+                                onEpisodeDownload = { season, episode -> downloadTarget = DetailDownloadTarget(season, episode) },
+                                onDownloadSeason = { season -> downloadTarget = DetailDownloadTarget(season) },
+                                onDownloadAll = { downloadTarget = DetailDownloadTarget() },
                                 onMarkSeasonWatched = { season ->
                                     if (watchedStatusLocked) {
                                         onLockedFeatureClick(PremiumFeature.WATCHED_STATUS_EDIT)
@@ -1095,12 +1192,15 @@ fun DetailScreen(
                             )
                         }
 
+                        if (state.sourceStatistics.isNotEmpty() || state.isLoadingStreams) {
+                            com.torve.android.ui.community.SourceStatisticsButton(state.sourceStatistics, state.isLoadingStreams || state.isLoadingMoreSources)
+                        }
                         // ── Cast ──
                         if (item.cast.isNotEmpty()) {
                             Spacer(Modifier.height(24.dp))
                             SectionHeader(
                                 title = stringResource(R.string.detail_cast),
-                                modifier = Modifier.padding(horizontal = 0.dp),
+                                contentPadding = PaddingValues(vertical = 8.dp),
                             )
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1112,19 +1212,22 @@ fun DetailScreen(
                                         character = castMember.character,
                                         profileUrl = castMember.profileUrl,
                                         onClick = {
-                                            onPersonClick?.invoke(castMember.id)
+                                            if (castMember.id > 0) { viewModel.leaveDetail(); onPersonClick?.invoke(castMember.id) }
                                         },
                                     )
                                 }
                             }
                         }
 
+                        Spacer(Modifier.height(24.dp))
+                        com.torve.android.ui.community.ContentCommunityPanel(item)
+
                         // ── Similar ──
                         if (state.similar.isNotEmpty()) {
                             Spacer(Modifier.height(24.dp))
                             SectionHeader(
                                 title = stringResource(R.string.detail_more_like_this),
-                                modifier = Modifier.padding(horizontal = 0.dp),
+                                contentPadding = PaddingValues(vertical = 8.dp),
                             )
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1140,7 +1243,7 @@ fun DetailScreen(
                             }
                         }
 
-                        Spacer(Modifier.height(32.dp))
+                        Spacer(Modifier.height(88.dp))
                     }
                 }
 
@@ -1171,7 +1274,7 @@ fun DetailScreen(
                                 }
                             } else null,
                         ) {
-                            Text(text = message, style = MaterialTheme.typography.bodySmall)
+                            Text(text = localizedUiText(message), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -1188,7 +1291,7 @@ fun DetailScreen(
                             containerColor = Graphite,
                             contentColor = Snow,
                         ) {
-                            Text(text = message, style = MaterialTheme.typography.bodySmall)
+                            Text(text = localizedUiText(message), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     LaunchedEffect(message) {
@@ -1197,16 +1300,75 @@ fun DetailScreen(
                     }
                 }
 
+                if (showDownloadScope && canDownload) DetailDownloadScopeDialog(
+                    season = state.primaryPlaybackTarget.season, episode = state.primaryPlaybackTarget.episode,
+                    selectedSeason = state.selectedSeason,
+                    onSelect = { showDownloadScope = false; downloadTarget = it }, onDismiss = { showDownloadScope = false },
+                )
+                downloadTarget?.takeIf { canDownload }?.let { target ->
+                    val media = state.mediaItem ?: return@let
+                    DetailDownloadSourceDialog(
+                        item = media, target = target, match = plexDetail.match, owner = users.currentDataUserId(),
+                        addons = enabledDownloadAddons, canBrowseSources = canPlayStreams, bulkActive = bulkProgress.isActive,
+                        onDismiss = { downloadTarget = null },
+                        onBrowseSources = {
+                            downloadTarget = null
+                            downloadSourcePicker = true
+                            requestPlaybackOptions = false
+                            viewModel.fetchStreams(season = target.season, episode = target.episode, forceManualPick = true)
+                        },
+                        onQueueAddon = { addon ->
+                            downloadTarget = null
+                            val application = context.applicationContext as com.torve.android.TorveApp
+                            val owner = users.currentDataUserId()
+                            val targets = if (target.season != null) {
+                                val count = media.seasons.firstOrNull { it.seasonNumber == target.season }?.episodeCount ?: 0
+                                val actual = state.seasonDetail?.takeIf { it.seasonNumber == target.season }?.episodes.orEmpty()
+                                if (actual.isNotEmpty()) actual.map { EpisodeTarget(target.season, it.episodeNumber) }
+                                else bulkDownloadManager.buildSeasonTargets(target.season, count)
+                            } else bulkDownloadManager.buildAllSeasonsTargets(media)
+                            application.appScope.launch(Dispatchers.Main.immediate) {
+                                try {
+                                    users.withPersonalDataScope {
+                                        check(owner == users.currentDataUserId())
+                                        val ids = bulkDownloadManager.enqueueBulk(media, targets,
+                                            settingsViewModel.getDebridProvider(), settingsViewModel.getDebridApiKey(),
+                                            settingsViewModel.getDebridAccounts(), settingsViewModel.buildStreamPreferences(),
+                                            DeviceCodecProbe.probe(), selectedAddon = addon,
+                                            onEnqueued = { DownloadWorker.enqueue(application, it) },
+                                        )
+                                        downloadViewModel.loadDownloads()
+                                        android.widget.Toast.makeText(application,
+                                            application.getString(R.string.detail_download_batch_result, ids.size, targets.size),
+                                            android.widget.Toast.LENGTH_LONG).show()
+                                    }
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (_: Exception) {
+                                    android.widget.Toast.makeText(application, R.string.error_download_failed, android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                    )
+                }
+
                 // Stream picker
-                if (state.showStreamPicker && state.streams.isNotEmpty()) {
+                if (state.showStreamPicker && (state.streams.isNotEmpty() || downloadSourcePicker)) {
                     StreamPickerSheet(
+                        onRefresh = { viewModel.refreshStreams(state.streamContextSeason, state.streamContextEpisode) },
+                        isInspectingSourceLanguages = state.isInspectingSourceLanguages,
+                        sourceSessionKey = "${state.mediaItem?.id}:${state.streamContextSeason}:${state.streamContextEpisode}",
+                        sourceStatistics = state.sourceStatistics,
                         streams = state.streams,
                         startupCandidates = state.startupCandidates,
-                        isResolving = state.isResolving,
-                        isLoadingMoreSources = state.isLoadingMoreSources,
+                        isResolving = state.isResolving || preparingSourceDownload,
+                        isLoadingMoreSources = state.isLoadingMoreSources || (downloadSourcePicker && state.isLoadingStreams),
                         playbackStartupStatus = state.playbackStartupStatus,
                         hiddenByFiltersCount = if (runtimeFilterFeedbackEnabled) state.streamFilterHiddenCount else 0,
                         onStreamSelected = { stream ->
+                            if (downloadSourcePicker) {
+                                downloadSource(stream)
+                                return@StreamPickerSheet
+                            }
                             // Usenet rows go through the NzbDAV resolver; every
                             // other provenance falls through to the existing
                             // debrid/addon resolve path exactly as before.
@@ -1220,8 +1382,10 @@ fun DetailScreen(
                                 )
                             }
                         },
+                        downloadOnly = downloadSourcePicker,
+                        onDownload = if (canDownload) ::downloadSource else null,
                         usenetCandidates = state.usenetCandidates,
-                        onDismiss = { viewModel.dismissStreamPicker() },
+                        onDismiss = { downloadSourcePicker = false; requestPlaybackOptions = false; viewModel.cancelSourceLookup(); viewModel.dismissStreamPicker() },
                     )
                 }
 
@@ -1229,8 +1393,29 @@ fun DetailScreen(
                     val item = state.mediaItem
                     MobileSourcePickerSheet(
                         state = picker,
+                        plexSources = sourcePickerPlex,
+                        librarySources = sourcePickerServers,
+                        onSelectLibrarySource = { route ->
+                            val current = settingsViewModel.state.value
+                            if (item != null && embyLibrary.allowed() && current.personalDataUserId == users.currentDataUserId() &&
+                                current.jellyfinServerRevision == settingsState.jellyfinServerRevision &&
+                                current.embyConnectionRevision == settingsState.embyConnectionRevision) {
+                                viewModel.cancelSourceLookup()
+                                sourcePickerState = null
+                                sourcePickerPlex = emptyList()
+                                sourcePickerServers = emptyList()
+                                requestPlaybackOptions = false
+                                PendingAuthenticatedPlayback.stage(route.url, users.currentDataUserId(), route.headers)
+                                launchPlayback(route.url, "", sourcePickerSeason, sourcePickerEpisode, item.imdbId, false)
+                            }
+                        },
+                        onSelectPlexSource = { route ->
+                            if (item != null) playPlex(route, item, sourcePickerSeason, sourcePickerEpisode)
+                        },
                         onSelect = { option ->
                             sourcePickerState = null
+                            sourcePickerPlex = emptyList()
+                            sourcePickerServers = emptyList()
                             if (item == null) return@MobileSourcePickerSheet
                             if (TvDetailsSourcePickerStateBuilder.isProviderFetchSentinel(option)) {
                                 viewModel.fetchStreams(season = sourcePickerSeason, episode = sourcePickerEpisode)
@@ -1238,7 +1423,7 @@ fun DetailScreen(
                             }
                             when (val route = option.route) {
                                 is PlaybackRoute.LocalFile -> {
-                                    onPlayClick(
+                                    launchPlayback(
                                         "file://${route.absolutePath}",
                                         "",
                                         sourcePickerSeason,
@@ -1249,7 +1434,7 @@ fun DetailScreen(
                                 }
                                 is PlaybackRoute.JellyfinStream -> {
                                     PendingLanPlaybackHandoff.stage(route)
-                                    onPlayClick(
+                                    launchPlayback(
                                         route.url,
                                         "",
                                         sourcePickerSeason,
@@ -1260,7 +1445,7 @@ fun DetailScreen(
                                 }
                                 is PlaybackRoute.LanDesktopStream -> {
                                     PendingLanPlaybackHandoff.stage(route)
-                                    onPlayClick(
+                                    launchPlayback(
                                         route.url,
                                         "",
                                         sourcePickerSeason,
@@ -1277,6 +1462,8 @@ fun DetailScreen(
                         },
                         onDismiss = {
                             sourcePickerState = null
+                            sourcePickerPlex = emptyList()
+                            sourcePickerServers = emptyList()
                             sourcePickerSeason = null
                             sourcePickerEpisode = null
                         },
@@ -1294,16 +1481,17 @@ fun DetailScreen(
                         item?.title ?: ""
                     }
                     StreamActionSheet(
+                        onExternalPlaybackStarted = { viewModel.onPlaybackLaunched(ctxSeason, ctxEpisode) },
                         url = resolvedUrl,
                         title = dlTitle,
                         posterUrl = item?.posterUrl ?: "",
-                        onPlayInApp = { onPlayClick(resolvedUrl, resolvedFallbackUrl, ctxSeason, ctxEpisode, item?.imdbId, resolvedUrlIsTemporary) },
+                        onPlayInApp = { launchPlayback(resolvedUrl, resolvedFallbackUrl, ctxSeason, ctxEpisode, item?.imdbId, resolvedUrlIsTemporary) },
                         onDownload = {
                             if (item != null) {
                                 downloadViewModel.enqueueDownload(
                                     Download(
-                                        id = "${item.tmdbId}_${ctxSeason ?: 0}_${ctxEpisode ?: 0}_${System.currentTimeMillis()}",
-                                        mediaId = item.tmdbId.toString(),
+                                        id = "${item.id}_${ctxSeason ?: 0}_${ctxEpisode ?: 0}_${System.currentTimeMillis()}",
+                                        mediaId = item.id,
                                         mediaType = item.type,
                                         title = dlTitle,
                                         posterUrl = item.posterUrl,
@@ -1332,19 +1520,52 @@ fun DetailScreen(
                     state.mediaItem?.trailerKey?.let { key ->
                         TrailerPlayerDialog(
                             youtubeKey = key,
+                            orientation = trailerOrientation,
                             onDismiss = { showTrailer = false },
-                            onOpenExternal = { launchTrailer(context, key) },
                         )
                     }
                 }
             }
         }
 
+            val requestItem = state.mediaItem
+            val requestSeason = seerrRequestSeason
+            if (seerrAllowed && requestSeason != null && requestItem != null && settingsState.seerrRequestSiteUrls.isNotEmpty()) {
+                SeerrGuestRequestDialog(
+                    item = requestItem,
+                    season = requestSeason,
+                    sites = settingsState.seerrRequestSiteUrls,
+                    names = settingsState.seerrRequestDestinationNames,
+                    onSetup = onSeerrSetup?.let { open -> { seerrRequestSeason = null; open() } },
+                    onResult = { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() },
+                    onDismiss = { seerrRequestSeason = null },
+                )
+            }
+
+            pendingWatchedChange?.let { mark ->
+                DetailWatchedConfirmation(
+                    isSeries = state.mediaItem?.type == MediaType.SERIES,
+                    markWatched = mark,
+                    onConfirm = {
+                        pendingWatchedChange = null
+                        if (mark) viewModel.markWatched() else viewModel.markUnwatched()
+                    },
+                    onDismiss = { pendingWatchedChange = null },
+                )
+            }
+            if (showRatingDialog) {
+                DetailRatingDialog(
+                    currentRating = state.userRating,
+                    onSave = { rating -> showRatingDialog = false; viewModel.setUserRating(rating) },
+                    onDismiss = { showRatingDialog = false },
+                )
+            }
+
             // Floating back button — always visible regardless of scroll position
             FloatingBackButton(
                 onBack = onBack,
                 label = stringResource(R.string.common_back_cd),
-                compact = useCompactBackButton,
+                compact = true,
                 modifier = Modifier
                     .zIndex(20f)
                     .align(Alignment.TopStart)
@@ -1358,8 +1579,8 @@ fun DetailScreen(
             val stickyPlayItem = state.mediaItem
             if (
                 !isTvDevice &&
-                detailScrollState.value > compactBackThresholdPx &&
-                stickyPlayItem?.imdbId != null &&
+                primaryActionAboveViewport &&
+                stickyPlayItem != null && (stickyPlayItem.imdbId != null || stickyPlayItem.tmdbId != null) &&
                 !state.showStreamPicker &&
                 sourcePickerState == null &&
                 !showActionSheet
@@ -1368,11 +1589,9 @@ fun DetailScreen(
                     onClick = {
                         if (streamPlaybackLocked) {
                             onLockedFeatureClick(PremiumFeature.STREAM_PLAYBACK)
-                        } else if (!canPlayStreams) {
-                            onOpenAddonCatalog?.invoke()
                         } else if (stickyPlayItem.type == MediaType.SERIES) {
-                            val season = state.streamContextSeason
-                            val episode = state.streamContextEpisode
+                            val season = state.streamContextSeason ?: state.nextEpisode?.season
+                            val episode = state.streamContextEpisode ?: state.nextEpisode?.episode
                             if (season != null && episode != null) {
                                 openSourcePickerOrProvider(season, episode)
                             } else {
@@ -1387,9 +1606,10 @@ fun DetailScreen(
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .widthIn(max = 960.dp)
                         .fillMaxWidth()
                         .height(52.dp),
-                    enabled = !state.isLoadingStreams && !state.isResolving,
+                    enabled = !state.isLoadingStreams && !state.isResolving && !openingSources,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Amber,
                         contentColor = Obsidian,
@@ -1411,13 +1631,11 @@ fun DetailScreen(
                     val stickyLabel = when {
                         state.isResolving -> stringResource(R.string.detail_resolving)
                         state.isLoadingStreams -> stringResource(R.string.detail_finding_streams)
-                        stickyPlayItem.type == MediaType.SERIES &&
-                            state.streamContextSeason != null && state.streamContextEpisode != null ->
-                            "Resume S${state.streamContextSeason.toString().padStart(2, '0')}E${state.streamContextEpisode.toString().padStart(2, '0')}"
-                        else -> state.primaryPlayLabel
+                        streamPlaybackLocked -> stringResource(R.string.premium_unlock_with_lifetime)
+                        else -> detailPlaybackLabel(state)
                     }
                     Text(
-                        if (stickyLabel.equals("Play", ignoreCase = true)) "Watch now" else stickyLabel,
+                        stickyLabel,
                         fontWeight = FontWeight.Bold,
                     )
                 }
@@ -1451,282 +1669,6 @@ fun DetailScreen(
     }
 }
 
-@Composable
-private fun MediaLifecycleAction(
-    status: MediaLifecycleStatus?,
-    isLoading: Boolean,
-    error: String?,
-    message: String?,
-    selectedSeason: Int,
-    isSeries: Boolean,
-    onRequest: () -> Unit,
-    onRetry: () -> Unit,
-    onDeleteRequest: () -> Unit,
-    onRefresh: () -> Unit,
-) {
-    if (status?.state == MediaLifecycleState.UNCONFIGURED ||
-        (status == null && error == null && !isLoading)
-    ) return
-
-    Spacer(Modifier.height(10.dp))
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Gunmetal.copy(alpha = 0.72f)),
-        shape = RoundedCornerShape(12.dp),
-    ) {
-        Column(Modifier.padding(12.dp)) {
-            Text(
-                text = "Save to my library",
-                color = Snow,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(4.dp))
-            val statusText = when (status?.state) {
-                MediaLifecycleState.PENDING_APPROVAL -> stringResource(R.string.detail_library_request_pending)
-                MediaLifecycleState.APPROVED,
-                MediaLifecycleState.PROCESSING -> stringResource(R.string.detail_library_request_processing)
-                MediaLifecycleState.PARTIALLY_AVAILABLE -> stringResource(R.string.detail_library_request_partial)
-                MediaLifecycleState.AVAILABLE -> stringResource(R.string.detail_library_request_available)
-                MediaLifecycleState.DECLINED -> "Request declined"
-                MediaLifecycleState.FAILED -> "Request needs attention"
-                MediaLifecycleState.DELETED -> "Library copy was removed"
-                MediaLifecycleState.UNKNOWN -> "Checking request status"
-                else -> null
-            }
-            val explanation = if (status?.canRequest == true || status?.canRetry == true) {
-                "Downloads your preferred copy through Seerr and *Arr. You can watch the stream now while it is prepared."
-            } else null
-            (message ?: error ?: statusText ?: explanation)?.let { text ->
-                Text(
-                    text = text,
-                    color = if (error == null) Silver else Ruby,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.height(8.dp))
-            }
-
-            when {
-                isLoading -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Amber)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Updating library status...", color = Silver, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                status?.canRetry == true -> {
-                    OutlinedButton(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.detail_library_request_retry))
-                    }
-                }
-                status?.canRequest == true -> {
-                    OutlinedButton(onClick = onRequest, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            if (isSeries) {
-                                stringResource(R.string.detail_add_season_to_library, selectedSeason)
-                            } else {
-                                stringResource(R.string.detail_add_to_library)
-                            },
-                        )
-                    }
-                }
-                status?.isInProgress == true || error != null -> {
-                    OutlinedButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth()) {
-                        Text("Refresh status")
-                    }
-                }
-            }
-            if (!isLoading && status?.canDeleteRequest == true) {
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = onDeleteRequest, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        if (status.isInProgress) "Cancel library request" else "Remove library request",
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Already downloaded files stay in your library.",
-                    color = Silver,
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun WhereToWatchSection(
-    offers: List<AvailabilityOffer>,
-    isLoading: Boolean,
-    error: String?,
-    onOpenOffer: (AvailabilityOffer) -> Unit,
-) {
-    SectionHeader(title = stringResource(R.string.detail_where_to_watch))
-    Spacer(Modifier.height(8.dp))
-    when {
-        isLoading -> {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Amber)
-        }
-        error != null -> {
-            Text(error, color = Torve.colors.textTertiary, style = MaterialTheme.typography.bodySmall)
-        }
-        offers.isEmpty() -> {
-            Text(stringResource(R.string.detail_no_offers), color = Torve.colors.textTertiary, style = MaterialTheme.typography.bodySmall)
-        }
-        else -> {
-            val grouped = offers.groupBy { it.offerType }
-            val order = listOf(
-                AvailabilityOfferType.SUBSCRIPTION,
-                AvailabilityOfferType.FREE,
-                AvailabilityOfferType.ADS,
-                AvailabilityOfferType.RENT,
-                AvailabilityOfferType.BUY,
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                order.forEach { type ->
-                    val rows = grouped[type].orEmpty()
-                    if (rows.isNotEmpty()) {
-                        Text(
-                            text = when (type) {
-                                AvailabilityOfferType.SUBSCRIPTION -> "Subscription"
-                                AvailabilityOfferType.RENT -> "Rent"
-                                AvailabilityOfferType.BUY -> "Buy"
-                                AvailabilityOfferType.FREE -> "Free"
-                                AvailabilityOfferType.ADS -> "With Ads"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Torve.colors.textSecondary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            rows.forEach { offer ->
-                                Row(
-                                    modifier = Modifier
-                                        .background(Graphite, RoundedCornerShape(16.dp))
-                                        .clickable { onOpenOffer(offer) }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        offer.providerName,
-                                        color = Snow,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private data class DetailSecondaryActionSpec(
-    val label: String,
-    val icon: ImageVector,
-    val containerColor: Color,
-    val contentColor: Color,
-    val enabled: Boolean = true,
-    val onClick: () -> Unit,
-)
-
-@Composable
-private fun DetailSecondaryActionsGrid(
-    actions: List<DetailSecondaryActionSpec>,
-    modifier: Modifier = Modifier,
-) {
-    if (actions.isEmpty()) return
-    val spacing = 10.dp
-    BoxWithConstraints(modifier = modifier) {
-        val columns = when {
-            actions.size <= 1 -> 1
-            maxWidth < 400.dp -> 2
-            else -> minOf(3, actions.size)
-        }
-        val actionRows = actions.chunked(columns)
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(spacing),
-        ) {
-            actionRows.forEach { rowActions ->
-                val singleWideRow = rowActions.size == 1 && columns > 1
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(spacing),
-                ) {
-                    rowActions.forEach { action ->
-                        DetailSecondaryActionButton(
-                            action = action,
-                            modifier = if (singleWideRow) {
-                                Modifier.fillMaxWidth()
-                            } else {
-                                Modifier.weight(1f)
-                            },
-                        )
-                    }
-                    if (!singleWideRow && rowActions.size < columns) {
-                        repeat(columns - rowActions.size) {
-                            Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DetailSecondaryActionButton(
-    action: DetailSecondaryActionSpec,
-    modifier: Modifier = Modifier,
-) {
-    FilledTonalButton(
-        onClick = action.onClick,
-        modifier = modifier.heightIn(min = 46.dp),
-        enabled = action.enabled,
-        shape = RoundedCornerShape(10.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-        colors = ButtonDefaults.filledTonalButtonColors(
-            containerColor = action.containerColor,
-            contentColor = action.contentColor,
-        ),
-    ) {
-        Icon(
-            imageVector = action.icon,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = action.label,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-private fun launchTrailer(context: android.content.Context, youtubeKey: String) {
-    val youtubeIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$youtubeKey")).apply {
-        setPackage("com.google.android.youtube")
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$youtubeKey")).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    try {
-        context.startActivity(youtubeIntent)
-    } catch (_: Exception) {
-        context.startActivity(webIntent)
-    }
-}
-
 private suspend fun buildMobileDetailPickerState(
     item: MediaItem,
     seasonNumber: Int?,
@@ -1736,6 +1678,7 @@ private suspend fun buildMobileDetailPickerState(
     lanLibraryConsumer: LanLibraryConsumer,
     networkMonitor: NetworkMonitor,
     wifiOnlyForLan: Boolean,
+    includeJellyfin: Boolean = true,
 ): TvSourcePickerState {
     val mediaIds = buildSet {
         item.tmdbId?.toString()?.let(::add)
@@ -1748,16 +1691,17 @@ private suspend fun buildMobileDetailPickerState(
         seasonNumber = seasonNumber,
         episodeNumber = episodeNumber,
     )
-    val jellyfinRoute = item.tmdbId?.let { tmdbId ->
+    val jellyfinRoute = if (includeJellyfin) (item.tmdbId ?: 0).let { tmdbId ->
         runCatching {
             jellyfinLibrary.findPlaybackRoute(
                 tmdbId = tmdbId,
                 mediaType = item.type,
                 seasonNumber = seasonNumber,
                 episodeNumber = episodeNumber,
+                imdbId = item.imdbId ?: item.id.takeIf { it.startsWith("tt") },
             )
         }.getOrNull()
-    }
+    } else null
     val lanRoute = runCatching {
         lanLibraryConsumer.findLanRoute(
             title = item.title,
