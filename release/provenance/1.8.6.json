@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "version": "1.8.6",
+  "build_number": 277,
+  "released_at_utc": "2026-12-08T09:17:22Z",
+  "source": {
+    "repository": "https://github.com/adaml-source/torve",
+    "commit": "7cee31a38ea1356adc971d4823bb9e61bf258690",
+    "tag": "v1.8.6-build.277",
+    "tag_url": "https://github.com/adaml-source/torve/tree/v1.8.6-build.277",
+    "includes_uncommitted_worktree_changes": false
+  },
+  "required_artifacts": [
+    "amazon_tv_apk"
+  ],
+  "artifacts": [
+    {
+      "id": "amazon_tv_apk",
+      "local_path": "androidApp/build/outputs/apk/amazonTv/release/androidApp-amazon-tv-release.apk",
+      "public_url": "https://torve.app/downloads/android/torve-android-tv-1.8.6-20277-20261208.apk",
+      "version_code": 20277,
+      "bytes": 116655775,
+      "sha256": "fa1d371b9eb4dc7b351aa66f997dceb61806d9795aed5cd1bc6475117c6875ee",
+      "signer_certificate_sha256": "cc4e51f3d775e199059f58b0c80444e7b9e8c86e23e3ed29d2332b485c73e2fa"
+    }
+  ],
+  "validation": {
+    "fresh": [
+      "Amazon TV release build and lint",
+      "APK production signer, application ID, release flags, both ARM ABIs, and 16 KiB alignment",
+      "Metadata configuration matches the prior published Fire TV package"
+    ],
+    "reused": [
+      "19 channel-policy tests",
+      "Three Android TV emulator checks for reload preference persistence and channel focus restoration"
+    ]
+  }
+}
