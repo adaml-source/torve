@@ -226,6 +226,7 @@ class AccountSessionCoordinator(
     private val userIdProvider: com.torve.data.auth.UserIdProvider? = null,
     private val householdSyncProvider: (() -> com.torve.data.profile.HouseholdSyncService)? = null,
     private val familyControlsProvider: (() -> com.torve.data.profile.FamilyControls)? = null,
+    private val playlistGuides: com.torve.data.channels.PlaylistGuideStore? = null,
 ) {
     // Use IO dispatcher for background restore — heavy network + disk work
     // must not compete with Compose rendering on the Default (CPU) pool.
@@ -1725,8 +1726,14 @@ class AccountSessionCoordinator(
 
     private suspend fun syncPlaylistsFromAccount(token: String): PlaylistSyncResult = playlistReconcileMutex.withLock {
         flushPendingPlaylistMutations(token)
-        val remotePlaylists = withAccountApiAuthRetry(token) { freshToken ->
-            accountSettingsApi.getPlaylists(freshToken)
+        val owner = userIdProvider?.currentUserIdOrNull()
+        val profile = userIdProvider?.currentDataUserId()
+        val (remotePlaylists, changedGuides) = withAccountApiAuthRetry(token) { freshToken ->
+            if (owner != null && playlistGuides != null) {
+                playlistGuides.sync(owner, freshToken) { accountSettingsApi.getPlaylists(freshToken) }
+            } else {
+                accountSettingsApi.getPlaylists(freshToken) to emptySet()
+            }
         }
         var localById = channelRepo.getPlaylists().associateBy { it.id }
         val pendingUpserts = storedPlaylistIdSet(KEY_PENDING_PLAYLIST_UPSERTS)
@@ -1837,7 +1844,20 @@ class AccountSessionCoordinator(
         torveVerboseLog {
             "[PlaylistSync] Completed: added=$added updated=$updated removed=$removed failed=$failed remote=${remotePlaylists.size}"
         }
-        PlaylistSyncResult(added = added, updated = updated + removed, failed = failed)
+        val guidesToRefresh = changedGuides.intersect(localAfterMerge.keys).intersect(currentRemoteIds)
+        if (guidesToRefresh.isNotEmpty()) backgroundScope.launch {
+            for (id in guidesToRefresh) {
+                if (profile != userIdProvider?.currentDataUserId()) break
+                try {
+                    channelRepo.refreshEpg(id, channelRepo.getHiddenChannelIds())
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // The next guide refresh retries temporary provider failures.
+                }
+            }
+        }
+        PlaylistSyncResult(added = added, updated = updated + removed + guidesToRefresh.size, failed = failed)
     }
 
     private suspend fun flushPendingPlaylistMutations(token: String) {

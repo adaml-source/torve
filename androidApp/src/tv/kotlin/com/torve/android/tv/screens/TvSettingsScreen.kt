@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -51,6 +52,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -73,6 +79,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
@@ -379,6 +386,7 @@ internal fun TvSettingsScreen(
             onFirstContentRequester, onContentFocused, onMoveFocusToRail,
             onNavigateToHomeLayout, onNavigateToRatings, onProfilesClick, onNavigateToReceiveCredentials,
             onCollectionMediaClick = onCollectionMediaClick, signIn = onNavigateToPairingSignIn,
+            channels = channelsViewModel,
             legacyForm = { category, first, categoryFocus, focused ->
                 val controller = rememberTvSettingsFocusStateMachine("settings_detail_${category.name}", category)
                 TvSettingsScreen(railFocusRequester = categoryFocus,
@@ -586,7 +594,7 @@ internal fun TvSettingsScreen(
     // Playlist add form
     var showAddPlaylist by remember { mutableStateOf(false) }
     var showEditSelectedPlaylistEpg by remember { mutableStateOf(false) }
-    var selectedPlaylistEpgDraft by remember { mutableStateOf("") }
+    var showPlaylistChoice by remember { mutableStateOf(false) }
     var editingPlaylist by remember { mutableStateOf<com.torve.domain.model.ChannelPlaylist?>(null) }
     var playlistEditOrigin by remember { mutableStateOf<FocusRequester?>(null) }
     val playlistEditorWindow = LocalWindowInfo.current
@@ -896,6 +904,8 @@ internal fun TvSettingsScreen(
     val activatedDevicesCardRequester = activatedDevicesFocusRequester
         ?: remember("account_activated_devices") { FocusRequester() }
     val channelsTopRequester = remember { FocusRequester() }
+    val removePlaylistRequester = remember { FocusRequester() }
+    val editPlaylistRequester = remember { FocusRequester() }
     val maxQualityCardRequester = remember { FocusRequester() }
     val minQualityCardRequester = remember { FocusRequester() }
     val communityAppearanceRequester = remember { FocusRequester() }
@@ -1963,23 +1973,55 @@ internal fun TvSettingsScreen(
             if (showAddPlaylist) {
                 showAddPlaylist = false
             }
-            onContentFocused(if (currentCount == 0) channelsTopRequester else addPlaylistCardRequester)
+            onContentFocused(channelsTopRequester)
         }
         previousPlaylistCount = currentCount
     }
 
-    val selectedPlaylistForEpg = remember(channelsState.playlists, channelsState.selectedPlaylistId) {
-        channelsState.playlists.firstOrNull { it.id == channelsState.selectedPlaylistId }
-            ?: channelsState.playlists.firstOrNull()
-    }
-    val selectedPlaylistForActions = remember(channelsState.playlists, channelsState.selectedPlaylistId) {
-        channelsState.playlists.firstOrNull { it.id == channelsState.selectedPlaylistId }
-            ?: channelsState.playlists.firstOrNull()
+    val selectedPlaylist = channelsState.playlists.firstOrNull { it.id == channelsState.selectedPlaylistId }
+        ?: channelsState.playlists.firstOrNull()
+    val pendingRemoval = channelsState.playlists.firstOrNull { it.id == confirmRemoveId }
+
+    var playlistDialogOrigin by remember { mutableStateOf<FocusRequester?>(null) }
+    LaunchedEffect(showPlaylistChoice, pendingRemoval, showEditSelectedPlaylistEpg) {
+        if (!showPlaylistChoice && pendingRemoval == null && !showEditSelectedPlaylistEpg) {
+            playlistDialogOrigin?.let { origin ->
+                snapshotFlow { playlistEditorWindow.isWindowFocused }.first { it }
+                withFrameNanos { }
+                runCatching { origin.requestFocus() }
+                playlistDialogOrigin = null
+            }
+        }
     }
 
-    LaunchedEffect(selectedPlaylistForEpg?.id, showEditSelectedPlaylistEpg) {
-        if (!showEditSelectedPlaylistEpg) {
-            selectedPlaylistEpgDraft = selectedPlaylistForEpg?.epgUrl.orEmpty()
+    if (showPlaylistChoice && selectedPlaylist != null) {
+        val title = stringResource(R.string.tv_settings_choose_playlist)
+        val options = channelsState.playlists.map { it.id to it.name }
+        val choice = remember(title, selectedPlaylist.id, options) {
+            TvSettingsChoice(title, selectedPlaylist.id, options) { id ->
+                if (id != selectedPlaylist.id) channelsViewModel.selectPlaylist(id)
+            }
+        }
+        TvSettingsChoiceDialog(choice) { showPlaylistChoice = false }
+    }
+    pendingRemoval?.let { playlist ->
+        TvEmbeddedSettings(removePlaylistRequester, {}) {
+            com.torve.android.ui.community.SettingsPaneDialog(
+                title = stringResource(R.string.tv_settings_remove_playlist_title, playlist.name),
+                onDismiss = { confirmRemoveId = null },
+                dismissLabel = stringResource(R.string.common_cancel),
+                confirmLabel = stringResource(R.string.common_remove),
+                onConfirm = {
+                    confirmRemoveId = null
+                    showEditSelectedPlaylistEpg = false
+                    channelsViewModel.removePlaylist(playlist.id)
+                },
+            ) {}
+        }
+    }
+    if (showEditSelectedPlaylistEpg && selectedPlaylist != null) {
+        com.torve.android.ui.channels.PlaylistGuideSettingsDialog(channelsViewModel, selectedPlaylist) {
+            showEditSelectedPlaylistEpg = false
         }
     }
 
@@ -5202,22 +5244,16 @@ internal fun TvSettingsScreen(
 
         // ── Channels section (all modes) ──
         if (selectedCategory == TvSettingsCategory.LIBRARY && !libraryLocked) {
-            item(key = "section_channels") {
-            TvSectionHeader(
-                text = stringResource(R.string.tv_settings_content_sources),
-                description = stringResource(R.string.tv_settings_content_sources_desc),
+        item(key = "active_playlist") {
+            val requester = rememberSettingsRowRequester(
+                target = libraryTopTarget,
+                externalRequester = channelsTopRequester,
+                isDefaultEntry = true,
             )
-        }
-
-        if (channelsState.playlists.isEmpty()) {
-            item(key = "no_playlists") {
-                val requester = rememberSettingsRowRequester(
-                    target = libraryTopTarget,
-                    externalRequester = channelsTopRequester,
-                    isDefaultEntry = true,
-                )
+            val playlist = selectedPlaylist
+            if (playlist == null) {
                 TvSettingCard(
-                    title = stringResource(R.string.tv_settings_add_playlist),
+                    title = stringResource(R.string.tv_settings_add_playlist_action),
                     subtitle = stringResource(R.string.tv_settings_no_playlists),
                     modifier = Modifier.fillMaxWidth().focusProperties {
                         left = railFocusRequester
@@ -5225,91 +5261,90 @@ internal fun TvSettingsScreen(
                     },
                     focusRequester = requester,
                     onFocused = { onSettingsRowFocused(libraryTopTarget, requester) },
-                    onClick = {
-                        if (showAddPlaylist) {
-                            onContentFocused(channelsTopRequester)
-                        }
-                        showAddPlaylist = !showAddPlaylist
-                    },
+                    onClick = { showAddPlaylist = !showAddPlaylist },
                     rowType = TvSettingRowType.NAVIGATION,
                 )
-            }
-        } else {
-            itemsIndexed(
-                channelsState.playlists,
-                key = { _, playlist -> "playlist_${playlist.id}" },
-            ) { index, playlist ->
-                val target = remember(playlist.id, index) {
-                    TvSettingsFocusTarget(
-                        itemId = "settings/library/playlist/${playlist.id}",
-                        category = TvSettingsCategory.LIBRARY,
-                        listIndex = index,
-                        focusTargetType = "action",
-                    )
-                }
-                val requester = rememberSettingsRowRequester(
-                    target = target,
-                    externalRequester = if (index == 0) channelsTopRequester else remember("playlist_${playlist.id}") { FocusRequester() },
-                    isDefaultEntry = index == 0,
+            } else {
+                val addRequester = rememberSettingsRowRequester(libraryAddPlaylistTarget, addPlaylistCardRequester)
+                val displayChannelCount = maxOf(
+                    playlist.channelCount,
+                    channelsState.channels.size,
+                    channelsState.categoryChannels.size,
+                    channelsState.allCategories.sumOf { it.channelCount },
                 )
-                val loadedChannelCount = if (playlist.id == channelsState.selectedPlaylistId) {
-                    maxOf(
-                        channelsState.channels.size,
-                        channelsState.categoryChannels.size,
-                        channelsState.allCategories.sumOf { it.channelCount },
-                    )
+                val canSwitchPlaylist = channelsState.playlists.size > 1
+                val countLabel = if (displayChannelCount > 0) {
+                    stringResource(R.string.tv_settings_channels_count, displayChannelCount)
                 } else {
-                    0
+                    stringResource(R.string.tv_settings_channels_count_pending)
                 }
-                val displayChannelCount = maxOf(playlist.channelCount, loadedChannelCount)
-                TvSettingCard(
-                    title = playlist.name,
-                    subtitle = if (displayChannelCount > 0) {
-                        stringResource(R.string.tv_settings_channels_count, displayChannelCount)
-                    } else {
-                        stringResource(R.string.tv_settings_channels_count_pending)
-                    },
-                    modifier = Modifier.fillMaxWidth().focusProperties {
-                        left = railFocusRequester
-                        if (index == 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TvSettingCard(
+                        title = playlist.name,
+                        subtitle = countLabel,
+                        modifier = Modifier.weight(1f).focusProperties {
+                            left = railFocusRequester
+                            right = removePlaylistRequester
                             up = categoryUpRequester(TvSettingsCategory.LIBRARY)
-                        }
-                    },
-                    focusRequester = requester,
-                    onFocused = { onSettingsRowFocused(target, requester) },
-                    onClick = {
-                        confirmRemoveId = null
-                        showEditSelectedPlaylistEpg = false
-                        channelsViewModel.selectPlaylist(playlist.id)
-                    },
-                    rowType = TvSettingRowType.ACTION,
-                )
-            }
-        }
-
-        selectedPlaylistForActions?.let { playlist ->
-            item(key = "edit_selected_playlist") {
-                val target = remember(playlist.id) {
-                    TvSettingsFocusTarget("settings/library/edit_playlist/${playlist.id}", TvSettingsCategory.LIBRARY, 19, "action")
-                }
-                val requester = rememberSettingsRowRequester(target, remember { FocusRequester() })
-                TvSettingCard(
-                    title = stringResource(R.string.tv_settings_playlist_edit),
-                    subtitle = playlist.name,
-                    modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
-                    focusRequester = requester,
-                    onFocused = { onSettingsRowFocused(target, requester) },
-                    onClick = {
-                        confirmRemoveId = null
-                        playlistEditOrigin = requester
+                            down = editPlaylistEpgCardRequester
+                        },
+                        focusRequester = requester,
+                        onFocused = { onSettingsRowFocused(libraryTopTarget, requester) },
+                        onClick = {
+                            if (canSwitchPlaylist) {
+                                playlistDialogOrigin = requester
+                                showPlaylistChoice = true
+                            }
+                        },
+                        rowType = if (canSwitchPlaylist) TvSettingRowType.SELECTOR else TvSettingRowType.ACTION,
+                        trailingIcon = if (canSwitchPlaylist) Icons.Outlined.ArrowDropDown else null,
+                    )
+                    TvPlaylistAction(
+                        Icons.Outlined.Delete,
+                        stringResource(R.string.tv_settings_remove_playlist_action),
+                        Modifier.focusRequester(removePlaylistRequester).focusProperties {
+                            left = requester
+                            right = addRequester
+                            down = editPlaylistEpgCardRequester
+                        },
+                        onFocused = { onSettingsRowFocused(libraryTopTarget, removePlaylistRequester) },
+                    ) {
+                        playlistDialogOrigin = removePlaylistRequester
+                        confirmRemoveId = playlist.id
+                    }
+                    TvPlaylistAction(
+                        Icons.Outlined.Add,
+                        stringResource(R.string.tv_settings_add_playlist_action),
+                        Modifier.focusRequester(addRequester).focusProperties {
+                            left = removePlaylistRequester
+                            right = editPlaylistRequester
+                            down = editPlaylistEpgCardRequester
+                        },
+                        onFocused = { onSettingsRowFocused(libraryAddPlaylistTarget, addRequester) },
+                    ) {
+                        showAddPlaylist = !showAddPlaylist
+                    }
+                    TvPlaylistAction(
+                        Icons.Outlined.Edit,
+                        stringResource(R.string.tv_settings_playlist_edit),
+                        Modifier.focusRequester(editPlaylistRequester).focusProperties {
+                            left = addRequester
+                            down = editPlaylistEpgCardRequester
+                        },
+                        onFocused = { onSettingsRowFocused(libraryTopTarget, editPlaylistRequester) },
+                    ) {
+                        playlistEditOrigin = editPlaylistRequester
                         editingPlaylist = playlist
-                    },
-                    rowType = TvSettingRowType.NAVIGATION,
-                )
+                    }
+                }
             }
         }
 
-        selectedPlaylistForEpg?.let { playlist ->
+        selectedPlaylist?.let { playlist ->
             item(key = "playlist_epg_url") {
                 val target = remember(playlist.id) {
                     TvSettingsFocusTarget(
@@ -5319,187 +5354,24 @@ internal fun TvSettingsScreen(
                         focusTargetType = "navigation",
                     )
                 }
-                val requester = rememberSettingsRowRequester(
-                    target = target,
-                    externalRequester = editPlaylistEpgCardRequester,
+                val requester = rememberSettingsRowRequester(target, editPlaylistEpgCardRequester)
+                val status = stringResource(
+                    if (playlist.hasEpgSource) R.string.tv_settings_set else R.string.tv_settings_not_set,
                 )
-                val subtitle = if (playlist.epgUrl.isNullOrBlank()) {
-                    "${playlist.name} • ${stringResource(R.string.tv_settings_not_set)}"
-                } else {
-                    "${playlist.name} • ${stringResource(R.string.tv_settings_set)}"
-                }
                 TvSettingCard(
-                    title = stringResource(R.string.tv_settings_custom_epg_url),
-                    subtitle = subtitle,
-                    modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
+                    title = stringResource(R.string.channels_playlist_guide),
+                    subtitle = "${playlist.name} • $status",
+                    modifier = Modifier.fillMaxWidth().focusProperties {
+                        left = railFocusRequester
+                        up = channelsTopRequester
+                    },
                     focusRequester = requester,
                     onFocused = { onSettingsRowFocused(target, requester) },
                     onClick = {
-                        if (showEditSelectedPlaylistEpg) {
-                            onContentFocused(editPlaylistEpgCardRequester)
-                        }
-                        showEditSelectedPlaylistEpg = !showEditSelectedPlaylistEpg
+                        playlistDialogOrigin = requester
+                        showEditSelectedPlaylistEpg = true
                     },
                     rowType = TvSettingRowType.NAVIGATION,
-                )
-            }
-        }
-
-        // Add playlist card
-        if (channelsState.playlists.isNotEmpty()) {
-            item(key = "add_playlist") {
-                val requester = rememberSettingsRowRequester(
-                    target = libraryAddPlaylistTarget,
-                    externalRequester = addPlaylistCardRequester,
-                )
-                TvSettingCard(
-                    title = stringResource(R.string.tv_settings_add_playlist),
-                    subtitle = stringResource(R.string.tv_settings_tap_to_edit),
-                    modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
-                    focusRequester = requester,
-                    onFocused = { onSettingsRowFocused(libraryAddPlaylistTarget, requester) },
-                    onClick = {
-                        if (showAddPlaylist) {
-                            onContentFocused(addPlaylistCardRequester)
-                        }
-                        showAddPlaylist = !showAddPlaylist
-                    },
-                    rowType = TvSettingRowType.NAVIGATION,
-                )
-            }
-        }
-
-        if (showEditSelectedPlaylistEpg && selectedPlaylistForEpg != null) {
-            item(key = "playlist_epg_form") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Charcoal.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                        .border(1.dp, Steel.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    TvClickToEditOutlinedTextField(
-                        value = selectedPlaylistEpgDraft,
-                        onValueChange = { selectedPlaylistEpgDraft = it },
-                        label = { Text(stringResource(R.string.tv_settings_custom_epg_url)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    val checkRequester = remember("selected_playlist_epg_check") { FocusRequester() }
-                    val checkTarget = remember(selectedPlaylistForEpg.id) {
-                        TvSettingsFocusTarget(
-                            itemId = "settings/library/playlist_epg/${selectedPlaylistForEpg.id}/check",
-                            category = TvSettingsCategory.LIBRARY,
-                            listIndex = 22,
-                            focusTargetType = "action",
-                        )
-                    }
-                    val registeredCheckRequester = rememberSettingsRowRequester(
-                        target = checkTarget,
-                        externalRequester = checkRequester,
-                    )
-                    TvSettingCard(
-                        title = if (channelsState.isCheckingEpg) {
-                            stringResource(R.string.channels_check_epg_checking)
-                        } else {
-                            stringResource(R.string.channels_check_epg)
-                        },
-                        subtitle = "",
-                        modifier = Modifier.fillMaxWidth(),
-                        focusRequester = registeredCheckRequester,
-                        onFocused = { onSettingsRowFocused(checkTarget, registeredCheckRequester) },
-                        onClick = {
-                            if (!channelsState.isCheckingEpg) {
-                                channelsViewModel.checkEpgUrl(selectedPlaylistEpgDraft)
-                            }
-                        },
-                    )
-                    channelsState.epgCheckMessage?.takeIf { it.isNotBlank() }?.let { message ->
-                        Text(
-                            text = localizedUiText(message),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (channelsState.epgCheckSuccess == true) Amber else MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    val saveRequester = remember("selected_playlist_epg_save") { FocusRequester() }
-                    val saveTarget = remember(selectedPlaylistForEpg.id) {
-                        TvSettingsFocusTarget(
-                            itemId = "settings/library/playlist_epg/${selectedPlaylistForEpg.id}/save",
-                            category = TvSettingsCategory.LIBRARY,
-                            listIndex = 21,
-                            focusTargetType = "action",
-                        )
-                    }
-                    val registeredSaveRequester = rememberSettingsRowRequester(
-                        target = saveTarget,
-                        externalRequester = saveRequester,
-                    )
-                    TvSettingCard(
-                        title = stringResource(R.string.tv_settings_playlist_save),
-                        subtitle = "",
-                        modifier = Modifier.fillMaxWidth(),
-                        focusRequester = registeredSaveRequester,
-                        onFocused = { onSettingsRowFocused(saveTarget, registeredSaveRequester) },
-                        onClick = {
-                            settingsFocusController.requestRestore(
-                                itemId = libraryManageChannelsTarget.itemId,
-                                reason = "playlist_epg_saved",
-                                outerListState = settingsListState,
-                            )
-                            channelsViewModel.updatePlaylistEpgUrl(
-                                playlistId = selectedPlaylistForEpg.id,
-                                epgUrl = selectedPlaylistEpgDraft,
-                            )
-                            showEditSelectedPlaylistEpg = false
-                        },
-                    )
-                }
-            }
-        }
-
-        // ── Channel Manager ──
-        selectedPlaylistForActions?.let { playlist ->
-            item(key = "remove_selected_playlist") {
-                val isConfirming = confirmRemoveId == playlist.id
-                val target = remember(playlist.id) {
-                    TvSettingsFocusTarget(
-                        itemId = "settings/library/remove_playlist/${playlist.id}",
-                        category = TvSettingsCategory.LIBRARY,
-                        listIndex = 23,
-                        focusTargetType = "action",
-                    )
-                }
-                val requester = rememberSettingsRowRequester(
-                    target = target,
-                    externalRequester = remember("remove_playlist_${playlist.id}") { FocusRequester() },
-                )
-                TvSettingCard(
-                    title = stringResource(R.string.tv_settings_playlist_remove),
-                    subtitle = if (isConfirming) {
-                        stringResource(R.string.tv_settings_playlist_confirm_remove)
-                    } else {
-                        playlist.name
-                    },
-                    modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
-                    focusRequester = requester,
-                    onFocused = { onSettingsRowFocused(target, requester) },
-                    onFocusLost = {
-                        if (confirmRemoveId == playlist.id) {
-                            confirmRemoveId = null
-                        }
-                    },
-                    onClick = {
-                        if (confirmRemoveId == playlist.id) {
-                            channelsViewModel.removePlaylist(playlist.id)
-                            confirmRemoveId = null
-                            showEditSelectedPlaylistEpg = false
-                            onContentFocused(addPlaylistCardRequester)
-                        } else {
-                            confirmRemoveId = playlist.id
-                        }
-                    },
-                    rowType = if (isConfirming) TvSettingRowType.DANGEROUS else TvSettingRowType.ACTION,
                 )
             }
         }
@@ -5532,8 +5404,6 @@ internal fun TvSettingsScreen(
                     target = libraryRefreshEpgTarget,
                     externalRequester = remember("refresh_epg_now") { FocusRequester() },
                 )
-                val selectedPlaylist = channelsState.playlists.firstOrNull { it.id == channelsState.selectedPlaylistId }
-                    ?: channelsState.playlists.firstOrNull()
                 val subtitle = when (val epgState = channelsState.epgState) {
                     EpgState.Loading -> channelsState.epgRefreshProgress?.let {
                         it.userMessage()
@@ -5553,7 +5423,7 @@ internal fun TvSettingsScreen(
                     onFocused = { onSettingsRowFocused(libraryRefreshEpgTarget, requester) },
                     onClick = {
                         val canRefreshGuide = selectedPlaylist != null &&
-                            (selectedPlaylist.type == PlaylistType.XTREAM || !selectedPlaylist.epgUrl.isNullOrBlank())
+                            selectedPlaylist.hasEpgSource
                         if (!canRefreshGuide) {
                             TvNotificationQueue.post(
                                 context.getString(R.string.tv_settings_refresh_epg_not_configured),
@@ -8305,6 +8175,31 @@ internal fun TvDeviceAuthorizationPanel(
 }
 
 @Composable
+private fun TvPlaylistAction(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier,
+    onFocused: () -> Unit,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = modifier.size(60.dp).onFocusChanged {
+            focused = it.isFocused
+            if (focused) onFocused()
+        }.padding(4.dp).tvLiquidGlass(focused, cornerRadius = 14.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+@Composable
 internal fun TvSettingCard(
     title: String,
     subtitle: String,
@@ -8318,6 +8213,7 @@ internal fun TvSettingCard(
     focusedHint: String? = null,
     premiumLocked: Boolean = false,
     needsAttention: Boolean = false,
+    trailingIcon: ImageVector? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     var keyDownReceivedHere by remember { mutableStateOf(false) }
@@ -8440,6 +8336,9 @@ internal fun TvSettingCard(
             )
             if (premiumLocked) {
                 TvPremiumLockChip(focused = focused)
+            }
+            if (trailingIcon != null) {
+                Icon(trailingIcon, contentDescription = null, modifier = Modifier.size(20.dp))
             }
             if (!settingsChrome) TvSettingRowTypeChip(rowType = rowType, focused = focused)
         }

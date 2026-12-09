@@ -15,11 +15,21 @@ val localProperties = Properties().apply {
     }
 }
 
-fun readTmdbApiKey(): String {
-    return providers.gradleProperty("TMDB_API_KEY").orNull
-        ?: System.getenv("TMDB_API_KEY")
-        ?: localProperties.getProperty("TMDB_API_KEY")
-        ?: ""
+fun readTmdbApiKey(): String = sequenceOf(
+    providers.gradleProperty("TMDB_API_KEY").orNull,
+    providers.environmentVariable("TMDB_API_KEY").orNull,
+    localProperties.getProperty("TMDB_API_KEY"),
+).mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }.firstOrNull().orEmpty()
+
+val androidTmdbApiKey = providers.provider { readTmdbApiKey() }
+tasks.register("verifyAndroidReleaseTmdbMetadata") {
+    group = "verification"
+    doLast {
+        check(androidTmdbApiKey.get().isNotBlank()) {
+            "Android releases require the existing TMDB_API_KEY. Configure it through " +
+                "the release environment or this worktree's untracked local.properties."
+        }
+    }
 }
 
 fun escapeForBuildConfig(value: String): String {
@@ -30,7 +40,7 @@ fun escapeForBuildConfig(value: String): String {
 
 val generatedAndroidTmdbApiKeyDir = layout.buildDirectory.dir("generated/torve/tmdb/androidMain/kotlin")
 val generateAndroidTmdbApiKey by tasks.registering {
-    val apiKey = providers.provider { readTmdbApiKey() }
+    val apiKey = androidTmdbApiKey
     inputs.property("tmdbApiKey", apiKey)
     outputs.dir(generatedAndroidTmdbApiKeyDir)
     doLast {
@@ -42,7 +52,7 @@ val generateAndroidTmdbApiKey by tasks.registering {
             """
             package com.torve.data.metadata
 
-            internal const val ANDROID_TMDB_API_KEY: String = "${escapeForBuildConfig(readTmdbApiKey())}"
+            internal const val ANDROID_TMDB_API_KEY: String = "${escapeForBuildConfig(apiKey.get())}"
             """.trimIndent() + "\n",
         )
     }

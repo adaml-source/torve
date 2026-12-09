@@ -30,6 +30,7 @@ internal actual object GzipSupport {
         maxProgrammesPerChannel: Int,
         maxProgrammesTotal: Int,
         onProgress: ((EpgBatchProgress) -> Unit)?,
+        channelMatcher: EpgChannelMatcher?,
     ): EpgStreamIngestResult? = null
 
     actual fun deleteTempFile(tempFilePath: String) = Unit

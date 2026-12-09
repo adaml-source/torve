@@ -1,6 +1,8 @@
 package com.torve.data.account
 
 import com.torve.data.contentpolicy.ContentChannelProvider
+import com.torve.domain.model.PlaylistGuideSelection
+import com.torve.domain.model.SavedEpgSource
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.bearerAuth
@@ -10,10 +12,13 @@ import io.ktor.client.request.header
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.put
+import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpMethod
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.delay
 import kotlinx.serialization.SerialName
@@ -282,6 +287,49 @@ class AccountSettingsApi(
         } catch (_: Exception) {
             false
         }
+    }
+
+    suspend fun getEpgSources(accessToken: String): List<SavedEpgSource> =
+        lenientJson.decodeFromString(requestPlaylistGuide(accessToken, HttpMethod.Get, "epg-sources"))
+
+    suspend fun saveEpgSource(accessToken: String, sourceId: String?, name: String, url: String): SavedEpgSource =
+        lenientJson.decodeFromString(
+            requestPlaylistGuide(
+                accessToken,
+                if (sourceId == null) HttpMethod.Post else HttpMethod.Put,
+                sourceId?.let { "epg-sources/${it.encodeURLPathPart()}" } ?: "epg-sources",
+                SaveEpgSourceRequest(name, url),
+            ),
+        )
+
+    suspend fun removeEpgSource(accessToken: String, sourceId: String) {
+        requestPlaylistGuide(accessToken, HttpMethod.Delete, "epg-sources/${sourceId.encodeURLPathPart()}")
+    }
+
+    suspend fun savePlaylistGuide(accessToken: String, playlistId: String, guide: PlaylistGuideSelection): PlaylistGuideSelection =
+        lenientJson.decodeFromString(
+            requestPlaylistGuide(accessToken, HttpMethod.Put, "${playlistId.encodeURLPathPart()}/guide", guide),
+        )
+
+    private suspend inline fun <reified T : Any> requestPlaylistGuide(
+        accessToken: String, method: HttpMethod, path: String, payload: T,
+    ): String = requestPlaylistGuide(accessToken, method, path) {
+        contentType(ContentType.Application.Json)
+        setBody(payload)
+    }
+
+    private suspend fun requestPlaylistGuide(
+        accessToken: String, verb: HttpMethod, path: String,
+        configure: io.ktor.client.request.HttpRequestBuilder.() -> Unit = {},
+    ): String {
+        val response = httpClient.request("${baseUrl()}/me/playlists/$path") {
+            method = verb
+            bearerAuth(accessToken)
+            appendBackendHeaders()
+            configure()
+        }
+        if (!response.status.isSuccess()) throw AccountApiException(response.status.value, "Playlist guide settings")
+        return response.bodyAsText()
     }
 
     suspend fun validateEpg(
@@ -568,6 +616,7 @@ data class RemotePlaylistDto(
     val url: String? = null,
     @SerialName("epg_url")
     val epgUrl: String? = null,
+    val guide: PlaylistGuideSelection? = null,
     @SerialName("playlist_type")
     val playlistType: String,
     val server: String? = null,
@@ -575,6 +624,9 @@ data class RemotePlaylistDto(
     @SerialName("has_password")
     val hasPassword: Boolean = false,
 )
+
+@Serializable
+private data class SaveEpgSourceRequest(val name: String, val url: String)
 
 @Serializable
 data class PlaylistCredentialsDto(

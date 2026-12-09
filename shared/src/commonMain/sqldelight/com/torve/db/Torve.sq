@@ -731,7 +731,7 @@ CREATE TABLE iptv_epg_channel (
 );
 
 getEpgChannelsForPlaylistGeneration:
-SELECT epg_channel_key, xmltv_channel_id, display_name, icon_url
+SELECT channel_id, epg_channel_key, xmltv_channel_id, display_name, icon_url
 FROM iptv_epg_channel
 WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId;
 
@@ -752,6 +752,16 @@ INSERT OR REPLACE INTO iptv_epg_channel (
     icon_url,
     updated_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+mergeEpgChannels:
+INSERT OR IGNORE INTO iptv_epg_channel (
+    user_id, playlist_id, generation_id, channel_id, epg_channel_key,
+    xmltv_channel_id, display_name, icon_url, updated_at
+)
+SELECT user_id, playlist_id, CAST(:targetGeneration AS INTEGER), channel_id, epg_channel_key,
+       xmltv_channel_id, display_name, icon_url, updated_at
+FROM iptv_epg_channel
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :sourceGeneration;
 
 clearEpgChannelsForPlaylistGeneration:
 DELETE FROM iptv_epg_channel WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId;
@@ -828,7 +838,14 @@ FROM iptv_epg_programme
 WHERE user_id = :userId
   AND playlist_id = :playlistId
   AND generation_id = :generationId
-  AND epg_channel_key = :epgChannelKey
+  AND epg_channel_key = COALESCE((
+    SELECT channel_id
+    FROM iptv_epg_channel
+    WHERE user_id = :userId
+      AND playlist_id = :playlistId
+      AND generation_id = :generationId
+      AND epg_channel_key = :epgChannelKey
+  ), :epgChannelKey)
   AND end_time > :startTime
   AND start_time < :endTime
 ORDER BY start_time ASC
@@ -852,6 +869,31 @@ INSERT INTO iptv_epg_programme (
     user_id, playlist_id, generation_id, channel_id, epg_channel_key,
     xmltv_channel_id, start_time, end_time, title, sub_title, description
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+mergeEpgProgrammes:
+INSERT INTO iptv_epg_programme (
+    user_id, playlist_id, generation_id, channel_id, epg_channel_key,
+    xmltv_channel_id, start_time, end_time, title, sub_title, description
+)
+SELECT incoming.user_id, incoming.playlist_id, CAST(:targetGeneration AS INTEGER), incoming.channel_id,
+       incoming.epg_channel_key, incoming.xmltv_channel_id, incoming.start_time, incoming.end_time,
+       incoming.title, incoming.sub_title, incoming.description
+FROM iptv_epg_programme AS incoming
+WHERE incoming.user_id = :userId AND incoming.playlist_id = :playlistId AND incoming.generation_id = :sourceGeneration
+AND NOT EXISTS (
+    SELECT 1 FROM iptv_epg_programme AS existing
+    WHERE existing.user_id = incoming.user_id AND existing.playlist_id = incoming.playlist_id
+      AND existing.generation_id = :targetGeneration
+      AND existing.epg_channel_key = incoming.epg_channel_key
+      AND existing.start_time < incoming.end_time AND existing.end_time > incoming.start_time
+)
+AND NOT EXISTS (
+    SELECT 1 FROM iptv_epg_programme AS duplicate
+    WHERE duplicate.user_id = incoming.user_id AND duplicate.playlist_id = incoming.playlist_id
+      AND duplicate.generation_id = incoming.generation_id AND duplicate.epg_channel_key = incoming.epg_channel_key
+      AND duplicate.start_time = incoming.start_time AND duplicate.end_time = incoming.end_time
+      AND duplicate.title = incoming.title AND duplicate.id < incoming.id
+);
 
 clearEpgProgrammesForPlaylistGeneration:
 DELETE FROM iptv_epg_programme WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId;

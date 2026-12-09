@@ -77,6 +77,9 @@ data class ChannelsUiState(
     val isCheckingEpg: Boolean = false,
     val epgCheckMessage: String? = null,
     val epgCheckSuccess: Boolean? = null,
+    val savedPlaylistGuides: com.torve.domain.model.SavedPlaylistGuides = com.torve.domain.model.SavedPlaylistGuides(),
+    val isSavingPlaylistGuides: Boolean = false,
+    val playlistGuideError: String? = null,
     val error: String? = null,
     // Add playlist dialog
     val showAddPlaylist: Boolean = false,

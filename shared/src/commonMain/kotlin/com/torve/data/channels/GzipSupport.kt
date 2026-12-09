@@ -48,6 +48,7 @@ internal expect object GzipSupport {
         maxProgrammesPerChannel: Int,
         maxProgrammesTotal: Int,
         onProgress: ((EpgBatchProgress) -> Unit)?,
+        channelMatcher: EpgChannelMatcher? = null,
     ): EpgStreamIngestResult?
 
     fun deleteTempFile(tempFilePath: String)

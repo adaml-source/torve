@@ -69,6 +69,7 @@ class ChannelRepositoryImpl(
     private val userIdProvider: UserIdProvider,
     private val sqlDriver: SqlDriver,
     private val featurePreferences: com.torve.domain.repository.PreferencesRepository? = null,
+    private val playlistGuides: PlaylistGuideStore? = null,
 ) : ChannelRepository {
 
     private fun uid(): String = userIdProvider.currentDataUserId()
@@ -975,8 +976,15 @@ class ChannelRepositoryImpl(
             runCatching { migrateXtreamPasswords() }
         }
         repairDuplicatePlaylistsForCurrentUser()
-        return database.torveQueries.getAllPlaylists(userId = uid()).executeAsList().map { row ->
-            row.toDomainPlaylist()
+        val owner = uid()
+        val guides = playlistGuides?.snapshot()
+        if (owner != uid()) throw CancellationException("The active profile changed")
+        return database.torveQueries.getAllPlaylists(userId = owner).executeAsList().map { row ->
+            val playlist = row.toDomainPlaylist()
+            if (guides == null) playlist else playlist.copy(
+                useDefaultEpg = guides.playlists[playlist.id]?.useDefault ?: true,
+                hasAdditionalEpg = guides.sourceUrls(playlist.id, null).isNotEmpty(),
+            )
         }
     }
 
@@ -1134,8 +1142,7 @@ class ChannelRepositoryImpl(
         hiddenChannelIds: Set<String>,
         onProgress: ((EpgRefreshProgress) -> Unit)?,
     ) {
-        refreshEpgMutexFor(playlistId).withLock {
-            if (featurePreferences?.isAppFeatureEnabled(OptionalAppFeature.CHANNELS) == false) return@withLock
+        if (featurePreferences?.isAppFeatureEnabled(OptionalAppFeature.CHANNELS) == false) return
             // This method is used by the explicit "Refresh EPG" action and by
             // the scheduled worker. Do not skip just because a small/stale cache
             // exists; that made manual refresh a no-op when only a handful of
@@ -1159,7 +1166,6 @@ class ChannelRepositoryImpl(
                     null
                 }
             refreshEpgForPlaylist(playlistId, sourceUrl, hiddenChannelIds, onProgress)
-        }
     }
 
     override suspend fun getChannels(playlistId: String): List<Channel> {
@@ -1589,7 +1595,7 @@ class ChannelRepositoryImpl(
             .executeAsList()
             .map { row ->
                 EpgProgramme(
-                    channelId = row.epg_channel_key,
+                    channelId = channelId,
                     startTime = row.start_time,
                     endTime = row.end_time,
                     title = row.title,
@@ -2509,15 +2515,22 @@ class ChannelRepositoryImpl(
         sourceUrl: String?,
         hiddenChannelIds: Set<String> = emptySet(),
         onProgress: ((EpgRefreshProgress) -> Unit)? = null,
-    ) {
-        val normalizedUrl = sourceUrl?.trim()?.takeIf { it.isNotEmpty() }
-        if (normalizedUrl == null) {
+    ) = refreshEpgMutexFor(playlistId).withLock {
+        val owner = uid()
+        val urls = guideUrls(playlistId, sourceUrl)
+        if (owner != uid()) return@withLock
+        if (urls.isEmpty()) {
+            database.transaction {
+                database.torveQueries.deleteEpgProgrammesForPlaylist(userId = owner, playlistId = playlistId)
+                database.torveQueries.deleteEpgChannelsForPlaylist(userId = owner, playlistId = playlistId)
+                database.torveQueries.deletePreference(userId = owner, key = epgActiveGenerationPrefKey(playlistId))
+            }
             epgCache.remove(playlistId)
             epgErrorCache[playlistId] = null
             epgProgressCache.remove(playlistId)
             setEpgLoadState(playlistId, EPG_STATE_IDLE)
             println("ChannelsEPG: config missing playlistId=$playlistId source=none")
-            return
+            return@withLock
         }
 
         setEpgLoadState(playlistId, EPG_STATE_LOADING)
@@ -2525,8 +2538,9 @@ class ChannelRepositoryImpl(
         epgProgressCache.remove(playlistId)
         try {
             val parsedEpg = withTimeoutOrNull(EPG_OVERALL_IMPORT_TIMEOUT_MS) {
-                fetchAndParseEpg(playlistId, normalizedUrl, hiddenChannelIds, onProgress)
+                importEpgSources(owner, playlistId, sourceUrl, urls, hiddenChannelIds, onProgress)
             }
+            if (owner != uid()) return@withLock
             if (parsedEpg != null) {
                 epgCache[playlistId] = parsedEpg
                 epgErrorCache[playlistId] = null
@@ -2544,20 +2558,81 @@ class ChannelRepositoryImpl(
                 println("ChannelsEPG: terminal state=error playlistId=$playlistId")
             }
         } catch (cancelled: CancellationException) {
-            epgErrorCache[playlistId] = "EPG refresh cancelled."
-            epgProgressCache.remove(playlistId)
-            setEpgLoadState(playlistId, EPG_STATE_IDLE)
+            if (owner == uid()) {
+                epgErrorCache[playlistId] = "EPG refresh cancelled."
+                epgProgressCache.remove(playlistId)
+                setEpgLoadState(playlistId, EPG_STATE_IDLE)
+            }
             println("ChannelsEPG: terminal state=cancelled playlistId=$playlistId")
             throw cancelled
         }
     }
 
-    private suspend fun fetchAndParseEpg(
+    private suspend fun guideUrls(playlistId: String, defaultUrl: String?): List<String> =
+        playlistGuides?.snapshot()?.sourceUrls(playlistId, defaultUrl)
+            ?: listOfNotNull(defaultUrl?.trim()?.takeIf(String::isNotEmpty))
+
+    private suspend fun importEpgSources(
+        owner: String,
+        playlistId: String,
+        defaultUrl: String?,
+        urls: List<String>,
+        hiddenChannelIds: Set<String>,
+        onProgress: ((EpgRefreshProgress) -> Unit)?,
+    ): EpgData? = withContext(ioDispatcher) {
+        val generation = maxOf(Clock.System.now().toEpochMilliseconds(), (getActiveEpgGeneration(playlistId) ?: 0L) + 1L)
+        val (windowStart, windowEnd) = resolveEpgWindowBounds()
+        val channelMapping = buildEpgChannelMapping(playlistId, hiddenChannelIds)
+        var published = false
+        var imported = false
+        try {
+            urls.forEachIndexed { index, url ->
+                val stage = generation + index + 1L
+                try {
+                    if (uid() != owner) throw CancellationException("The active profile changed")
+                    if (fetchAndStageEpg(owner, playlistId, url, stage, windowStart, windowEnd, channelMapping, onProgress)) {
+                        database.transaction {
+                            database.torveQueries.mergeEpgChannels(
+                                targetGeneration = generation, userId = owner, playlistId = playlistId, sourceGeneration = stage,
+                            )
+                            database.torveQueries.mergeEpgProgrammes(
+                                targetGeneration = generation, userId = owner, playlistId = playlistId, sourceGeneration = stage,
+                            )
+                        }
+                        imported = true
+                    }
+                } finally {
+                    clearEpgGenerationRows(playlistId, stage, owner)
+                }
+            }
+            val latestUrls = guideUrls(playlistId, defaultUrl)
+            if (uid() != owner || latestUrls != urls) throw CancellationException("The guide sources changed")
+            if (!imported) return@withContext null
+            val guide = loadEpgFromDatabase(playlistId, generation, windowStart, windowEnd, owner)
+            database.transaction {
+                database.torveQueries.setPreference(
+                    user_id = owner, key = epgActiveGenerationPrefKey(playlistId), value_ = generation.toString(),
+                )
+                database.torveQueries.deleteEpgProgrammesOlderGenerations(userId = owner, playlistId = playlistId, generationId = generation)
+                database.torveQueries.deleteEpgChannelsOlderGenerations(userId = owner, playlistId = playlistId, generationId = generation)
+            }
+            published = true
+            guide
+        } finally {
+            if (!published) clearEpgGenerationRows(playlistId, generation, owner)
+        }
+    }
+
+    private suspend fun fetchAndStageEpg(
+        owner: String,
         playlistId: String,
         sourceUrl: String,
-        hiddenChannelIds: Set<String> = emptySet(),
-        onProgress: ((EpgRefreshProgress) -> Unit)? = null,
-    ): EpgData? = withContext(ioDispatcher) {
+        generation: Long,
+        windowStart: Long,
+        windowEnd: Long,
+        channelMapping: EpgChannelMapping,
+        onProgress: ((EpgRefreshProgress) -> Unit)?,
+    ): Boolean {
         val refreshStartedAt = TimeSource.Monotonic.markNow()
         var lastError: String? = null
         var downloaded: DownloadedEpg? = null
@@ -2633,7 +2708,7 @@ class ChannelRepositoryImpl(
                     continue
                 }
                 epgErrorCache[playlistId] = lastError ?: "EPG download failed."
-                return@withContext null
+                return false
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
@@ -2647,23 +2722,16 @@ class ChannelRepositoryImpl(
                     continue
                 }
                 epgErrorCache[playlistId] = classifyEpgFailure(lastError, isTimeout)
-                return@withContext null
+                return false
             }
         }
 
         val payload = downloaded ?: run {
             epgErrorCache[playlistId] = lastError ?: "EPG download failed."
-            return@withContext null
+            return false
         }
 
-        val (windowStart, windowEnd) = resolveEpgWindowBounds()
-        val nextGeneration = Clock.System.now().toEpochMilliseconds()
-        val channelMappingStartedAt = TimeSource.Monotonic.markNow()
-        val channelMapping = buildEpgChannelMapping(playlistId, hiddenChannelIds)
-        val channelMappingMs = channelMappingStartedAt.elapsedNow().inWholeMilliseconds
-        var exactMatches = 0
-        var nameMatches = 0
-        var unmatchedChannels = 0
+        val channelMatcher = EpgChannelMatcher(playlistId, channelMapping.byXmltvId, channelMapping.byNormalizedName)
         val parseStartedAt = TimeSource.Monotonic.markNow()
 
         try {
@@ -2678,9 +2746,9 @@ class ChannelRepositoryImpl(
                 tempFilePath = payload.download.tempFilePath,
                 parser = epgParser,
                 db = database,
-                userId = uid(),
+                userId = owner,
                 playlistId = playlistId,
-                generationId = nextGeneration,
+                generationId = generation,
                 windowStartMs = windowStart,
                 windowEndMs = windowEnd,
                 contentEncoding = payload.download.contentEncoding.ifBlank { payload.contentEncoding },
@@ -2688,15 +2756,7 @@ class ChannelRepositoryImpl(
                 maxUncompressedBytes = EPG_MAX_UNCOMPRESSED_PARSE_BYTES,
                 channelFilter = channelMapping.allowedCanonicalKeys.takeIf { it.isNotEmpty() },
                 resolveEpgChannelKey = { xmltvId, xmltvDisplayName ->
-                    val exact = channelMapping.byXmltvId[xmltvId.trim()]
-                    if (xmltvDisplayName != null) {
-                        when {
-                            exact != null -> exactMatches++
-                            channelMapping.byNormalizedName[normalizeEpgMatchKey(xmltvDisplayName)] != null -> nameMatches++
-                            else -> unmatchedChannels++
-                        }
-                    }
-                    exact ?: xmltvDisplayName
+                    channelMapping.byXmltvId[xmltvId.trim()] ?: xmltvDisplayName
                         ?.let(::normalizeEpgMatchKey)
                         ?.takeIf { it.isNotEmpty() }
                         ?.let(channelMapping.byNormalizedName::get)
@@ -2704,6 +2764,7 @@ class ChannelRepositoryImpl(
                 batchSize = 200,
                 maxProgrammesPerChannel = EPG_MAX_PROGRAMMES_PER_CHANNEL_INGEST,
                 maxProgrammesTotal = EPG_MAX_PROGRAMMES_TOTAL_INGEST,
+                channelMatcher = channelMatcher,
                 onProgress = { progress ->
                     epgProgressCache[playlistId] = progress
                     onProgress?.invoke(
@@ -2717,29 +2778,25 @@ class ChannelRepositoryImpl(
                     )
                 },
             ) ?: run {
-                clearEpgGenerationRows(playlistId, nextGeneration)
                 epgErrorCache[playlistId] = "EPG XML data could not be parsed."
-                return@withContext null
+                return false
             }
 
             val stats = ingestResult.stats
             println(
-                "ChannelsEPG: matching stats playlistId=$playlistId epgChannels=${stats.channelsSeen} torveChannels=${channelMapping.allowedCanonicalKeys.size} exactIdMatches=$exactMatches manualMatches=0 nameFallbackMatches=$nameMatches unmatched=$unmatchedChannels",
+                "ChannelsEPG: matching stats playlistId=$playlistId epgChannels=${stats.channelsSeen} torveChannels=${channelMapping.allowedCanonicalKeys.size} matchedChannels=${stats.channelsMatched}",
             )
             if (stats.abortedByGlobalCap) {
-                clearEpgGenerationRows(playlistId, nextGeneration)
                 epgErrorCache[playlistId] = "EPG is too large to scan safely. Reduce provider EPG days."
-                return@withContext null
+                return false
             }
             if (stats.channelsSeen == 0 && stats.totalProgrammesSeen == 0) {
-                clearEpgGenerationRows(playlistId, nextGeneration)
                 epgErrorCache[playlistId] = "The EPG response did not contain XMLTV channel or programme data."
-                return@withContext null
+                return false
             }
             if (stats.totalProgrammesSeen > 0 && stats.channelsMatched == 0) {
-                clearEpgGenerationRows(playlistId, nextGeneration)
                 epgErrorCache[playlistId] = "EPG downloaded, but no channels matched. Check playlist tvg-id mappings."
-                return@withContext null
+                return false
             }
 
             onProgress?.invoke(
@@ -2758,39 +2815,18 @@ class ChannelRepositoryImpl(
                     programmesSaved = stats.programmesKept,
                 ),
             )
-            val databaseLoadStartedAt = TimeSource.Monotonic.markNow()
-            val loaded = loadEpgFromDatabase(playlistId, nextGeneration, windowStart, windowEnd)
-            // The staged guide has now been parsed, persisted, validated, and
-            // read back successfully. Publish it and retire the previous
-            // generation as one atomic database change so a failed refresh
-            // can never expose a half-transitioned guide.
-            database.transaction {
-                setActiveEpgGeneration(playlistId, nextGeneration)
-                database.torveQueries.deleteEpgProgrammesOlderGenerations(
-                    userId = uid(),
-                    playlistId = playlistId,
-                    generationId = nextGeneration,
-                )
-                database.torveQueries.deleteEpgChannelsOlderGenerations(
-                    userId = uid(),
-                    playlistId = playlistId,
-                    generationId = nextGeneration,
-                )
-            }
             println(
-                "TorvePerf: epg stages playlistId=$playlistId channelMappingMs=$channelMappingMs downloadMs=${payload.downloadMs} " +
+                "TorvePerf: epg stages playlistId=$playlistId downloadMs=${payload.downloadMs} " +
                     "parseAndPersistenceMs=${parseStartedAt.elapsedNow().inWholeMilliseconds} persistenceMs=${stats.persistenceDurationMs} " +
-                    "databaseLoadMs=${databaseLoadStartedAt.elapsedNow().inWholeMilliseconds} bytesDownloaded=${payload.download.bytesDownloaded} " +
+                    "bytesDownloaded=${payload.download.bytesDownloaded} " +
                     "bytesParsed=${ingestResult.bytesParsed} gzipDetected=${ingestResult.isGzipDetected} " +
                     "decompressionReadMs=${ingestResult.decompressionAndReadDurationMs} programmesParsed=${stats.totalProgrammesSeen} " +
                     "programmeCount=${stats.programmesKept} completeMs=${refreshStartedAt.elapsedNow().inWholeMilliseconds}",
             )
-            return@withContext loaded
+            return true
         } catch (cancelled: CancellationException) {
-            clearEpgGenerationRows(playlistId, nextGeneration)
             throw cancelled
         } catch (throwable: Throwable) {
-            clearEpgGenerationRows(playlistId, nextGeneration)
             val detail = throwable.message ?: throwable::class.simpleName.orEmpty()
             epgErrorCache[playlistId] = when {
                 throwable.isOutOfMemory() -> "EPG is too large for this device. Reduce provider EPG days."
@@ -2802,7 +2838,7 @@ class ChannelRepositoryImpl(
                 else -> "The EPG could not be saved. Try again."
             }
             println("ChannelsEPG: parse failed playlistId=$playlistId error=${DiagnosticsRedactor.redact(detail)}")
-            return@withContext null
+            return false
         } finally {
             GzipSupport.deleteTempFile(payload.download.tempFilePath)
         }
@@ -2899,10 +2935,6 @@ class ChannelRepositoryImpl(
         return database.torveQueries.getPreference(userId = uid(), key = epgLoadStatePrefKey(playlistId))
             .executeAsOneOrNull()
             ?: EPG_STATE_IDLE
-    }
-
-    private fun setActiveEpgGeneration(playlistId: String, generationId: Long) {
-        database.torveQueries.setPreference(user_id = uid(), key = epgActiveGenerationPrefKey(playlistId), value_ = generationId.toString())
     }
 
     private fun getActiveEpgGeneration(playlistId: String): Long? {
@@ -3029,10 +3061,11 @@ class ChannelRepositoryImpl(
         generationId: Long,
         windowStartMs: Long,
         windowEndMs: Long,
+        owner: String = uid(),
     ): EpgData {
         val startedAtMs = Clock.System.now().toEpochMilliseconds()
         val channelRows = database.torveQueries
-            .getEpgChannelsForPlaylistGeneration(userId = uid(), playlistId = playlistId, generationId = generationId)
+            .getEpgChannelsForPlaylistGeneration(userId = owner, playlistId = playlistId, generationId = generationId)
             .executeAsList()
         val channelsByKey = LinkedHashMap<String, EpgChannel>(channelRows.size)
         channelRows.forEach { row ->
@@ -3047,7 +3080,7 @@ class ChannelRepositoryImpl(
 
         val programmeRows = database.torveQueries
             .getEpgProgrammesForPlaylistWindowLimited(
-                userId = uid(),
+                userId = owner,
                 playlistId = playlistId,
                 generationId = generationId,
                 startTime = windowStartMs,
@@ -3055,7 +3088,6 @@ class ChannelRepositoryImpl(
                 rowLimit = EPG_MAX_PROGRAMMES_TOTAL_IN_MEMORY.toLong(),
             )
             .executeAsList()
-        val programmes = ArrayList<EpgProgramme>(programmeRows.size)
         val groupedMutable = LinkedHashMap<String, MutableList<EpgProgramme>>()
         val includedChannelKeys = LinkedHashSet<String>()
 
@@ -3094,13 +3126,27 @@ class ChannelRepositoryImpl(
                 category = null,
                 iconUrl = null,
             )
-            programmes += programme
             bucket += programme
         }
 
         val programmesByKey = LinkedHashMap<String, List<EpgProgramme>>(groupedMutable.size)
+        val programmes = ArrayList<EpgProgramme>(programmeRows.size)
+        val schedulePrefix = xmltvSchedulePrefix(playlistId)
+        val legacyKeys = channelRows.filter { it.channel_id == it.epg_channel_key }.mapTo(HashSet()) { it.epg_channel_key }
         groupedMutable.forEach { (key, value) ->
-            programmesByKey[key] = value
+            if (!key.startsWith(schedulePrefix) || key in legacyKeys) {
+                programmesByKey[key] = value
+                programmes.addAll(value)
+            }
+        }
+        for (row in channelRows) {
+            val remaining = EPG_MAX_PROGRAMMES_TOTAL_IN_MEMORY - programmes.size
+            if (remaining <= 0) break
+            if (row.channel_id == row.epg_channel_key) continue
+            val schedule = groupedMutable[row.channel_id] ?: continue
+            val aliasProgrammes = schedule.take(remaining).map { it.copy(channelId = row.epg_channel_key) }
+            programmesByKey[row.epg_channel_key] = aliasProgrammes
+            programmes.addAll(aliasProgrammes)
         }
 
         val durationMs = Clock.System.now().toEpochMilliseconds() - startedAtMs
@@ -3116,22 +3162,6 @@ class ChannelRepositoryImpl(
         )
     }
 
-    private fun normalizeEpgMatchKey(value: String?): String {
-        val trimmed = value?.trim().orEmpty()
-        if (trimmed.isEmpty()) return ""
-        val out = StringBuilder(trimmed.length)
-        trimmed.forEach { ch ->
-            val lowered = when {
-                ch in 'A'..'Z' -> (ch.code + 32).toChar()
-                else -> ch
-            }
-            if ((lowered in 'a'..'z') || (lowered in '0'..'9')) {
-                out.append(lowered)
-            }
-        }
-        return out.toString()
-    }
-
     private fun canonicalEpgChannelKey(
         playlistId: String,
         tvgId: String?,
@@ -3144,9 +3174,11 @@ class ChannelRepositoryImpl(
         return "$normalizedPlaylistId::$normalizedName"
     }
 
-    private fun clearEpgGenerationRows(playlistId: String, generationId: Long) {
-        database.torveQueries.clearEpgProgrammesForPlaylistGeneration(userId = uid(), playlistId = playlistId, generationId = generationId)
-        database.torveQueries.clearEpgChannelsForPlaylistGeneration(userId = uid(), playlistId = playlistId, generationId = generationId)
+    private fun clearEpgGenerationRows(playlistId: String, generationId: Long, owner: String = uid()) {
+        database.transaction {
+            database.torveQueries.clearEpgProgrammesForPlaylistGeneration(userId = owner, playlistId = playlistId, generationId = generationId)
+            database.torveQueries.clearEpgChannelsForPlaylistGeneration(userId = owner, playlistId = playlistId, generationId = generationId)
+        }
     }
 
     private fun debugLog(message: String) {

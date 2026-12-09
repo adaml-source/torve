@@ -153,6 +153,7 @@ class DetailViewModel(
     private val profileRepository: ProfileRepository? = null,
     private val sourceTrackInspector: com.torve.data.addon.SourceTrackInspector? = null,
     private val libraryRequestMonitor: com.torve.presentation.library.LibraryRequestMonitor? = null,
+    private val extensionDetailRepository: com.torve.data.metadata.ExtensionMetadataRepository? = null,
 ) {
     private data class StreamPresentationResult(
         val ordered: List<ParsedStream>,
@@ -394,9 +395,23 @@ class DetailViewModel(
                 )
             }
             try {
+                val openingIdentity = opening ?: MediaItem(
+                    id = id.toString(),
+                    title = "",
+                    type = if (type == "movie") MediaType.MOVIE else MediaType.SERIES,
+                    tmdbId = id,
+                )
+                val resolvedDetails = loadDetailWithExtensionFallback(
+                    seed = openingIdentity,
+                    loadNative = { metadataRepo.getDetail(type, id) },
+                    loadFromExtensions = extensionDetailRepository?.takeUnless { contentPolicyFilter.familyEnabled }?.let { extension ->
+                        { item -> extension.resolve(item, includeRatings = false) }
+                    },
+                )
                 val rawItem = contentPolicyFilter.certifiedDetail(
-                    ratingsEnricher.hydrateFromCache(metadataRepo.getDetail(type, id)).withSelectedImdbRating(opening))
+                    ratingsEnricher.hydrateFromCache(resolvedDetails).withSelectedImdbRating(opening))
                 val hideSpoilers = prefsRepo.getString(com.torve.presentation.watching.KEY_HIDE_UNWATCHED_SPOILERS) == "true"
+                if (openingOwner != contentPolicyFilter.profileOwnerKey()) return@launch
                 _state.update { it.copy(hideUnwatchedSpoilers = hideSpoilers) }
                 val policy = currentPolicy()
                 val blockedByProfile = applyActiveProfileLimit(listOf(rawItem)).isEmpty()
@@ -939,6 +954,15 @@ class DetailViewModel(
 
     fun loadSeasonDetail(tvId: Int, seasonNumber: Int) {
         seasonDetailJob?.cancel()
+        val activeTitle = _state.value.mediaItem
+        val extensionSeason = activeTitle
+            ?.takeIf { it.tmdbId == tvId && !it.metadataSourceKey.isNullOrBlank() }
+            ?.seasons?.firstOrNull { it.seasonNumber == seasonNumber && it.episodes.isNotEmpty() }
+        if (extensionSeason != null) {
+            _state.update { it.copy(selectedSeason = seasonNumber, seasonDetail = extensionSeason,
+                isLoadingSeasonDetail = false, seasonDetailError = null) }
+            return
+        }
         if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) {
             // Stremio metadata already includes the selected extension's episodes.
             // A second generic lookup can select another language/provider.

@@ -46,6 +46,7 @@ import com.torve.android.ui.community.CollectionsScreen
 import com.torve.android.ui.community.MdbListManager
 import com.torve.domain.model.*
 import com.torve.presentation.settings.*
+import com.torve.presentation.channels.ChannelsViewModel
 import com.torve.presentation.providerhealth.ProviderHealthCoordinator
 import com.torve.presentation.usenet.NzbdavSetupViewModel
 import com.torve.presentation.usenet.NzbdavTestResult
@@ -64,6 +65,7 @@ internal fun TvAlignedSettingsPanel(
     providerAttentionEntryNonce: Int = 0,
     webReplays: () -> Unit = {},
     onCollectionMediaClick: (MediaItem) -> Unit = {}, signIn: () -> Unit = {},
+    channels: ChannelsViewModel = koinInject(),
     vm: SettingsViewModel = koinInject(), nzb: NzbdavSetupViewModel = koinInject(),
     health: ProviderHealthCoordinator = koinInject(),
 ) {
@@ -93,6 +95,10 @@ internal fun TvAlignedSettingsPanel(
                 com.torve.android.tv.components.TvSettingsStyle {
                     com.torve.android.ui.settings.UsenetSettingsScreen(back, isTv = true, embedded = true,
                         entryFocus = first, onFocused = focused)
+                }
+            } else if (selection == "epg_sources") {
+                TvEmbeddedSettings(first, focused) {
+                    TvEpgSourcesSettings(channels, signIn)
                 }
             } else if (selection == "extensions") {
                 TvEmbeddedSettings(first, focused) {

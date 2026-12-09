@@ -90,7 +90,7 @@ android {
     val baseVersionCode = providers.gradleProperty("torveUpdaterFixtureBaseVersionCode")
         .orNull
         ?.toIntOrNull()
-        ?: 254
+        ?: 258
 
     defaultConfig {
         applicationId = "com.torve.app"
@@ -146,16 +146,16 @@ android {
         }
         create("mobile") {
             dimension = "formFactor"
-            versionName = "1.8.6"
+            versionName = "1.8.13"
             versionCode = 10000 + baseVersionCode
             buildConfigField("Boolean", "HAS_BILLING", "false")
             buildConfigField("Boolean", "SUPPORTS_TV_BILLING", "false")
         }
         create("tv") {
             dimension = "formFactor"
-            versionName = "1.8.6"
+            versionName = "1.8.13"
             val tvBaseVersionCode = providers.gradleProperty("torveUpdaterFixtureBaseVersionCode")
-                .orNull?.toIntOrNull() ?: 277
+                .orNull?.toIntOrNull() ?: 284
             versionCode = 20000 + tvBaseVersionCode
             proguardFile("proguard-tv-rules.pro")
         }
@@ -497,6 +497,11 @@ abstract class BoundedSqliteCursorVisitorFactory : AsmClassVisitorFactory<Instru
                 super.visitEnd()
             }
         }
+}
+
+
+tasks.matching { it.name.startsWith("pre") && it.name.endsWith("ReleaseBuild") }.configureEach {
+    dependsOn(":shared:verifyAndroidReleaseTmdbMetadata")
 }
 
 androidComponents {

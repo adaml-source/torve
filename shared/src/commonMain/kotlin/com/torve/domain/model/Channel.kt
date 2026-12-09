@@ -61,7 +61,12 @@ data class ChannelPlaylist(
     val server: String? = null,
     val username: String? = null,
     val password: String? = null,
-)
+    val useDefaultEpg: Boolean = true,
+    val hasAdditionalEpg: Boolean = false,
+) {
+    val hasEpgSource: Boolean
+        get() = hasAdditionalEpg || (useDefaultEpg && (!epgUrl.isNullOrBlank() || type == PlaylistType.XTREAM))
+}
 
 @Serializable
 data class M3uPlaylist(
