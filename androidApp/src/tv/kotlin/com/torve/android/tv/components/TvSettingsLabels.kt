@@ -29,6 +29,7 @@ internal fun tvSettingsLabel(value: String): String {
         "Off" -> R.string.common_off
         "Working…" -> R.string.l10n_review_5474eef8d0f1
         "Library & sync" -> R.string.tv_grouped_library_sync
+        "EPG sources" -> R.string.channels_saved_epg_sources
         "Help & advanced" -> R.string.tv_grouped_help_advanced
         "Theme & language" -> R.string.tv_grouped_theme_language
         "Hide watched titles in discovery" -> R.string.tv_grouped_hide_watched

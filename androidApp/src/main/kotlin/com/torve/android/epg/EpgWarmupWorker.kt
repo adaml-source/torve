@@ -41,7 +41,7 @@ class EpgWarmupWorker(
 
             val channelRepository: ChannelRepository = getKoin().get()
             val playlists = channelRepository.getPlaylists()
-                .filter { !it.epgUrl.isNullOrBlank() || it.type.name.equals("XTREAM", ignoreCase = true) }
+                .filter { it.hasEpgSource }
             android.util.Log.i("EpgWarmupWorker", "start playlists=${playlists.size}")
             if (playlists.isEmpty()) return Result.success()
 

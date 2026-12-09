@@ -175,9 +175,10 @@ class ExtensionMetadataRepository(
         value
     }
 
-    suspend fun resolve(seed: MediaItem, locale: String = language()): MediaItem = withContext(Dispatchers.Default) {
+    suspend fun resolve(seed: MediaItem, locale: String = language(), includeRatings: Boolean = true): MediaItem = withContext(Dispatchers.Default) {
         val (scope, installed) = context(locale)
-        val detailScope = scope + "\nsource=" + seed.metadataSourceKey.orEmpty()
+        val detailScope = scope + "\nsource=" + seed.metadataSourceKey.orEmpty() +
+            if (includeRatings) "" else "\nmetadata-only"
         val key = "$detailScope\n${seed.type}:${seed.id}"
         val requestContext = currentCoroutineContext().minusKey(Job)
         val pending = lock.withLock {
@@ -193,7 +194,8 @@ class ExtensionMetadataRepository(
                                 fetchMeta = { addon, type, id -> withTimeoutOrNull(10_000) {
                                     client.fetchMeta(addon.manifestUrl.removeSuffix("/manifest.json").trimEnd('/'), type, id).meta
                                 } }, enrich = { null }, extensionAuthoritative = true)
-                            ratingValues(detail, scope, installed)?.let { value -> detail.copy(
+                            val ratings = if (includeRatings) ratingValues(detail, scope, installed) else null
+                            ratings?.let { value -> detail.copy(
                                 ratings = (detail.ratings ?: MediaRatings()).copy(imdbScore = value.imdbScore, imdbVotes = value.imdbVotes)) } ?: detail
                         } ?: seed
                         if (context(locale).first != scope) return@async null

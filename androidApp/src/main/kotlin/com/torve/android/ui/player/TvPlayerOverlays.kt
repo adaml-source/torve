@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
@@ -99,85 +100,30 @@ import com.torve.domain.player.TrackDescription
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class TrackTab {
-    SUBTITLES,
-    AUDIO,
-}
-
 @Composable
 fun TvTrackSelectionOverlay(
     subtitleTracks: List<TrackDescription>,
     audioTracks: List<TrackDescription>,
     showSubtitlesOnly: Boolean = true,
-    initialTab: Int = 0,
     onSelectSubtitle: (TrackDescription?) -> Unit,
     onSelectAudio: (TrackDescription) -> Unit,
     onDismiss: () -> Unit,
     onDownloadSubtitles: (() -> Unit)? = null,
     onSubtitleDelay: (() -> Unit)? = null,
+    onAudioDelay: (() -> Unit)? = null,
 ) {
     BackHandler(onBack = onDismiss)
 
-    val subtitlesLabel = stringResource(R.string.player_subtitles)
-    val audioLabel = stringResource(R.string.player_audio)
-
-    // Never show tabs — each button opens the relevant section directly.
-    // selectedTab is derived from which button was pressed.
-    val selectedTab = if (showSubtitlesOnly) TrackTab.SUBTITLES else TrackTab.AUDIO
-    val tabs = listOf(selectedTab)
-
-    val tabRequesters = remember(tabs) { List(tabs.size) { FocusRequester() } }
+    val title = stringResource(if (showSubtitlesOnly) R.string.player_subtitles else R.string.player_audio)
     val firstRowRequester = remember { FocusRequester() }
-    var dismissKey by remember { mutableIntStateOf(0) }
+    LaunchedEffect(showSubtitlesOnly, audioTracks.isEmpty()) { requestFocusWithRetry(firstRowRequester) }
 
-    LaunchedEffect(tabs) {
-        if (tabs.size > 1) {
-            requestFocusWithRetry(tabRequesters.firstOrNull())
-        } else {
-            requestFocusWithRetry(firstRowRequester)
-        }
-    }
-
-    // Auto-dismiss after 5s of inactivity; resets on every user interaction.
-    LaunchedEffect(dismissKey) {
-        delay(3_000)
-        onDismiss()
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Obsidian.copy(alpha = 0.96f))
-            .onPreviewKeyEvent { dismissKey++; false },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 48.dp, vertical = 32.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.player_track_selection),
-                style = MaterialTheme.typography.headlineSmall,
-                color = Snow,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = if (showSubtitlesOnly) subtitlesLabel else audioLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = Silver,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-
-            val showSubtitles = showSubtitlesOnly
-
+    TvStreamingPicker(title) {
             LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(top = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (showSubtitles) {
+                if (showSubtitlesOnly) {
                     val allOff = subtitleTracks.none { it.isSelected }
                     item(key = "subtitle_off") {
                         TvTrackRow(
@@ -193,23 +139,13 @@ fun TvTrackSelectionOverlay(
                             onClick = { onSelectSubtitle(track) },
                         )
                     }
-                    if (onSubtitleDelay != null) {
-                        item(key = "subtitle_delay") {
-                            TvTrackRow(
-                                label = localizedUiText("Subtitle Delay"),
-                                isSelected = false,
-                                leadingIcon = Icons.Default.Timer,
-                                onClick = { dismissKey++; onSubtitleDelay() },
-                            )
-                        }
-                    }
                     if (onDownloadSubtitles != null) {
                         item(key = "download_subtitles") {
                             TvTrackRow(
                                 label = stringResource(R.string.player_download_subtitles),
                                 isSelected = false,
                                 leadingIcon = Icons.Default.FileDownload,
-                                onClick = { dismissKey++; onDownloadSubtitles() },
+                                onClick = onDownloadSubtitles,
                             )
                         }
                     }
@@ -227,7 +163,7 @@ fun TvTrackSelectionOverlay(
                     items(audioTracks, key = { "audio_${it.id}_${it.label}" }) { track ->
                         AudioTrackRow(
                             track = track,
-                            modifier = if (tabs.size <= 1 && audioTracks.firstOrNull() == track) {
+                            modifier = if (audioTracks.firstOrNull() == track) {
                                 Modifier.focusRequester(firstRowRequester)
                             } else {
                                 Modifier
@@ -235,6 +171,52 @@ fun TvTrackSelectionOverlay(
                             onClick = { onSelectAudio(track) },
                         )
                     }
+                }
+            }
+            val onDelay = if (showSubtitlesOnly) onSubtitleDelay else onAudioDelay
+            if (onDelay != null) {
+                TvTrackRow(
+                    label = if (showSubtitlesOnly) localizedUiText("Subtitle delay") else stringResource(R.string.player_audio_delay),
+                    isSelected = false,
+                    leadingIcon = Icons.Default.Timer,
+                    modifier = if (!showSubtitlesOnly && audioTracks.isEmpty()) Modifier.focusRequester(firstRowRequester) else Modifier,
+                    onClick = onDelay,
+                )
+            }
+    }
+}
+
+@Composable
+private fun TvStreamingPicker(title: String, content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.BottomEnd) {
+        Column(
+            Modifier.width(310.dp).heightIn(max = 350.dp).clip(shape)
+                .background(Color(0xBE19251F)).border(1.dp, Color.White.copy(alpha = .23f), shape)
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(title, Modifier.padding(horizontal = 6.dp, vertical = 3.dp), color = Snow,
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun TvStreamingOptionPicker(
+    title: String,
+    choices: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { requestFocusWithRetry(first) }
+    TvStreamingPicker(title) {
+        LazyColumn(Modifier.weight(1f, fill = false)) {
+            items(choices.size) { index ->
+                TvTrackRow(choices[index], index == selectedIndex, if (index == 0) Modifier.focusRequester(first) else Modifier) {
+                    onSelect(index)
                 }
             }
         }
@@ -587,9 +569,8 @@ private fun TvTrackRow(
     leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     onClick: () -> Unit,
 ) {
-    val reduceMotion = rememberTvReduceMotionPreference()
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(targetValue = if (reduceMotion) 1f else if (focused) 1.02f else 1f, label = "trackScale")
+    var confirmPressed by remember { mutableStateOf(false) }
     val borderColor by animateColorAsState(
         targetValue = when {
             focused -> AmberLight
@@ -599,24 +580,29 @@ private fun TvTrackRow(
         label = "trackBorder",
     )
     val bg = when {
-        focused -> Gunmetal
-        isSelected -> AmberSubtle
-        else -> Graphite.copy(alpha = 0.65f)
+        focused -> Color.White.copy(alpha = .14f)
+        isSelected -> Color.White.copy(alpha = .08f)
+        else -> Color.Transparent
     }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .scale(scale)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (!it.isFocused) confirmPressed = false
+            }
             .focusable()
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && isConfirmKey(event.key)) {
-                    onClick()
-                    true
-                } else {
-                    false
+                if (!isConfirmKey(event.key)) return@onPreviewKeyEvent false
+                when (event.type) {
+                    KeyEventType.KeyDown -> if (event.nativeKeyEvent.repeatCount == 0) confirmPressed = true
+                    KeyEventType.KeyUp -> if (confirmPressed) {
+                        confirmPressed = false
+                        onClick()
+                    }
                 }
+                true
             }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },

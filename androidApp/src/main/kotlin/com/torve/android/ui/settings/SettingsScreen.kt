@@ -2423,14 +2423,7 @@ private fun LiveTvSettingsSection(
     val channelsViewModel: ChannelsViewModel = koinInject()
     val channelsState by channelsViewModel.state.collectAsState()
     var editingEpgPlaylistId by remember { mutableStateOf<String?>(null) }
-    var editingEpgUrl by remember { mutableStateOf("") }
-
-    LaunchedEffect(editingEpgPlaylistId, channelsState.playlists) {
-        val playlist = channelsState.playlists.firstOrNull { it.id == editingEpgPlaylistId }
-        if (playlist != null) {
-            editingEpgUrl = playlist.epgUrl.orEmpty()
-        }
-    }
+    var showSavedEpgSources by remember { mutableStateOf(false) }
 
     SectionHeader(title = stringResource(R.string.settings_live_tv))
     Spacer(Modifier.height(8.dp))
@@ -2449,7 +2442,7 @@ private fun LiveTvSettingsSection(
             } else {
                 channelsState.playlists.forEach { playlist ->
                     val channelCountText = stringResource(R.string.settings_channels_count, playlist.channelCount)
-                    val guideStatusText = if (playlist.epgUrl.isNullOrBlank()) {
+                    val guideStatusText = if (!playlist.hasEpgSource) {
                         stringResource(R.string.tv_settings_not_set)
                     } else {
                         stringResource(R.string.tv_settings_set)
@@ -2473,12 +2466,9 @@ private fun LiveTvSettingsSection(
                             )
                         }
                         TextButton(
-                            onClick = {
-                                editingEpgPlaylistId = playlist.id
-                                editingEpgUrl = playlist.epgUrl.orEmpty()
-                            },
+                            onClick = { editingEpgPlaylistId = playlist.id },
                         ) {
-                            Text(stringResource(R.string.channels_epg_optional), color = Amber)
+                            Text(stringResource(R.string.channels_playlist_guide), color = Amber)
                         }
                         IconButton(
                             onClick = { channelsViewModel.deletePlaylist(playlist.id) },
@@ -2494,59 +2484,9 @@ private fun LiveTvSettingsSection(
                 }
             }
 
-            val editingPlaylist = channelsState.playlists.firstOrNull { it.id == editingEpgPlaylistId }
-            if (editingPlaylist != null) {
-                Spacer(Modifier.height(8.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Gunmetal, RoundedCornerShape(10.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = editingPlaylist.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Torve.colors.textPrimary,
-                    )
-                    SettingsTextField(
-                        value = editingEpgUrl,
-                        onValueChange = { editingEpgUrl = it },
-                        label = stringResource(R.string.channels_epg_optional),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                channelsViewModel.updatePlaylistEpgUrl(editingPlaylist.id, editingEpgUrl)
-                                editingEpgPlaylistId = null
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Amber,
-                                contentColor = Obsidian,
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                        ) {
-                            Text(stringResource(R.string.common_save), fontWeight = FontWeight.SemiBold)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                editingEpgUrl = ""
-                                channelsViewModel.updatePlaylistEpgUrl(editingPlaylist.id, "")
-                                editingEpgPlaylistId = null
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                        ) {
-                            Text(stringResource(R.string.common_clear))
-                        }
-                        TextButton(onClick = { editingEpgPlaylistId = null }) {
-                            Text(stringResource(R.string.common_cancel), color = Torve.colors.textTertiary)
-                        }
-                    }
-                }
+            TextButton(onClick = { showSavedEpgSources = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.channels_saved_epg_sources))
             }
-
-            Spacer(Modifier.height(8.dp))
 
             Button(
                 onClick = { channelsViewModel.showAddPlaylistDialog() },
@@ -2562,6 +2502,13 @@ private fun LiveTvSettingsSection(
                 ButtonLabel(stringResource(R.string.settings_add_playlist), fontWeight = FontWeight.SemiBold)
             }
         }
+    }
+
+    if (showSavedEpgSources) {
+        com.torve.android.ui.channels.PlaylistGuideSettingsDialog(channelsViewModel) { showSavedEpgSources = false }
+    }
+    channelsState.playlists.firstOrNull { it.id == editingEpgPlaylistId }?.let { playlist ->
+        com.torve.android.ui.channels.PlaylistGuideSettingsDialog(channelsViewModel, playlist) { editingEpgPlaylistId = null }
     }
 
     // Add Playlist Dialog (shared with ChannelsScreen)

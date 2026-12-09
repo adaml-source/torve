@@ -57,6 +57,7 @@ internal val tvSettingsGroups = listOf(
             SettingsMenuEntry("episode_badge", "Episode badges", "Show or hide remaining episode counts", "Badges"))))),
     SettingsMenuEntry("library", "Library & sync", "Lists, collections and backups", children = listOf(
         SettingsMenuEntry("channels", "Channels", "Playlists and programme guide", "Channels"),
+        SettingsMenuEntry("epg_sources", "EPG sources", "", "epg_sources"),
         SettingsMenuEntry("library_collections", "Saved collections", "Keep franchises together", "collections"),
         SettingsMenuEntry("library_mdblist", "MDBList", "Manage your lists", "MDBList"),
         SettingsMenuEntry("backup", "Cloud backup", "Save and restore library versions", "backup"))),
@@ -309,7 +310,7 @@ internal fun TvGroupedSettingsBrowser(
                                     Text(parityLabel(item.title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text(parityLabel(item.summary), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (item.summary.isNotBlank()) Text(parityLabel(item.summary), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -332,6 +333,7 @@ private fun settingsMenuIcon(id: String): ImageVector = when (id) {
     "playback", "video", "episodes" -> Icons.Outlined.Tv
     "appearance", "display", "background" -> Icons.Outlined.Palette
     "library", "channels", "library_collections" -> Icons.Outlined.Folder
+    "epg_sources" -> Icons.Outlined.CalendarToday
     "home_cards", "home_layout", "cards" -> Icons.Outlined.GridView
     "advanced", "about" -> Icons.Outlined.HelpOutline
     "tracking", "backup" -> Icons.Outlined.Sync

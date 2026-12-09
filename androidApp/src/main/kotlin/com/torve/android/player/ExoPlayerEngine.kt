@@ -2034,6 +2034,14 @@ class ExoPlayerEngine(
                 "${width}x${height}"
             },
             frameRate = videoFormat?.frameRate?.takeIf { it > 0f },
+            videoDynamicRange = when {
+                videoFormat?.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION -> "Dolby Vision"
+                videoFormat?.colorInfo?.colorTransfer == C.COLOR_TRANSFER_HLG -> "HLG"
+                videoFormat?.colorInfo?.colorTransfer == C.COLOR_TRANSFER_ST2084 ->
+                    if (videoFormat.colorInfo?.hdrStaticInfo != null) "HDR10" else "HDR"
+                else -> null
+            },
+            audioChannelCount = audioFormat?.channelCount?.takeIf { it > 0 },
             selectedAudioTrack = selectedAudioTrack,
             selectedSubtitleTrack = selectedSubtitleTrack,
             outputMode = liveAudioOutputMode,

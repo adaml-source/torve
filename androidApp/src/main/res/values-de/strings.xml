@@ -2433,4 +2433,22 @@
     <string name="download_delete_active_desc">Die ausgewählten Downloads werden gestoppt und ihre Teildateien entfernt.</string>
     <string name="download_delete_active_action">Auswahl löschen (%1$d)</string>
     <string name="download_active_episode_label">S%1$d F%2$d</string>
+    <string name="tv_settings_add_playlist_action">Wiedergabeliste hinzufügen</string>
+    <string name="tv_settings_choose_playlist">Wiedergabeliste auswählen</string>
+    <string name="tv_settings_remove_playlist_action">Wiedergabeliste entfernen</string>
+    <string name="tv_settings_remove_playlist_title">Wiedergabeliste %1$s entfernen?</string>
+    <string name="tv_settings_add_epg_source">EPG-Quelle hinzufügen</string>
+    <string name="tv_settings_sync_channel_sources">Wiedergabelisten und EPG-Quellen synchronisieren</string>
+    <string name="tv_settings_sync_channel_sources_running">Wiedergabelisten und EPG-Quellen werden synchronisiert…</string>
+    <string name="tv_settings_sync_channel_sources_failed">Wiedergabelisten und EPG-Quellen konnten nicht synchronisiert werden. Versuche es erneut.</string>
+    <string name="tv_settings_no_epg_sources">Keine gespeicherten EPG-Quellen</string>
+    <string name="channels_saved_epg_sources">EPG-Quellen</string>
+    <string name="channels_playlist_guide">Programmführer</string>
+    <string name="channels_use_default_epg">Standard-EPG der Wiedergabeliste</string>
+    <string name="channels_epg_source_name">EPG-Name</string>
+    <string name="channels_edit_epg_source">Bearbeiten</string>
+    <string name="channels_epg_source_url">XMLTV-URL</string>
+    <string name="channels_no_saved_epg_sources">Füge wiederverwendbare Quellen unter EPG-Quellen hinzu.</string>
+    <string name="channels_remove_epg_source">%1$s entfernen?</string>
+    <string name="channels_remove_epg_from_playlists">Die Quelle wird aus allen Wiedergabelisten entfernt, die sie verwenden.</string>
 </resources>

@@ -138,6 +138,7 @@ internal actual object GzipSupport {
         maxProgrammesPerChannel: Int,
         maxProgrammesTotal: Int,
         onProgress: ((EpgBatchProgress) -> Unit)?,
+        channelMatcher: EpgChannelMatcher?,
     ): EpgStreamIngestResult? {
         val file = File(tempFilePath)
         if (!file.exists() || !file.isFile) return null
@@ -177,6 +178,7 @@ internal actual object GzipSupport {
                             maxProgrammesPerChannel = maxProgrammesPerChannel,
                             maxProgrammesTotal = maxProgrammesTotal,
                             onProgress = onProgress,
+                            channelMatcher = channelMatcher,
                         )
                         bytesParsed = counted.totalBytesRead
                         decompressionAndReadDurationMs = counted.sourceReadDurationNanos / 1_000_000L

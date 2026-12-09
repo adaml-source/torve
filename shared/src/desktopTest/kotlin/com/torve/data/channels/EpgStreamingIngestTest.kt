@@ -82,6 +82,63 @@ class EpgStreamingIngestTest {
     }
 
     @Test
+    fun alternateNamesShareOneScheduleAndExactIdsWinAcrossTheFeed() = runTest {
+        val xml = """
+            <tv>
+                <channel id="3sat.ch">
+                    <display-name>3sat</display-name>
+                    <display-name>DE: 3SAT HD</display-name>
+                    <display-name>PRIME: 3SAT ᴿᴬᵂ</display-name>
+                    <display-name>Exact Slot</display-name>
+                    <display-name>Ambiguous Slot</display-name>
+                </channel>
+                <channel id="provider-exact">
+                    <display-name>Exact Lineup</display-name>
+                    <display-name>Ambiguous Slot</display-name>
+                </channel>
+                <programme channel="3sat.ch" start="20260823153000 +0200" stop="20260823173000 +0200">
+                    <title>3sat listing</title>
+                </programme>
+                <programme channel="provider-exact" start="20260823153000 +0200" stop="20260823173000 +0200">
+                    <title>Exact listing</title>
+                </programme>
+            </tv>
+        """.trimIndent()
+        val matcher = EpgChannelMatcher(
+            playlistId = "playlist",
+            byXmltvId = mapOf("provider-exact" to "playlist::provider-exact"),
+            byNormalizedName = mapOf(
+                "de3sathd" to "playlist::de3sathd",
+                "prime3sat" to "playlist::prime3sat",
+                "exactslot" to "playlist::provider-exact",
+                "ambiguousslot" to "playlist::ambiguous",
+            ),
+        )
+        val result = ingest(xml.encodeToByteArray(), contentEncoding = "", channelMatcher = matcher)
+        val queries = result.db.torveQueries
+
+        assertEquals(3, result.stats.channelsMatched)
+        assertEquals(2, result.stats.programmesKept)
+        val channels = queries.getEpgChannelsForPlaylistGeneration("user", "playlist", 7).executeAsList()
+            .associateBy { it.epg_channel_key }
+        assertEquals("3sat.ch", channels.getValue("playlist::de3sathd").xmltv_channel_id)
+        assertEquals(channels.getValue("playlist::de3sathd").channel_id, channels.getValue("playlist::prime3sat").channel_id)
+        assertEquals("provider-exact", channels.getValue("playlist::provider-exact").xmltv_channel_id)
+        assertTrue("playlist::ambiguous" !in channels)
+        listOf(
+            "playlist::de3sathd" to "3sat listing",
+            "playlist::prime3sat" to "3sat listing",
+            "playlist::provider-exact" to "Exact listing",
+        ).forEach { (key, title) ->
+            val row = queries.getEpgProgrammesForChannelWindowLimited(
+                userId = "user", playlistId = "playlist", generationId = 7, epgChannelKey = key,
+                startTime = 1_700_000_000_000L, endTime = 1_900_000_000_000L, rowLimit = 10,
+            ).executeAsOne()
+            assertEquals(title, row.title)
+        }
+    }
+
+    @Test
     fun unmatchedGlobalProgrammesSkipBeforeTimestampParsing() = runTest {
         val xml = m3u4uFixture.replace(
             "<programme start=\"20260823153000 +0200\" stop=\"20260823173000 +0200\" channel=\"bundesliga.1\">",
@@ -219,7 +276,8 @@ class EpgStreamingIngestTest {
     private suspend fun ingest(
         body: ByteArray,
         contentEncoding: String,
-        resolver: (String, String?) -> String?,
+        channelMatcher: EpgChannelMatcher? = null,
+        resolver: (String, String?) -> String? = { _, _ -> null },
     ): IngestResult {
         val db = freshDb()
         val file = File.createTempFile("torve_epg_ingest_", ".payload")
@@ -244,6 +302,7 @@ class EpgStreamingIngestTest {
                     maxProgrammesPerChannel = 240,
                     maxProgrammesTotal = 1_000,
                     onProgress = null,
+                    channelMatcher = channelMatcher,
                 ),
             )
             return IngestResult(db, transport, transport.stats)

@@ -5,6 +5,7 @@ import com.torve.android.ui.community.parityLabel as localizedUiText
 import com.torve.domain.model.extractTmdbIdOrNull
 import com.torve.domain.model.extractImdbIdOrNull
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.testTag
 import android.app.Activity
 import android.util.Log
 import android.content.pm.ActivityInfo
@@ -71,6 +72,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -329,7 +331,6 @@ fun PlayerScreen(
     var showSubtitleSearch by remember { mutableStateOf(false) }
     var pendingSubtitleAutoSelect by remember { mutableStateOf(false) }
     var backKeyDownAtMs by remember { mutableLongStateOf(0L) }
-    val backLongPressJob = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var showAudioDelayDialog by remember { mutableStateOf(false) }
     var showSubtitleDelayDialog by remember { mutableStateOf(false) }
     var showPictureFormatPicker by remember { mutableStateOf(false) }
@@ -361,7 +362,9 @@ fun PlayerScreen(
         exoPlayerView = null
     }
     var topMenuFocusTick by remember { mutableIntStateOf(0) }
-    var lastTopMenuFocusTarget by remember { mutableStateOf(TopMenuFocusTarget.BACK) }
+    var tvPlaybackOptions by remember { mutableStateOf<TvPlaybackOptions?>(null) }
+    var tvSleepTimerMinutes by remember { mutableIntStateOf(0) }
+    var tvSleepTimerDeadline by remember { mutableLongStateOf(0L) }
     var seekRepeatDirection by remember { mutableIntStateOf(0) }
     var seekRepeatCount by remember { mutableIntStateOf(0) }
     var seekRepeatLastAtMs by remember { mutableLongStateOf(0L) }
@@ -581,28 +584,6 @@ fun PlayerScreen(
 
     // Helper to check if scrobbling should fire
     val canScrobble = !isReplayPlayback && traktScrobbleEnabled && traktAccessToken.isNotBlank() && tmdbId > 0
-
-    val visibleTopMenuTargets = buildList {
-        add(TopMenuFocusTarget.BACK)
-        if (!isLiveChannelPlayback) add(TopMenuFocusTarget.SYNOPSIS)
-        if (castAvailable) add(TopMenuFocusTarget.CAST)
-        if (!isTv) add(TopMenuFocusTarget.HANDOFF)
-        if (!isTv) add(TopMenuFocusTarget.VOICE)
-        add(TopMenuFocusTarget.SUBTITLE_TRACKS)
-        add(TopMenuFocusTarget.AUDIO_TRACKS)
-        add(TopMenuFocusTarget.AUDIO_DELAY)
-        if (audioEqualizer != null) add(TopMenuFocusTarget.EQUALIZER)
-        if (isTv) add(TopMenuFocusTarget.PICTURE_FORMAT)
-        add(TopMenuFocusTarget.SPEED)
-    }
-
-    fun topMenuNeighbor(target: TopMenuFocusTarget, delta: Int): TopMenuFocusTarget {
-        val size = visibleTopMenuTargets.size
-        if (size <= 0) return TopMenuFocusTarget.BACK
-        val index = visibleTopMenuTargets.indexOf(target).takeIf { it >= 0 } ?: 0
-        val neighborIndex = PlayerNavigationMath.cyclicIndex(index, size, delta)
-        return visibleTopMenuTargets[neighborIndex]
-    }
 
     // Create the player engine once (not keyed on URL for in-place swaps).
     // On TV: always use ExoPlayer — MPV's vo_mediacodec_embed SIGABRTs when
@@ -1097,6 +1078,32 @@ fun PlayerScreen(
         },
     )
 
+    fun finishTvAudioDelay() {
+        showAudioDelayDialog = false
+        showControls = false
+        engine.setAudioDelay(audioDelayMs)
+    }
+
+    fun finishTvSubtitleDelay() {
+        showSubtitleDelayDialog = false
+        showControls = false
+        engine.setSubtitleDelay(subtitleDelayMs)
+    }
+
+    LaunchedEffect(engine, isTv, showAudioDelayDialog, audioDelayMs) {
+        if (isTv && showAudioDelayDialog) {
+            delay(140)
+            engine.setAudioDelay(audioDelayMs)
+        }
+    }
+
+    LaunchedEffect(engine, isTv, showSubtitleDelayDialog, subtitleDelayMs) {
+        if (isTv && showSubtitleDelayDialog) {
+            delay(140)
+            engine.setSubtitleDelay(subtitleDelayMs)
+        }
+    }
+
     val handleBackAction: () -> Boolean = {
         when {
             showSynopsis -> { showSynopsis = false; showControls = true; topMenuFocusTick++; true }
@@ -1115,14 +1122,15 @@ fun PlayerScreen(
                 true
             }
             showAudioDelayDialog -> {
-                showAudioDelayDialog = false
-                showControls = true
-                topMenuFocusTick++
+                if (isTv) finishTvAudioDelay() else showAudioDelayDialog = false
                 true
             }
             showSubtitleDelayDialog -> {
-                showSubtitleDelayDialog = false
-                showControls = true
+                finishTvSubtitleDelay()
+                true
+            }
+            tvPlaybackOptions != null -> {
+                tvPlaybackOptions = null
                 topMenuFocusTick++
                 true
             }
@@ -1220,6 +1228,26 @@ fun PlayerScreen(
         (onStop ?: onBack)()
     }
 
+    fun handleTvBack() {
+        resetSeekAcceleration()
+        when (PlayerNavigationMath.tvBackAction(handleBackAction(), showControls)) {
+            PlayerNavigationMath.TvBackAction.CONSUMED -> Unit
+            PlayerNavigationMath.TvBackAction.HIDE_CONTROLS -> {
+                isSeeking = false
+                if (duration > 0) sliderPosition = (currentPosition.toFloat() / duration).coerceIn(0f, 1f)
+                showControls = false
+            }
+            PlayerNavigationMath.TvBackAction.EXIT_PLAYER -> requestExitPlayer()
+        }
+    }
+
+    LaunchedEffect(tvSleepTimerDeadline) {
+        if (tvSleepTimerDeadline > 0L) {
+            delay((tvSleepTimerDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            stopAndExitPlayer()
+        }
+    }
+
     com.torve.android.remote.TorveRemoteTransportSurface(com.torve.android.remote.TorveRemoteTransport(
         playPause = togglePlayback, stop = ::stopAndExitPlayer, seek = { delta -> seekBy(delta) },
     ))
@@ -1262,9 +1290,7 @@ fun PlayerScreen(
     }
 
     BackHandler {
-        if (!handleBackAction()) {
-            requestExitPlayer()
-        }
+        if (isTv) handleTvBack() else if (!handleBackAction()) requestExitPlayer()
     }
 
     LaunchedEffect(engine, playbackPrefsKey) {
@@ -2014,9 +2040,9 @@ fun PlayerScreen(
     // Auto-hide controls after inactivity: 4s on TV, 5s on mobile.
     var controlsInteractionTick by remember { mutableLongStateOf(0L) }
     val accessibilityManager = LocalAccessibilityManager.current
-    LaunchedEffect(showControls, controlsInteractionTick, isTv, isPlaying, showTrackDialog, showAudioDelayDialog, showPictureFormatPicker, showEqualizerSheet, showDevicePicker, showResumePrompt, mobileActiveSheet, showSubtitleSearch) {
+    LaunchedEffect(showControls, controlsInteractionTick, isTv, isPlaying, showTrackDialog, showAudioDelayDialog, showPictureFormatPicker, showEqualizerSheet, showDevicePicker, showResumePrompt, mobileActiveSheet, showSubtitleSearch, tvPlaybackOptions) {
         if (!showControls || !isPlaying) return@LaunchedEffect
-        if (showTrackDialog || showAudioDelayDialog || showPictureFormatPicker || showEqualizerSheet || showDevicePicker || showResumePrompt || mobileActiveSheet != null || showSubtitleSearch) return@LaunchedEffect
+        if (showTrackDialog || showAudioDelayDialog || showPictureFormatPicker || showEqualizerSheet || showDevicePicker || showResumePrompt || mobileActiveSheet != null || showSubtitleSearch || tvPlaybackOptions != null) return@LaunchedEffect
         val timeout = if (isTv) 4000L else 5000L
         delay(accessibilityManager?.calculateRecommendedTimeoutMillis(timeout, containsIcons = true, containsText = true, containsControls = true) ?: timeout)
         showControls = false
@@ -2302,7 +2328,7 @@ fun PlayerScreen(
         },
     )
 
-    val playerModalVisible = errorMessage != null ||
+    val playerModalVisible = errorMessage != null || tvPlaybackOptions != null ||
         showTrackDialog ||
         showAudioDelayDialog ||
         showSubtitleDelayDialog ||
@@ -2337,34 +2363,11 @@ fun PlayerScreen(
                     return@onPreviewKeyEvent true // consume both KeyDown and KeyUp
                 }
 
-                // Back key: on TV, KeyDown starts a long-press coroutine (800ms → exit).
-                // KeyUp cancels the coroutine and does short-press behavior if still active.
-                if (keyEvent.type == KeyEventType.KeyUp) {
-                    if (isTv && keyEvent.key == Key.Back) {
-                        val job = backLongPressJob.value
-                        backLongPressJob.value = null
-                        if (job != null && job.isActive) {
-                            // Released before long-press triggered → short press
-                            job.cancel()
-                            resetSeekAcceleration()
-                            when (
-                                PlayerNavigationMath.tvBackAction(
-                                    overlayConsumed = handleBackAction(),
-                                    controlsVisible = showControls,
-                                )
-                            ) {
-                                PlayerNavigationMath.TvBackAction.CONSUMED -> Unit
-                                PlayerNavigationMath.TvBackAction.HIDE_CONTROLS -> showControls = false
-                                PlayerNavigationMath.TvBackAction.EXIT_PLAYER -> requestExitPlayer()
-                            }
-                        }
-                        return@onPreviewKeyEvent true
-                    }
-                    return@onPreviewKeyEvent false
+                if (isTv && keyEvent.key == Key.Back) {
+                    if (keyEvent.type == KeyEventType.KeyUp) handleTvBack()
+                    return@onPreviewKeyEvent true
                 }
-                if (keyEvent.type != KeyEventType.KeyDown) {
-                    return@onPreviewKeyEvent false
-                }
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 // The remote Menu key must always expose the full, focusable playback
                 // controls for movies and episodes. Keep modal ownership intact so Menu
                 // cannot steal focus from a dialog that is already on screen.
@@ -2376,8 +2379,21 @@ fun PlayerScreen(
                     return@onPreviewKeyEvent true
                 }
 
-                if (playerModalVisible && keyEvent.key != Key.Back) {
-                    return@onPreviewKeyEvent false
+                if (playerModalVisible && keyEvent.key != Key.Back) return@onPreviewKeyEvent false
+                if (isTv) {
+                    val seekDirection = when (keyEvent.nativeKeyEvent.keyCode) {
+                        android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> -1
+                        android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> 1
+                        else -> 0
+                    }
+                    if (seekDirection != 0) {
+                        handleTvTransportSeek(seekDirection, hideControls = !showControls)
+                        return@onPreviewKeyEvent true
+                    }
+                    if (keyEvent.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_STOP) {
+                        stopAndExitPlayer()
+                        return@onPreviewKeyEvent true
+                    }
                 }
 
                 // The root owns hidden-chrome shortcuts, but a visible segment
@@ -2398,26 +2414,8 @@ fun PlayerScreen(
                 if (showControls && !showNextEpisodeOverlay) {
                     return@onPreviewKeyEvent when (keyEvent.key) {
                         Key.Back -> {
-                            if (isTv) {
-                                // Long-press detection: Fire TV sends repeated KeyDown events
-                                // while the button is held (~50ms apart). Exit after ~20 repeats (~1s).
-                                if (keyEvent.nativeKeyEvent.repeatCount >= 20) {
-                                    backLongPressJob.value?.cancel()
-                                    backLongPressJob.value = null
-                                    resetSeekAcceleration()
-                                    requestExitPlayer()
-                                } else if (keyEvent.nativeKeyEvent.repeatCount == 0) {
-                                    backLongPressJob.value?.cancel()
-                                    backLongPressJob.value = scope.launch {
-                                        kotlinx.coroutines.delay(2_000)
-                                        resetSeekAcceleration()
-                                        requestExitPlayer()
-                                    }
-                                }
-                            } else {
-                                resetSeekAcceleration()
-                                if (!handleBackAction()) showControls = false
-                            }
+                            resetSeekAcceleration()
+                            if (!handleBackAction()) showControls = false
                             true
                         }
                         Key.Spacebar, Key.MediaPlayPause -> {
@@ -2429,7 +2427,11 @@ fun PlayerScreen(
                             resetSeekAcceleration()
                             controlsInteractionTick++
                             if (isTv) {
-                                val target = focusCoordinator.resolveDirectionalMove(FocusDirection.Up)
+                                val target = when (focusCoordinator.currentRegion) {
+                                    PlaybackFocusRegion.TransportControls -> PlaybackFocusRegion.Timeline
+                                    PlaybackFocusRegion.Timeline -> null
+                                    else -> focusCoordinator.resolveDirectionalMove(FocusDirection.Up)
+                                }
                                 target != null && focusCoordinator.requestFocusToRegion(target)
                             } else {
                                 false
@@ -2439,7 +2441,11 @@ fun PlayerScreen(
                             resetSeekAcceleration()
                             controlsInteractionTick++
                             if (isTv) {
-                                val target = focusCoordinator.resolveDirectionalMove(FocusDirection.Down)
+                                val target = when (focusCoordinator.currentRegion) {
+                                    PlaybackFocusRegion.Timeline -> PlaybackFocusRegion.TransportControls
+                                    PlaybackFocusRegion.TransportControls -> null
+                                    else -> focusCoordinator.resolveDirectionalMove(FocusDirection.Down)
+                                }
                                 target != null && focusCoordinator.requestFocusToRegion(target)
                             } else {
                                 false
@@ -2488,24 +2494,7 @@ fun PlayerScreen(
                 // Controls hidden — handle all D-pad keys for media shortcuts
                 when (keyEvent.key) {
                     Key.Back -> {
-                        if (isTv) {
-                            if (keyEvent.nativeKeyEvent.repeatCount >= 20) {
-                                backLongPressJob.value?.cancel()
-                                backLongPressJob.value = null
-                                resetSeekAcceleration()
-                                requestExitPlayer()
-                            } else if (keyEvent.nativeKeyEvent.repeatCount == 0) {
-                                backLongPressJob.value?.cancel()
-                                backLongPressJob.value = scope.launch {
-                                    kotlinx.coroutines.delay(2_000)
-                                    resetSeekAcceleration()
-                                    requestExitPlayer()
-                                }
-                            }
-                        } else {
-                            resetSeekAcceleration()
-                            if (!handleBackAction()) requestExitPlayer()
-                        }
+                        if (!handleBackAction()) requestExitPlayer()
                         true
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
@@ -2575,7 +2564,11 @@ fun PlayerScreen(
             pictureFormat = pictureFormat,
             matchFrameRate = settingsState.matchFrameRate,
             subtitleClearancePx = with(androidx.compose.ui.platform.LocalDensity.current) {
-                if (settingsState.keepSubtitlesAboveControls && showControls) 170.dp.roundToPx() else 0
+                when {
+                    isTv && (showAudioDelayDialog || showSubtitleDelayDialog) -> 62.dp.roundToPx()
+                    settingsState.keepSubtitlesAboveControls && showControls -> 170.dp.roundToPx()
+                    else -> 0
+                }
             },
             onMpvViewCreated = { view ->
                 mpvView = view
@@ -2752,7 +2745,13 @@ fun PlayerScreen(
                     },
                     onSubtitleDelay = {
                         showTrackDialog = false
+                        showControls = false
                         showSubtitleDelayDialog = true
+                    },
+                    onAudioDelay = {
+                        showTrackDialog = false
+                        showControls = false
+                        showAudioDelayDialog = true
                     },
                     onDownloadSubtitles = {
                         showTrackDialog = false
@@ -2821,24 +2820,13 @@ fun PlayerScreen(
         if (showAudioDelayDialog) {
             if (isTv) {
                 RegisterFocusRegion(focusCoordinator, PlaybackFocusRegion.AudioDelayOverlay) { true }
-                TvAudioDelayOverlay(
-                    currentDelayMs = audioDelayMs,
-                    onPreviewDelay = { engine.setAudioDelay(it) },
-                    onSave = { newDelay ->
-                        audioDelayMs = newDelay
-                        engine.setAudioDelay(newDelay)
-                        showAudioDelayDialog = false
-                        topMenuFocusTick++
-                    },
-                    onReset = {
-                        audioDelayMs = 0
-                        engine.setAudioDelay(0)
-                    },
-                    onDismiss = {
-                        engine.setAudioDelay(audioDelayMs) // restore to last saved value
-                        showAudioDelayDialog = false
-                        topMenuFocusTick++
-                    },
+                TvStreamingSyncBar(
+                    title = stringResource(R.string.player_audio_delay),
+                    value = audioDelayMs,
+                    limits = -2000..2000,
+                    doneLabel = stringResource(R.string.common_save),
+                    onChange = { audioDelayMs = it },
+                    onDone = ::finishTvAudioDelay,
                 )
             } else {
                 AudioDelayDialog(
@@ -2858,24 +2846,13 @@ fun PlayerScreen(
 
         if (showSubtitleDelayDialog && isTv) {
             RegisterFocusRegion(focusCoordinator, PlaybackFocusRegion.SubtitleDelayOverlay) { true }
-            TvSubtitleDelayOverlay(
-                currentDelayMs = subtitleDelayMs,
-                onPreviewDelay = { engine.setSubtitleDelay(it) },
-                onSave = { newDelay ->
-                    subtitleDelayMs = newDelay
-                    engine.setSubtitleDelay(newDelay)
-                    showSubtitleDelayDialog = false
-                    topMenuFocusTick++
-                },
-                onReset = {
-                    subtitleDelayMs = 0
-                    engine.setSubtitleDelay(0)
-                },
-                onDismiss = {
-                    engine.setSubtitleDelay(subtitleDelayMs) // restore to last saved value
-                    showSubtitleDelayDialog = false
-                    topMenuFocusTick++
-                },
+            TvStreamingSyncBar(
+                title = localizedUiText("Subtitle delay"),
+                value = subtitleDelayMs,
+                limits = -10000..10000,
+                doneLabel = stringResource(R.string.common_save),
+                onChange = { subtitleDelayMs = it },
+                onDone = ::finishTvSubtitleDelay,
             )
         }
 
@@ -3058,7 +3035,7 @@ fun PlayerScreen(
         }
 
         val tvModalOverlayOpen = isTv && (
-            showSynopsis || showTrackDialog ||
+            showSynopsis || showTrackDialog || tvPlaybackOptions != null ||
                 showAudioDelayDialog ||
                 showSubtitleDelayDialog ||
                 showPictureFormatPicker ||
@@ -3077,618 +3054,172 @@ fun PlayerScreen(
             )
         }
 
-        // Controls overlay
-        if (showControls && !tvModalOverlayOpen && isTv) {
-            // Region-local requesters — scoped to this conditional block.
-            // They live and die with the controls overlay; no cross-tree references.
-            val topMenuRequesters = remember(visibleTopMenuTargets) {
-                visibleTopMenuTargets.associateWith { FocusRequester() }
+        if (isTv) {
+            val speedOptions = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+            val timerOptions = listOf(0, 15, 30, 60)
+            val off = stringResource(R.string.common_off)
+            when (tvPlaybackOptions) {
+                TvPlaybackOptions.Speed -> TvStreamingOptionPicker(
+                    title = localizedUiText("Playback speed"),
+                    choices = speedOptions.map { "${it}×" },
+                    selectedIndex = speedOptions.indexOf(playbackSpeed),
+                    onSelect = { index ->
+                        playbackSpeed = speedOptions[index]
+                        engine.setSpeed(playbackSpeed)
+                        tvPlaybackOptions = null
+                        topMenuFocusTick++
+                    },
+                )
+                TvPlaybackOptions.Timer -> TvStreamingOptionPicker(
+                    title = stringResource(R.string.tv_menu_sleep_timer),
+                    choices = timerOptions.map { if (it == 0) off else "$it min" },
+                    selectedIndex = timerOptions.indexOf(tvSleepTimerMinutes),
+                    onSelect = { index ->
+                        tvSleepTimerMinutes = timerOptions[index]
+                        tvSleepTimerDeadline = if (tvSleepTimerMinutes > 0) {
+                            SystemClock.elapsedRealtime() + tvSleepTimerMinutes * 60_000L
+                        } else 0L
+                        tvPlaybackOptions = null
+                        topMenuFocusTick++
+                    },
+                )
+                null -> Unit
             }
-            val playButtonFocusRequester = remember { FocusRequester() }
-            val rewindButtonFocusRequester = remember { FocusRequester() }
-            val forwardButtonFocusRequester = remember { FocusRequester() }
-            val stopButtonFocusRequester = remember { FocusRequester() }
-            val timelineFocusRequester = remember { FocusRequester() }
-
-            // Build region-local modifier for top menu items: left/right cycle
-            // within the region, no cross-region focusProperties references.
-            fun topMenuItemModifier(target: TopMenuFocusTarget): Modifier {
-                val requester = topMenuRequesters[target] ?: return Modifier
-                val leftTarget = topMenuNeighbor(target, -1)
-                val rightTarget = topMenuNeighbor(target, 1)
-                val leftRequester = topMenuRequesters[leftTarget]
-                val rightRequester = topMenuRequesters[rightTarget]
-                return Modifier
-                    .focusRequester(requester)
-                    .focusProperties {
-                        if (leftRequester != null) left = leftRequester
-                        if (rightRequester != null) right = rightRequester
-                        // down navigates to transport controls via coordinator, not a raw requester
-                        down = playButtonFocusRequester
+            if (showControls && !tvModalOverlayOpen) {
+                val seekable = duration > 0L &&
+                    (!isLiveChannelPlayback || activeReplayProgramme != null || engine.state.isSeekable)
+                val playLabel = stringResource(if (isPlaying) R.string.common_pause else R.string.common_play)
+                val audioValue = audioTracks.firstOrNull { it.isSelected }?.let { it.language ?: it.label }.orEmpty()
+                val subtitleValue = subtitleTracks.firstOrNull { it.isSelected }?.let { it.language ?: it.label } ?: off
+                val actions = buildList {
+                    add(TvStreamingAction("play", playLabel, localizedUiText(if (isPlaying) "Playing" else "Paused"),
+                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, togglePlayback))
+                    add(TvStreamingAction("stop", stringResource(R.string.player_background_stop),
+                        localizedUiText("Exit player"), Icons.Default.Stop, ::stopAndExitPlayer))
+                    if (seekable) {
+                        add(TvStreamingAction("rewind", localizedUiText("Rewind"), "−10 s", Icons.Default.Replay10) { seekBy(-10_000L) })
+                        add(TvStreamingAction("forward", localizedUiText("Forward"), "+10 s", Icons.Default.Forward10) { seekBy(10_000L) })
                     }
-            }
-
-            // Register TopActions region with the coordinator
-            RegisterFocusRegion(
-                coordinator = focusCoordinator,
-                region = PlaybackFocusRegion.TopActions,
-                requestFocus = { preferredItemKey ->
-                    val preferredTarget = preferredItemKey?.let {
-                        runCatching { TopMenuFocusTarget.valueOf(it) }.getOrNull()
-                    }
-                    val targets = (
-                        listOfNotNull(preferredTarget, lastTopMenuFocusTarget, TopMenuFocusTarget.BACK) +
-                            visibleTopMenuTargets
-                        ).distinct()
-                    for (target in targets) {
-                        val requester = topMenuRequesters[target] ?: continue
-                        val ok = runCatching { requester.requestFocus(); true }.getOrDefault(false)
-                        if (ok) {
-                            lastTopMenuFocusTarget = target
-                            return@RegisterFocusRegion true
-                        }
-                    }
-                    false
-                },
-            )
-
-            // Register TransportControls region
-            RegisterFocusRegion(
-                coordinator = focusCoordinator,
-                region = PlaybackFocusRegion.TransportControls,
-                requestFocus = {
-                    runCatching { playButtonFocusRequester.requestFocus(); true }.getOrDefault(false)
-                },
-            )
-
-            // Register Timeline region
-            RegisterFocusRegion(
-                coordinator = focusCoordinator,
-                region = PlaybackFocusRegion.Timeline,
-                requestFocus = {
-                    runCatching { timelineFocusRequester.requestFocus(); true }.getOrDefault(false)
-                },
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.4f)),
-            ) {
-                // Top bar: back + title + settings
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    com.torve.android.ui.components.BackButton(onClick = ::requestExitPlayer, modifier = topMenuItemModifier(TopMenuFocusTarget.BACK), onFocused = {
-                            lastTopMenuFocusTarget = TopMenuFocusTarget.BACK
-                            focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.BACK.name)
-                        })
-                    if (currentTitle.isNotBlank() || (seasonNumber != null && episodeNumber != null)) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            if (currentTitle.isNotBlank()) {
-                                Text(
-                                    text = currentTitle,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (seasonNumber != null && episodeNumber != null) {
-                                Text(
-                                    text = buildString {
-                                        append("S${seasonNumber.toString().padStart(2, '0')}")
-                                        append("E${episodeNumber.toString().padStart(2, '0')}")
-                                        if (episodeName.isNotBlank()) append(" · $episodeName")
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = com.torve.android.ui.theme.Amber,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    } else {
-                        Spacer(Modifier.weight(1f))
-                    }
+                    add(TvStreamingAction("audio", stringResource(R.string.player_audio), audioValue, Icons.Default.Headphones) {
+                        trackDialogSubtitlesOnly = false
+                        showTrackDialog = true
+                    })
+                    add(TvStreamingAction("subtitles", stringResource(R.string.player_subtitles), subtitleValue, Icons.Default.ClosedCaption) {
+                        trackDialogSubtitlesOnly = true
+                        showTrackDialog = true
+                    })
+                    add(TvStreamingAction("aspect", localizedUiText("Aspect"), pictureFormat.shortLabel, Icons.Default.AspectRatio) {
+                        showPictureFormatPicker = true
+                    })
+                    add(TvStreamingAction("speed", localizedUiText("Speed"), "${playbackSpeed}×", Icons.Default.Tune) {
+                        tvPlaybackOptions = TvPlaybackOptions.Speed
+                    })
+                    add(TvStreamingAction("timer", localizedUiText("Timer"),
+                        if (tvSleepTimerMinutes == 0) off else "$tvSleepTimerMinutes min", Icons.Default.Timer) {
+                        tvPlaybackOptions = TvPlaybackOptions.Timer
+                    })
                     if (!isLiveChannelPlayback) {
-                        FocusableIconButton(onClick = { showSynopsis = true }, modifier = topMenuItemModifier(TopMenuFocusTarget.SYNOPSIS),
-                            onFocused = {
-                                lastTopMenuFocusTarget = TopMenuFocusTarget.SYNOPSIS
-                                focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.SYNOPSIS.name)
-                            }) { Text(localizedUiText("Synopsis"), color = Color.White, style = MaterialTheme.typography.labelMedium) }
+                        add(TvStreamingAction("synopsis", localizedUiText("Synopsis"), "", Icons.Default.Tv) { showSynopsis = true })
                     }
-                    // Cast button
                     if (castAvailable) {
-                        FocusableIconButton(
-                            onClick = {
-                                if (currentUrl.isNotBlank()) {
-                                    castService.requestCast(
-                                        url = currentUrl,
-                                        title = currentTitle,
-                                        posterUrl = currentPosterUrl.ifBlank { null },
-                                    )
-                                }
+                        add(TvStreamingAction("cast", stringResource(R.string.player_cast_cd), "",
+                            if (castService.isCasting) Icons.Default.CastConnected else Icons.Default.Cast) {
+                            if (currentUrl.isNotBlank()) {
+                                castService.requestCast(currentUrl, currentTitle, posterUrl.ifBlank { null })
                                 castService.showCastDialog()
-                            },
-                            modifier = topMenuItemModifier(TopMenuFocusTarget.CAST),
-                            onFocused = {
-                                lastTopMenuFocusTarget = TopMenuFocusTarget.CAST
-                                focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.CAST.name)
-                            },
-                        ) {
-                            Icon(
-                                if (castService.isCasting) Icons.Default.CastConnected else Icons.Default.Cast,
-                                contentDescription = stringResource(R.string.player_cast_cd),
-                                tint = if (castService.isCasting) com.torve.android.ui.theme.Amber else Color.White,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                    }
-
-                    // Hide handoff (TV icon) and mic buttons on TV — not useful on leanback devices.
-                    val isTvDevice = remember {
-                        context.packageManager.hasSystemFeature("android.software.leanback")
-                    }
-                    if (!isTvDevice) {
-                        FocusableIconButton(
-                            onClick = {
-                                when {
-                                    !syncState.isAuthenticated -> {
-                                        Toast.makeText(context, context.getString(R.string.player_create_profile_first), Toast.LENGTH_SHORT).show()
-                                    }
-                                    handoffTargets.isEmpty() -> {
-                                        syncCoordinator.refreshDevices()
-                                        Toast.makeText(context, context.getString(R.string.player_no_paired_tv), Toast.LENGTH_SHORT).show()
-                                    }
-                                    else -> showDevicePicker = true
-                                }
-                            },
-                            modifier = topMenuItemModifier(TopMenuFocusTarget.HANDOFF),
-                            onFocused = {
-                                lastTopMenuFocusTarget = TopMenuFocusTarget.HANDOFF
-                                focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.HANDOFF.name)
-                            },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Tv,
-                                contentDescription = stringResource(R.string.player_play_on_device_cd),
-                                tint = if (syncState.isAuthenticated) com.torve.android.ui.theme.Amber else Color.White,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                    }
-                    if (!isTvDevice) {
-                        FocusableIconButton(
-                            onClick = {
-                                if (
-                                    voiceController.uiState.value.phase == VoiceInputPhase.Error ||
-                                    voiceController.uiState.value.phase == VoiceInputPhase.Unsupported
-                                ) {
-                                    voiceController.clearState()
-                                }
-                                voiceController.launch()
-                            },
-                            modifier = topMenuItemModifier(TopMenuFocusTarget.VOICE),
-                            onFocused = {
-                                lastTopMenuFocusTarget = TopMenuFocusTarget.VOICE
-                                focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.VOICE.name)
-                            },
-                        ) {
-                            val voiceTint = when (voiceController.uiState.value.phase) {
-                                VoiceInputPhase.Listening,
-                                VoiceInputPhase.Processing,
-                                -> com.torve.android.ui.theme.Amber
-
-                                VoiceInputPhase.Error,
-                                VoiceInputPhase.Unsupported,
-                                -> Color(0xFFFFB8B8)
-
-                                VoiceInputPhase.Idle -> Color.White
                             }
-                            Icon(
-                                imageVector = Icons.Default.Mic,
-                                contentDescription = stringResource(R.string.player_voice_cd),
-                                tint = voiceTint,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
+                        })
                     }
-
-                    // Subtitle track button
-                    FocusableIconButton(
-                        onClick = { trackDialogSubtitlesOnly = true; showTrackDialog = true },
-                        modifier = topMenuItemModifier(TopMenuFocusTarget.SUBTITLE_TRACKS),
-                        onFocused = {
-                            lastTopMenuFocusTarget = TopMenuFocusTarget.SUBTITLE_TRACKS
-                            focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.SUBTITLE_TRACKS.name)
-                        },
-                    ) {
-                        Icon(
-                            Icons.Default.ClosedCaption,
-                            contentDescription = stringResource(R.string.player_track_selection),
-                            tint = if (subtitleTracks.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.5f),
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-
-                    // Audio track button
-                    FocusableIconButton(
-                        onClick = { trackDialogSubtitlesOnly = false; showTrackDialog = true },
-                        modifier = topMenuItemModifier(TopMenuFocusTarget.AUDIO_TRACKS),
-                        onFocused = {
-                            lastTopMenuFocusTarget = TopMenuFocusTarget.AUDIO_TRACKS
-                            focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.AUDIO_TRACKS.name)
-                        },
-                    ) {
-                        Icon(
-                            Icons.Default.Headphones,
-                            contentDescription = stringResource(R.string.player_track_selection),
-                            tint = if (audioTracks.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.5f),
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-
-                    FocusableIconButton(
-                        onClick = { showAudioDelayDialog = true },
-                        modifier = topMenuItemModifier(TopMenuFocusTarget.AUDIO_DELAY),
-                        onFocused = {
-                            lastTopMenuFocusTarget = TopMenuFocusTarget.AUDIO_DELAY
-                            focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.AUDIO_DELAY.name)
-                        },
-                    ) {
-                        Icon(
-                            Icons.Default.Timer,
-                            contentDescription = stringResource(R.string.player_audio_delay_cd),
-                            tint = if (audioDelayMs != 0) com.torve.android.ui.theme.Amber else Color.White,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-
                     if (audioEqualizer != null) {
-                        FocusableIconButton(
-                            onClick = {
-                                showEqualizerSheet = !showEqualizerSheet
-                                showControls = true
-                            },
-                            modifier = topMenuItemModifier(TopMenuFocusTarget.EQUALIZER),
-                            onFocused = {
-                                lastTopMenuFocusTarget = TopMenuFocusTarget.EQUALIZER
-                                focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.EQUALIZER.name)
-                            },
-                        ) {
-                            Icon(
-                                Icons.Default.GraphicEq,
-                                contentDescription = stringResource(R.string.player_equalizer_cd),
-                                tint = if (audioEqualizer?.enabled == true) com.torve.android.ui.theme.Amber else Color.White,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                    }
-
-                    if (isTv) {
-                        FocusableIconButton(
-                            onClick = {
-                                showPictureFormatPicker = true
-                                showControls = true
-                            },
-                            modifier = topMenuItemModifier(TopMenuFocusTarget.PICTURE_FORMAT),
-                            onFocused = {
-                                lastTopMenuFocusTarget = TopMenuFocusTarget.PICTURE_FORMAT
-                                focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.PICTURE_FORMAT.name)
-                            },
-                        ) {
-                            Icon(
-                                Icons.Default.AspectRatio,
-                                contentDescription = localizedUiText("Picture format"),
-                                tint = if (pictureFormat == PlayerPictureFormat.SOURCE) Color.White else com.torve.android.ui.theme.Amber,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                    }
-
-                    // Playback speed
-                    FocusableIconButton(
-                        onClick = {
-                            val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                            val currentIndex = speeds.indexOf(playbackSpeed).takeIf { it >= 0 } ?: 2
-                            val nextIndex = (currentIndex + 1) % speeds.size
-                            playbackSpeed = speeds[nextIndex]
-                            engine.setSpeed(playbackSpeed)
-                            showControls = true
-                        },
-                        modifier = topMenuItemModifier(TopMenuFocusTarget.SPEED),
-                        onFocused = {
-                            lastTopMenuFocusTarget = TopMenuFocusTarget.SPEED
-                            focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TopActions, TopMenuFocusTarget.SPEED.name)
-                        },
-                    ) {
-                        Text(
-                            text = "${playbackSpeed}x",
-                            color = if (playbackSpeed != 1.0f) com.torve.android.ui.theme.Amber else Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                        )
+                        add(TvStreamingAction("equalizer", stringResource(R.string.player_equalizer_cd),
+                            "", Icons.Default.GraphicEq) { showEqualizerSheet = true })
                     }
                 }
-
-                val voiceOverlayMessage = when (voiceController.uiState.value.phase) {
-                    VoiceInputPhase.Listening -> "Listening"
-                    VoiceInputPhase.Processing -> "Processing voice input"
-                    VoiceInputPhase.Error,
-                    VoiceInputPhase.Unsupported,
-                    -> voiceController.uiState.value.message ?: voiceInputUnavailableFallback
-
-                    VoiceInputPhase.Idle -> voiceFeedbackMessage
-                }
-                if (!voiceOverlayMessage.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .padding(top = 68.dp)
-                            .background(Color(0xC0121B2B), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            text = localizedUiText(voiceOverlayMessage),
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                }
-
-                // Center controls: rewind / play / forward
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically,
+                TvStreamingPlaybackChrome(
+                    title = currentTitle.ifBlank { title },
+                    runtime = playbackRuntimeInfo,
+                    actions = actions,
+                    focusCoordinator = focusCoordinator,
+                    onInteraction = { controlsInteractionTick++ },
                 ) {
-                    FocusableIconButton(
-                        onClick = {
-                            if (isTv) {
-                                handleTvTransportSeek(-1, hideControls = false)
-                                runCatching { rewindButtonFocusRequester.requestFocus() }
-                            } else {
-                                seekBy(-10_000)
-                            }
-                        },
-                        modifier = Modifier
-                            .focusRequester(rewindButtonFocusRequester)
-                            .focusProperties { down = timelineFocusRequester }
-                            .onFocusChanged {
-                                if (it.isFocused) {
-                                    controlsInteractionTick++
-                                    focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TransportControls)
-                                }
-                            },
-                    ) {
-                        Icon(
-                            Icons.Default.Replay10,
-                            contentDescription = stringResource(R.string.player_rewind),
-                            tint = Color.White,
-                            modifier = Modifier.size(40.dp),
-                        )
-                    }
-
-                    Spacer(Modifier.width(24.dp))
-
-                    FocusableIconButton(
-                        onClick = togglePlayback,
-                        modifier = Modifier
-                            .focusRequester(playButtonFocusRequester)
-                            .focusProperties {
-                                up = topMenuRequesters[lastTopMenuFocusTarget]
-                                    ?: topMenuRequesters[TopMenuFocusTarget.BACK]
-                                    ?: FocusRequester.Default
-                                down = timelineFocusRequester
-                            }
-                            .onFocusChanged {
-                                if (it.isFocused) focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TransportControls)
-                            },
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) stringResource(R.string.common_pause) else stringResource(R.string.common_play),
-                            tint = Color.White,
-                            modifier = Modifier.size(56.dp),
-                        )
-                    }
-
-                    Spacer(Modifier.width(24.dp))
-
-                    FocusableIconButton(
-                        onClick = {
-                            if (isTv) {
-                                handleTvTransportSeek(1, hideControls = false)
-                                runCatching { forwardButtonFocusRequester.requestFocus() }
-                            } else {
-                                seekBy(10_000)
-                            }
-                        },
-                        modifier = Modifier
-                            .focusRequester(forwardButtonFocusRequester)
-                            .focusProperties {
-                                left = playButtonFocusRequester
-                                right = stopButtonFocusRequester
-                                down = timelineFocusRequester
-                            }
-                            .onFocusChanged {
-                                if (it.isFocused) {
-                                    controlsInteractionTick++
-                                    focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TransportControls)
-                                }
-                            },
-                    ) {
-                        Icon(
-                            Icons.Default.Forward10,
-                            contentDescription = stringResource(R.string.player_forward),
-                            tint = Color.White,
-                            modifier = Modifier.size(40.dp),
-                        )
-                    }
-
-                    Spacer(Modifier.width(24.dp))
-
-                    FocusableIconButton(
-                        onClick = ::stopAndExitPlayer,
-                        modifier = Modifier
-                            .focusRequester(stopButtonFocusRequester)
-                            .focusProperties {
-                                left = forwardButtonFocusRequester
-                                down = timelineFocusRequester
-                            }
-                            .onFocusChanged {
-                                if (it.isFocused) {
-                                    controlsInteractionTick++
-                                    focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.TransportControls)
-                                }
-                            },
-                    ) {
-                        Icon(
-                            Icons.Default.Stop,
-                            contentDescription = stringResource(R.string.player_background_stop),
-                            tint = Color.White,
-                            modifier = Modifier.size(40.dp),
-                        )
-                    }
-                }
-
-                // Bottom seekbar
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                ) {
-                    val seekPreviewPositionMs = if (isSeeking && duration > 0L) {
-                        (sliderPosition * duration).toLong().coerceIn(0L, duration)
-                    } else {
-                        currentPosition
-                    }
-                    var isSliderFocused by remember { mutableStateOf(false) }
-                    Slider(
-                        value = sliderPosition,
-                        onValueChange = {
-                            isSeeking = true
-                            sliderPosition = it
-                        },
-                        onValueChangeFinished = {
-                            val target = (sliderPosition * duration).toLong()
-                            val delta = target - currentPosition
-                            performSeekTo(
-                                targetMs = target,
-                                userInitiated = true,
-                                sourceDeltaMs = delta,
-                                showTvFeedback = false,
-                            )
+                    if (seekable) {
+                        val timelineFocus = remember { FocusRequester() }
+                        var timelineFocused by remember { mutableStateOf(false) }
+                        RegisterFocusRegion(focusCoordinator, PlaybackFocusRegion.Timeline) {
+                            runCatching { timelineFocus.requestFocus(); true }.getOrDefault(false)
+                        }
+                        fun commitSeek() {
+                            if (!isSeeking) return
+                            val target = (sliderPosition * duration).toLong().coerceIn(0L, duration)
                             isSeeking = false
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(timelineFocusRequester)
-                            .focusProperties { up = playButtonFocusRequester }
-                            .onFocusChanged { fs ->
-                                isSliderFocused = fs.isFocused
-                                if (fs.isFocused) {
-                                    focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.Timeline)
-                                    controlsInteractionTick++
-                                } else if (isSeeking) {
-                                    // Commit seek when focus leaves the slider
-                                    val target = (sliderPosition * duration).toLong()
-                                    val delta = target - currentPosition
-                                    performSeekTo(target, userInitiated = true, sourceDeltaMs = delta, showTvFeedback = false)
-                                    isSeeking = false
+                            performSeekTo(target, userInitiated = true, sourceDeltaMs = target - currentPosition, showTvFeedback = false)
+                        }
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(formatTime(currentPosition), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                if (isSeeking) {
+                                    Text(formatTime((sliderPosition * duration).toLong()), color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                                 }
+                                Text(formatTime(duration), color = Color.White, style = MaterialTheme.typography.labelSmall)
                             }
-                            .onPreviewKeyEvent { e ->
-                                if (!isTv || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                if (focusCoordinator.currentRegion != PlaybackFocusRegion.Timeline) return@onPreviewKeyEvent false
-                                val stepFraction = if (duration > 0L) 10_000f / duration.toFloat() else 0.01f
-                                when (e.key) {
-                                    Key.DirectionLeft -> {
-                                        sliderPosition = (sliderPosition - stepFraction).coerceAtLeast(0f)
-                                        isSeeking = true
-                                        controlsInteractionTick++
-                                        true
-                                    }
-                                    Key.DirectionRight -> {
-                                        sliderPosition = (sliderPosition + stepFraction).coerceAtMost(1f)
-                                        isSeeking = true
-                                        controlsInteractionTick++
-                                        true
-                                    }
-                                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                                        if (isSeeking) {
-                                            val target = (sliderPosition * duration).toLong()
-                                            val delta = target - currentPosition
-                                            performSeekTo(target, userInitiated = true, sourceDeltaMs = delta, showTvFeedback = false)
+                            Slider(
+                                value = sliderPosition,
+                                onValueChange = { isSeeking = true; sliderPosition = it; controlsInteractionTick++ },
+                                onValueChangeFinished = ::commitSeek,
+                                modifier = Modifier.fillMaxWidth().height(32.dp).testTag("tv_streaming_timeline")
+                                    .focusRequester(timelineFocus)
+                                    .onFocusChanged {
+                                        if (it.isFocused) {
+                                            focusCoordinator.reportFocusedRegion(PlaybackFocusRegion.Timeline)
+                                            controlsInteractionTick++
+                                        } else if (timelineFocused && isSeeking) {
                                             isSeeking = false
+                                            sliderPosition = (currentPosition.toFloat() / duration).coerceIn(0f, 1f)
                                         }
-                                        true
+                                        timelineFocused = it.isFocused
                                     }
-                                    else -> false
+                                    .onPreviewKeyEvent { event ->
+                                        when (event.key) {
+                                            Key.DirectionLeft, Key.DirectionRight -> {
+                                                if (event.type == KeyEventType.KeyDown) {
+                                                    val direction = if (event.key == Key.DirectionLeft) -1 else 1
+                                                    val step = when {
+                                                        event.nativeKeyEvent.repeatCount >= 18 -> 60_000f
+                                                        event.nativeKeyEvent.repeatCount >= 7 -> 30_000f
+                                                        else -> 10_000f
+                                                    }
+                                                    sliderPosition = (sliderPosition + direction * step / duration).coerceIn(0f, 1f)
+                                                    isSeeking = true
+                                                    controlsInteractionTick++
+                                                }
+                                                true
+                                            }
+                                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                                                if (event.type == KeyEventType.KeyDown) commitSeek()
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = if (timelineFocused) com.torve.android.ui.theme.AmberLight else Color.White,
+                                    activeTrackColor = Color.White,
+                                    inactiveTrackColor = Color.White.copy(alpha = .37f),
+                                ),
+                            )
+                            if (skipSegments.isNotEmpty()) {
+                                BoxWithConstraints(Modifier.fillMaxWidth().height(3.dp)) {
+                                    skipSegments.forEach { segment ->
+                                        val start = (segment.startMs.toFloat() / duration).coerceIn(0f, 1f)
+                                        val end = (segment.endMs.toFloat() / duration).coerceIn(start, 1f)
+                                        Box(Modifier.padding(start = maxWidth * start)
+                                            .width(maxWidth * (end - start)).height(2.dp)
+                                            .background(com.torve.android.ui.theme.AmberLight))
+                                    }
                                 }
-                            },
-                    )
-                    if (duration > 0L && skipSegments.isNotEmpty()) {
-                        BoxWithConstraints(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(7.dp),
-                        ) {
-                            skipSegments.forEach { segment ->
-                                val startFraction = (segment.startMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-                                val endFraction = (segment.endMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-                                val segmentWidthFraction = (endFraction - startFraction).coerceAtLeast(0.004f)
-                                Box(
-                                    modifier = Modifier
-                                        .padding(start = maxWidth * startFraction)
-                                        .width((maxWidth * segmentWidthFraction).coerceAtLeast(2.dp))
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(Color(0xB3E8A838)),
-                                )
                             }
                         }
-                    }
-                    // Slider focus indicator
-                    if (isTv && isSliderFocused) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(com.torve.android.ui.theme.Amber),
-                        )
-                    }
-                    if (isSeeking) {
-                        Text(
-                            text = formatTime(seekPreviewPositionMs),
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                            color = com.torve.android.ui.theme.Amber,
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = formatTime(currentPosition),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            text = formatTime(duration),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                        )
                     }
                 }
             }
@@ -5024,20 +4555,7 @@ private suspend fun resolveAndPlayNextEpisode(
 }
 
 
-private enum class TopMenuFocusTarget {
-    BACK,
-    SYNOPSIS,
-    CAST,
-    HANDOFF,
-    VOICE,
-    SUBTITLE_TRACKS,
-    AUDIO_TRACKS,
-    AUDIO_DELAY,
-    EQUALIZER,
-    PICTURE_FORMAT,
-    SPEED,
-}
-
+private enum class TvPlaybackOptions { Speed, Timer }
 
 internal enum class PlayerPictureFormat(
     val shortLabel: String,

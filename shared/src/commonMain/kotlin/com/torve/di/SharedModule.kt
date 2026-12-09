@@ -572,7 +572,8 @@ val sharedModule = module {
     }
 
     // Channel Repository
-    single<ChannelRepository> { com.torve.data.profile.FamilyChannelRepository(ChannelRepositoryImpl(get(), get(), get(), get(), get(), get(), get(), get(), get()), get()) }
+    single { com.torve.data.channels.PlaylistGuideStore(get(), get(), get(), get()) }
+    single<ChannelRepository> { com.torve.data.profile.FamilyChannelRepository(ChannelRepositoryImpl(get(), get(), get(), get(), get(), get(), get(), get(), get(), playlistGuides = get()), get()) }
 
     // Download Repository
     single<DownloadRepository> { DownloadRepositoryImpl(get(), get(), family = get()) }
@@ -654,7 +655,7 @@ val sharedModule = module {
             authClient = get(),
         )
     }
-    single { AccountSessionCoordinator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), userIdProvider = get(), householdSyncProvider = { get() }, familyControlsProvider = { get() }) }
+    single { AccountSessionCoordinator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), userIdProvider = get(), householdSyncProvider = { get() }, familyControlsProvider = { get() }, playlistGuides = get()) }
 
     // Provider-health primitives. Repository hydrates from prefs on first
     // load; the coordinator holds in-memory checker registrations and is
@@ -1112,6 +1113,7 @@ val sharedModule = module {
             watchSessionRecorder = get(),
             mediaLifecycleService = getOrNull(),
             profileRepository = get(),
+            extensionDetailRepository = if (!com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) get() else null,
         ).also { vm ->
             // Every platform uses the same saved accounts and stream preferences.
             // Resolve lazily so constructing a detail screen cannot create a cycle.
@@ -1244,7 +1246,7 @@ val sharedModule = module {
             // build time + emit health to drive the stale banner.
             epgCorrectionRepository = get(),
             epgCorrectionViewModel = get(),
-            stateRelay = get(), family = get(),
+            stateRelay = get(), family = get(), playlistGuides = get(),
         )
     }
     factory {

@@ -11,6 +11,7 @@ import com.torve.domain.model.ChannelContentType
 import com.torve.domain.model.ChannelPlaylist
 import com.torve.domain.model.LiveTvEpgResolver
 import com.torve.domain.model.PlaylistType
+import com.torve.domain.model.PlaylistGuideSelection
 import com.torve.domain.repository.PlaylistEditException
 import com.torve.domain.model.channelIdentityCandidates
 import com.torve.domain.model.channelMatchesIdentity
@@ -87,6 +88,7 @@ class ChannelsViewModel(
     private val epgCorrectionViewModel: com.torve.presentation.recording.EpgCorrectionViewModel? = null,
     private val stateRelay: ChannelsStateRelay? = null,
     private val family: com.torve.data.profile.FamilyControls? = null,
+    private val playlistGuides: com.torve.data.channels.PlaylistGuideStore? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val _state = family?.let { com.torve.data.profile.ProfilePolicyStateFlow(it, ChannelsUiState()) } ?: MutableStateFlow(ChannelsUiState())
@@ -465,10 +467,71 @@ class ChannelsViewModel(
                     false
                 }
                 reloadPlaylists(recoverEmptyCatalog = true)
+                loadSavedEpgSources()
                 loadFavoritesAsync()
                 if (!synced) onFailure()
             } finally {
                 _state.update { it.copy(isSyncingSavedPlaylists = false) }
+            }
+        }
+    }
+
+    fun loadSavedEpgSources() {
+        val guides = playlistGuides ?: return
+        scope.launch {
+            val saved = withContext(backgroundDispatcher) {
+                if (family?.state?.value?.isKids == true) com.torve.domain.model.SavedPlaylistGuides()
+                else guides.snapshot()
+            }
+            _state.update { it.copy(savedPlaylistGuides = saved) }
+        }
+    }
+
+    fun saveEpgSource(sourceId: String?, name: String, url: String) =
+        updatePlaylistGuides { saveSource(sourceId, name, url) }
+
+    fun removeEpgSource(sourceId: String) = updatePlaylistGuides { removeSource(sourceId) }
+
+    fun savePlaylistGuide(playlistId: String, useDefault: Boolean, sourceIds: List<String>) =
+        updatePlaylistGuides { saveGuide(playlistId, PlaylistGuideSelection(useDefault, sourceIds)) }
+
+    private fun updatePlaylistGuides(change: suspend com.torve.data.channels.PlaylistGuideStore.() -> Set<String>) {
+        val store = playlistGuides ?: return
+        if (_state.value.isSavingPlaylistGuides || family?.state?.value?.isKids == true) return
+        _state.update { it.copy(isSavingPlaylistGuides = true, playlistGuideError = null) }
+        val profile = family?.contentSessionKey()
+        scope.launch {
+            try {
+                val changed = withContext(backgroundDispatcher) { store.change() }
+                val (guides, playlists) = withContext(backgroundDispatcher) {
+                    store.snapshot() to channelRepo.getPlaylists()
+                }
+                if (profile != family?.contentSessionKey()) return@launch
+                _state.update { it.copy(savedPlaylistGuides = guides, playlists = playlists) }
+                val active = _state.value.selectedPlaylistId
+                if (active != null && active in changed) {
+                    if (playlists.any { it.id == active && it.hasEpgSource }) {
+                        ensureEpgLoaded(active, forceRefresh = true)
+                    } else {
+                        epgRefreshRequestId++
+                        epgRefreshJob?.cancel()
+                        _state.update { it.copy(epgState = EpgState.NotConfigured, guideProgrammes = emptyMap(), guideError = null) }
+                        withContext(backgroundDispatcher) { channelRepo.refreshEpg(active, _state.value.hiddenChannels) }
+                        refreshSelectedCategoryChannels(active)
+                    }
+                }
+                withContext(backgroundDispatcher) {
+                    for (id in changed - setOfNotNull(active)) {
+                        if (profile != family?.contentSessionKey()) break
+                        if (playlists.any { it.id == id }) channelRepo.refreshEpg(id, _state.value.hiddenChannels)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _state.update { it.copy(playlistGuideError = "Could not save your EPG settings. Check your connection and account, then try again.") }
+            } finally {
+                _state.update { it.copy(isSavingPlaylistGuides = false) }
             }
         }
     }
@@ -2968,6 +3031,8 @@ class ChannelsViewModel(
 
     private fun ChannelPlaylist?.resolveEpgSourceUrl(): String? {
         val playlist = this ?: return null
+        if (playlist.hasAdditionalEpg) return "Saved EPG sources"
+        if (!playlist.useDefaultEpg) return null
         val explicit = playlist.epgUrl?.trim()?.takeIf { it.isNotEmpty() }
         if (explicit != null) return explicit
         if (playlist.type != PlaylistType.XTREAM) return null

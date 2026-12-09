@@ -21,6 +21,8 @@ internal data class PlaybackRuntimeInfo(
     val audioDecoderKind: DecoderKind = DecoderKind.UNKNOWN,
     val resolutionLabel: String? = null,
     val frameRate: Float? = null,
+    val videoDynamicRange: String? = null,
+    val audioChannelCount: Int? = null,
     val selectedAudioTrack: TrackDescription? = null,
     val selectedSubtitleTrack: TrackDescription? = null,
     val outputMode: LiveAudioOutputMode? = null,

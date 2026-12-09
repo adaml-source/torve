@@ -40,6 +40,7 @@ private data class EpgProgrammeInsert(
 private data class ChannelMeta(
     val displayName: String,
     val iconUrl: String?,
+    val alternateNames: List<String> = emptyList(),
 )
 
 private fun heapStatsMb(): Pair<Long, Long> {
@@ -107,8 +108,8 @@ private fun readElementTextCapped(reader: XMLStreamReader, maxLen: Int): String?
     return out.toString().trim().ifEmpty { null }
 }
 
-private fun consumeChannelElement(reader: XMLStreamReader): ChannelMeta? {
-    var displayName: String? = null
+private fun consumeChannelElement(reader: XMLStreamReader, collectAlternates: Boolean): ChannelMeta? {
+    val names = mutableListOf<String>()
     var iconUrl: String? = null
     var depth = 1
     while (depth > 0 && reader.hasNext()) {
@@ -116,9 +117,8 @@ private fun consumeChannelElement(reader: XMLStreamReader): ChannelMeta? {
             XMLStreamConstants.START_ELEMENT -> {
                 when (reader.localName) {
                     "display-name" -> {
-                        if (displayName.isNullOrBlank()) {
-                            displayName = readElementTextCapped(reader, TITLE_MAX_LEN)
-                            // readElementTextCapped consumed our END_ELEMENT.
+                        if (names.isEmpty() || collectAlternates) {
+                            readElementTextCapped(reader, TITLE_MAX_LEN)?.let(names::add)
                         } else {
                             skipCurrentElement(reader)
                         }
@@ -137,8 +137,8 @@ private fun consumeChannelElement(reader: XMLStreamReader): ChannelMeta? {
             XMLStreamConstants.END_ELEMENT -> depth--
         }
     }
-    if (displayName.isNullOrBlank() && iconUrl.isNullOrBlank()) return null
-    return ChannelMeta(displayName?.trim().orEmpty(), iconUrl)
+    if (names.isEmpty() && iconUrl.isNullOrBlank()) return null
+    return ChannelMeta(names.firstOrNull().orEmpty(), iconUrl, names.drop(1))
 }
 
 private fun consumeProgrammeElement(
@@ -187,6 +187,7 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDbDesktop(
     maxProgrammesPerChannel: Int = MAX_PROGRAMMES_PER_CHANNEL_DEFAULT,
     maxProgrammesTotal: Int = MAX_PROGRAMMES_TOTAL_DEFAULT,
     onProgress: ((EpgBatchProgress) -> Unit)? = null,
+    channelMatcher: EpgChannelMatcher? = null,
 ): EpgDbParseStats = withContext(Dispatchers.IO) {
     val startedAt = TimeSource.Monotonic.markNow()
     val safeBatchSize = batchSize.coerceIn(50, 200)
@@ -267,11 +268,17 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDbDesktop(
         onProgress?.invoke(progressSnapshot())
     }
 
-    fun enqueueChannel(epgChannelKey: String, xmltvChannelId: String?, fallbackDisplayName: String, iconUrl: String?) {
+    fun enqueueChannel(
+        epgChannelKey: String,
+        xmltvChannelId: String?,
+        fallbackDisplayName: String,
+        iconUrl: String?,
+        scheduleKey: String = epgChannelKey,
+    ) {
         if (!insertedChannelKeys.add(epgChannelKey)) return
         if (channelBatch.size >= safeBatchSize || programmeBatch.size >= safeBatchSize) flushBatches()
         channelBatch += EpgChannelInsert(
-            channelId = epgChannelKey,
+            channelId = scheduleKey,
             epgChannelKey = epgChannelKey,
             xmltvChannelId = xmltvChannelId,
             displayName = fallbackDisplayName.take(TITLE_MAX_LEN).ifBlank { epgChannelKey },
@@ -309,21 +316,29 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDbDesktop(
                 "channel" -> {
                     channelsSeen++
                     val xmltvChannelId = reader.getAttributeValue(null, "id")?.trim().orEmpty()
-                    val meta = consumeChannelElement(reader)
-                    val resolvedKey = resolveEpgChannelKey?.invoke(xmltvChannelId, meta?.displayName ?: "")
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                    if (!resolvedKey.isNullOrBlank() && (channelFilter == null || resolvedKey in channelFilter)) {
-                        channelsMatched++
-                        if (xmltvChannelId.isNotBlank()) resolvedXmltvChannelKeys[xmltvChannelId] = resolvedKey
-                        val normalizedDisplay = meta?.displayName?.takeIf { it.isNotBlank() } ?: resolvedKey
-                        channelMetaByKey[resolvedKey] = ChannelMeta(normalizedDisplay, meta?.iconUrl)
-                        enqueueChannel(
-                            epgChannelKey = resolvedKey,
-                            xmltvChannelId = xmltvChannelId.takeIf { it.isNotBlank() },
-                            fallbackDisplayName = normalizedDisplay,
-                            iconUrl = meta?.iconUrl,
-                        )
+                    val meta = consumeChannelElement(reader, collectAlternates = channelMatcher != null)
+                    if (channelMatcher != null) {
+                        val names = if (meta == null || meta.displayName.isEmpty()) emptyList()
+                            else listOf(meta.displayName) + meta.alternateNames
+                        channelMatcher.register(xmltvChannelId, names, meta?.iconUrl)?.let { key ->
+                            resolvedXmltvChannelKeys[xmltvChannelId] = key
+                        }
+                    } else {
+                        val resolvedKey = resolveEpgChannelKey?.invoke(xmltvChannelId, meta?.displayName ?: "")
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                        if (!resolvedKey.isNullOrBlank() && (channelFilter == null || resolvedKey in channelFilter)) {
+                            channelsMatched++
+                            if (xmltvChannelId.isNotBlank()) resolvedXmltvChannelKeys[xmltvChannelId] = resolvedKey
+                            val normalizedDisplay = meta?.displayName?.takeIf { it.isNotBlank() } ?: resolvedKey
+                            channelMetaByKey[resolvedKey] = ChannelMeta(normalizedDisplay, meta?.iconUrl)
+                            enqueueChannel(
+                                epgChannelKey = resolvedKey,
+                                xmltvChannelId = xmltvChannelId.takeIf { it.isNotBlank() },
+                                fallbackDisplayName = normalizedDisplay,
+                                iconUrl = meta?.iconUrl,
+                            )
+                        }
                     }
                 }
                 "programme" -> {
@@ -341,7 +356,8 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDbDesktop(
                     val stopRaw = reader.getAttributeValue(null, "stop")
 
                     val epgChannelKey = resolvedXmltvChannelKeys[xmltvChannelId]
-                        ?: resolveEpgChannelKey?.invoke(xmltvChannelId, null)
+                        ?: channelMatcher?.registerProgrammeId(xmltvChannelId)
+                        ?: resolveEpgChannelKey?.takeIf { channelMatcher == null }?.invoke(xmltvChannelId, null)
                         ?.trim()
                         ?.takeIf { it.isNotEmpty() }
                     if (epgChannelKey == null) {
@@ -349,7 +365,7 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDbDesktop(
                         consumeProgrammeElement(reader, captureTitle = false)
                         continue
                     }
-                    if (channelFilter != null && epgChannelKey !in channelFilter) {
+                    if (channelMatcher == null && channelFilter != null && epgChannelKey !in channelFilter) {
                         programmesSkippedByChannelFilter++
                         consumeProgrammeElement(reader, captureTitle = false)
                         continue
@@ -390,13 +406,15 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDbDesktop(
                         ?.ifBlank { null }
                         ?: "Unknown"
 
-                    val channelMeta = channelMetaByKey[epgChannelKey]
-                    enqueueChannel(
-                        epgChannelKey = epgChannelKey,
-                        xmltvChannelId = xmltvChannelId,
-                        fallbackDisplayName = channelMeta?.displayName ?: epgChannelKey,
-                        iconUrl = channelMeta?.iconUrl,
-                    )
+                    if (channelMatcher == null) {
+                        val channelMeta = channelMetaByKey[epgChannelKey]
+                        enqueueChannel(
+                            epgChannelKey = epgChannelKey,
+                            xmltvChannelId = xmltvChannelId,
+                            fallbackDisplayName = channelMeta?.displayName ?: epgChannelKey,
+                            iconUrl = channelMeta?.iconUrl,
+                        )
+                    }
                     enqueueProgramme(
                         EpgProgrammeInsert(
                             channelId = epgChannelKey,
@@ -414,7 +432,17 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDbDesktop(
             }
         }
 
-        if (!abortedByGlobalCap) flushBatches()
+        if (!abortedByGlobalCap) {
+            channelMatcher?.let { matcher ->
+                val matches = matcher.matches().filterKeys { channelFilter == null || it in channelFilter }
+                channelsMatched = matches.size
+                matches.forEach { (key, source) ->
+                    coroutineContext.ensureActive()
+                    enqueueChannel(key, source.id, source.displayName, source.iconUrl, matcher.scheduleKey(source.id))
+                }
+            }
+            flushBatches()
+        }
     } catch (t: Throwable) {
         db.torveQueries.clearEpgProgrammesForPlaylistGeneration(userId = userId, playlistId = playlistId, generationId = generationId)
         db.torveQueries.clearEpgChannelsForPlaylistGeneration(userId = userId, playlistId = playlistId, generationId = generationId)
