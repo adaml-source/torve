@@ -40,6 +40,10 @@ import com.torve.android.tv.components.TvClickToEditOutlinedTextField
 import com.torve.android.tv.components.tvSettingsLabel as parityLabel
 import com.torve.android.tv.settings.rememberTvIptvAutoReloadPreference
 import com.torve.android.tv.settings.setTvIptvAutoReload
+import com.torve.android.tv.settings.TvSubtitlePosition
+import com.torve.android.tv.settings.setTvSubtitlePosition
+import com.torve.android.tv.settings.supportsTvSubtitlePosition
+import com.torve.android.tv.settings.tvSubtitlePosition
 import com.torve.android.ui.community.AppearanceControls
 import com.torve.android.ui.community.CloudBackupScreen
 import com.torve.android.ui.community.CollectionsScreen
@@ -322,6 +326,21 @@ internal fun TvAlignedSettingsPanel(
                             (audioLanguages + state.preferredAudioLanguage).distinct(),
                             { if (it == "any") anyLanguage else languageName(it) }, vm::setPreferredAudioLanguage)
                         pick(localizedUiText("Subtitle language"), state.preferredSubtitleLanguage, (languages.map { it.first } + state.preferredSubtitleLanguage).distinct(), ::languageName, vm::setPreferredSubtitleLanguage)
+                        if (supportsTvSubtitlePosition) {
+                            val context = LocalContext.current
+                            var subtitlePosition by remember(context) { mutableStateOf(tvSubtitlePosition(context)) }
+                            val topLabel = stringResource(R.string.tv_subtitle_position_top)
+                            val bottomLabel = stringResource(R.string.tv_subtitle_position_bottom)
+                            pick(
+                                stringResource(R.string.tv_subtitle_position),
+                                subtitlePosition,
+                                TvSubtitlePosition.entries,
+                                { if (it == TvSubtitlePosition.TOP) topLabel else bottomLabel },
+                            ) { selected ->
+                                setTvSubtitlePosition(context, selected)
+                                subtitlePosition = selected
+                            }
+                        }
                         toggle(localizedUiText("Subtitles on by default"), state.subtitlesEnabledByDefault, vm::setSubtitlesEnabledByDefault)
                         toggle(localizedUiText("Allow another subtitle language"), state.allowSubtitleLanguageFallback, vm::setAllowSubtitleLanguageFallback)
                         toggle(localizedUiText("Keep subtitles above player controls"), state.keepSubtitlesAboveControls, vm::setKeepSubtitlesAboveControls)
