@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="tv_subtitle_position">Altyazı konumu</string>
+    <string name="tv_subtitle_position_top">Üst</string>
+    <string name="tv_subtitle_position_bottom">Alt</string>
     <!-- App -->
     <string name="app_name">"Torve"</string>
     <string name="widget_description">İzlemeye devam listeni gösterir</string>

@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="tv_subtitle_position">Untertitelposition</string>
+    <string name="tv_subtitle_position_top">Oben</string>
+    <string name="tv_subtitle_position_bottom">Unten</string>
     <string name="jellyfin_available">Auf Jellyfin verfügbar</string>
     <string name="emby_available">Auf Emby verfügbar</string>
     <string name="emby_unavailable">Auf Emby nicht verfügbar</string>

@@ -34,6 +34,8 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+import com.torve.android.tv.settings.supportsTvSubtitlePosition
+import com.torve.android.tv.settings.tvSubtitlePosition
 import com.torve.domain.model.Channel
 import com.torve.domain.player.ExternalSubtitle
 import com.torve.domain.player.LiveAudioOutputMode
@@ -514,9 +516,14 @@ class ExoPlayerEngine(
                 extensionRendererMode: Int,
                 out: java.util.ArrayList<Renderer>,
             ) {
+                val subtitleOutput = if (supportsTvSubtitlePosition) {
+                    PositionedSubtitleOutput(output) { tvSubtitlePosition(context) }
+                } else {
+                    output
+                }
                 out.add(
                     SubtitleDelayRenderer(
-                        delegate = TextRenderer(output, outputLooper),
+                        delegate = TextRenderer(subtitleOutput, outputLooper),
                         delayState = subtitleDelayState,
                     ),
                 )

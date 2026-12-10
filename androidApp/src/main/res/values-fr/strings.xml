@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="tv_subtitle_position">Position des sous-titres</string>
+    <string name="tv_subtitle_position_top">En haut</string>
+    <string name="tv_subtitle_position_bottom">En bas</string>
     <!-- App -->
     <string name="app_name">"Torve"</string>
     <string name="widget_description">Affiche votre liste de visionnage en cours</string>

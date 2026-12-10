@@ -8,15 +8,32 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import com.torve.android.BuildConfig
 
 private const val TV_UI_PREFS_NAME = "tv_ui_prefs"
 const val TV_REDUCE_MOTION_KEY = "tv_reduce_motion"
 const val TV_SHOW_POSTER_RATINGS_KEY = "tv_show_poster_ratings"
 private const val TV_IPTV_AUTO_RELOAD_KEY = "tv_iptv_auto_reload"
+private const val TV_SUBTITLE_POSITION_KEY = "tv_subtitle_position"
 const val TV_BROWSE_LAYOUT_KEY = "tv_browse_layout"
 const val TV_SEE_ALL_POSTER_COLUMNS_KEY = "tv_see_all_poster_columns"
 const val TV_SEE_ALL_POSTER_COLUMNS_DEFAULT = 4
 val TV_SEE_ALL_POSTER_COLUMN_OPTIONS = listOf(4, 5, 6, 7, 8)
+
+internal val supportsTvSubtitlePosition = BuildConfig.FLAVOR_formFactor == "tv"
+
+internal enum class TvSubtitlePosition { BOTTOM, TOP }
+
+internal fun tvSubtitlePosition(context: Context): TvSubtitlePosition {
+    val prefs = context.getSharedPreferences(TV_UI_PREFS_NAME, Context.MODE_PRIVATE)
+    val savedPosition = prefs.getString(TV_SUBTITLE_POSITION_KEY, null)
+    return TvSubtitlePosition.entries.firstOrNull { it.name == savedPosition } ?: TvSubtitlePosition.BOTTOM
+}
+
+internal fun setTvSubtitlePosition(context: Context, position: TvSubtitlePosition) {
+    context.getSharedPreferences(TV_UI_PREFS_NAME, Context.MODE_PRIVATE).edit()
+        .putString(TV_SUBTITLE_POSITION_KEY, position.name).apply()
+}
 
 private fun previewPrefix(owner: String?) = "focus_preview.v1.${owner ?: "local"}."
 
