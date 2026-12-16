@@ -13,7 +13,12 @@ import com.torve.domain.model.MediaType
 interface SourceAvailabilityProvider {
     val kind: SourceAvailabilityKind
     suspend fun probe(tmdbId: Int, mediaType: MediaType): SourceAvailabilitySignal?
+
+    /** Read configuration once for the current batch. A disabled provider can skip every title. */
+    suspend fun prepareBatch(): SourceProbe? = ::probe
 }
+
+typealias SourceProbe = suspend (Int, MediaType) -> SourceAvailabilitySignal?
 
 /**
  * Fans out to every registered [SourceAvailabilityProvider] and merges
@@ -22,4 +27,8 @@ interface SourceAvailabilityProvider {
 interface SourceAvailabilityAggregator {
     suspend fun lookup(tmdbId: Int, mediaType: MediaType): SourceAvailabilityRecord
     suspend fun lookupBatch(items: List<Pair<Int, MediaType>>): Map<Int, SourceAvailabilityRecord>
+
+    /** Automatic rail enrichment yields to interactive lookups. */
+    suspend fun lookupForHome(items: List<Pair<Int, MediaType>>): Map<Int, SourceAvailabilityRecord> =
+        lookupBatch(items)
 }

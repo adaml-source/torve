@@ -309,7 +309,9 @@ class HomeViewModel(
                 // Certification of an encountered watched show can update the
                 // filter repeatedly. Let the running load apply its latest
                 // policy instead of cancelling every remaining Home source.
-                if (homeLoadJob?.isActive != true) loadHomeScreen()
+                // Discovery is a StateFlow. Its initial value and the first
+                // profile refresh are both consumed by the startup load below.
+                if (homeLoadJob?.isActive == false) loadHomeScreen()
             }
         }
         scope.launch {
@@ -322,7 +324,7 @@ class HomeViewModel(
             _sectionConfigs.value = loadSectionConfigs()
             _addonShelfVisibility.value = loadAddonShelfVisibility()
             _homeLayoutOrder.value = ensureAllSectionsInLayoutOrder(loadHomeLayoutOrder())
-            withContext(Dispatchers.Default) { restoreHomeSnapshot() }
+            val restored = withContext(Dispatchers.Default) { restoreHomeSnapshot() }
             loadProviderLogos()
             _enabledServiceIds.value = loadEnabledServiceIds()
             _customSections.value = loadCustomSections()
@@ -330,7 +332,11 @@ class HomeViewModel(
             _homeLayoutOrder.value = ensureAllSectionsInLayoutOrder(loadHomeLayoutOrder())
             _returningViewerHome.value = prefsRepo.getString("phone_returning_viewer_home") != "false"
             _showPhoneResumeBar.value = prefsRepo.getString("phone_show_resume_bar") != "false"
-            loadHomeScreen()
+            // Give the saved cards time to lay out before starting live shelves.
+            // An explicit refresh or profile change can load immediately and
+            // supersedes this deferred startup request.
+            if (restored && _state.value.hasRenderableContent() && homeLoadJob == null) delay(2_500L)
+            if (homeLoadJob == null) loadHomeScreen()
             scheduleUpcomingScheduleRefresh("startup")
         }
         scope.launch {
@@ -812,9 +818,10 @@ class HomeViewModel(
 
     private suspend fun restoreHomeSnapshot(): Boolean {
         val restoringOwner = contentPolicyFilter.profileOwnerKey()
+        var upgrade = false
         val snapshot = try {
             withContext(ioDispatcher) {
-                readHomeStartupSnapshot(prefsRepo)?.let { json.decodeFromString<HomeSnapshot>(it) }
+                readHomeStartupSnapshot(prefsRepo) { upgrade = true }?.let { json.decodeFromString<HomeSnapshot>(it) }
             }
         } catch (cancelled: CancellationException) { throw cancelled
         } catch (_: Exception) {
@@ -879,7 +886,7 @@ class HomeViewModel(
         ).applyFamilyBoundary(contentPolicyFilter)
         updateHomeFor(restoringOwner) { it.withStartupFallback(restored).applyFamilyBoundary(contentPolicyFilter) }
         // Upgrade the existing presentation cache once, including while offline.
-        persistFastHomeSnapshot(_state.value, restoringOwner)
+        if (upgrade) persistFastHomeSnapshot(_state.value, restoringOwner)
         torveVerboseLog {
             "HOME_TAB restored persisted snapshot shelves=${snapshot.shelves.size} age_ms=$snapshotAgeMs"
         }
@@ -992,18 +999,15 @@ class HomeViewModel(
             context.ensureActive()
             current.withInitialDiscoveryShelves(visibleShelves)
         }
-        val hydratedShelves = withContext(ioDispatcher) { hydrateShelvesFromCache(visibleShelves) }
-        if (hydratedShelves.isEmpty()) return
-
-        updateHomeFor(owner) { current ->
-            context.ensureActive()
-            current.withInitialDiscoveryShelves(hydratedShelves)
-        }
+        // withInitialDiscoveryShelves only adds or grows rows. Reading every
+        // rating and submitting the same-length rows again cannot update them.
+        // The completed refresh hydrates and orders all rows together.
+        if (visibleShelves.isEmpty()) return
         // A short visit still leaves a useful local Home. Optional providers,
         // recommendations and schedules must not delay the first saved snapshot.
         scheduleStartupSnapshot(owner)
         torveVerboseLog {
-            "HOME_TAB state_transition state=essential shelves=${hydratedShelves.size}"
+            "HOME_TAB state_transition state=essential shelves=${visibleShelves.size}"
         }
     }
 
@@ -1011,6 +1015,7 @@ class HomeViewModel(
     private suspend fun publishInitialPersonalRows(
         progress: List<com.torve.domain.model.WatchProgress>,
         watchlist: List<WatchlistItem>,
+        owner: String,
     ) {
         val policy = currentPolicy()
         val maxRating = withContext(ioDispatcher) { profileRepo.getActiveProfile()?.maxContentRating }
@@ -1022,7 +1027,7 @@ class HomeViewModel(
             context = ContentAccessContext.LIBRARY_OR_WATCHLIST,
             items = contentPolicyFilter.filterProfileLimit(saved, maxRating), sourceType = ContentSourceType.LOCAL_LIBRARY).items) }
         val ratings = buildRatingsLookup(withContext(ioDispatcher) { hydrateContinueWatchingFromCache(watching) } + visibleWatchlist)
-        _state.update { current -> current.copy(
+        updateHomeFor(owner) { current -> current.copy(
             continueWatching = watching.withHomeArtworkFrom(current.continueWatching),
             continueWatchingRatings = current.continueWatchingRatings + ratings,
             watchlistItems = visibleWatchlist,
@@ -1031,7 +1036,7 @@ class HomeViewModel(
             },
             isLoading = if (watching.isNotEmpty() || visibleWatchlist.isNotEmpty()) false else current.isLoading,
         ) }
-        persistHomeSnapshot(_state.value)
+        scheduleStartupSnapshot(owner)
     }
 
     private inline fun updateHomeFor(owner: String, transform: (HomeUiState) -> HomeUiState) {
@@ -1073,7 +1078,7 @@ class HomeViewModel(
         discoverySnapshotJob?.cancel()
         discoverySnapshotJob = scope.launchWhenPlaybackIdle(Dispatchers.Default) launch@{
             delay(350)
-            if (owner == contentPolicyFilter.profileOwnerKey()) persistHomeSnapshot(_state.value)
+            if (owner == contentPolicyFilter.profileOwnerKey()) persistFastHomeSnapshot(_state.value, owner)
         }
     }
 
@@ -1106,10 +1111,21 @@ class HomeViewModel(
                     if (keepContentVisible || !tmdbCatalogue) firstDiscoveryReady.complete(Unit)
                     val shelvesDeferred = async {
                         try {
-                            if (!tmdbCatalogue) emptyList() else metadataRepo.homeShelves().onEach { shelves ->
-                                publishInitialHomeShelves(shelves, dedupe, loadingOwner)
-                                firstDiscoveryReady.complete(Unit)
-                            }.last()
+                            if (!tmdbCatalogue) emptyList() else {
+                                // Each emission contains all earlier rows. Publish the
+                                // first usable row and the complete catalogue, avoiding
+                                // repeated policy, sorting and layout of the same cards.
+                                var published: List<CatalogShelf>? = null
+                                val complete = metadataRepo.homeShelves().onEach { shelves ->
+                                    if (shelves.isNotEmpty() && _state.value.shelves.isEmpty()) {
+                                        publishInitialHomeShelves(shelves, dedupe, loadingOwner)
+                                        published = shelves
+                                    }
+                                    firstDiscoveryReady.complete(Unit)
+                                }.last()
+                                if (complete !== published) publishInitialHomeShelves(complete, dedupe, loadingOwner)
+                                complete
+                            }
                         } finally { firstDiscoveryReady.complete(Unit) }
                     }
                     val installedAddonsDeferred = async {
@@ -1151,7 +1167,7 @@ class HomeViewModel(
                         try {
                             val initialContinue = continueWatchingDeferred.await()
                             val initialWatchlist = watchlistDeferred.await()
-                            withContext(Dispatchers.Main) { publishInitialPersonalRows(initialContinue, initialWatchlist) }
+                            publishInitialPersonalRows(initialContinue, initialWatchlist, loadingOwner)
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { /* The normal load can still publish these rows. */ }
                     }
@@ -1224,7 +1240,7 @@ class HomeViewModel(
                                 upcomingSchedule = visible.mergeScheduleVisualsFrom(current.upcomingSchedule),
                                 upcomingScheduleStatus = effectiveUpcomingScheduleStatus(result.status, visible),
                             ) } }
-                            persistHomeSnapshot(_state.value)
+                            scheduleStartupSnapshot(loadingOwner)
                         }
                     }
                     val popularPeopleDeferred = async {
@@ -1763,6 +1779,7 @@ class HomeViewModel(
                     }
                 }
 
+                discoverySnapshotJob?.cancel()
                 persistHomeSnapshot(_state.value)
                 homeAutoRetryCount = 0
                 loadProviderLogos()
@@ -2085,16 +2102,15 @@ class HomeViewModel(
             }
             if (requests.isEmpty()) return@launch
             val appleBackend = platformMetadataBackendBaseUrl() != null
-            // Paint each small Apple batch immediately instead of waiting for
-            // forty full-detail responses before repairing the first card.
-            for (batch in requests.chunked(if (appleBackend) 2 else 40)) {
+            // Fetch artwork in small groups and let the visible page take priority.
+            for (batch in requests.chunked(if (appleBackend) 2 else 4)) {
+                com.torve.data.replays.BrowseInput.yieldToNavigation()
                 batch.forEach { artworkBackfillAttempts[artworkBackfillKey(it.type, it.tmdbId)] = currentTimeMillis() }
                 val backfilledArtwork = coroutineScope {
                     batch.map { request ->
-                        async {
+                        async(Dispatchers.Default) {
                             try {
-                                val detail = if (appleBackend) metadataRepo.getPresentation(request.type.toMetadataType(), request.tmdbId)
-                                    else metadataRepo.getDetail(request.type.toMetadataType(), request.tmdbId)
+                                val detail = metadataRepo.getPresentation(request.type.toMetadataType(), request.tmdbId)
                                 if (detail.posterUrl.isNullOrBlank() && detail.backdropUrl.isNullOrBlank()) {
                                     null
                                 } else {
@@ -2287,6 +2303,7 @@ class HomeViewModel(
     private suspend fun enrichRatings(items: List<MediaItem>, apiKey: String): HomeRatingsUpdate? {
         currentCoroutineContext().ensureActive()
         if (items.isEmpty()) return null
+        com.torve.data.replays.BrowseInput.yieldToNavigation()
         return try {
             val enriched = ratingsEnricher.enrichList(items, apiKey)
             currentCoroutineContext().ensureActive()
@@ -2471,25 +2488,24 @@ class HomeViewModel(
     private fun hydrateRecommendationsFromCache(
         items: List<ScoredMediaItem>,
     ): List<ScoredMediaItem> {
-        return items.map { scored -> scored.copy(item = ratingsEnricher.hydrateFromCache(scored.item)) }
+        val hydrated = ratingsEnricher.hydrateListFromCache(items.map { it.item })
+        return items.mapIndexed { index, scored -> scored.copy(item = hydrated[index]) }
     }
 
     private fun hydrateContinueWatchingFromCache(
         items: List<com.torve.domain.model.WatchProgress>,
     ): List<MediaItem> {
-        return items.mapNotNull { progress ->
+        return ratingsEnricher.hydrateListFromCache(items.mapNotNull { progress ->
             val tmdbId = progress.mediaId.extractTmdbIdOrNull() ?: return@mapNotNull null
-            ratingsEnricher.hydrateFromCache(
-                MediaItem(
-                    id = progress.mediaId,
-                    tmdbId = tmdbId,
-                    type = progress.mediaType,
-                    title = progress.showTitle ?: progress.title,
-                    posterUrl = progress.posterUrl,
-                    backdropUrl = progress.backdropUrl,
-                ),
+            MediaItem(
+                id = progress.mediaId,
+                tmdbId = tmdbId,
+                type = progress.mediaType,
+                title = progress.showTitle ?: progress.title,
+                posterUrl = progress.posterUrl,
+                backdropUrl = progress.backdropUrl,
             )
-        }
+        })
     }
 
     private fun buildRatingsLookup(items: List<MediaItem>): Map<String, MediaRatings> {

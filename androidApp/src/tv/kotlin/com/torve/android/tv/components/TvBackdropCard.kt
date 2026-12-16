@@ -1,7 +1,5 @@
 package com.torve.android.tv.components
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -30,7 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
@@ -93,11 +91,8 @@ fun TvBackdropCard(
     }
     var focused by remember { mutableStateOf(false) }
     var anchorBounds by remember { mutableStateOf<Rect?>(null) }
-    val scale by animateFloatAsState(targetValue = if (focused) 1.025f else 1f, label = "backdropScale")
-    val borderColor by animateColorAsState(
-        targetValue = if (focused) AmberLight else Color.Transparent,
-        label = "backdropBorder",
-    )
+    val scale = if (focused) 1.025f else 1f
+    val borderColor = if (focused) AmberLight else Color.Transparent
 
     val isWatched = (progress ?: 0f) >= TV_BACKDROP_WATCHED_THRESHOLD
 
@@ -106,7 +101,10 @@ fun TvBackdropCard(
             .testTag("catalog_backdrop_card:${item.id}")
             .width(width)
             .zIndex(if (focused) 1f else 0f)
-            .scale(scale)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .onGloballyPositioned { anchorBounds = it.boundsInWindow() }
             .onFocusChanged {
                 focused = it.isFocused

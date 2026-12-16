@@ -250,7 +250,7 @@ class WatchSessionRecorder(
             updatedAt = updatedAt,
         )
 
-    private fun buildSessionId(
+    internal fun buildSessionId(
         userId: String,
         source: WatchSessionSource,
         identity: WatchSessionMediaIdentity,

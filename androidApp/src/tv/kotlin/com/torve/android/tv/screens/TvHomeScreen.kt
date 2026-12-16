@@ -245,12 +245,14 @@ internal fun TvHomeScreen(
     val rails = if (showSportsReplays && railSnapshot.replayOwner == replayState.owner) railSnapshot.rails
         else railSnapshot.rails.filterNot { it.key == "web_replays" }
     val startupSnapshotReady = railSnapshot.state === state && !state.isLoading && sectionConfigs.isNotEmpty()
+    val activity = androidx.compose.ui.platform.LocalContext.current as? com.torve.android.TvMainActivity
     val application = androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.torve.android.TorveApp
 
     LaunchedEffect(startupSnapshotReady, rails.isEmpty(), isActive) {
         // A resolved empty/setup page is also usable. It has no card-layout callback.
         if (isActive && startupSnapshotReady && rails.isEmpty()) {
             androidx.compose.runtime.withFrameNanos { }
+            activity?.revealStartup()
             application?.onTvUiReady()
         }
     }

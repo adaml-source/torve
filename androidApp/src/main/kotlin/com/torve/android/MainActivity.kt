@@ -188,18 +188,20 @@ class MainActivity : AppCompatActivity() {
                         CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
                     }
                 } else {
-                com.torve.android.ui.community.PersonalAppearanceProvider {
-                com.torve.android.ui.profile.FamilyAppGate {
-                TorveNavGraph(
-                    storeUpdates = storeUpdates,
-                    episodeAlert = pendingEpisodeAlert,
-                    onEpisodeAlertConsumed = { pendingEpisodeAlert = null; intent?.removeExtra(com.torve.android.notification.EpisodeAlertTarget.PERSON) },
-                    appLink = pendingAppLink,
-                    onAppLinkConsumed = { pendingAppLink = null },
-                    resetMobileHomeScrollOnLaunch = resetMobileHomeScroll,
-                )
-                }
-                }
+                    org.koin.compose.KoinContext(getKoin()) {
+                        com.torve.android.ui.community.PersonalAppearanceProvider {
+                            com.torve.android.ui.profile.FamilyAppGate {
+                                TorveNavGraph(
+                                    storeUpdates = storeUpdates,
+                                    episodeAlert = pendingEpisodeAlert,
+                                    onEpisodeAlertConsumed = { pendingEpisodeAlert = null; intent?.removeExtra(com.torve.android.notification.EpisodeAlertTarget.PERSON) },
+                                    appLink = pendingAppLink,
+                                    onAppLinkConsumed = { pendingAppLink = null },
+                                    resetMobileHomeScrollOnLaunch = resetMobileHomeScroll,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

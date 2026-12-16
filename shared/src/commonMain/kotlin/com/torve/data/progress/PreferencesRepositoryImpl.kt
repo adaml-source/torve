@@ -54,6 +54,26 @@ class PreferencesRepositoryImpl(
         database.torveQueries.readPreferenceSafely(userId, storageKey(key))
     }
 
+    override suspend fun getStrings(keys: Collection<String>): Map<String, String?> = withContext(ioDispatcher) {
+        val result = keys.associateWithTo(mutableMapOf<String, String?>()) { null }
+        val byOwner = keys.groupBy { if (isDeviceLocalKey(it)) DEVICE_LOCAL_USER_ID else userIdForKeyOrNull(it) }
+        for ((owner, requested) in byOwner) {
+            if (owner == null) continue
+            val stored = requested.groupBy(::storageKey)
+            for (batch in stored.keys.chunked(256)) {
+                val values = database.torveQueries.readPreferenceBatch(owner, batch)
+                val legacy = if (owner == DEVICE_LOCAL_USER_ID) {
+                    database.torveQueries.readPreferenceBatch("", batch.filterNot(values::containsKey))
+                } else emptyMap()
+                for (key in batch) {
+                    val value = values[key] ?: legacy[key]
+                    stored.getValue(key).forEach { result[it] = value }
+                }
+            }
+        }
+        result
+    }
+
     override suspend fun setString(key: String, value: String) = withContext(ioDispatcher) {
         val userId = userIdForKeyOrNull(key) ?: return@withContext
         database.torveQueries.setPreference(

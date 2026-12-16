@@ -11,11 +11,13 @@ internal fun MediaItem.isTvPreviewTitle() = !id.startsWith("person:") &&
 internal fun MediaItem.needsTvPreviewDetails() = isTvPreviewTitle() &&
     (overview.isNullOrBlank() || cast.isEmpty() || logoUrl.isNullOrBlank() || runtime == null || year == null)
 
+private val tvTmdbId = Regex("tmdb:[1-9][0-9]*")
+
 /** A provider's numeric suffix (for example trakt:123) is not a TMDB identity. */
 internal fun MediaItem.tvPreviewTmdbId(): Int? = tmdbId ?: id.trim().let { raw ->
     when {
         raw.all(Char::isDigit) -> raw.toIntOrNull()
-        raw.matches(Regex("tmdb:[1-9][0-9]*")) -> raw.substringAfter(':').toIntOrNull()
+        raw.startsWith("tmdb:") && raw.matches(tvTmdbId) -> raw.substringAfter(':').toIntOrNull()
         else -> null
     }
 }?.takeIf { it > 0 }

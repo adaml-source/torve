@@ -40,6 +40,8 @@ internal fun compareHouseholdRecords(first: HouseholdRecord, second: HouseholdRe
     if (byTime != 0) return byTime
     val byRemoval = first.deleted.compareTo(second.deleted)
     if (byRemoval != 0) return byRemoval
+    // Equal records are the common case when two libraries are already in sync.
+    if (first.data == second.data) return 0
     return canonicalHouseholdJson(first.data).compareTo(canonicalHouseholdJson(second.data))
 }
 
@@ -64,7 +66,7 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
     private val api: AccountSettingsApi, private val userIds: UserIdProvider,
     private val notifier: SettingsRefreshNotifier,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + ioDispatcher),
-    automatic: Boolean = true) {
+    private val automatic: Boolean = true) {
     private val queries get() = database.torveQueries
     private val mutex = Mutex()
     private val requestedRefresh = Mutex()
@@ -84,6 +86,7 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
     }
 
     private suspend fun observeChanges() {
+            val started = kotlin.time.TimeSource.Monotonic.markNow()
             auth.authUserFlow.map { it?.id }.distinctUntilChanged().collectLatest { account ->
                 if (account == null) { _state.value = HouseholdSyncState(); return@collectLatest }
                 // Active selection belongs to the device, while profile definitions belong to the household.
@@ -92,20 +95,29 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                     .distinctUntilChanged().collectLatest { profile ->
                         val person = profileDataUserId(account, profile)
                         if (_state.value.personalDataUserId != person) _state.value = HouseholdSyncState(personalDataUserId = person)
-                        refresh(force = true)
+                        // Keep the large ledger decode outside initial rendering.
+                        // The deadline belongs to the observer, so later sign-ins,
+                        // profile switches and explicit refreshes have no added wait.
+                        delay((6_000L - started.elapsedNow().inWholeMilliseconds).coerceAtLeast(0L))
+                        // The SQLDelight flows below emit immediately. Combine their
+                        // initial signals into the initial fetch, observing writes
+                        // even while that request is in flight.
+                        var initial = true
                         merge(
-                            flow { while (currentCoroutineContext().isActive) { delay(15_000); emit(Unit) } },
+                            flow { while (currentCoroutineContext().isActive) { delay(30_000); emit(Unit) } },
                             queries.getAllProgress(person).householdChangeSignals(),
                             queries.getAllHistory(person).householdChangeSignals(),
                             queries.getAllWatchlist(person).householdChangeSignals(),
                             queries.getAllProfiles(account).householdChangeSignals(),
                             // Observe invalidations without materializing every preference/cache value.
-                            queries.getPreferenceKeys(person).asFlow().debounce(250L).map { query ->
+                            queries.matchingPreferenceKeys(person, CONTINUE_WATCHING_HIDDEN_PREFIX + "*").asFlow().debounce(250L).map { query ->
                                 NAVIGATION_KEYS.associateWith { key -> queries.readPreferenceSafely(person, key) } +
-                                    query.executeAsList().filter { it.startsWith(CONTINUE_WATCHING_HIDDEN_PREFIX) }
-                                        .associateWith { "true" }
+                                    query.executeAsList().associateWith { "true" }
                             }.distinctUntilChanged().map { Unit },
-                        ).debounce(1_000L).collect { refresh() }
+                        ).debounce(1_000L).collect {
+                            refresh(force = initial)
+                            initial = false
+                        }
                     }
             }
     }
@@ -115,6 +127,12 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
         scope.launch { refresh(force) }.invokeOnCompletion { requestedRefresh.unlock() }
     }
     fun clear() = scope.cancel()
+
+    // The automatic observer handles sign-in, profile changes, local edits
+    // and periodic pulls. Rebuilding the UI need not replay the same sync.
+    internal suspend fun refreshForLibrary(force: Boolean) {
+        if (force || !automatic) refresh(force)
+    }
 
     /** A local account reset must never be captured as household deletions. */
     suspend fun resetLocalAccountData(reset: suspend () -> Unit) = withContext(ioDispatcher) {
@@ -208,10 +226,12 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
         if (_state.value.personalDataUserId != person) _state.value = HouseholdSyncState(personalDataUserId = person)
         _state.value = _state.value.copy(syncing = true, error = null)
         try {
-            var ledger = readLedger(account)
-            val knownKeys = ledger.records.keys
-            ledger = captureLocal(account, ledger)
-            persistLedger(account, ledger) // The outbox survives failed requests and process death.
+            val saved = readLedger(account)
+            val knownKeys = saved.records.keys
+            val ledger = captureLocal(account, saved)
+            // Write new outbox entries before network I/O. A no-op refresh
+            // must not rewrite every chunk and notify the preference observers.
+            if (ledger != saved) persistLedger(account, ledger)
             val now = Clock.System.now().toEpochMilliseconds()
             if (!force && ledger.pending.isEmpty() && lastFetchScope == person && now - lastFetchAt < 30_000L)
                 return@withLock true
@@ -244,8 +264,7 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                 }
                 else if (order < 0) pending.add(entry.key)
             }
-            ledger = HouseholdLedger(records, pending)
-            persistLedger(account, ledger)
+            if (applied || pending != ledger.pending) persistLedger(account, HouseholdLedger(records, pending))
             // Send only changed items. Retain tombstones so stale/offline clients cannot revive removed items.
             for (batch in pending.toList().chunked(40)) {
                 if (account != userIds.currentUserIdOrNull()) return@withLock false
@@ -253,7 +272,8 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                 pending.removeAll(batch.toSet())
                 persistLedger(account, HouseholdLedger(records, pending))
             }
-            lastFetchAt = now; lastFetchScope = person
+            lastFetchAt = Clock.System.now().toEpochMilliseconds()
+            lastFetchScope = person
             if (person == userIds.currentDataUserId()) _state.value = HouseholdSyncState(lastSyncedAt = now, personalDataUserId = person)
             if (applied) notifier.notifyRefresh(now)
             true
@@ -332,8 +352,8 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
         }
         // Removal is a separate profile preference: retain bookmarks and watched
         // episodes, and sync the decision even when another device imports progress.
-        queries.getPreferenceKeys(person).executeAsList()
-            .filter { it.startsWith(CONTINUE_WATCHING_HIDDEN_PREFIX) }.forEach { key ->
+        queries.matchingPreferenceKeys(person, CONTINUE_WATCHING_HIDDEN_PREFIX + "*").executeAsList()
+            .forEach { key ->
                 val entry = HouseholdRecord(active, CONTINUE_VISIBILITY_KIND,
                     key.removePrefix(CONTINUE_WATCHING_HIDDEN_PREFIX), now,
                     data = buildJsonObject { put("hidden", true) })
@@ -347,7 +367,7 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                 pending += key
             }
         }
-        for ((key, old) in records.toMap()) {
+        for ((key, old) in ledger.records) {
             // Request links have their own durable writes and explicit unlink records.
             if (old.kind == SEERR_SITE_LINK_KIND) continue
             val inCapturedScope = old.kind == "profile" || old.profile == active
@@ -543,8 +563,10 @@ private fun HouseholdRecord.seerrLink(): SyncedSeerrServerLink? = data["link"]?.
     runCatching { Json.decodeFromJsonElement<SyncedSeerrServerLink>(it) }.getOrNull()?.takeIf(SyncedSeerrServerLink::isValid)
 }
 
+private val householdProfilePattern = Regex("[A-Za-z0-9_-]{1,64}")
+
 internal fun validRecord(record: HouseholdRecord): Boolean =
-    record.profile.matches(Regex("[A-Za-z0-9_-]{1,64}")) && record.id.isNotBlank() && record.id.length <= 300 &&
+    record.profile.matches(householdProfilePattern) && record.id.isNotBlank() && record.id.length <= 300 &&
         record.changedAt >= 0 && when (record.kind) {
             SEERR_SITE_LINK_KIND -> record.seerrSite() != null && (record.deleted || record.seerrLink() != null)
             CONTINUE_VISIBILITY_KIND -> (record.id.startsWith("MOVIE:") || record.id.startsWith("SERIES:")) &&

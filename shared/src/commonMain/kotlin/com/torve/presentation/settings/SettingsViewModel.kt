@@ -788,11 +788,8 @@ class SettingsViewModel(
             }
     }
 
-    // Read in one bounded coroutine loop instead of generating a giant JVM
-    // state machine that spills every previous setting at each preference read.
-    private suspend fun readSavedPlaybackPreferences(): Map<String, String?> {
-        val values = mutableMapOf<String, String?>()
-        for (key in listOf(
+    private suspend fun readSavedPlaybackPreferences(): Map<String, String?> =
+        prefsRepo.getStrings(listOf(
             KEY_MAX_QUALITY,
             KEY_MIN_QUALITY,
             KEY_MAX_FILE_SIZE_MB,
@@ -846,9 +843,7 @@ class SettingsViewModel(
             KEY_REGEX_PATTERNS,
             KEY_STREAM_GROUPS,
             KEY_DEDUPE_RESULTS,
-        )) values[key] = prefsRepo.getString(key)
-        return values
-    }
+        ))
 
     private suspend fun refreshStartupRealDebridToken(provider: DebridServiceType,
         disconnectedProviderIds: Set<String>, person: String) {

@@ -22,7 +22,7 @@ fun String.extractTmdbIdOrNull(): Int? {
     // Don't extract trailing digits from strings that contain an IMDB-style id —
     // "tt12345_1" would otherwise yield 1 (the season/episode suffix) and point
     // to the wrong TMDB entry.
-    if (imdbIdRegex.containsMatchIn(raw)) return null
+    if ("tt" in raw && imdbIdRegex.containsMatchIn(raw)) return null
 
     return trailingDelimitedDigitsRegex.find(raw)
         ?.groupValues
@@ -35,6 +35,7 @@ fun String.extractTmdbIdOrNull(): Int? {
  * Stremio keys like "ttXXXX:1:3", or compound keys. Returns null if absent.
  */
 fun String.extractImdbIdOrNull(): String? {
+    if ("tt" !in this) return null
     val raw = trim()
     if (raw.isBlank()) return null
     return imdbIdRegex.find(raw)?.value

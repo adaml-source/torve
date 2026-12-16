@@ -19,6 +19,61 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class MetadataRepositoryImplRegressionTest {
+    @Test
+    fun posterRepairFetchesImagesOnlyAndKeepsFullDetailsSeparate() = runTest {
+        val requested = mutableListOf<String?>()
+        val http = HttpClient(MockEngine { request ->
+            requested += request.url.parameters["append_to_response"]
+            respond(
+                """{"id":42,"title":"Fixture","poster_path":"/poster.jpg"}""",
+                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }) {
+            install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+        }
+        try {
+            val repo = MetadataRepositoryImpl(TmdbApiClient(http, apiKeyProvider = { "fixture" },
+                resolvedHostProvider = { emptyList() }, diagnostics = {}))
+            repeat(2) { assertTrue(repo.getPresentation("movie", 42).posterUrl.orEmpty().endsWith("/poster.jpg")) }
+            repo.getDetail("movie", 42)
+            assertEquals(2, requested.size)
+            assertEquals("images", requested.first())
+            assertTrue("credits" in requested.last().orEmpty())
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun availabilityResolvesOnlyExternalIdsOncePerTypeAndFallsBackOnMissingIds() = runTest {
+        val paths = mutableListOf<String>()
+        val http = HttpClient(MockEngine { request ->
+            val path = request.url.encodedPath
+            paths += path
+            val body = when (path) {
+                "/3/movie/42/external_ids" -> """{"imdb_id":"tt0000042"}"""
+                "/3/tv/42/external_ids" -> """{"imdb_id":"tt1000042"}"""
+                "/3/movie/23/external_ids" -> "{}"
+                "/3/movie/23" -> """{"id":23,"title":"Fixture","imdb_id":"tt0000023"}"""
+                else -> error("Unexpected request")
+            }
+            respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        }) {
+            install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+        }
+        try {
+            val repo = MetadataRepositoryImpl(TmdbApiClient(http, apiKeyProvider = { "fixture" },
+                resolvedHostProvider = { emptyList() }, diagnostics = {}))
+            repeat(2) { assertEquals("tt0000042", repo.availabilityImdbId("movie", 42)) }
+            assertEquals("tt1000042", repo.availabilityImdbId("tv", 42))
+            assertEquals("tt0000023", repo.availabilityImdbId("movie", 23))
+            assertEquals(listOf("/3/movie/42/external_ids", "/3/tv/42/external_ids",
+                "/3/movie/23/external_ids", "/3/movie/23"), paths)
+        } finally {
+            http.close()
+        }
+    }
+
 
     @Test
     fun homeLoadsContentWhenTmdbResponsesSucceed() = runTest {

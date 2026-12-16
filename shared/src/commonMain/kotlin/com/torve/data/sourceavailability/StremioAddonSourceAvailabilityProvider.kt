@@ -8,6 +8,7 @@ import com.torve.domain.repository.AddonRepository
 import com.torve.domain.repository.StreamRepository
 import com.torve.domain.sourceavailability.SourceAvailabilityKind
 import com.torve.domain.sourceavailability.SourceAvailabilityProvider
+import com.torve.domain.sourceavailability.SourceProbe
 import com.torve.domain.sourceavailability.SourceAvailabilityRankBoost
 import com.torve.domain.sourceavailability.SourceAvailabilitySignal
 
@@ -33,13 +34,17 @@ class StremioAddonSourceAvailabilityProvider(
 
     override val kind: SourceAvailabilityKind = SourceAvailabilityKind.STREMIO_ADDON
 
-    override suspend fun probe(tmdbId: Int, mediaType: MediaType): SourceAvailabilitySignal? {
-        val enabledAddons = runCatching { addonRepository.getEnabledAddons() }.getOrDefault(emptyList())
-        if (enabledAddons.isEmpty()) return null
+    override suspend fun probe(tmdbId: Int, mediaType: MediaType): SourceAvailabilitySignal? =
+        runCatching { prepareBatch()?.invoke(tmdbId, mediaType) }.getOrNull()
+
+    override suspend fun prepareBatch(): SourceProbe? =
+        if (addonRepository.getEnabledAddons().isNotEmpty()) ::probeConfigured else null
+
+    private suspend fun probeConfigured(tmdbId: Int, mediaType: MediaType): SourceAvailabilitySignal? {
         val imdb = runCatching { tmdbToImdbResolver(tmdbId, mediaType) }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: return null
         val request = SourceAccelerationRequest(mediaType = mediaType, imdbId = imdb)
-        val snapshot = runCatching { streamRepository.getStartupCandidates(request) }.getOrNull()
+        val snapshot = runCatching { streamRepository.availabilityCandidates(request) }.getOrNull()
             ?: return null
         if (snapshot.isEmpty) return null
         // Any candidate that isn't a Usenet candidate counts as addon-source —

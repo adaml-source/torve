@@ -254,11 +254,13 @@ class AuthClient(
     }
 
     suspend fun getCurrentUser(): AuthUser? {
-        val email = localSettingsRepository.getString(KEY_AUTH_EMAIL) ?: return null
-        if (email.isBlank()) return null
-        val id = localSettingsRepository.getString(KEY_AUTH_USER_ID) ?: ""
-        val name = localSettingsRepository.getString(KEY_AUTH_DISPLAY_NAME)
-        val verified = localSettingsRepository.getString(KEY_AUTH_IS_VERIFIED)?.toBoolean() ?: false
+        val saved = localSettingsRepository.getStrings(listOf(
+            KEY_AUTH_EMAIL, KEY_AUTH_USER_ID, KEY_AUTH_DISPLAY_NAME, KEY_AUTH_IS_VERIFIED,
+        ))
+        val email = saved[KEY_AUTH_EMAIL]?.takeIf { it.isNotBlank() } ?: return null
+        val id = saved[KEY_AUTH_USER_ID].orEmpty()
+        val name = saved[KEY_AUTH_DISPLAY_NAME]
+        val verified = saved[KEY_AUTH_IS_VERIFIED]?.toBoolean() ?: false
         return AuthUser(id = id, email = email, displayName = name, isVerified = verified)
     }
 

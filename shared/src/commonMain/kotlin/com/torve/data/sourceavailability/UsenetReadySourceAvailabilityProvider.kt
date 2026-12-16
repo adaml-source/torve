@@ -36,7 +36,7 @@ class UsenetReadySourceAvailabilityProvider(
         val imdb = runCatching { tmdbToImdbResolver(tmdbId, mediaType) }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: return null
         val request = SourceAccelerationRequest(mediaType = mediaType, imdbId = imdb)
-        val snapshot = runCatching { streamRepository.getStartupCandidates(request) }.getOrNull()
+        val snapshot = runCatching { streamRepository.availabilityCandidates(request) }.getOrNull()
             ?: return null
         if (snapshot.isEmpty) return null
         val usenetReady = snapshot.candidates.any { candidate ->

@@ -11,6 +11,29 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+
+/** Give input and the resulting layout a head start over optional background batches. */
+object BrowseInput {
+    private val lastInput = MutableStateFlow<TimeMark?>(null)
+
+    fun moved() { lastInput.value = TimeSource.Monotonic.markNow() }
+
+    suspend fun yieldToNavigation() {
+        val started = TimeSource.Monotonic.markNow()
+        while (true) {
+            val last = lastInput.value ?: return
+            // Keep making progress even while a key is held down.
+            val remaining = minOf(900L - last.elapsedNow().inWholeMilliseconds,
+                2_000L - started.elapsedNow().inWholeMilliseconds)
+            if (remaining <= 0L) return
+            delay(remaining)
+        }
+    }
+}
 
 /** Cancel discretionary work during full-screen playback, then retry after returning to browsing. */
 internal suspend fun <T> whenPlaybackIdle(

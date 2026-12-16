@@ -1401,7 +1401,7 @@ class DebridClient(
         val raw = httpClient.get("$TB_BASE/torrents/mylist") {
             header("Authorization", "Bearer $apiKey")
         }.bodyAsText()
-        return extractInventoryItems(json.parseToJsonElement(raw))
+        return torBoxInventory(raw)
     }
 
     // -------------------------------------------------------------------------

@@ -30,7 +30,10 @@ internal fun TraktWatchedShowResponse.episodeMarkers(): List<TraktWatchedEpisode
 }
 
 internal fun TraktWatchedShowResponse.latestEpisodeMarker(): TraktWatchedEpisodeMarker? =
-    episodeMarkers().maxWithOrNull(
+    episodeMarkers().latestEpisodeMarker()
+
+internal fun List<TraktWatchedEpisodeMarker>.latestEpisodeMarker(): TraktWatchedEpisodeMarker? =
+    maxWithOrNull(
         compareBy<TraktWatchedEpisodeMarker> { it.watchedAtMs }
             .thenBy { it.season }
             .thenBy { it.episode },

@@ -21,12 +21,14 @@ data class TmdbExtensionSelection(
 suspend fun PreferencesRepository.tmdbExtensionSelection(): TmdbExtensionSelection =
     if (ExtensionRuntimePolicy.userMetadataOnly) TmdbExtensionSelection(false, false)
     else if (!ExtensionRuntimePolicy.optionalMetadataExtensions) TmdbExtensionSelection(true, true)
-    else TmdbExtensionSelection(
+    else getStrings(listOf(KEY_TMDB_CATALOGUE_ENABLED, KEY_TMDB_ENRICHMENT_ENABLED)).let { saved ->
         // Only an explicit user choice enables TMDB, including on older installations
         // which browsed under the previous implicit default without saving a choice.
-        catalogue = getString(KEY_TMDB_CATALOGUE_ENABLED) == "true",
-        enrichment = getString(KEY_TMDB_ENRICHMENT_ENABLED) == "true",
-    )
+        TmdbExtensionSelection(
+            catalogue = saved[KEY_TMDB_CATALOGUE_ENABLED] == "true",
+            enrichment = saved[KEY_TMDB_ENRICHMENT_ENABLED] == "true",
+        )
+    }
 
 class TmdbExtensionDisabledException : IllegalStateException(
     if (platformMetadataBackendBaseUrl() != null) "Choose a catalogue or enable metadata enrichment in Extensions."

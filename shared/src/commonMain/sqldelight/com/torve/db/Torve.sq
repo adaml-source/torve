@@ -69,22 +69,22 @@ clearPlaybackCoverageForAllUsers:
 DELETE FROM playback_viewing_coverage;
 
 getInProgress:
-SELECT watch_progress.* FROM watch_progress
-WHERE user_id = :userId AND position_ms > 0 AND duration_ms > 0
-AND CASE WHEN EXISTS (
-    SELECT 1 FROM playback_viewing_coverage c
-    WHERE c.user_id = watch_progress.user_id AND c.media_id = watch_progress.media_id
-      AND c.media_type = watch_progress.media_type
-      AND c.season_number = COALESCE(watch_progress.season_number, -1)
-      AND c.episode_number = COALESCE(watch_progress.episode_number, -1)
-) THEN NOT EXISTS (
-    SELECT 1 FROM playback_viewing_coverage c
-    WHERE c.user_id = watch_progress.user_id AND c.media_id = watch_progress.media_id
-      AND c.media_type = watch_progress.media_type
-      AND c.season_number = COALESCE(watch_progress.season_number, -1)
-      AND c.episode_number = COALESCE(watch_progress.episode_number, -1) AND c.completed = 1
-) ELSE (CAST(position_ms AS REAL) / duration_ms) < 0.85 END
-ORDER BY updated_at DESC LIMIT :limit;
+SELECT p.*, c.completed AS verified_completed
+FROM watch_progress p LEFT JOIN playback_viewing_coverage c
+    ON c.user_id = p.user_id AND c.media_id = p.media_id AND c.media_type = p.media_type
+    AND c.season_number = COALESCE(p.season_number, -1)
+    AND c.episode_number = COALESCE(p.episode_number, -1)
+WHERE p.user_id = :userId AND p.position_ms > 0 AND p.duration_ms > 0
+AND (c.completed != 1 OR (c.completed IS NULL AND (CAST(p.position_ms AS REAL) / p.duration_ms) < 0.85))
+ORDER BY p.updated_at DESC LIMIT :limit;
+
+getAllProgressWithCoverage:
+SELECT p.*, c.completed AS verified_completed
+FROM watch_progress p LEFT JOIN playback_viewing_coverage c
+    ON c.user_id = p.user_id AND c.media_id = p.media_id AND c.media_type = p.media_type
+    AND c.season_number = COALESCE(p.season_number, -1)
+    AND c.episode_number = COALESCE(p.episode_number, -1)
+WHERE p.user_id = :userId ORDER BY p.updated_at DESC;
 
 getAllProgress:
 SELECT * FROM watch_progress WHERE user_id = :userId ORDER BY updated_at DESC;
@@ -130,6 +130,14 @@ SELECT * FROM preference WHERE user_id = :userId;
 -- Read keys independently of values: catalogue snapshots can exceed CursorWindow.
 getPreferenceKeys:
 SELECT key FROM preference WHERE user_id = :userId;
+
+-- Bound each row to the same size as a single safe read. Oversize values use the slice reader.
+getPreferenceBatch:
+SELECT key, substr(value, 1, 16384) AS part, length(value) AS characters
+FROM preference WHERE user_id = :userId AND key IN :keys;
+
+matchingPreferenceKeys:
+SELECT key FROM preference WHERE user_id = :userId AND key GLOB :pattern;
 
 -- Substrings are returned by SQLite, never a full oversized value in a cursor.
 getPreferenceSlice:
@@ -1127,6 +1135,9 @@ SELECT * FROM watch_history WHERE user_id = :userId
 AND (duration_watched_ms != 0 OR id != media_id || coalesce('_s' || season_number || 'e' || episode_number, '') || '_' || watched_at)
 ORDER BY watched_at DESC;
 
+existingTraktHistoryIds:
+SELECT id FROM watch_history WHERE user_id = :userId AND id IN :ids;
+
 insertHistory:
 INSERT OR REPLACE INTO watch_history (user_id, id, media_id, media_type, title, poster_url, backdrop_url, watched_at, duration_watched_ms, season_number, episode_number, show_title)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
@@ -1152,11 +1163,11 @@ WHERE user_id = :userId AND media_id = :mediaId
 clearAllHistory:
 DELETE FROM watch_history WHERE user_id = :userId;
 
-clearImportedTraktSeriesHistory:
-DELETE FROM watch_history
+importedTraktSeriesHistory:
+SELECT * FROM watch_history
 WHERE user_id = :userId
   AND media_type = 'series'
-  AND id LIKE 'trakt_%';
+  AND id GLOB 'trakt_*';
 
 clearAllHistoryForAllUsers:
 DELETE FROM watch_history;
@@ -1245,6 +1256,11 @@ SET ended_at = :endedAt,
     runtime_confidence = :runtimeConfidence,
     updated_at = :updatedAt
 WHERE user_id = :userId AND id = :id;
+
+completedTraktSessions:
+SELECT id, started_at FROM watch_session
+WHERE user_id = :userId AND id IN :ids AND source = 'TRAKT'
+AND status = 'IMPORTED_COMPLETED' AND duration_ms > 0;
 
 selectWatchSessionsForUser:
 SELECT * FROM watch_session
@@ -1455,6 +1471,9 @@ CREATE TABLE IF NOT EXISTS rating_cache (
     mal_score REAL,
     fetched_at INTEGER NOT NULL
 );
+
+getCachedRatings:
+SELECT * FROM rating_cache WHERE cache_key IN :keys;
 
 getCachedRating:
 SELECT * FROM rating_cache WHERE cache_key = ?;
