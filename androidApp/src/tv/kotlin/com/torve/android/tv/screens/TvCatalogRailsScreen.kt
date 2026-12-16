@@ -379,6 +379,10 @@ internal fun TvCatalogRailsScreen(
     val fastCacheKey = catalogRailsBootstrapKey(catalogOwner, mediaType) + "_ios_rails_v3_${settingsState.appLanguage.code}_${familyState.isKids}"
     // Disk reading and network requests run independently. A busy cache cannot hold up a network row.
     LaunchedEffect(cacheKey) {
+        // A warm page already has the rows that could be restored from disk.
+        if (uiState.rails.size >= 6 && TvCatalogRailsSessionCache.recentCompleted(cacheKey).isNotEmpty()) {
+            return@LaunchedEffect
+        }
         val saved = withContext(Dispatchers.IO) {
             listOf(fastCacheKey, catalogRailsBootstrapKey(authClient.getAuthenticatedUser()?.id ?: PUBLIC_CATALOG_RAILS_USER_ID, mediaType),
                 catalogRailsBootstrapKey(PUBLIC_CATALOG_RAILS_USER_ID, mediaType)).distinct().firstNotNullOfOrNull { key ->
@@ -396,13 +400,16 @@ internal fun TvCatalogRailsScreen(
     LaunchedEffect(cacheKey) {
         var completedRows = TvCatalogRailsSessionCache.recentCompleted(cacheKey)
         val wanted = specs.filterNot { it.key in completedRows }
-        // Queue every row. Each successful request publishes independently of focus and slower rows.
+        // The first rows load immediately on focus. Once the viewport is
+        // populated, let a burst of remote keys finish before laying out
+        // offscreen genres. This runs outside the network request timeout.
         loadProgressiveCatalogRows(wanted, fetch = { spec ->
             withContext(Dispatchers.IO) {
                 val items = loadCatalogRailItems(metadataRepo, mediaType, spec, firstPageOnly = true)
                 items.takeIf { it.isNotEmpty() }?.let { TvContentRail(spec.key, spec.title, it) }
             }
         }) { spec, row ->
+            if (uiState.rails.size >= 3) com.torve.data.replays.BrowseInput.yieldToNavigation()
             if (ids.currentDataUserId() != catalogOwner) return@loadProgressiveCatalogRows
             publishReadyRows(listOf(row))
             completedRows = completedRows + spec.key
@@ -431,6 +438,7 @@ internal fun TvCatalogRailsScreen(
     LaunchedEffect(cacheKey, uiState.rails.isNotEmpty()) {
         if (uiState.rails.isEmpty()) return@LaunchedEffect
         delay(1_200)
+        com.torve.data.replays.BrowseInput.yieldToNavigation()
         val hydrated = withContext(Dispatchers.IO) {
             uiState.rails.hydrateRailsFromRatingCache(ratingsEnricher)
         }
@@ -490,6 +498,7 @@ internal fun TvCatalogRailsScreen(
         initialCatalogRatingBatchAttempted = true
         try {
             delay(TV_CATALOG_INITIAL_RATING_ENRICH_DELAY_MS)
+            com.torve.data.replays.BrowseInput.yieldToNavigation()
             val candidates = initialCatalogRatingCandidates(uiState.rails, catalogRatingPrefs)
                 .filterNot { item -> item.ratingEnrichmentAttemptKey() in attemptedCatalogRatingKeys }
             if (candidates.isEmpty()) return@LaunchedEffect
@@ -550,6 +559,7 @@ internal fun TvCatalogRailsScreen(
         val pendingRail = uiState.pendingTopRatedRail ?: return@LaunchedEffect
         if (!initialCatalogRatingBatchFinished) return@LaunchedEffect
         delay(TV_CATALOG_TOP_RATED_BACKGROUND_DELAY_MS)
+        com.torve.data.replays.BrowseInput.yieldToNavigation()
         val startedAt = android.os.SystemClock.elapsedRealtime()
         val apiKey = withContext(Dispatchers.IO) {
             runCatching {
@@ -628,6 +638,7 @@ internal fun TvCatalogRailsScreen(
             .filterNot { key -> key in attemptedInjectedRatingKeys }
             .toSet()
         if (newAttemptKeys.isEmpty()) return@LaunchedEffect
+        com.torve.data.replays.BrowseInput.yieldToNavigation()
         attemptedInjectedRatingKeys = attemptedInjectedRatingKeys + newAttemptKeys
 
         val apiKey = runCatching {

@@ -99,7 +99,9 @@ class RatingsEnricher(
                 ratings = mergeFreshRatings(item.ratings, remote.ratings),
             )
             val resolvedId = enriched.tmdbId ?: id
-            if (resolvedId != null && enriched.ratings != null) cacheRepo.put("${item.type.name}:$resolvedId", enriched.ratings)
+            if (remote != null && resolvedId != null && enriched.ratings != null) {
+                cacheRepo.put("${item.type.name}:$resolvedId", enriched.ratings)
+            }
             enriched
         }
     }
@@ -418,8 +420,10 @@ class RatingsEnricher(
         val backend = backendRatingsApi?.fetch(items)
         var hydrated = hydrateListFromCache(items)
         if (backend != null && backend.ratings.isNotEmpty()) {
+            val saved = cacheRepo.getCachedBatch(backend.ratings.keys)
             backend.ratings.forEach { (key, remote) ->
-                cacheRepo.put(key, mergeFreshRatings(cacheRepo.getCached(key), remote))
+                val merged = mergeFreshRatings(saved[key], remote)
+                if (merged != saved[key]) cacheRepo.put(key, merged)
             }
             hydrated = hydrated.map { item ->
                 val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull()
@@ -569,20 +573,32 @@ class RatingsEnricher(
      */
     fun hydrateFromCache(item: MediaItem): MediaItem {
         if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return item
+        val cached = hydrationKey(item)?.let(cacheRepo::getCached) ?: return item
+        return withCachedRatings(item, cached)
+    }
+
+    private fun hydrationKey(item: MediaItem): String? {
         val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull()
         val imdbId = item.imdbId?.takeIf { it.startsWith("tt") } ?: item.id.extractImdbIdOrNull()
-        val cacheKey = tmdbId?.let { "${item.type.name}:$it" }
+        return tmdbId?.let { "${item.type.name}:$it" }
             ?: imdbId?.let { "${item.type.name}:$it" }
-            ?: return item
-        val cached = cacheRepo.getCached(cacheKey)?.withoutLegacyTraktImdbFallback() ?: return item
-        return item.copy(
-            tmdbId = tmdbId,
-            ratings = mergeRatings(item.ratings?.withoutLegacyTraktImdbFallback(), cached),
-        )
+    }
+
+    private fun withCachedRatings(item: MediaItem, cached: MediaRatings): MediaItem {
+        val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull()
+        val ratings = mergeRatings(item.ratings?.withoutLegacyTraktImdbFallback(), cached.withoutLegacyTraktImdbFallback())
+        return if (tmdbId == item.tmdbId && ratings == item.ratings) item
+        else item.copy(tmdbId = tmdbId, ratings = ratings)
     }
 
     fun hydrateListFromCache(items: List<MediaItem>): List<MediaItem> {
-        return items.map(::hydrateFromCache)
+        if (items.isEmpty() || com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return items
+        val keys = items.map(::hydrationKey)
+        val saved = cacheRepo.getCachedBatch(keys.filterNotNull())
+        if (saved.isEmpty()) return items
+        return items.mapIndexed { index, item ->
+            keys[index]?.let(saved::get)?.let { withCachedRatings(item, it) } ?: item
+        }
     }
 
     fun clearPersistentCache() {

@@ -476,18 +476,22 @@ fun TvRoot(
     }
 
     /* ── Tab state ─────────────────────────────────────────────────────────────────────── */
-    /** The tab currently highlighted by D-pad focus on the rail. Changes on Up/Down. */
-    var highlightedTopRoute by remember { mutableStateOf(TvRoutes.HOME) }
-    /** The tab whose content is currently being shown. Changes when user enters content or presses select. */
-    var selectedTopRoute by remember { mutableStateOf(TvRoutes.HOME) }
-    /** The tab confirmed for content display. Updated when user navigates into content. */
-    var confirmedTopRoute by remember { mutableStateOf(TvRoutes.HOME) }
+    // The top tabs live outside the NavHost. Save the displayed tab in the
+    // same Android task as the navigation stack and per-page TvFocusMemory.
+    // Exit removes this task, so a new session still starts at Home.
+    val tvActivity = context as? com.torve.android.TvMainActivity
+    var selectedTopRoute by rememberSaveable { mutableStateOf(TvRoutes.HOME) }
+    var highlightedTopRoute by remember { mutableStateOf(selectedTopRoute) }
+    var confirmedTopRoute by remember { mutableStateOf(selectedTopRoute) }
 
     LaunchedEffect(selectedTopRoute, isSubRouteActive) {
         // Search/app links may open another destination without drawing Home.
         if (selectedTopRoute != TvRoutes.HOME || isSubRouteActive) {
             withFrameNanos { }
             (context.applicationContext as? com.torve.android.TorveApp)?.onTvUiReady()
+            if (isSubRouteActive || (selectedTopRoute != TvRoutes.MOVIES && selectedTopRoute != TvRoutes.SHOWS)) {
+                tvActivity?.revealStartup()
+            }
         }
     }
 
@@ -505,7 +509,8 @@ fun TvRoot(
     val navDebounceScope = rememberCoroutineScope()
     var pendingNavJob by remember { mutableStateOf<Job?>(null) }
     val serverLibrariesConfigured = settingsState.serverLibraryConfigured
-    LaunchedEffect(serverLibrariesConfigured) {
+    LaunchedEffect(serverLibrariesConfigured, settingsState.optionalAppFeaturesLoaded) {
+        if (!settingsState.optionalAppFeaturesLoaded) return@LaunchedEffect
         if (
             !serverLibrariesConfigured &&
             (
@@ -521,8 +526,7 @@ fun TvRoot(
             confirmedTopRoute = TvRoutes.LIBRARY
         }
     }
-    var visitedTabs by remember { mutableStateOf(setOf(TvRoutes.HOME)) }
-    var settingsDestination by remember { mutableStateOf(TvSettingsDestination.MAIN) }
+    var settingsDestination by rememberSaveable { mutableStateOf(TvSettingsDestination.MAIN) }
     var openSettingsToChannels by remember { mutableStateOf(false) }
     var channelSettingsEntryItemId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(selectedTopRoute) {
@@ -632,7 +636,8 @@ fun TvRoot(
             }
         }
     }
-    LaunchedEffect(topLevelRoutes, selectedTopRoute, highlightedTopRoute) {
+    LaunchedEffect(topLevelRoutes, selectedTopRoute, highlightedTopRoute, settingsState.optionalAppFeaturesLoaded) {
+        if (!settingsState.optionalAppFeaturesLoaded && selectedTopRoute == TvRoutes.JELLYFIN) return@LaunchedEffect
         if (selectedTopRoute !in topLevelRoutes || highlightedTopRoute !in topLevelRoutes) {
             pendingNavJob?.cancel()
             pendingNavJob = null
@@ -922,6 +927,9 @@ fun TvRoot(
     var iptvPlaybackReturnChannel by remember(signedInUserId, activeProfileId) { mutableStateOf<Channel?>(null) }
     var pendingRailEntryRoute by remember { mutableStateOf<String?>(null) }
     var pendingRailEntryRequestNonce by remember { mutableIntStateOf(0) }
+    var restoreSidebar by remember {
+        mutableStateOf(tvActivity?.restoringTask == true && isRailFocused && !isSubRouteActive)
+    }
     var pendingSettingsSubpageEntryRoute by remember { mutableStateOf<String?>(null) }
     var pendingSettingsDestinationReturnItemId by remember { mutableStateOf<String?>(null) }
     var pendingPandaSetupReturnSettingsItemId by remember { mutableStateOf<String?>(null) }
@@ -1114,10 +1122,16 @@ fun TvRoot(
             return@LaunchedEffect
         }
         if (isPlayerRoute) return@LaunchedEffect
+        // A live window normally retains the precise button, card or sidebar
+        // destination. Re-entering the page here would move focus to its start.
+        if (rootHasFocus) return@LaunchedEffect
         val destinationRoute = navController.currentDestination?.route
         if (destinationRoute?.startsWith("tv_details/") == true) {
             pendingPlaybackFocusRestoreRoute = TvRoutes.DETAILS
             playbackFocusRestoreRequestNonce += 1
+        } else if (!isSubRouteActive && isRailFocused) {
+            pendingRailEntryRoute = selectedTopRoute
+            pendingRailEntryRequestNonce++
         } else if (!isSubRouteActive) {
             pendingContentEntryRoute = selectedTopRoute
             contentEntryRequestNonce += 1
@@ -1152,10 +1166,11 @@ fun TvRoot(
         backgroundWorkWasVisible = backgroundWorkStatus.visible
     }
 
+    var previouslySignedIn by remember { mutableStateOf(isSignedIn) }
     LaunchedEffect(signedInUserId) {
         progressByMediaId.clear()
         focusedMediaItem = null
-        if (!isSignedIn) {
+        if (!isSignedIn && previouslySignedIn) {
             pendingNavJob?.cancel()
             pendingNavJob = null
             pendingFocusBackRestore = null
@@ -1169,6 +1184,7 @@ fun TvRoot(
             settingsDestination = TvSettingsDestination.MAIN
             navController.popBackStack(TvRoutes.SUB_NAV_START, inclusive = false)
         }
+        previouslySignedIn = isSignedIn
     }
 
     val contentTopRoute = selectedTopRoute
@@ -1389,6 +1405,14 @@ fun TvRoot(
 
     /* ── Sub-route transitions trigger focus restore ───────────────────────────────── */
     LaunchedEffect(isSubRouteActive) {
+        if (restoreSidebar) {
+            restoreSidebar = false
+            if (!isSubRouteActive) {
+                pendingRailEntryRoute = selectedTopRoute
+                pendingRailEntryRequestNonce++
+                return@LaunchedEffect
+            }
+        }
         if (isSubRouteActive) {
             // A keep-alive top-level tab retains its last route marker while
             // hidden. It no longer physically owns focus, so clear the marker
@@ -1420,9 +1444,8 @@ fun TvRoot(
 
     /* ── Track visited tabs ────────────────────────────────────────────────────────────── */
     LaunchedEffect(selectedTopRoute) {
-        visitedTabs = visitedTabs + selectedTopRoute
         // Clear stale Settings focus entries when leaving the Settings tab.
-        // Only one tab is composed at a time — stored requesters from a disposed
+        // Settings is always disposed on tab changes. Requesters from a disposed
         // tab can crash focusSearch if referenced during spatial navigation.
         if (selectedTopRoute != TvRoutes.SETTINGS) {
             firstContentFocusByRoute.remove(TvRoutes.SETTINGS)
@@ -1976,7 +1999,9 @@ fun TvRoot(
         heroArtworkReadyRoute = heroRoute
     }
     val heroArtworkReady = showHero && heroArtworkReadyRoute == heroRoute
-    val recommendationHome by recommendationViewModel.state.collectAsState()
+    // Capture one immutable snapshot for ranking, including while Home is refreshing.
+    val recommendationHome = recommendationState
+    val allowBuiltInDiscovery = settingsState.tmdbCatalogueEnabled
     val featuredType = when (heroRoute) {
         TvRoutes.MOVIES -> MediaType.MOVIE
         TvRoutes.SHOWS -> MediaType.SERIES
@@ -1992,7 +2017,7 @@ fun TvRoot(
         heroArtworkReady,
         featuredCacheKey,
         recommendationHome,
-        settingsState.tmdbCatalogueEnabled,
+        allowBuiltInDiscovery,
         metadataRepo,
     ) {
         if (!heroArtworkReady) {
@@ -2000,9 +2025,11 @@ fun TvRoot(
             return@produceState
         }
         val ranked = if (heroRoute in listOf(TvRoutes.HOME, TvRoutes.MOVIES, TvRoutes.SHOWS)) {
-            FeaturedDiscovery.home(recommendationHome, settingsState.tmdbCatalogueEnabled, featuredType)
+            withContext(Dispatchers.Default) {
+                FeaturedDiscovery.home(recommendationHome, allowBuiltInDiscovery, featuredType)
+            }
         } else emptyList()
-        val loaded = if (ranked.isNotEmpty() || !settingsState.tmdbCatalogueEnabled) ranked else try {
+        val loaded = if (ranked.isNotEmpty() || !allowBuiltInDiscovery) ranked else try {
             val fallback = when (heroRoute) {
                 TvRoutes.MOVIES -> metadataRepo.getTrending("movie")
                     .ifEmpty { metadataRepo.discover(type = "movie", sortBy = "popularity.desc").items }
@@ -2013,8 +2040,10 @@ fun TvRoot(
                     .ifEmpty { metadataRepo.discover(type = "movie", sortBy = "popularity.desc").items }
                 else -> emptyList()
             }
-            FeaturedDiscovery.fromShelves(listOf(CatalogShelf("tv-discovery", "Discovery", fallback)),
-                recommendationHome, featuredType)
+            withContext(Dispatchers.Default) {
+                FeaturedDiscovery.fromShelves(listOf(CatalogShelf("tv-discovery", "Discovery", fallback)),
+                    recommendationHome, featuredType)
+            }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
@@ -2656,8 +2685,7 @@ fun TvRoot(
                     railFocusRequester = railFocusRequester,
                     preferredEntryRoute = pendingRailEntryRoute,
                     preferredEntryRequestNonce = pendingRailEntryRequestNonce,
-                    // Preview after a short key-repeat debounce. The scaffold
-                    // keeps page entry requests from stealing sidebar focus.
+                    // Focus previews a page without requiring confirmation.
                     navigateOnFocus = true,
                     onRailFocusChanged = { hasFocus ->
                         isRailFocused = hasFocus
@@ -2691,7 +2719,6 @@ fun TvRoot(
                         }
                         if (selectedTopRoute != route) {
                             selectedTopRoute = route
-                            visitedTabs = visitedTabs + route
                         }
                         // Only use per-route focus targets here. Do NOT use
                         // headerPrimaryActionRequester — it's shared and may still
@@ -2710,7 +2737,6 @@ fun TvRoot(
                         if (isSubRouteActive) {
                             navController.popBackStack(TvRoutes.SUB_NAV_START, inclusive = false)
                         }
-                        visitedTabs = visitedTabs + route
                         if (route == TvRoutes.SETTINGS && selectedTopRoute != TvRoutes.SETTINGS) {
                             settingsDestination = TvSettingsDestination.MAIN
                             pendingSettingsDestinationReturnItemId = null
@@ -2722,34 +2748,25 @@ fun TvRoot(
                         pendingContentEntryRoute = route
                         requestContentFocusFromRail(route)
                     },
-                    onHighlight = { route ->
+                    onHighlight = {
                         railInteractionEpoch++
                         pendingNavJob?.cancel()
                         pendingNavJob = null
-                        highlightedTopRoute = route
-                    },
-                    onNavigate = { route ->
-                        railInteractionEpoch++
                         pendingContentEntryRoute = null
                         pendingRailEntryRoute = null
-                        pendingNavJob?.cancel()
-                        pendingNavJob = null
-                        highlightedTopRoute = route
+                    },
+                    onNavigate = { route ->
                         if (route == selectedTopRoute) return@TvNavRail
                         if (isSubRouteActive) return@TvNavRail
                         pendingNavJob = navDebounceScope.launch {
                             // Coalesce remote key repeats into one destination.
                             // Center/Right still commits immediately through
                             // onMoveToContent; focus-only previews wait briefly.
-                            delay(100)
-                            if (
-                                highlightedTopRoute != route ||
-                                !isRailFocused ||
-                                isSubRouteActive
-                            ) {
+                            delay(280L)
+                            if (!isRailFocused || isSubRouteActive) {
                                 return@launch
                             }
-                            visitedTabs = visitedTabs + route
+                            highlightedTopRoute = route
                             if (route == TvRoutes.SETTINGS && selectedTopRoute != TvRoutes.SETTINGS) {
                                 settingsDestination = TvSettingsDestination.MAIN
                             }
@@ -2776,15 +2793,26 @@ fun TvRoot(
         content = {
             Box(modifier = Modifier.fillMaxSize()) {
                 /* ── Layer 1: Keep-alive tab screens ───────────────────────── */
-                // Cache data and save navigation state, rather than retaining
-                // invisible UI trees and their loading effects. Only the active
-                // top-level tab is composed.
                 val stateHolder = rememberSaveableStateHolder()
                 // Keep tab content composed even when a sub-route (Details, See All) is active,
                 // but hide it visually. This prevents focus from falling to the rail during
                 // content-to-details transitions (which caused the nav rail to flash).
                 val activeTabRoute = contentTopRoute
                 val tabContentVisible = !isSubRouteActive
+                // Reuse only the three browse pages visited during this sidebar
+                // interaction. Keep the entered page mounted, releasing its
+                // neighbours when focus enters content or the viewer changes.
+                val browseRoutes = remember { listOf(TvRoutes.HOME, TvRoutes.MOVIES, TvRoutes.SHOWS) }
+                val browsing = isRailFocused && tabContentVisible && activeTabRoute in browseRoutes
+                var previews by remember(signedInUserId, activeProfileId, topLevelRoutes) {
+                    mutableStateOf(emptySet<String>())
+                }
+                LaunchedEffect(browsing, activeTabRoute) {
+                    previews = if (browsing) previews + activeTabRoute else emptySet()
+                }
+                val retained = if (browsing) previews else emptySet()
+                // Preserve rail geometry without composing the hidden page's hero.
+                val reservedHero: @Composable () -> Unit = {}
 
                 // The hero overlay's primary-action button is only attached to a
                 // node when displayedFeaturedItem != null (TvHeroOverlay gates its
@@ -2848,7 +2876,7 @@ fun TvRoot(
 
                 /* ── Layer 1a: Home ──────────────────────────────────────── */
                 val isHomeVisible = activeTabRoute == TvRoutes.HOME && tabContentVisible
-                if (activeTabRoute == TvRoutes.HOME) stateHolder.SaveableStateProvider(TvRoutes.HOME) {
+                if (activeTabRoute == TvRoutes.HOME || TvRoutes.HOME in retained) stateHolder.SaveableStateProvider(TvRoutes.HOME) {
                     DisposableEffect(Unit) {
                         onDispose { unregisterDestinationFocus(TvRoutes.HOME) }
                     }
@@ -2875,7 +2903,11 @@ fun TvRoot(
                             ),
                     ) {
                         val homeHeroOverlay: (@Composable () -> Unit)? =
-                            if (isHomeVisible && showHero && TvRoutes.HOME in heroRoutes) heroOverlayContent else null
+                            when {
+                                isHomeVisible && showHero -> heroOverlayContent
+                                !isHomeVisible && browsing -> reservedHero
+                                else -> null
+                            }
 
                         TvHomeScreen(
                             onWebReplayClick = { navController.navigate("web_replay/${android.net.Uri.encode(it)}") },
@@ -2986,7 +3018,7 @@ fun TvRoot(
                             onFirstContentRequester = { registerFirstContentFocus(TvRoutes.HOME, it) },
                             onContentFocused = { markContentFocused(TvRoutes.HOME, it) },
                             registerFocusHandle = { handle -> registerTopLevelFocusHandle(TvRoutes.HOME, handle) },
-                            onMediaFocused = onBrowseMediaFocused,
+                            onMediaFocused = if (isHomeVisible) onBrowseMediaFocused else null,
                             progressResolver = ::resolvedProgress,
                             contextMenuActionsForItem = contextMenuActionsForItem,
                             onContextMenuAction = onContextMenuAction,
@@ -3012,7 +3044,9 @@ fun TvRoot(
                 }
 
                 /* ── Layer 1b: Active destination ─────────────────────────── */
-                listOf(activeTabRoute).filter { it != TvRoutes.HOME && it in topLevelRoutes }.forEach { tabRoute ->
+                val destinations = if (browsing) browseRoutes else listOf(activeTabRoute)
+                destinations.filter { it != TvRoutes.HOME && it in topLevelRoutes &&
+                    (it == activeTabRoute || it in retained) }.forEach { tabRoute -> key(tabRoute) {
                     val isTabVisible = tabRoute == activeTabRoute && tabContentVisible
                     stateHolder.SaveableStateProvider(tabRoute) {
                         DisposableEffect(tabRoute) {
@@ -3039,7 +3073,12 @@ fun TvRoot(
                                 ),
                         ) {
                             val tabHeroOverlay: (@Composable () -> Unit)? =
-                                if (isTabVisible && showHero && tabRoute in heroRoutes) heroOverlayContent else null
+                                when {
+                                    isTabVisible && showHero && tabRoute in heroRoutes -> heroOverlayContent
+                                    !isTabVisible && browsing && tabRoute == TvRoutes.MOVIES && settingsState.moviesHeroEnabled -> reservedHero
+                                    !isTabVisible && browsing && tabRoute == TvRoutes.SHOWS && settingsState.showsHeroEnabled -> reservedHero
+                                    else -> null
+                                }
 
                             when (tabRoute) {
                                     TvRoutes.MOVIES -> TvMoviesScreen(
@@ -3498,9 +3537,6 @@ fun TvRoot(
                     }
                 }
 
-                // Mark route as visited for state preservation
-                LaunchedEffect(selectedTopRoute) {
-                    visitedTabs = visitedTabs + selectedTopRoute
                 }
 
                 /* ── Layer 2: Sub-route NavHost (details, player, see-all, sub-screens) ── */

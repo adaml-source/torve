@@ -103,6 +103,31 @@ class SourceAvailabilityAggregatorTest {
     }
 
     @Test
+    fun automaticHomeLookupsAreSerialAndReuseInteractiveResults() = runTest {
+        var active = 0
+        var peak = 0
+        var calls = 0
+        val provider = object : SourceAvailabilityProvider {
+            override val kind = SourceAvailabilityKind.PLEX
+            override suspend fun probe(tmdbId: Int, mediaType: MediaType): SourceAvailabilitySignal {
+                calls++
+                peak = maxOf(peak, ++active)
+                kotlinx.coroutines.delay(5)
+                active--
+                return plexSignal
+            }
+        }
+        val agg = DefaultSourceAvailabilityAggregator(listOf(provider))
+        val items = (1..8).map { it to MediaType.MOVIE }
+        agg.lookup(1, MediaType.MOVIE)
+        val rows = agg.lookupForHome(items)
+        assertEquals(1, peak)
+        assertEquals(8, rows.size)
+        assertEquals(rows, agg.lookupBatch(items))
+        assertEquals(8, calls)
+    }
+
+    @Test
     fun lookupBatchDedupesByTmdbIdAndMediaType() = runTest {
         val provider = FakeProvider(SourceAvailabilityKind.PLEX, plexSignal)
         val agg = DefaultSourceAvailabilityAggregator(providers = listOf(provider))
@@ -125,7 +150,11 @@ class SourceAvailabilityAggregatorTest {
         override suspend fun enqueueDownload(download: Download) = error("not used")
         override suspend fun getAllDownloads(): List<Download> = rows
         override suspend fun getPendingDownloads(): List<Download> = rows.filter { it.status == DownloadStatus.PENDING }
-        override suspend fun getCompletedDownloads(): List<Download> = rows.filter { it.status == DownloadStatus.COMPLETED }
+        var reads = 0
+        override suspend fun getCompletedDownloads(): List<Download> {
+            reads++
+            return rows.filter { it.status == DownloadStatus.COMPLETED }
+        }
         override suspend fun getDownload(id: String): Download? = rows.firstOrNull { it.id == id }
         override suspend fun getDownloadByMediaId(mediaId: String): Download? = rows.firstOrNull { it.mediaId == mediaId }
         override suspend fun updateProgress(id: String, downloadedBytes: Long, status: DownloadStatus) {}
@@ -134,6 +163,25 @@ class SourceAvailabilityAggregatorTest {
         override suspend fun deleteDownload(id: String) {}
         override suspend fun pauseDownload(id: String) {}
         override suspend fun resumeDownload(id: String) {}
+    }
+
+    @Test
+    fun downloadBatchReadsOnceAndDoesNotRepeatOnCacheHits() = runTest {
+        val repository = FakeDownloadRepository(listOf(
+            Download(id = "d1", mediaId = "tmdb:17", mediaType = MediaType.MOVIE,
+                title = "Movie", streamUrl = "https://x", status = DownloadStatus.COMPLETED),
+        ))
+        val agg = DefaultSourceAvailabilityAggregator(listOf(LocalDownloadSourceAvailabilityProvider(repository)))
+        val items = (1..80).map { it to MediaType.MOVIE }
+        val result = agg.lookupBatch(items)
+        assertEquals(listOf(17), result.filterValues { it.isAvailable }.keys.toList())
+        assertEquals(result, agg.lookupBatch(items))
+        assertEquals(1, repository.reads)
+        assertTrue(!agg.lookup(17, MediaType.SERIES).isAvailable)
+        assertEquals(2, repository.reads)
+        agg.invalidate()
+        assertTrue(agg.lookup(17, MediaType.MOVIE).isAvailable)
+        assertEquals(3, repository.reads)
     }
 
     @Test

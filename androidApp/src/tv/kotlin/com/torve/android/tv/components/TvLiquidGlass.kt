@@ -6,6 +6,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -32,12 +33,13 @@ internal fun Modifier.tvLiquidGlass(
     focusScale: Float = 1.025f,
     quiet: Boolean = false,
     baseTint: Color = Color.Transparent,
+    reduceMotion: Boolean = rememberTvReduceMotionPreference(),
 ): Modifier {
-    val reduceMotion = rememberTvReduceMotionPreference()
     val settings = LocalTvSettingsStyle.current
-    val focusLight by animateFloatAsState(
-        if (focused) 1f else 0f,
-        animationSpec = tween(if (reduceMotion) 0 else 160),
+    val targetLight = if (focused) 1f else 0f
+    val focusLight by if (reduceMotion) rememberUpdatedState(targetLight) else animateFloatAsState(
+        targetLight,
+        animationSpec = tween(160),
         label = "liquidGlassFocus",
     )
     val dark = MaterialTheme.colorScheme.surface.luminance() < .5f

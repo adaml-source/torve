@@ -801,6 +801,8 @@ class PlexLibraryOverlayService(
         }
     }
 
+    internal suspend fun hasLibraryConnections(): Boolean = savedServers.connections().isNotEmpty()
+
     override suspend fun isInLibrary(tmdbId: Int, mediaType: MediaType): Boolean {
         val targetType = if (mediaType == MediaType.MOVIE) "movie" else "show"
         return checkServers(savedServers.connections()) { server ->

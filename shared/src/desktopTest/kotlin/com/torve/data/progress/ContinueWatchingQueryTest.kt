@@ -8,19 +8,24 @@ import kotlin.test.assertEquals
 class ContinueWatchingQueryTest {
 
     @Test
-    fun completedEpisodeKeepsSeriesAvailableWhileCompletedMovieIsRemoved() {
+    fun completedEpisodeLeavesResumeButRemainsAvailableForUpNext() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         TorveDatabase.Schema.create(driver)
         val db = TorveDatabase(driver)
 
         db.insertProgress("series", "series", 900L, 1_000L, 3L)
+        db.insertProgress("series-partial", "series", 500L, 1_000L, 5L)
         db.insertProgress("movie-complete", "movie", 900L, 1_000L, 2L)
         db.insertProgress("movie-partial", "movie", 500L, 1_000L, 1L)
         db.insertProgress("invalid-duration", "series", 10L, 0L, 4L)
 
         val ids = db.torveQueries.getInProgress("user", 20L).executeAsList().map { it.media_id }
 
-        assertEquals(listOf("series", "movie-partial"), ids)
+        assertEquals(listOf("series-partial", "movie-partial"), ids)
+        val completed = db.torveQueries.getAllProgress("user").executeAsList().single { it.media_id == "series" }
+        assertEquals(1L, completed.season_number)
+        assertEquals(2L, completed.episode_number)
+        driver.close()
     }
 
     private fun TorveDatabase.insertProgress(
@@ -39,8 +44,8 @@ class ContinueWatchingQueryTest {
             backdrop_url = null,
             position_ms = positionMs,
             duration_ms = durationMs,
-            season_number = null,
-            episode_number = null,
+            season_number = if (type == "series") 1L else null,
+            episode_number = if (type == "series") 2L else null,
             show_title = null,
             updated_at = updatedAt,
         )

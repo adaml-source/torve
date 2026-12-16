@@ -167,11 +167,11 @@ val sharedModule = module {
             }
         }
         torveVerboseLog { "TMDB_INIT rawLang=$rawLang initialLang=$initialLang" }
+        val ageEndpoint = Regex("^/(movie/[1-9][0-9]*/release_dates|tv/[1-9][0-9]*/content_ratings|find/tt[0-9]+)$")
         TmdbApiClient(get(named("tmdbHttpClient")), apiKeyProvider = {
             get<com.torve.data.metadata.TmdbUserCredentials>().read() ?: com.torve.data.metadata.tmdbApiKey()
         }, requestAllowed = { endpoint ->
-            val ageLookup = endpoint.matches(Regex("^/(movie/[1-9][0-9]*/release_dates|tv/[1-9][0-9]*/content_ratings|find/tt[0-9]+)$"))
-            (ageLookup && get<com.torve.data.profile.FamilyControls>().state.value.contentRestricted) ||
+            (ageEndpoint.matches(endpoint) && get<com.torve.data.profile.FamilyControls>().state.value.contentRestricted) ||
                 get<PreferencesRepository>().tmdbExtensionSelection().permits(endpoint)
         }).also {
             it.contentLanguage = initialLang
@@ -459,15 +459,19 @@ val sharedModule = module {
         val addons: AddonRepository = get()
         val client: StremioAddonClient = get()
         com.torve.presentation.watching.WatchingHubViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
-            ratingsEnricher = getOrNull(), integrationSecretStore = getOrNull(), family = get(), showMetadata = { seed ->
+            ratingsEnricher = getOrNull(), integrationSecretStore = getOrNull(), family = get(), prepareShowMetadata = {
                 val selection = prefs.tmdbExtensionSelection()
-                com.torve.presentation.watching.resolveWatchingMetadata(seed, addons.getEnabledAddons(),
-                    fetchMeta = { addon, type, id -> kotlinx.coroutines.withTimeoutOrNull(12_000L) {
-                        client.fetchMeta(addon.manifestUrl.removeSuffix("/manifest.json").trimEnd('/'), type, id).meta
-                    } }, tmdbAllowed = selection.catalogue || selection.enrichment, fetchTmdb = { item ->
-                        val id = item.tmdbId ?: item.imdbId?.let { metadata.findByImdbId(it, "tv")?.tmdbId }
-                        id?.let { metadata.getDetail("tv", it) }
-                    })
+                val enabled = addons.getEnabledAddons()
+                val resolve: suspend (com.torve.domain.model.MediaItem) -> com.torve.domain.model.MediaItem = { seed ->
+                    com.torve.presentation.watching.resolveWatchingMetadata(seed, enabled,
+                        fetchMeta = { addon, type, id -> kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                            client.fetchMeta(addon.manifestUrl.removeSuffix("/manifest.json").trimEnd('/'), type, id).meta
+                        } }, tmdbAllowed = selection.catalogue || selection.enrichment, fetchTmdb = { item ->
+                            val id = item.tmdbId ?: item.imdbId?.let { metadata.findByImdbId(it, "tv")?.tmdbId }
+                            id?.let { metadata.getDetail("tv", it) }
+                        })
+                }
+                resolve
             })
     }
     factory { com.torve.presentation.lists.TraktListsViewModel(get(), get(), get()) }
@@ -890,7 +894,10 @@ val sharedModule = module {
         val metadata = get<com.torve.domain.repository.MetadataRepository>()
         ({ tmdbId, mediaType ->
             val type = if (mediaType == com.torve.domain.model.MediaType.SERIES) "tv" else "movie"
-            runCatching { metadata.getDetail(type, tmdbId) }.getOrNull()?.imdbId
+            runCatching {
+                if (metadata is MetadataRepositoryImpl) metadata.availabilityImdbId(type, tmdbId)
+                else metadata.getDetail(type, tmdbId).imdbId
+            }.getOrNull()
         })
     }
     single<suspend (Int, com.torve.domain.model.MediaType) -> String?>(

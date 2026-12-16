@@ -113,7 +113,7 @@ class TvHomeOutcomeViewModel(
         val availability: Map<Int, SourceAvailabilityRecord> = if (keys.isEmpty()) {
             emptyMap()
         } else {
-            runCatching { availabilityAggregator.lookupBatch(keys) }.getOrDefault(emptyMap())
+            runCatching { availabilityAggregator.lookupForHome(keys) }.getOrDefault(emptyMap())
         }
         val lanTitles = inputs.lanEntries.values
             .mapNotNull { it.entry.title.trim().lowercase().takeIf { t -> t.isNotEmpty() } }

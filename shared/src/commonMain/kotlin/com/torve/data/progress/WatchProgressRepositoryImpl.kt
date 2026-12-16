@@ -72,7 +72,7 @@ class WatchProgressRepositoryImpl(
                 episodeNumber = row.episode_number?.toInt(),
                 showTitle = row.show_title,
                 updatedAt = row.updated_at,
-                verifiedWatched = completionState(row.user_id, row.media_id, row.media_type, row.season_number, row.episode_number),
+                verifiedWatched = row.verified_completed?.let { it == 1L },
             )
         }
         // Backfill missing poster/backdrop URLs from TMDB asynchronously.
@@ -280,7 +280,7 @@ class WatchProgressRepositoryImpl(
 
     override suspend fun getAllProgress(): List<WatchProgress> = withContext(ioDispatcher) {
         val userId = userIdProvider.currentDataUserId()
-        database.torveQueries.getAllProgress(userId = userId).executeAsList().map { row ->
+        database.torveQueries.getAllProgressWithCoverage(userId = userId).executeAsList().map { row ->
             WatchProgress(
                 mediaId = row.media_id,
                 mediaType = MediaType.fromString(row.media_type),
@@ -293,15 +293,15 @@ class WatchProgressRepositoryImpl(
                 episodeNumber = row.episode_number?.toInt(),
                 showTitle = row.show_title,
                 updatedAt = row.updated_at,
-                verifiedWatched = completionState(row.user_id, row.media_id, row.media_type, row.season_number, row.episode_number),
+                verifiedWatched = row.verified_completed?.let { it == 1L },
             )
         }
     }
 
     override suspend fun getContinueWatchingHiddenKeys(): Set<String> = withContext(ioDispatcher +
         com.torve.data.auth.capturePersonalDataScope(userIdProvider)) {
-        database.torveQueries.getPreferenceKeys(userIdProvider.currentDataUserId()).executeAsList()
-            .filter { it.startsWith(CONTINUE_WATCHING_HIDDEN_PREFIX) }.map { it.removePrefix(CONTINUE_WATCHING_HIDDEN_PREFIX) }.toSet()
+        database.torveQueries.matchingPreferenceKeys(userIdProvider.currentDataUserId(), CONTINUE_WATCHING_HIDDEN_PREFIX + "*")
+            .executeAsList().mapTo(mutableSetOf()) { it.removePrefix(CONTINUE_WATCHING_HIDDEN_PREFIX) }
     }
 
     override suspend fun retainContinueWatchingHiddenAliases(item: MediaItem): Set<String> = withContext(ioDispatcher +
@@ -309,8 +309,7 @@ class WatchProgressRepositoryImpl(
         val user = userIdProvider.currentDataUserId()
         var changed = false
         val result = database.torveQueries.transactionWithResult {
-            val hidden = database.torveQueries.getPreferenceKeys(user).executeAsList()
-                .filter { it.startsWith(CONTINUE_WATCHING_HIDDEN_PREFIX) }
+            val hidden = database.torveQueries.matchingPreferenceKeys(user, CONTINUE_WATCHING_HIDDEN_PREFIX + "*").executeAsList()
                 .mapTo(mutableSetOf()) { it.removePrefix(CONTINUE_WATCHING_HIDDEN_PREFIX) }
             val aliases = item.continueWatchingIdentityKeys()
             // Re-read inside the transaction: a late metadata response must never

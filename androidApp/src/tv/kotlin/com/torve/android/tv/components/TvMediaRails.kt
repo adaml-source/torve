@@ -263,6 +263,11 @@ class TvFocusMemory {
 @Composable
 fun rememberTvFocusMemory(): TvFocusMemory = rememberSaveable(saver = TvFocusMemory.Saver) { TvFocusMemory() }
 
+// The exclusive viewport contains the active row and its next-row preview.
+// Only a row being left during a downward move can precede the active row.
+internal fun tvExclusiveColumnIndex(rowIndex: Int, fromIndex: Int, leadingRows: Int): Int =
+    leadingRows + if (fromIndex in 0 until rowIndex) 1 else 0
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun androidx.compose.foundation.lazy.LazyListScope.tvLeadingContentItem(
     pinned: Boolean,
@@ -353,16 +358,10 @@ internal fun TvMediaRails(
     val tvPrefs = remember { context.getSharedPreferences("tv_prefs", Context.MODE_PRIVATE) }
     val showTitlesOnCards = tvPrefs.getBoolean("tv_show_poster_titles", true) &&
         browseLayout == TvBrowseLayout.POSTER_ONLY
-    val prefetchSignature = remember(rails) {
-        rails.take(4).joinToString("|") { rail ->
-            "${rail.key}:${rail.items.take(8).joinToString(",") { item -> item.id }}"
-        }
-    }
 
     val requesterMap = remember { mutableMapOf<String, FocusRequester>() }
     val rowListStateByKey = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
     val modalFocusRestoreController = rememberTvModalFocusRestoreController(key = "media_rails_$screenId")
-    val columnListState = rememberLazyListState()
     val showLeadingContentBeforeRails = leadingContent != null
     val railListItemOffset = if (showLeadingContentBeforeRails) 1 else 0
     val coroutineScope = rememberCoroutineScope()
@@ -371,6 +370,12 @@ internal fun TvMediaRails(
     // Real rows keep their height and lazy-list identity during vertical moves.
     // Replacing the previous row with a decorative peek moved the anchor twice.
     val stablePreviewRows = effectiveFocusExclusive && expandingPosters
+    // Saving index 1 here would restore the clipped preview as the first row
+    // when the tab is recreated. The actual row is restored by its key above.
+    val compactColumn = effectiveFocusExclusive && !stablePreviewRows
+    val columnListState = if (compactColumn && !showLeadingContentBeforeRails) {
+        remember(screenId) { androidx.compose.foundation.lazy.LazyListState() }
+    } else rememberLazyListState()
     // The outer list suppresses native scrolling while focus-frame geometry
     // positions its rows. Ordinary replay/service rows still need horizontal
     // bring-into-view; capture their native policy before the outer override.
@@ -397,26 +402,36 @@ internal fun TvMediaRails(
     val priorityItems = (previewDestinations + nearbyRowIndices.flatMap { index ->
         val row = rails.getOrNull(index) ?: return@flatMap emptyList()
         val first = rowListStateByKey[row.key]?.firstVisibleItemIndex ?: 0
-        row.items.drop(first).take(if (index == activeRowIndex) 12 else 4)
+        row.items.asSequence().drop(first).take(if (index == activeRowIndex) 12 else 4).toList()
     }).distinctBy { it.tvRailItemKey() }
     val visibleItems = rememberTvVisibleMetadata(priorityItems, screenId, expandingPosters, needsDetails = expandingPosters)
-    DisposableEffect(visibleItems.map { listOf(it.posterUrl, it.backdropUrl, it.titlelessBackdropUrl, it.logoUrl) }) {
-        val cancel = TvImagePrefetcher.prefetchMediaItems(context, screenId, visibleItems,
-            maxImages = 20, heroCandidateCount = previewDestinations.size)
-        onDispose { cancel() }
+    val artwork = visibleItems.map { listOf(it.posterUrl, it.backdropUrl, it.titlelessBackdropUrl, it.logoUrl) }
+    LaunchedEffect(artwork, previewDestinations.size) {
+        // Let on-screen artwork start first. Passing through a row should not
+        // queue twenty decodes that compete with the next focus change.
+        kotlinx.coroutines.delay(350)
+        val cancel = TvImagePrefetcher.prefetchMediaItems(
+            context, screenId, visibleItems,
+            maxImages = 8,
+            heroCandidateCount = 1,
+        )
+        try {
+            kotlinx.coroutines.awaitCancellation()
+        } finally {
+            cancel()
+        }
     }
     val renderedRowIndices = if (effectiveFocusExclusive && !stablePreviewRows) rails.indices.filter { index ->
         index == activeRowIndex || index == activeRowIndex + 1 || rails[index].key == transitioningFromRowKey
     } else rails.indices.toList()
     fun columnIndex(rowIndex: Int): Int {
-        if (!effectiveFocusExclusive || stablePreviewRows) return railListItemOffset + rowIndex
-        val active = rails.indexOfFirst { it.key == activeExclusiveRowKey }.coerceAtLeast(0)
-        val visible = rails.indices.filter { it == active || it == active + 1 || rails[it].key == transitioningFromRowKey }
-        return railListItemOffset + visible.indexOf(rowIndex).coerceAtLeast(0)
+        if (!compactColumn) return railListItemOffset + rowIndex
+        val fromIndex = transitioningFromRowKey?.let { key -> rails.indexOfFirst { it.key == key } } ?: -1
+        return tvExclusiveColumnIndex(rowIndex, fromIndex, railListItemOffset)
     }
     val visibleRowSignature = renderedRowIndices.map { rails[it].key }
-    remember(visibleRowSignature, activeRowIndex, effectiveFocusExclusive, stablePreviewRows) {
-        if (effectiveFocusExclusive && !stablePreviewRows) columnListState.requestScrollToItem(columnIndex(activeRowIndex), 0)
+    remember(visibleRowSignature, activeRowIndex, columnListState, compactColumn, shouldAutoFocus) {
+        if (compactColumn) columnListState.requestScrollToItem(columnIndex(activeRowIndex), 0)
         Unit
     }
 
@@ -428,9 +443,8 @@ internal fun TvMediaRails(
     var focusedCardKey by remember(screenId) { mutableStateOf<String?>(null) }
     var focusedSeeAllRowKey by remember(screenId) { mutableStateOf<String?>(null) }
     var navigationSignal by remember(screenId) { mutableIntStateOf(0) }
-    // A cold Home can render local service tiles before its saved/personal
-    // rows arrive. Follow the first row until the viewer uses the remote;
-    // afterwards, normal item restoration owns focus, including tab re-entry.
+    // Service shortcuts can arrive before the first playable row.
+    // Pin that row once focused, even if a higher-priority feed arrives later.
     var initialTopEntryPending by rememberSaveable(screenId) {
         mutableStateOf(initialFocusFollowsTop && focusMemory.lastFocusedRowKey == null)
     }
@@ -721,52 +735,21 @@ internal fun TvMediaRails(
         contextMenuState = null
     }
 
-    // The callback is recreated on hero/focus updates; only its presence changes
-    // which targets exist. Rebuilding thousands of IDs for it blocks the remote.
-    val validModalFocusTargets = remember(rails, screenId, showSeeAllCards, onSeeAll != null) {
-        buildSet {
-            rails.forEachIndexed { rowIndex, rail ->
-                rail.items.forEachIndexed { itemIndex, item ->
-                    add(
-                        TvFocusTargetId(
-                            screenId = screenId,
-                            rowKey = rail.key,
-                            itemKey = item.tvRailItemKey(),
-                            rowIndex = rowIndex,
-                            itemIndex = itemIndex,
-                            targetType = "card",
-                        ),
-                    )
-                }
-                if (showSeeAllCards && rail.showSeeAllCard && onSeeAll != null && canShowSeeAllForRail(rail.key)) {
-                    add(
-                        TvFocusTargetId(
-                            screenId = screenId,
-                            rowKey = rail.key,
-                            itemKey = "see_all",
-                            rowIndex = rowIndex,
-                            itemIndex = rail.items.size,
-                            targetType = "see_all",
-                        ),
-                    )
-                }
+    // Lazy rows register only visible cards. Validate cached requesters against
+    // their position instead of allocating two sets of IDs for the whole library.
+    // requesterMap entries are removed by their card's DisposableEffect.
+    LaunchedEffect(rails, screenId, showSeeAllCards, onSeeAll != null) {
+        rowListStateByKey.keys.retainAll(rails.mapTo(mutableSetOf()) { it.key })
+        modalFocusRestoreController.pruneInactiveTargets { target ->
+            val row = rails.getOrNull(target.rowIndex)
+            if (row == null || row.key != target.rowKey || target.screenId != screenId) false
+            else when (target.targetType) {
+                "card" -> row.items.getOrNull(target.itemIndex)?.tvRailItemKey() == target.itemKey
+                "see_all" -> target.itemIndex == row.items.size && showSeeAllCards &&
+                    row.showSeeAllCard && onSeeAll != null && canShowSeeAllForRail(row.key)
+                else -> false
             }
         }
-    }
-
-    // Prune stale entries when rails change so disposed FocusRequesters
-    // don't accumulate and become invalid restoration candidates.
-    LaunchedEffect(validModalFocusTargets) {
-        val validKeys = mutableSetOf<String>()
-        val validRowKeys = mutableSetOf<String>()
-        for (rail in rails) {
-            validRowKeys += rail.key
-            for (i in rail.items.indices) { validKeys.add("${rail.key}:$i") }
-            validKeys.add("${rail.key}:see_all")
-        }
-        requesterMap.keys.retainAll(validKeys)
-        rowListStateByKey.keys.retainAll(validRowKeys)
-        modalFocusRestoreController.pruneInactiveTargets(validModalFocusTargets)
     }
 
     val autoFocusNavigationSignal = remember(signature, shouldAutoFocus, autoFocusRequestNonce) { navigationSignal }
@@ -825,6 +808,9 @@ internal fun TvMediaRails(
         if (contextMenuState != null || navigationSignal != navigationSignalBeforeRailsUpdate) return@LaunchedEffect
         val destination = tvRailFocusDestination(rails, origin.rowKey, origin.itemKey, origin.itemIndex, origin.rowIndex, restoreFocusAcrossRows)
             ?: return@LaunchedEffect
+        if (destination.rowIndex == origin.rowIndex && focusedCardKey == "${destination.rowKey}:${destination.itemIndex}") {
+            return@LaunchedEffect
+        }
         if (effectiveFocusExclusive) activeExclusiveRowKey = destination.rowKey
         rowFocusJob?.cancel()
         repeat(30) {
@@ -955,7 +941,9 @@ internal fun TvMediaRails(
             val rowVerticalFocusInset = if (libraryHeroMode) 10.dp else 8.dp
             androidx.compose.runtime.CompositionLocalProvider(
                 androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides
-                    if (stablePreviewRows) TvAnchoredPreviewBringIntoViewSpec else androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current,
+                    if (stablePreviewRows || (compactColumn && !showLeadingContentBeforeRails)) {
+                        TvAnchoredPreviewBringIntoViewSpec
+                    } else ordinaryRowBringIntoViewSpec,
             ) { BoxWithConstraints(modifier = contentModifier.fillMaxSize().padding(top = if (compactPreviewRows || libraryHeroMode) 12.dp else 24.dp)) {
                 val availableRailWidth = maxWidth
                 val density = LocalDensity.current
@@ -1145,12 +1133,8 @@ internal fun TvMediaRails(
                     // not permanently pin the first rail as active. Otherwise
                     // focus can move to a later rail while that rail is still
                     // rendered at zero height, producing an apparent blank row.
-                    val activeExclusiveKey =
-                        activeExclusiveRowKey?.takeIf { key -> rails.any { rail -> rail.key == key } }
-                            ?: focusMemory.lastFocusedRowKey?.takeIf { key -> rails.any { rail -> rail.key == key } }
-                            ?: rails.firstOrNull()?.key
-                    val activeExclusiveIndex = rails.indexOfFirst { it.key == activeExclusiveKey }
-                    val rowIsActive = !effectiveFocusExclusive || row.key == activeExclusiveKey
+                    val activeExclusiveIndex = activeRowIndex
+                    val rowIsActive = !effectiveFocusExclusive || rowIndex == activeExclusiveIndex
                     val rowIsTransitionSource = effectiveFocusExclusive && row.key == transitioningFromRowKey
                     val rowIsPeek = !stablePreviewRows && allowInactivePeekRows &&
                         !rowIsTransitionSource &&
@@ -1310,7 +1294,7 @@ internal fun TvMediaRails(
                                 horizontalArrangement = Arrangement.spacedBy(rowItemSpacing),
                             ) {
                                 row.items.take(8).forEach { item ->
-                                    val item = localizedTvPresentation(withCachedTvBrowsePreviewEnrichment(item),
+                                    val item = rememberTvPosterItem(item,
                                         settingsState.personalDataUserId, settingsState.appLanguage.code, settingsState.tmdbEnrichmentEnabled)
                                     val landscape = row.cardStyle == TvCardStyle.BACKDROP
                                     AsyncImage(
@@ -1367,7 +1351,7 @@ internal fun TvMediaRails(
                                     itemKeys[itemIndex]
                                 },
                             ) { itemIndex, sourceItem ->
-                                val item = localizedTvPresentation(withCachedTvBrowsePreviewEnrichment(sourceItem),
+                                val item = rememberTvPosterItem(sourceItem,
                                     settingsState.personalDataUserId, settingsState.appLanguage.code, settingsState.tmdbEnrichmentEnabled)
                                 val mapKey = "${row.key}:$itemIndex"
                                 val target = remember(row.key, rowIndex, itemIndex, item.id, item.tmdbId) {
@@ -1408,7 +1392,8 @@ internal fun TvMediaRails(
                                 LaunchedEffect(item) { if (cardHasFocus) onMediaFocused?.invoke(item) }
                                 val cardModifier = Modifier
                                     .onGloballyPositioned {
-                                        if (rowIndex == 0 && itemIndex == 0 && it.size.height > 0) {
+                                        if ((isFirstItem || isActiveEntryItem) && it.size.height > 0) {
+                                            (context as? com.torve.android.TvMainActivity)?.revealStartup()
                                             onContentLaidOut?.invoke()
                                             if (screenId == "home") com.torve.android.debug.StartupMetrics.homeContentLaidOut()
                                         }
@@ -1496,6 +1481,9 @@ internal fun TvMediaRails(
                                     focusMemory.lastFocusedRowKey = row.key
                                     focusMemory.lastFocusedIndexByRow[row.key] = itemIndex
                                     focusMemory.lastFocusedItemKeyByRow[row.key] = item.tvRailItemKey()
+                                    if (initialTopEntryPending && row.cardStyle != TvCardStyle.SERVICE) {
+                                        initialTopEntryPending = false
+                                    }
                                     onContentFocused(focusRequester)
                                     focusedRowIndex = rowIndex
                                     contentFocusSignal += 1
@@ -1616,7 +1604,7 @@ internal fun TvMediaRails(
 
                             if (rowHasSeeAll) {
                                 item(key = "${row.key}_see_all") {
-                                    val seeAllTarget = remember(row.key, rowIndex) {
+                                    val seeAllTarget = remember(row.key, rowIndex, row.items.size) {
                                         TvFocusTargetId(
                                             screenId = screenId,
                                             rowKey = row.key,
@@ -1852,16 +1840,8 @@ private fun TvPosterCard(
     }
     var focused by remember { mutableStateOf(false) }
     var anchorBounds by remember { mutableStateOf<Rect?>(null) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused && !expanded) 1.035f else 1f,
-        animationSpec = tween(durationMillis = 100),
-        label = "posterScale",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (focused) AmberLight else Color.Transparent,
-        animationSpec = tween(durationMillis = 100),
-        label = "posterBorder",
-    )
+    val scale = if (focused && !expanded) 1.035f else 1f
+    val borderColor = if (focused) AmberLight else Color.Transparent
     val cardShape = RoundedCornerShape(16.dp)
     val focusShape = RoundedCornerShape(18.dp)
 

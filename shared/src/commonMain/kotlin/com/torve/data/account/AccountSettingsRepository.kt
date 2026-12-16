@@ -151,9 +151,12 @@ class AccountSettingsRepositoryImpl(
                 localSettingsRepository.remove(scopedKey); changed = true
             }
         }
-        for ((key, value) in AccountSettingsSyncPolicy.normalizeRemoteSettings(remoteSettings)) {
-            val scopedKey = if (key.startsWith("profilepref_v1:")) key else "profilepref_v1:default:$key"
-            val localValue = localSettingsRepository.getString(scopedKey)
+        val normalized = AccountSettingsSyncPolicy.normalizeRemoteSettings(remoteSettings)
+        fun scoped(key: String) = if (key.startsWith("profilepref_v1:")) key else "profilepref_v1:default:$key"
+        val local = localSettingsRepository.getStrings(normalized.keys.map(::scoped)).toMutableMap()
+        for ((key, value) in normalized) {
+            val scopedKey = scoped(key)
+            val localValue = local.put(scopedKey, value)
             if (localValue != value) {
                 localSettingsRepository.setString(scopedKey, value)
                 changed = true
@@ -174,8 +177,10 @@ class AccountSettingsRepositoryImpl(
     ) {
         // Find local shared keys that the backend doesn't have yet and push them.
         val patch = mutableMapOf<String, String?>()
-        for (key in AccountSettingsSyncPolicy.sharedKeys()) {
-            val localValue = localSettingsRepository.getString("profilepref_v1:default:$key") ?: continue
+        val keys = AccountSettingsSyncPolicy.sharedKeys()
+        val local = localSettingsRepository.getStrings(keys.map { "profilepref_v1:default:$it" })
+        for (key in keys) {
+            val localValue = local["profilepref_v1:default:$key"] ?: continue
             val outgoing = AccountSettingsSyncPolicy.outgoingRemoteSettings(key, localValue)
             for ((remoteKey, remoteValue) in outgoing) {
                 if (remoteValue != null && !remoteSettings.containsKey(remoteKey) && remoteKey !in removedKeys) {

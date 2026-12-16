@@ -2,7 +2,6 @@ package com.torve.android.tv.components
 
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -194,12 +193,10 @@ fun TvNavRail(
                     val downRequester = neighborRoute(destination.route, 1)
                         ?.let { itemRequesters[it] }
                         ?: currentRequester
-                    val isCurrentRoute = selectedRoute == destination.route
-                    val itemHeight by animateDpAsState(
-                        targetValue = rowHeight + if (destination.route == labelSlotRoute) RAIL_FOCUSED_EXTRA_HEIGHT else 0.dp,
-                        animationSpec = tween(if (reduceMotion) 0 else 180),
-                        label = "railItemHeight",
-                    )
+                    // Keep the focused label local while the displayed page stays mounted.
+                    val isCurrentRoute = labelSlotRoute == destination.route
+                    // Apply D-pad focus in one layout pass, even during key repeats.
+                    val itemHeight = rowHeight + if (isCurrentRoute) RAIL_FOCUSED_EXTRA_HEIGHT else 0.dp
                     TvNavRailItem(
                         destination = destination,
                         selected = isCurrentRoute,
@@ -296,28 +293,19 @@ private fun TvNavRailItem(
     onItemFocused: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val reduceMotion = rememberTvReduceMotionPreference()
     var focused by remember { mutableStateOf(false) }
     var keyDownReceivedHere by remember { mutableStateOf(false) }
     val expanded = focused || selected
-    val tint by animateColorAsState(
-        targetValue = when {
-            focused -> Snow
-            selected -> Amber.copy(alpha = 0.92f)
-            else -> Snow.copy(alpha = 0.74f)
-        },
-        animationSpec = tween(if (reduceMotion) 0 else 90),
-        label = "railTint",
-    )
-    val labelColor by animateColorAsState(
-        targetValue = when {
-            focused -> Snow
-            selected -> Snow.copy(alpha = 0.86f)
-            else -> Snow.copy(alpha = 0.66f)
-        },
-        animationSpec = tween(if (reduceMotion) 0 else 90),
-        label = "railLabelTint",
-    )
+    val tint = when {
+        focused -> Snow
+        selected -> Amber.copy(alpha = 0.92f)
+        else -> Snow.copy(alpha = 0.74f)
+    }
+    val labelColor = when {
+        focused -> Snow
+        selected -> Snow.copy(alpha = 0.86f)
+        else -> Snow.copy(alpha = 0.66f)
+    }
     val label = shortNavLabel(destination)
     val accessibleLabel = if (destination.route == TvRoutes.HOME) "Home" else stringResource(destination.labelResId)
     val labelStyle = MaterialTheme.typography.labelLarge.copy(
@@ -333,26 +321,9 @@ private fun TvNavRailItem(
                 .size.width <= labelWidthPx
         } ?: 8.sp
     }
-    val itemWidth by animateDpAsState(
-        targetValue = if (expanded) RAIL_EXPANDED_ITEM_WIDTH else RAIL_ITEM_WIDTH,
-        animationSpec = tween(if (reduceMotion) 0 else 180),
-        label = "railItemWidth",
-    )
-    val labelReveal by animateFloatAsState(
-        targetValue = if (expanded) 1f else 0f,
-        animationSpec = tween(if (reduceMotion) 0 else if (focused) 180 else 100),
-        label = "railLabelReveal",
-    )
-    val bubbleHeight by animateDpAsState(
-        targetValue = if (expanded) 52.dp else 32.dp,
-        animationSpec = tween(if (reduceMotion) 0 else 180),
-        label = "railBubbleHeight",
-    )
-    val iconSize by animateDpAsState(
-        targetValue = if (expanded) 24.dp else 14.dp,
-        animationSpec = tween(if (reduceMotion) 0 else 180),
-        label = "railIconSize",
-    )
+    val itemWidth = if (expanded) RAIL_EXPANDED_ITEM_WIDTH else RAIL_ITEM_WIDTH
+    val bubbleHeight = if (expanded) 52.dp else 32.dp
+    val iconSize = if (expanded) 24.dp else 14.dp
 
     Box(
         modifier = modifier
@@ -406,11 +377,12 @@ private fun TvNavRailItem(
             val radius = 16.dp
             Box(Modifier.offset(x = -radius).wrapContentWidth(Alignment.Start, unbounded = true)
                 .width(itemWidth + radius).fillMaxHeight()
-                .tvLiquidGlass(focused, selected, enabled, cornerRadius = radius, focusScale = 1f, quiet = true))
-            if (expanded || labelReveal > 0f) Box(
+                .tvLiquidGlass(focused, selected, enabled, cornerRadius = radius, focusScale = 1f,
+                    quiet = true, reduceMotion = true))
+            if (expanded) Box(
                 Modifier.align(Alignment.BottomCenter).offset(y = (-6).dp)
                     .width((itemWidth - RAIL_LABEL_HORIZONTAL_PADDING * 2).coerceAtLeast(0.dp)).height(14.dp)
-                    .clipToBounds().alpha(labelReveal),
+                    .clipToBounds(),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -426,7 +398,7 @@ private fun TvNavRailItem(
             // Grow in place horizontally; the label uses the space underneath.
             Icon(destination.icon, contentDescription = null, tint = tint,
                 modifier = Modifier.offset(x = RAIL_ICON_CENTER - iconSize / 2,
-                    y = (bubbleHeight - iconSize) / 2 - 8.dp * labelReveal)
+                    y = (bubbleHeight - iconSize) / 2 - (if (expanded) 8.dp else 0.dp))
                     .size(iconSize).testTag("tv_nav_icon_${destination.route}"))
         }
         if (needsAttention) {

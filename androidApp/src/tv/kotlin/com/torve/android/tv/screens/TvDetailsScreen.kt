@@ -158,6 +158,8 @@ import com.torve.presentation.watchlist.WatchlistMutationState
 import com.torve.presentation.watchlist.WatchlistViewModel
 import com.torve.presentation.watchlist.isMutatingMedia
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
@@ -169,6 +171,10 @@ private const val TV_USENET_PREPARING_NOTIFICATION_TAG = "tv_usenet_preparing"
 private const val TV_STREAM_RESOLVING_NOTIFICATION_TAG = "tv_stream_resolving"
 private const val TV_SOURCE_ERROR_NOTIFICATION_TAG = "tv_source_error"
 private const val TV_SOURCE_ERROR_NOTIFICATION_DURATION_MS = 5_000L
+
+// MediaCodecList queries the system codec service. The device capabilities
+// are shared across titles for the lifetime of this process.
+private val tvCodecCaps by lazy { DeviceCodecProbe.probe() }
 
 private sealed class DownloadAction {
     data object None : DownloadAction()
@@ -614,11 +620,12 @@ fun TvDetailsScreen(
 
     LaunchedEffect(Unit) {
         detailViewModel.setSettingsProvider { settingsViewModel }
-        detailViewModel.setDeviceCodecCaps(DeviceCodecProbe.probe())
         onFirstContentRequester(playFocusRequester)
     }
 
     LaunchedEffect(type, id, extensionSeedJson) {
+        // Keep the correct capabilities in place even for immediate autoplay.
+        detailViewModel.setDeviceCodecCaps(withContext(Dispatchers.IO) { tvCodecCaps })
         if (extensionSeedJson != null) {
             val seed = com.torve.presentation.apple.AppleCatalogueDetail.decode(extensionSeedJson)
             if (detailViewModel.state.value.mediaItem?.id != seed.id) {
@@ -1058,7 +1065,14 @@ fun TvDetailsScreen(
     // Download toast now handled by TvNotificationQueue (auto-dismiss in TvRoot)
 
     val mediaItem = state.mediaItem
-    val artworkUrl = mediaItem?.takeUnless { it.isContentPlaceholder || it.isStubDetail }?.let {
+    // Keep a single artwork layer mounted from the selected card through to
+    // the loaded detail. Only the view model may supply actionable content.
+    val openingCard = if (state.isLoading && mediaItem == null) {
+        com.torve.android.ui.components.ContentLaunchArtworkStore.current?.takeIf {
+            detailSelection != null && it.id == detailSelection.id && it.type == detailSelection.type
+        }
+    } else null
+    val artworkUrl = (mediaItem ?: openingCard)?.takeUnless { it.isContentPlaceholder || it.isStubDetail }?.let {
         it.titlelessBackdropUrl ?: it.backdropUrl ?: it.posterUrl
     }
     val useArtworkColors = !com.torve.android.ui.community.LocalPersonalAppearance.current.active
@@ -1073,7 +1087,7 @@ fun TvDetailsScreen(
     val isFavorite = mediaItem?.favoriteMediaKey()?.let { it in mediaFavoritesState.favoriteKeys } == true
     val isBusy = state.isLoadingStreams || state.isResolving || openingLibrarySource
 
-    if (state.isLoading && mediaItem == null) {
+    if (state.isLoading && mediaItem == null && openingCard == null) {
         val launchArtwork = com.torve.android.ui.components.ContentLaunchArtworkStore.current
         com.torve.android.ui.components.CinematicContentLoading(
             title = launchArtwork?.title.orEmpty(),
@@ -1093,6 +1107,17 @@ fun TvDetailsScreen(
             .focusGroup(),
     ) {
     TvDetailsArtworkLayer(artworkUrl, listState, useArtworkColors, Modifier.matchParentSize())
+    if (openingCard != null) {
+        Text(
+            text = openingCard.title.ifBlank { stringResource(R.string.common_loading) },
+            style = MaterialTheme.typography.headlineLarge,
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 40.dp),
+        )
+        return@Box
+    }
     TvDetailsScrollViewport(
         listState = listState,
         contentPadding = PaddingValues(start = 16.dp, top = 20.dp, end = 16.dp, bottom = 24.dp),

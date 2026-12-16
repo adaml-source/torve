@@ -9,19 +9,29 @@ import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
-import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,11 +43,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.torve.android.remote.TorveRemoteDialog as Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -49,6 +60,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.torve.android.deeplink.TorveAppLink
 import com.torve.android.deeplink.TorveAppLinkParser
 import com.torve.android.tv.TvRoot
+import com.torve.android.tv.components.tvLiquidGlass
 import com.torve.android.ui.player.ActivePlaybackState
 import com.torve.android.ui.system.configureTorveEdgeToEdge
 import com.torve.android.ui.theme.AmberLight
@@ -68,7 +80,7 @@ import org.koin.java.KoinJavaComponent.getKoin
 
 /**
  * TV entry point. The native window background provides an immediate static
- * shell while dependencies settle; Compose is installed once with the real
+ * logo while dependencies settle; Compose is installed once with the real
  * TV root so startup does not pay for a redundant placeholder composition.
  */
 class TvMainActivity : AppCompatActivity() {
@@ -99,6 +111,13 @@ class TvMainActivity : AppCompatActivity() {
     }
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var composeStarted = false
+    // Per window, not per process. A new task after Exit needs a new first frame.
+    private var startupRevealed by mutableStateOf(false)
+    internal var restoringTask = false
+        private set
+    internal fun revealStartup() {
+        if (!startupRevealed) startupRevealed = true
+    }
     internal var startupPreparation: com.torve.android.tv.TvStartupPreparation<
         com.torve.presentation.settings.SettingsViewModel, com.torve.android.tv.TvRootDependencies>? = null
         private set
@@ -126,6 +145,10 @@ class TvMainActivity : AppCompatActivity() {
         if (handleFullScreenPlaybackMenu(event)) return true
         if (handleBackgroundPlaybackMenu(event)) return true
         if (handleAppControlBack(event)) return true
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
+            revealStartup()
+            com.torve.data.replays.BrowseInput.moved()
+        }
         if (shouldThrottleDirectionalRepeat(event)) return true
         return try {
             super.dispatchKeyEvent(event)
@@ -274,6 +297,12 @@ class TvMainActivity : AppCompatActivity() {
             com.torve.android.debug.AnrDebugLogger.sampleStartup(filesDir)
         }
         pendingAppLink = parseSearchOrAppLink(intent)
+        restoringTask = savedInstanceState != null && pendingAppLink == null
+        // A missing cache or offline provider must never trap the viewer at the logo.
+        activityScope.launch {
+            kotlinx.coroutines.delay(4_000)
+            revealStartup()
+        }
         configureTorveEdgeToEdge()
         requestNotificationPermission()
         pollForKoinReady()
@@ -375,23 +404,31 @@ class TvMainActivity : AppCompatActivity() {
                     }
                 }
             }
-            TorveTheme(themeMode = appearance.themeMode) {
-                com.torve.android.ui.community.PersonalAppearanceProvider {
-                com.torve.android.ui.profile.FamilyAppGate {
-                TvRoot(
-                    appLink = pendingAppLink,
-                    onAppLinkConsumed = { pendingAppLink = null },
-                    inputFocusRecoveryNonce = inputFocusRecoveryNonce,
-                    onRequestExit = { appControlDialog = AppControlDialog.EXIT },
-                )
-                }
-                }
-                appControlDialog?.let { dialog ->
-                    TvAppControlDialog(
-                        onDismiss = { appControlDialog = null },
-                        onExit = ::exitTorve,
-                        onRestart = if (dialog == AppControlDialog.CONTROLS) ::restartTorve else null,
-                    )
+            // The application already started Koin. Provide its scope once so
+            // every koinInject on a poster or row avoids the exception fallback.
+            org.koin.compose.KoinContext(getKoin()) {
+                TorveTheme(themeMode = appearance.themeMode) {
+                    // Measure and place cached rows while the native window logo
+                    // remains visible. No extra screen or first-draw listener.
+                    Box(Modifier.fillMaxSize().drawWithContent { if (startupRevealed) drawContent() }) {
+                        com.torve.android.ui.community.PersonalAppearanceProvider {
+                            com.torve.android.ui.profile.FamilyAppGate(onLocked = ::revealStartup) {
+                                TvRoot(
+                                    appLink = pendingAppLink,
+                                    onAppLinkConsumed = { pendingAppLink = null },
+                                    inputFocusRecoveryNonce = inputFocusRecoveryNonce,
+                                    onRequestExit = { appControlDialog = AppControlDialog.EXIT },
+                                )
+                            }
+                        }
+                    }
+                    appControlDialog?.let { dialog ->
+                        TvAppControlDialog(
+                            onDismiss = { appControlDialog = null },
+                            onExit = ::exitTorve,
+                            onRestart = if (dialog == AppControlDialog.CONTROLS) ::restartTorve else null,
+                        )
+                    }
                 }
             }
         }
@@ -436,38 +473,66 @@ private fun TvAppControlDialog(
             withFrameNanos { }
             cancelFocusRequester.requestFocus()
         }
-        Surface(
-            modifier = Modifier.widthIn(min = 520.dp, max = 720.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 10.dp,
+        Column(
+            modifier = Modifier
+                .width(if (onRestart == null) 440.dp else 648.dp)
+                .tvLiquidGlass(
+                    cornerRadius = 24.dp,
+                    baseTint = Obsidian.copy(alpha = .80f),
+                    quiet = true,
+                    reduceMotion = true,
+                )
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(modifier = Modifier.padding(32.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.PowerSettingsNew,
+                contentDescription = null,
+                tint = AmberLight,
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(AmberLight.copy(alpha = .12f), CircleShape)
+                    .padding(10.dp),
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = stringResource(if (onRestart == null) R.string.tv_exit_confirmation else R.string.tv_app_control_title),
+                style = MaterialTheme.typography.headlineLarge,
+                color = Snow,
+                textAlign = TextAlign.Center,
+            )
+            if (onRestart != null) {
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = stringResource(if (onRestart == null) R.string.tv_exit_confirmation else R.string.tv_app_control_title),
-                    style = MaterialTheme.typography.headlineSmall,
+                    text = stringResource(R.string.tv_app_control_message),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Snow.copy(alpha = .8f),
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TvAppControlButton(
+                    text = stringResource(R.string.tv_app_control_exit),
+                    onClick = onExit,
+                    modifier = Modifier.weight(1f),
                 )
                 if (onRestart != null) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(text = stringResource(R.string.tv_app_control_message), style = MaterialTheme.typography.bodyLarge)
-                }
-                Spacer(Modifier.height(28.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
                     TvAppControlButton(
-                        text = stringResource(R.string.tv_app_control_exit),
-                        onClick = onExit,
-                    )
-                    if (onRestart != null) TvAppControlButton(text = stringResource(R.string.tv_app_control_restart), onClick = onRestart)
-                    TvAppControlButton(
-                        text = stringResource(R.string.common_cancel),
-                        onClick = onDismiss,
-                        modifier = Modifier.focusRequester(cancelFocusRequester),
+                        text = stringResource(R.string.tv_app_control_restart),
+                        onClick = onRestart,
+                        modifier = Modifier.weight(1f),
                     )
                 }
+                TvAppControlButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).focusRequester(cancelFocusRequester),
+                )
             }
         }
     }
@@ -480,23 +545,22 @@ private fun TvAppControlButton(
     modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(14.dp)
     Button(
         onClick = onClick,
         modifier = modifier
-            .onFocusChanged { focused = it.isFocused }
-            .scale(if (focused) 1.08f else 1f)
-            .border(
-                width = if (focused) 3.dp else 1.dp,
-                color = if (focused) Snow else MaterialTheme.colorScheme.outlineVariant,
-                shape = shape,
-            ),
-        shape = shape,
-        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-            containerColor = if (focused) AmberLight else MaterialTheme.colorScheme.surfaceVariant,
-            contentColor = if (focused) Obsidian else MaterialTheme.colorScheme.onSurfaceVariant,
+            .heightIn(min = 50.dp)
+            .onFocusChanged { focused = it.isFocused },
+        shape = RoundedCornerShape(15.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        border = BorderStroke(
+            width = if (focused) 2.dp else 1.dp,
+            color = Snow.copy(alpha = if (focused) .62f else .20f),
+        ),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (focused) AmberLight else Snow.copy(alpha = .09f),
+            contentColor = if (focused) Obsidian else Snow,
         ),
     ) {
-        Text(text)
+        Text(text, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
     }
 }

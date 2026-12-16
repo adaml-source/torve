@@ -12,7 +12,7 @@ import com.torve.domain.model.*
 import com.torve.domain.repository.*
 import com.torve.presentation.settings.SettingsRefreshNotifier
 import kotlinx.coroutines.*
-import kotlinx.coroutines.channels.Channel
+import kotlin.time.TimeSource
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -44,7 +44,7 @@ class WatchingHubViewModel(private val metadata: MetadataRepository, private val
     private val ratingsEnricher: RatingsEnricher? = null,
     private val integrationSecretStore: IntegrationSecretStore? = null,
     private val family: com.torve.data.profile.FamilyControls? = null,
-    private val showMetadata: (suspend (MediaItem) -> MediaItem)? = null) {
+    private val prepareShowMetadata: (suspend () -> (suspend (MediaItem) -> MediaItem))? = null) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var refreshJob: Job? = null
     private var librarySyncJob: Job? = null
@@ -111,6 +111,13 @@ class WatchingHubViewModel(private val metadata: MetadataRepository, private val
                 val notifications = prefs?.getString(com.torve.presentation.calendar.CalendarViewModel.KEY_EPISODE_NOTIFICATIONS_ENABLED) == "true"
                 _state.update { it.copy(today = today, hideSpoilers = hideSpoilers, showRemainingEpisodes = showRemaining,
                     episodeNotificationsEnabled = notifications, personalDataUserId = person) }
+                // A restored rail can already be browsed. Avoid competing with its
+                // first images to resolve every series and season. A new refresh
+                // cancels this job, and uncached or explicit loads start immediately.
+                if (!force && saved != null && _state.value.upNext.isNotEmpty()) {
+                    delay(4_000L)
+                    if (person != userIds.currentDataUserId()) return@launch
+                }
                 // Saved rows are immediately useful while a large remote library syncs.
                 // Sync completion already notifies this VM to refresh its local snapshot.
                 if (librarySyncPerson != person) {
@@ -118,7 +125,7 @@ class WatchingHubViewModel(private val metadata: MetadataRepository, private val
                 }
                 if (librarySyncJob?.isActive != true) {
                     librarySyncJob = scope.launch(com.torve.data.auth.PersonalDataScope(userIds.currentUserId(), userIds.currentProfileId())) {
-                        try { household.refresh(force); simkl.sync(force) }
+                        try { household.refreshForLibrary(force); simkl.sync(force) }
                         catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { /* Connection status owns sync errors; keep local schedules available. */ }
                     }
@@ -127,28 +134,32 @@ class WatchingHubViewModel(private val metadata: MetadataRepository, private val
                 val allHistory = withContext(com.torve.util.ioDispatcher) { history.getAll() }
                 val allProgress = withContext(com.torve.util.ioDispatcher) { progress.getAllProgress() }
                 val savedShows = withContext(com.torve.util.ioDispatcher) { watchlist.getByType("series") }
-                val recent = watchingShowSeeds(allProgress, allHistory, savedShows)
                 // Build these once. Scanning and copying the entire imported history for
                 // every show creates sustained allocation pressure on Fire TV.
-                val historyByMedia = allHistory.groupBy { it.mediaId }
-                val progressByMedia = allProgress.associateBy { it.mediaId }
+                val (recent, historyByMedia, progressByMedia) = withContext(Dispatchers.Default) {
+                    Triple(watchingShowSeeds(allProgress, allHistory, savedShows),
+                        allHistory.groupBy { it.mediaId }, allProgress.associateBy { it.mediaId })
+                }
                 val lastActivity = recent.flatMap { seed -> watchingShowAliases(seed.show).map { it to seed.activityAt } }.toMap()
                 val recentKeys = lastActivity.keys
                 // A removed show must not be resurrected by the presentation cache.
                 _state.update { it.copy(upNext = it.upNext.filter { value -> watchingShowAliases(value.show).any { key -> key in recentKeys } && allowed(value) },
                     calendar = it.calendar.filter { value -> watchingShowAliases(value.show).any { key -> key in recentKeys } && allowed(value) }) }
-                val limiter = Semaphore(3)
+                // This refresh owns one provider snapshot. Reading and parsing
+                // all add-on manifests per show was running on the UI dispatcher.
+                val showMetadata = if (recent.isEmpty()) null else withContext(com.torve.util.ioDispatcher) {
+                    prepareShowMetadata?.invoke()
+                }
+                val background = !force && _state.value.upNext.isNotEmpty()
+                val limiter = Semaphore(if (background) 1 else 3)
                 var failures = 0
                 val failedShows = mutableSetOf<String>()
                 _state.update { it.copy(today = today, hideSpoilers = hideSpoilers,
                     episodeNotificationsEnabled = notifications, personalDataUserId = person) }
                 val results = coroutineScope {
                     val completed = mutableListOf<Pair<WatchingEpisode?, List<WatchingEpisode>>>()
-                    val ratingUpdates = Channel<Unit>(Channel.CONFLATED)
-                    val ratingsJob = launch {
-                        for (signal in ratingUpdates) { delay(250); enrichShowRatings(person) }
-                    }
-                    try { recent.map { seed -> async {
+                    var publishedAt: kotlin.time.TimeMark? = null
+                    recent.map { seed -> async {
                     val resolved = limiter.withPermit {
                         val key = watchingShowKey(seed.show)
                         val local = seed.mediaIds.firstNotNullOfOrNull { id ->
@@ -159,19 +170,24 @@ class WatchingHubViewModel(private val metadata: MetadataRepository, private val
                             .mapNotNull { h -> h.seasonNumber?.let { s -> h.episodeNumber?.let { e -> s to e } } }.toMutableSet()
                         var retainedShow = seed.show
                         try {
-                            val detail = showMetadata?.invoke(seed.show) ?: run {
-                                val id = seed.show.tmdbId ?: seed.show.imdbId?.let { metadata.findByImdbId(it, "tv")?.tmdbId }
-                                    ?: error("Show metadata unavailable")
-                                metadata.getDetail("tv", id)
+                            if (background) com.torve.data.replays.BrowseInput.yieldToNavigation()
+                            val detail = withContext(Dispatchers.Default) {
+                                showMetadata?.invoke(seed.show) ?: run {
+                                    val id = seed.show.tmdbId ?: seed.show.imdbId?.let { metadata.findByImdbId(it, "tv")?.tmdbId }
+                                        ?: error("Show metadata unavailable")
+                                    metadata.getDetail("tv", id)
+                                }
                             }
                             val savedHistory = showHistory.maxByOrNull { it.watchedAt }
                             val show = retainWatchingArtwork(detail, local, savedHistory, seed.show.posterUrl)
                             retainedShow = show
                             // A provider may resolve an old IMDb-only bookmark to a TMDB
                             // identity. Keep every now-known alias hidden across restarts.
-                            val latestHidden = progress.retainContinueWatchingHiddenAliases(show)
-                            _state.update { current -> current.copy(hiddenContinueWatchingKeys =
-                                expandContinueWatchingHiddenKeys(latestHidden, (current.upNext + current.calendar).map { it.show } + show)) }
+                            if (_state.value.hiddenContinueWatchingKeys.isNotEmpty()) {
+                                val latestHidden = progress.retainContinueWatchingHiddenAliases(show)
+                                _state.update { current -> current.copy(hiddenContinueWatchingKeys =
+                                    expandContinueWatchingHiddenKeys(latestHidden, (current.upNext + current.calendar).map { it.show } + show)) }
+                            }
                             if (com.torve.presentation.contentpolicy.ContentPolicyFilter(family).filterProfileLimit(listOf(show), maxRating).isEmpty() ||
                                 (contentPolicy != null && policyFilter.filterItems(policy = contentPolicy.state.value,
                                     context = ContentAccessContext.HISTORY_DERIVED, items = listOf(show), sourceType = ContentSourceType.TMDB).items.none { !it.isContentPlaceholder && !it.isStubDetail }))
@@ -179,18 +195,23 @@ class WatchingHubViewModel(private val metadata: MetadataRepository, private val
                             val now = Clock.System.now().toEpochMilliseconds()
                             val cached = schedules[key]?.takeIf { now - it.first < 20 * 60_000L }?.second
                             val schedule = cached?.let { WatchingSchedule(it, emptySet()) }
-                                ?: watchingSchedule(show, metadata::getSeasonDetail)
+                                ?: withContext(Dispatchers.Default) {
+                                    watchingSchedule(show) { id, season ->
+                                        if (background) com.torve.data.replays.BrowseInput.yieldToNavigation()
+                                        metadata.getSeasonDetail(id, season)
+                                    }
+                                }
                             if (show.seasons.isEmpty()) error("Episode schedule unavailable")
                             if (schedule.failedSeasons.isNotEmpty()) { failures++; failedShows += key }
-                            else if (person == userIds.currentDataUserId()) schedules[key] = now to schedule.episodes
-                            val episodes = schedule.episodes.map { it.copy(show = show) }
+                            else if (cached == null && person == userIds.currentDataUserId()) schedules[key] = now to schedule.episodes
+                            val episodes = schedule.episodes
                             if (local != null && local.isWatched() && local.seasonNumber != null && local.episodeNumber != null)
                                 watched += local.seasonNumber to local.episodeNumber
                             val next = chooseUpNext(episodes, watched, local, today)?.takeIf { next ->
                                 next.resume || schedule.failedSeasons.none { it <= next.season }
-                            } ?: savedWatchingResume(show, local, watched)
+                            }?.copy(show = show) ?: savedWatchingResume(show, local, watched)
                             val calendar = episodes.filter { it.date != null && it.date >= today.minus(7, DateTimeUnit.DAY) &&
-                                it.date <= today.plus(30, DateTimeUnit.DAY) }.map { it.copy(watched = (it.season to it.episode.episodeNumber) in watched) }
+                                it.date <= today.plus(30, DateTimeUnit.DAY) }.map { it.copy(show = show, watched = (it.season to it.episode.episodeNumber) in watched) }
                             next?.takeUnless { it.show.isHiddenFromContinueWatching(hidden) }
                                 ?.copy(started = local?.positionMs?.let { it > 0 } == true || watched.isNotEmpty(),
                                 activityAt = seed.activityAt) to calendar
@@ -205,29 +226,36 @@ class WatchingHubViewModel(private val metadata: MetadataRepository, private val
                     }
                     if (person == userIds.currentDataUserId()) {
                         completed += resolved
-                        _state.update { it.withCompletedSchedules(completed, lastActivity,
-                            loading = completed.size < recent.size, failures = failures, failedShowKeys = failedShows) }
-                        saveSnapshot(person)
-                        if (resolved.first != null || resolved.second.isNotEmpty()) ratingUpdates.trySend(Unit)
+                        // Show the first useful result immediately, then merge bursts of
+                        // cached schedules instead of sorting the whole library per show.
+                        if (completed.size < recent.size && (resolved.first != null || resolved.second.isNotEmpty()) &&
+                            publishedAt?.elapsedNow()?.inWholeMilliseconds?.let { it < (if (background) 3_000L else 500L) } != true) {
+                            _state.update { it.withCompletedSchedules(completed, lastActivity,
+                                loading = true, failures = failures, failedShowKeys = failedShows) }
+                            publishedAt = TimeSource.Monotonic.markNow()
+                            saveSnapshot(person, delayMs = 2_000)
+                        }
                     }
                     resolved
-                    } }.awaitAll() }
-                    finally { ratingUpdates.close(); ratingsJob.join() }
+                    } }.awaitAll()
                 }
                 if (person != userIds.currentDataUserId()) return@launch
                 _state.update { it.withCompletedSchedules(results, lastActivity, loading = false, failures = failures,
                     failedShowKeys = failedShows) }
                 saveSnapshot(person)
+                // Ratings are independent of episode selection. Enrich the settled list once.
+                enrichShowRatings(person)
+                if (person == userIds.currentDataUserId() && ratingsEnricher != null) saveSnapshot(person)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (person == userIds.currentDataUserId()) _state.update { it.copy(loading = false, error = "Could not refresh your shows. Your saved library is still available.", errorKind = WatchingHubError.REFRESH_FAILED) }
             }
         }
     }
-    private fun saveSnapshot(person: String) {
+    private fun saveSnapshot(person: String, delayMs: Long = 250) {
         snapshotJob?.cancel()
         snapshotJob = scope.launchWhenPlaybackIdle(com.torve.data.auth.PersonalDataScope(userIds.currentUserId(), userIds.currentProfileId())) launch@{
-            delay(250)
+            delay(delayMs)
             if (person == userIds.currentDataUserId()) snapshots?.write(_state.value)
         }
     }

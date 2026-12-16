@@ -92,6 +92,23 @@ class Prompt8AvailabilityProvidersTest {
     }
 
     @Test
+    fun availabilityBadgesShareOnlyTheCurrentTitleRequest() = runTest {
+        val source = StubStreamRepository(snapshotOf(candidate(CandidateProvenanceKind.STARTUP_FETCH, isCached = true)))
+        val debrid = DebridCacheSourceAvailabilityProvider(source,
+            SecretStore(mapOf(IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID to "fixture")),
+            tmdbToImdbResolver = { _, _ -> "tt0468569" })
+        val addon = StremioAddonSourceAvailabilityProvider(StubAddonRepository(listOf(stubAddon())), source,
+            tmdbToImdbResolver = { _, _ -> "tt0468569" })
+        val aggregator = DefaultSourceAvailabilityAggregator(listOf(debrid, addon))
+        val result = aggregator.lookup(155, MediaType.MOVIE)
+        assertEquals(listOf("Cached", "Addon source"), result.signals.map { it.badge })
+        assertEquals(1, source.lookups)
+        aggregator.invalidate()
+        aggregator.lookup(155, MediaType.MOVIE)
+        assertEquals(2, source.lookups)
+    }
+
+    @Test
     fun `debrid cache fires when a non-usenet candidate is cached`() = runTest {
         val candidate = candidate(provenance = CandidateProvenanceKind.STARTUP_FETCH, isCached = true)
         val provider = DebridCacheSourceAvailabilityProvider(
@@ -430,10 +447,13 @@ class Prompt8AvailabilityProvidersTest {
         override suspend fun probeStreamReadiness(url: String): StreamReadiness =
             StreamReadiness.Failed("not used")
 
-        override suspend fun getStartupCandidates(request: SourceAccelerationRequest): StartupCandidatesSnapshot =
-            snapshot ?: StartupCandidatesSnapshot(
+        var lookups = 0
+        override suspend fun getStartupCandidates(request: SourceAccelerationRequest): StartupCandidatesSnapshot {
+            lookups++
+            return snapshot ?: StartupCandidatesSnapshot(
                 request = request, readinessState = ReadinessState.EMPTY, candidates = emptyList(),
             )
+        }
 
         override suspend fun getWarmStartupCandidates(request: SourceAccelerationRequest, maxAgeMs: Long) = null
 

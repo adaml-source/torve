@@ -16,8 +16,8 @@ internal fun List<CatalogShelf>.migratedNativeCatalogueShelves(
 }
 
 /** Read the small presentation first; old installations retain their existing fallback. */
-internal suspend fun readHomeStartupSnapshot(prefs: PreferencesRepository): String? =
-    prefs.getString(HOME_STARTUP_SNAPSHOT_KEY) ?: prefs.getString(HOME_COMPLETE_SNAPSHOT_KEY)
+internal suspend fun readHomeStartupSnapshot(prefs: PreferencesRepository, onLegacy: () -> Unit = {}): String? =
+    prefs.getString(HOME_STARTUP_SNAPSHOT_KEY) ?: prefs.getString(HOME_COMPLETE_SNAPSHOT_KEY)?.also { onLegacy() }
 
 /** A local resume row arriving first must not discard the rest of the saved Home. */
 internal fun HomeUiState.withStartupFallback(cached: HomeUiState): HomeUiState =

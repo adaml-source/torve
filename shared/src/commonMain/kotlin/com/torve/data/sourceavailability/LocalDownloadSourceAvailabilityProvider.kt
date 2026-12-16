@@ -5,6 +5,7 @@ import com.torve.domain.model.MediaType
 import com.torve.domain.repository.DownloadRepository
 import com.torve.domain.sourceavailability.SourceAvailabilityKind
 import com.torve.domain.sourceavailability.SourceAvailabilityProvider
+import com.torve.domain.sourceavailability.SourceProbe
 import com.torve.domain.sourceavailability.SourceAvailabilityRankBoost
 import com.torve.domain.sourceavailability.SourceAvailabilitySignal
 
@@ -24,21 +25,17 @@ class LocalDownloadSourceAvailabilityProvider(
 
     override val kind: SourceAvailabilityKind = SourceAvailabilityKind.LOCAL_DOWNLOAD
 
-    override suspend fun probe(tmdbId: Int, mediaType: MediaType): SourceAvailabilitySignal? {
-        val candidateIds = setOf(tmdbId.toString(), "tmdb:$tmdbId")
-        val downloads = runCatching { downloadRepository.getCompletedDownloads() }
-            .getOrDefault(emptyList())
-        val match = downloads.firstOrNull { row ->
-            row.status == DownloadStatus.COMPLETED &&
-                row.mediaId in candidateIds &&
-                row.mediaType == mediaType
-        }
-        return match?.let {
-            SourceAvailabilitySignal(
-                kind = SourceAvailabilityKind.LOCAL_DOWNLOAD,
-                badge = "Downloaded",
-                rankBoost = SourceAvailabilityRankBoost.LOCAL_DOWNLOAD,
-            )
+    override suspend fun probe(tmdbId: Int, mediaType: MediaType): SourceAvailabilitySignal? =
+        prepareBatch()?.invoke(tmdbId, mediaType)
+
+    override suspend fun prepareBatch(): SourceProbe? {
+        val downloads = runCatching { downloadRepository.getCompletedDownloads() }.getOrNull() ?: return null
+        val completed = downloads.filter { it.status == DownloadStatus.COMPLETED }
+            .mapTo(mutableSetOf()) { it.mediaId to it.mediaType }
+        if (completed.isEmpty()) return null
+        val signal = SourceAvailabilitySignal(kind, "Downloaded", SourceAvailabilityRankBoost.LOCAL_DOWNLOAD)
+        return { id, type ->
+            signal.takeIf { (id.toString() to type) in completed || ("tmdb:$id" to type) in completed }
         }
     }
 }

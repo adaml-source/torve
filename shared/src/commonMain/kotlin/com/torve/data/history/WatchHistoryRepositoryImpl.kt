@@ -55,6 +55,7 @@ class WatchHistoryRepositoryImpl(
 ) : WatchHistoryRepository {
     private val queries get() = database.torveQueries
     private val seriesRefreshMutex = Mutex()
+    private val historyReads = HistoryReadCache(database)
     private val lastSeriesRefreshAttempt = mutableMapOf<Triple<String, String, String>, Long>()
 
     override suspend fun getRecent(limit: Int): List<WatchHistoryEntry> = withContext(ioDispatcher) {
@@ -73,13 +74,18 @@ class WatchHistoryRepositoryImpl(
     }
 
     override suspend fun getAll(): List<WatchHistoryEntry> = withContext(ioDispatcher) {
-        queries.getAllHistory(userId = userIdProvider.currentDataUserId())
-            .executeAsList().map { it.toDomain() }
+        val person = userIdProvider.currentDataUserId()
+        historyReads.read(person) {
+            val rows = queries.getAllHistory(userId = person).executeAsList()
+            buildList(rows.size) { rows.forEach { add(it.toDomain()) } }
+        }
     }
 
     override suspend fun getForMedia(mediaId: String): List<WatchHistoryEntry> = withContext(ioDispatcher) {
+        val person = userIdProvider.currentDataUserId()
+        historyReads.cachedForMedia(person, mediaId)?.let { return@withContext it }
         queries.getHistoryForMedia(
-            userId = userIdProvider.currentDataUserId(),
+            userId = person,
             mediaId = mediaId,
         ).executeAsList().map { it.toDomain() }
     }
@@ -287,14 +293,44 @@ class WatchHistoryRepositoryImpl(
         traktSyncRepo.flushPendingWrites()
         val historyItems = traktApi.getHistory(limit = 100)
         if (userId != userIdProvider.currentDataUserId() || connection != traktApi.watchedRefreshScope()) return@withContext
-        val localIds = queries.getAllHistory(userId = userId).executeAsList()
-            .map { it.id }
-            .toSet()
+        // After the full watched-set import, episode events are represented by
+        // show/season/episode markers rather than individual Trakt event IDs.
+        val markerIds = historyItems.associate { item ->
+            val ids = item.show?.ids
+            val showId = ids?.trakt ?: ids?.tmdb
+            val season = item.episode?.season
+            val episode = item.episode?.number
+            item.id to if (showId != null && season != null && episode != null)
+                traktWatchedHistoryId(showId.toString(), season, episode) else null
+        }
+        val candidates = historyItems.map { "trakt_${it.id}" } + markerIds.values.filterNotNull()
+        val localIds = if (candidates.isEmpty()) emptySet() else
+            queries.existingTraktHistoryIds(userId, candidates).executeAsList().toSet()
+        fun imported(id: Long) = "trakt_$id" in localIds || (id > 0 && markerIds[id] in localIds)
+        // Complete imports already have their metadata and runtime. Still repair
+        // missing stats, unknown runtimes and changed timestamps, and always
+        // reconcile the authoritative watched-series set below.
+        val sessionIds = historyItems.mapNotNull { item ->
+            if (item.id <= 0L || !imported(item.id)) return@mapNotNull null
+            val movie = item.type == "movie"
+            val media = (if (movie) item.movie else item.show) ?: return@mapNotNull null
+            val mediaId = media.ids?.tmdb?.toString() ?: return@mapNotNull null
+            val identity = WatchSessionMediaIdentity(
+                mediaId, if (movie) MediaType.MOVIE else MediaType.SERIES, media.title,
+                seasonNumber = item.episode?.season, episodeNumber = item.episode?.number,
+            )
+            val key = watchSessionRecorder?.buildSessionId(userId, WatchSessionSource.TRAKT, identity, item.id.toString())
+                ?: return@mapNotNull null
+            item.id to key
+        }.toMap()
+        val completed = if (sessionIds.isEmpty()) emptyMap() else
+            queries.completedTraktSessions(userId, sessionIds.values.toList()).executeAsList().associate { it.id to it.started_at }
         val episodeRuntimeCache = mutableMapOf<Pair<Int, Int>, Map<Int, Long>>()
 
         for (item in historyItems) {
                 val traktId = "trakt_${item.id}"
-                val alreadyImported = traktId in localIds
+                val alreadyImported = imported(item.id)
+                if (alreadyImported && watchSessionRecorder == null) continue
 
                 val isMovie = item.type == "movie"
                 val media = if (isMovie) item.movie else item.show
@@ -308,6 +344,8 @@ class WatchHistoryRepositoryImpl(
                 } catch (_: Exception) {
                     continue
                 }
+
+                if (sessionIds[item.id]?.let(completed::get) == watchedAt) continue
 
                 // Fetch lightweight display identity from TMDB. Movie runtime
                 // is available here and can be counted as estimated import time.
@@ -383,70 +421,7 @@ class WatchHistoryRepositoryImpl(
         val pending = watchedShows.mapNotNull { it.show?.ids?.tmdb }.distinct().associateWith { tmdbId ->
             traktSyncRepo.pendingEpisodeHistoryChanges(tmdbId)
         }
-        importWatchedSeriesState(userId, watchedShows, pending)
-    }
-
-    private fun importWatchedSeriesState(
-        userId: String,
-        watchedShows: List<TraktWatchedShowResponse>,
-        pending: Map<Int, Map<Pair<Int, Int>, Boolean>>,
-    ) {
-        queries.transaction {
-            // These rows are a materialized view of Trakt's authoritative
-            // watched set. Rebuild it after a complete successful fetch so
-            // removals and progress resets also propagate to this device.
-            queries.clearImportedTraktSeriesHistory(userId = userId)
-
-            for (watchedShow in watchedShows) {
-                val show = watchedShow.show ?: continue
-                val ids = show.ids ?: continue
-                val tmdbId = ids.tmdb ?: continue
-                val mediaId = tmdbId.toString()
-                val markers = watchedShow.episodeMarkers()
-                for (marker in markers) {
-                    if (pending[tmdbId]?.get(marker.season to marker.episode) == false) continue
-                    queries.insertHistory(
-                        user_id = userId,
-                        id = traktWatchedHistoryId(
-                            showIdentity = ids.trakt?.toString() ?: mediaId,
-                            season = marker.season,
-                            episode = marker.episode,
-                        ),
-                        media_id = mediaId,
-                        media_type = "series",
-                        title = show.title,
-                        poster_url = null,
-                        backdrop_url = null,
-                        watched_at = marker.watchedAtMs,
-                        duration_watched_ms = 0,
-                        season_number = marker.season.toLong(),
-                        episode_number = marker.episode.toLong(),
-                        show_title = show.title,
-                    )
-                }
-
-                val latest = watchedShow.latestEpisodeMarker() ?: continue
-                val local = queries.getProgress(userId = userId, mediaId = mediaId).executeAsOneOrNull()
-                if (!shouldApplyRemoteProgress(local?.updated_at, latest.watchedAtMs)) continue
-                val durationMs = local?.duration_ms?.takeIf { it > 0L }
-                    ?: show.runtime?.takeIf { it > 0 }?.toLong()?.times(60_000L)
-                    ?: DEFAULT_IMPORTED_EPISODE_DURATION_MS
-                queries.upsertProgress(
-                    user_id = userId,
-                    media_id = mediaId,
-                    media_type = "series",
-                    title = show.title.ifBlank { local?.title.orEmpty() },
-                    poster_url = local?.poster_url,
-                    backdrop_url = local?.backdrop_url,
-                    position_ms = durationMs,
-                    duration_ms = durationMs,
-                    season_number = latest.season.toLong(),
-                    episode_number = latest.episode.toLong(),
-                    show_title = show.title.ifBlank { local?.show_title },
-                    updated_at = latest.watchedAtMs,
-                )
-            }
-        }
+        database.importWatchedSeriesState(userId, watchedShows, pending)
     }
 
     private fun com.torve.db.Watch_history.toDomain() = WatchHistoryEntry(
@@ -509,6 +484,74 @@ class WatchHistoryRepositoryImpl(
 
     private companion object {
         const val SERIES_REFRESH_INTERVAL_MS = 60_000L
-        const val DEFAULT_IMPORTED_EPISODE_DURATION_MS = 45L * 60L * 1_000L
+    }
+}
+
+private const val DEFAULT_IMPORTED_EPISODE_DURATION_MS = 45L * 60L * 1_000L
+
+internal fun TorveDatabase.importWatchedSeriesState(
+    userId: String,
+    watchedShows: List<TraktWatchedShowResponse>,
+    pending: Map<Int, Map<Pair<Int, Int>, Boolean>>,
+) {
+    val queries = torveQueries
+    queries.transaction {
+        // Only a successful full fetch reaches this point. Remove stale
+        // markers at the end so unchanged shows cause no write or invalidation.
+        val stale = queries.importedTraktSeriesHistory(userId).executeAsList()
+            .associateByTo(mutableMapOf()) { it.id }
+
+        for (watchedShow in watchedShows) {
+            val show = watchedShow.show ?: continue
+            val ids = show.ids ?: continue
+            val tmdbId = ids.tmdb ?: continue
+            val mediaId = tmdbId.toString()
+            val markers = watchedShow.episodeMarkers()
+            for (marker in markers) {
+                if (pending[tmdbId]?.get(marker.season to marker.episode) == false) continue
+                val id = traktWatchedHistoryId(ids.trakt?.toString() ?: mediaId, marker.season, marker.episode)
+                val old = stale.remove(id)
+                if (old != null && old.media_id == mediaId && old.watched_at == marker.watchedAtMs &&
+                    old.title == show.title && old.show_title == show.title && old.poster_url == null &&
+                    old.backdrop_url == null && old.duration_watched_ms == 0L &&
+                    old.season_number == marker.season.toLong() && old.episode_number == marker.episode.toLong()) continue
+                queries.insertHistory(
+                    user_id = userId,
+                    id = id,
+                    media_id = mediaId,
+                    media_type = "series",
+                    title = show.title,
+                    poster_url = null,
+                    backdrop_url = null,
+                    watched_at = marker.watchedAtMs,
+                    duration_watched_ms = 0,
+                    season_number = marker.season.toLong(),
+                    episode_number = marker.episode.toLong(),
+                    show_title = show.title,
+                )
+            }
+
+            val latest = markers.latestEpisodeMarker() ?: continue
+            val local = queries.getProgress(userId = userId, mediaId = mediaId).executeAsOneOrNull()
+            if (!shouldApplyRemoteProgress(local?.updated_at, latest.watchedAtMs)) continue
+            val durationMs = local?.duration_ms?.takeIf { it > 0L }
+                ?: show.runtime?.takeIf { it > 0 }?.toLong()?.times(60_000L)
+                ?: DEFAULT_IMPORTED_EPISODE_DURATION_MS
+            queries.upsertProgress(
+                user_id = userId,
+                media_id = mediaId,
+                media_type = "series",
+                title = show.title.ifBlank { local?.title.orEmpty() },
+                poster_url = local?.poster_url,
+                backdrop_url = local?.backdrop_url,
+                position_ms = durationMs,
+                duration_ms = durationMs,
+                season_number = latest.season.toLong(),
+                episode_number = latest.episode.toLong(),
+                show_title = show.title.ifBlank { local?.show_title },
+                updated_at = latest.watchedAtMs,
+            )
+        }
+        for (id in stale.keys) queries.deleteHistory(userId, id)
     }
 }

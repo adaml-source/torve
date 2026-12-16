@@ -102,13 +102,16 @@ internal class TvModalFocusRestoreController {
      * unregistered them, avoiding a race between lazy-list recomposition and focus
      * restoration.
      */
-    fun pruneInactiveTargets(validTargets: Set<TvFocusTargetId>) {
+    fun pruneInactiveTargets(validTargets: Set<TvFocusTargetId>) =
+        pruneInactiveTargets(validTargets::contains)
+
+    fun pruneInactiveTargets(isValid: (TvFocusTargetId) -> Boolean) {
         val staleTargets = requesterByTarget.keys.filter { target ->
-            target !in validTargets && target !in activeTargets
+            target !in activeTargets && !isValid(target)
         }
         staleTargets.forEach(requesterByTarget::remove)
         focusedTarget?.let { target ->
-            if (target !in validTargets && target !in activeTargets) {
+            if (target !in activeTargets && !isValid(target)) {
                 focusedTarget = null
             }
         }

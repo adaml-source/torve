@@ -295,6 +295,27 @@ class MetadataRepositoryImpl(
         }
     }
 
+    /** Availability only needs an IMDb ID. Keep the full policy path for restricted profiles. */
+    internal suspend fun availabilityImdbId(type: String, id: Int): String? {
+        family?.initialize()
+        if (api.usesTorveBackend || family?.state?.value?.contentRestricted == true) return getDetail(type, id).imdbId
+        val detailKey = metadataCacheKey("getDetail:v3", type, id)
+        val detail = metadataCacheMutex.withLock { metadataCache[detailKey] }
+        if (detail != null && Clock.System.now().toEpochMilliseconds() - detail.storedAtMs <= METADATA_DETAIL_TTL_MS) {
+            (detail.value as? MediaItem)?.imdbId?.let { return it }
+        }
+        return cachedMetadata(metadataCacheKey("availabilityImdbId", type, id), METADATA_DETAIL_TTL_MS) {
+            try {
+                val ids = if (type == "tv") api.getTvExternalIds(id) else api.getMovieExternalIds(id)
+                ids.imdbId?.takeIf { it.isNotBlank() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            } ?: getDetail(type, id).imdbId
+        }
+    }
+
     override suspend fun getDetail(type: String, id: Int): MediaItem {
         val locale = api.resolvedContentLanguage()
         val cacheKey = metadataCacheKey("getDetail:v3", type, id)
@@ -363,8 +384,18 @@ class MetadataRepositoryImpl(
     }
 
     override suspend fun getPresentation(type: String, id: Int, language: String?): MediaItem {
-        if (!api.usesTorveBackend) return getDetail(type, id)
         val locale = language ?: api.resolvedContentLanguage()
+        if (!api.usesTorveBackend) {
+            family?.initialize()
+            if (family?.state?.value?.contentRestricted == true) return getDetail(type, id)
+            if (locale == api.resolvedContentLanguage()) {
+                val detailKey = metadataCacheKey("getDetail:v3", type, id)
+                val detail = metadataCacheMutex.withLock { metadataCache[detailKey] }
+                if (detail != null && Clock.System.now().toEpochMilliseconds() - detail.storedAtMs <= METADATA_DETAIL_TTL_MS) {
+                    (detail.value as? MediaItem)?.let { return it }
+                }
+            }
+        }
         return cachedMetadata("presentation|$type|$id|$locale", METADATA_DETAIL_TTL_MS) {
             if (type == "tv" || type == "series") {
                 TmdbMappers.tvToMediaItem(api.getTvPresentation(id, locale), locale)

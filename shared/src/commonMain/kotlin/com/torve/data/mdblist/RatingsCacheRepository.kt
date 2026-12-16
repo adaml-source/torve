@@ -1,6 +1,7 @@
 package com.torve.data.mdblist
 
 import com.torve.db.TorveDatabase
+import com.torve.db.Rating_cache
 import com.torve.domain.model.MediaRatings
 import kotlinx.datetime.Clock
 
@@ -15,7 +16,22 @@ class RatingsCacheRepository(
 
     fun getCached(key: String): MediaRatings? {
         val row = queries.getCachedRating(key).executeAsOneOrNull() ?: return null
-        val age = Clock.System.now().toEpochMilliseconds() - row.fetched_at
+        return validRating(row, Clock.System.now().toEpochMilliseconds())
+    }
+
+    internal fun getCachedBatch(keys: Collection<String>): Map<String, MediaRatings> {
+        val now = Clock.System.now().toEpochMilliseconds()
+        return buildMap {
+            for (batch in keys.distinct().chunked(256)) {
+                for (row in queries.getCachedRatings(batch).executeAsList()) {
+                    validRating(row, now)?.let { put(row.cache_key, it) }
+                }
+            }
+        }
+    }
+
+    private fun validRating(row: Rating_cache, now: Long): MediaRatings? {
+        val age = now - row.fetched_at
         if (age > THIRTY_DAYS_MS) return null
         val ratings = MediaRatings(
             imdbScore = row.imdb_score?.toFloat(),
@@ -31,7 +47,7 @@ class RatingsCacheRepository(
         )
         // Reject partial cache entries (e.g. Trakt-only fallback from older versions)
         if (!isComplete(ratings)) {
-            queries.deleteRating(key)
+            queries.deleteRating(row.cache_key)
             return null
         }
         return ratings

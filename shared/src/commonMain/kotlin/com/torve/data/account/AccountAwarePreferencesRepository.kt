@@ -26,6 +26,10 @@ class AccountAwarePreferencesRepository(
         return localSettingsRepository.getString(key)
     }
 
+    override suspend fun getStrings(keys: Collection<String>): Map<String, String?> =
+        if (userIdProvider.isSignedIn()) localSettingsRepository.getStrings(keys)
+        else keys.associateWith { getString(it) }
+
     override suspend fun setString(key: String, value: String) {
         if (!userIdProvider.isSignedIn()) {
             guestMetadataKey(key)?.let { localSettingsRepository.setString(it, value) }

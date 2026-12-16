@@ -41,9 +41,15 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
     val ids: UserIdProvider = koinInject()
     val state by settings.state.collectAsState()
     val profileScope = "${state.personalDataUserId}:${state.appLanguage}:$scope"
-    val candidates = items.filter { it.isTvPreviewTitle() }
-        .distinctBy { "${it.type}:${it.tmdbId ?: it.imdbId ?: it.id}" }.take(maximumCandidates.coerceIn(1, 80))
-    val signature = candidates.map { "${it.type}:${it.id}:${it.posterUrl.orEmpty()}:${com.torve.android.ui.community.artworkFailureStamp(it)}" }
+    val candidates = remember(items, maximumCandidates) {
+        items.asSequence().filter { it.isTvPreviewTitle() }
+            .distinctBy { "${it.type}:${it.tmdbId ?: it.imdbId ?: it.id}" }.take(maximumCandidates.coerceIn(1, 80)).toList()
+    }
+    val signature by remember(candidates) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            candidates.map { "${it.type}:${it.id}:${it.posterUrl.orEmpty()}:${com.torve.android.ui.community.artworkFailureStamp(it)}" }
+        }
+    }
     LaunchedEffect(profileScope, signature, needsOverview, needsDetails, state.tmdbEnrichmentEnabled, state.tmdbCatalogueEnabled, state.mdblistApiKey.hashCode()) {
         if (candidates.isEmpty()) return@LaunchedEffect
         val prefs = context.getSharedPreferences("tv_visible_metadata", Context.MODE_PRIVATE)
@@ -167,8 +173,25 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
                 .putLong("$storageKey:time", System.currentTimeMillis()).apply()
         }
     }
-    return items.map { localizedTvPresentation(withCachedTvBrowsePreviewEnrichment(it), state.personalDataUserId, state.appLanguage.code, state.tmdbEnrichmentEnabled) }
+    val owner = state.personalDataUserId
+    val language = state.appLanguage.code
+    val enabled = state.tmdbEnrichmentEnabled
+    return remember(items, owner, language, enabled) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            items.map { localizedTvPresentation(withCachedTvBrowsePreviewEnrichment(it), owner, language, enabled) }
+        }
+    }.value
 }
+
+// Keep the same item while focus moves. Cache updates and artwork failures
+// remain observable even when the underlying catalogue item is unchanged.
+@Composable
+internal fun rememberTvPosterItem(item: MediaItem, owner: String?, language: String, enabled: Boolean): MediaItem =
+    remember(item, owner, language, enabled) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            localizedTvPresentation(withCachedTvBrowsePreviewEnrichment(item), owner, language, enabled)
+        }
+    }.value
 
 /** The focused title must not wait behind a whole rail or restart when its
  * neighbours receive artwork/ratings. Sparse rows get their own bounded lookup. */
