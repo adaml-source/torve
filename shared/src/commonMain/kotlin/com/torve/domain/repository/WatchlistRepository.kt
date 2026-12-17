@@ -1,8 +1,13 @@
 package com.torve.domain.repository
 
 import com.torve.domain.model.WatchlistItem
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 interface WatchlistRepository {
+    /** A local list change can arrive from another sync or before poster enrichment finishes. */
+    val watchlistChanges: Flow<Unit> get() = emptyFlow()
+
     suspend fun getAll(): List<WatchlistItem>
     suspend fun getByType(mediaType: String): List<WatchlistItem>
     suspend fun isInWatchlist(mediaId: String): Boolean

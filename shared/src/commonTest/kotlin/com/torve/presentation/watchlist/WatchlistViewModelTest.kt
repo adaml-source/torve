@@ -8,12 +8,15 @@ import com.torve.domain.repository.WatchlistMutationResult
 import com.torve.domain.repository.WatchlistRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -36,9 +39,48 @@ class WatchlistViewModelTest {
     }
 
     @Test
+    fun navigationSharesOneImportAndUpdatesTheFullListBeforePostersFinish() = runTest(dispatcher) {
+        val cached = movie().toInitialWatchlistItem()
+        val remote = (1..350).map { cached.copy(mediaId = "$it", tmdbId = it, title = "Movie $it") }
+        val finishPosters = CompletableDeferred<Unit>()
+        val startImport = CompletableDeferred<Unit>()
+        val repo = object : WatchlistRepository by FakeWatchlistRepository() {
+            override val watchlistChanges = MutableSharedFlow<Unit>()
+            var syncs = 0
+            var saved = listOf(cached)
+            override suspend fun getAll() = saved
+            override suspend fun syncFromTrakt() {
+                syncs++
+                startImport.await()
+                saved = remote
+                watchlistChanges.emit(Unit)
+                finishPosters.await()
+            }
+        }
+        val vm = WatchlistViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        runCurrent()
+        assertEquals(listOf(cached), vm.state.value.items)
+        vm.refreshIfIdle()
+        startImport.complete(Unit)
+        runCurrent()
+        assertEquals(1, repo.syncs)
+        assertEquals(remote, vm.state.value.items)
+        assertTrue(vm.isInWatchlist("350"))
+        finishPosters.complete(Unit)
+        advanceUntilIdle()
+        vm.refreshIfIdle()
+        advanceUntilIdle()
+        assertEquals(2, repo.syncs)
+        repo.saved = emptyList()
+        repo.watchlistChanges.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.items.isEmpty())
+    }
+
+    @Test
     fun traktConnectedAddSuccessUpdatesStateAndEmitsSuccess() = runTest(dispatcher) {
         val repo = FakeWatchlistRepository()
-        val viewModel = WatchlistViewModel(repo, FakePreferencesRepository())
+        val viewModel = WatchlistViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
         advanceUntilIdle()
 
         viewModel.toggleWatchlist(movie())
@@ -56,7 +98,7 @@ class WatchlistViewModelTest {
     fun traktConnectedRemoveSuccessUpdatesStateAfterConfirmedRemove() = runTest(dispatcher) {
         val existing = movie().toInitialWatchlistItem()
         val repo = FakeWatchlistRepository(initialItems = listOf(existing))
-        val viewModel = WatchlistViewModel(repo, FakePreferencesRepository())
+        val viewModel = WatchlistViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
         advanceUntilIdle()
 
         assertTrue(viewModel.state.value.containsMedia("tmdb:movie:123"))
@@ -76,7 +118,7 @@ class WatchlistViewModelTest {
         val repo = FakeWatchlistRepository(
             addResult = { WatchlistMutationResult.MissingTraktConnection(it.mediaId) },
         )
-        val viewModel = WatchlistViewModel(repo, FakePreferencesRepository())
+        val viewModel = WatchlistViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
         advanceUntilIdle()
 
         viewModel.toggleWatchlist(movie())
@@ -91,7 +133,7 @@ class WatchlistViewModelTest {
     @Test
     fun insufficientMetadataEmitsSanitizedErrorWithoutCallingTrakt() = runTest(dispatcher) {
         val repo = FakeWatchlistRepository()
-        val viewModel = WatchlistViewModel(repo, FakePreferencesRepository())
+        val viewModel = WatchlistViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
         advanceUntilIdle()
 
         viewModel.toggleWatchlist(
@@ -113,7 +155,7 @@ class WatchlistViewModelTest {
         val repo = FakeWatchlistRepository(
             addResult = { WatchlistMutationResult.Failed(it.mediaId) },
         )
-        val viewModel = WatchlistViewModel(repo, FakePreferencesRepository())
+        val viewModel = WatchlistViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
         advanceUntilIdle()
 
         viewModel.toggleWatchlist(movie())
@@ -134,7 +176,7 @@ class WatchlistViewModelTest {
                 WatchlistMutationResult.Success(it.mediaId, isInWatchlist = true, item = it)
             },
         )
-        val viewModel = WatchlistViewModel(repo, FakePreferencesRepository())
+        val viewModel = WatchlistViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
         advanceUntilIdle()
 
         viewModel.toggleWatchlist(movie())
@@ -144,6 +186,7 @@ class WatchlistViewModelTest {
         assertFalse(viewModel.state.value.containsMedia("tmdb:movie:123"))
         assertIs<WatchlistMutationState.Loading>(viewModel.state.value.mutationState)
 
+        viewModel.clearSnackbar()
         viewModel.toggleWatchlist(movie())
         runCurrent()
 
@@ -154,6 +197,74 @@ class WatchlistViewModelTest {
 
         assertTrue(viewModel.state.value.containsMedia("tmdb:movie:123"))
         assertEquals(WatchlistViewModel.MESSAGE_ADDED, viewModel.state.value.snackbarMessage)
+    }
+
+    @Test
+    fun detailWatchlistReadsSyncAndTogglesUseWorkerDispatcher() = runTest(dispatcher) {
+        val worker = StandardTestDispatcher(testScheduler, "Watchlist worker")
+        val calls = mutableListOf<String>()
+        val base = FakeWatchlistRepository()
+        val repo = object : WatchlistRepository by base {
+            private suspend fun record(call: String) {
+                assertTrue(currentCoroutineContext()[ContinuationInterceptor] === worker, call)
+                calls += call
+            }
+
+            override suspend fun getAll(): List<WatchlistItem> {
+                record("read")
+                return base.getAll()
+            }
+            override suspend fun syncFromTrakt() { record("sync") }
+            override suspend fun addToTraktWatchlist(item: WatchlistItem): WatchlistMutationResult {
+                record("add")
+                return base.addToTraktWatchlist(item)
+            }
+            override suspend fun removeFromTraktWatchlist(mediaId: String): WatchlistMutationResult {
+                record("remove")
+                return base.removeFromTraktWatchlist(mediaId)
+            }
+        }
+        val vm = WatchlistViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = worker)
+        advanceUntilIdle()
+        val searchMovie = movie().copy(id = "tt0000123")
+        vm.toggleWatchlist(searchMovie)
+        assertIs<WatchlistMutationState.Loading>(vm.state.value.mutationState)
+        advanceUntilIdle()
+        assertTrue(vm.isInWatchlist("123"))
+        vm.toggleWatchlist(searchMovie)
+        advanceUntilIdle()
+        assertFalse(vm.isInWatchlist("123"))
+        assertEquals(listOf("read", "sync", "read", "add", "remove"), calls)
+    }
+
+    @Test
+    fun missingTmdbIdKeepsProviderIdentityWhenReturningToDetail() = runTest(dispatcher) {
+        val repo = FakeWatchlistRepository()
+        val vm = WatchlistViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        val item = movie().copy(id = "tt0000123", tmdbId = 0)
+        vm.toggleWatchlist(item)
+        advanceUntilIdle()
+        assertTrue(vm.isInWatchlist("tt0000123"))
+        assertFalse(vm.isInWatchlist("0"))
+        vm.toggleWatchlist(item)
+        advanceUntilIdle()
+        assertEquals(1, repo.removeCallCount)
+        assertFalse(vm.isInWatchlist("tt0000123"))
+    }
+
+    @Test
+    fun unexpectedStorageErrorReleasesPendingDetailButtonForRetry() = runTest(dispatcher) {
+        val repo = FakeWatchlistRepository(addResult = { error("Storage unavailable") })
+        val vm = WatchlistViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        repeat(2) {
+            vm.toggleWatchlist(movie())
+            advanceUntilIdle()
+            assertIs<WatchlistMutationState.Error>(vm.state.value.mutationState)
+            assertEquals(WatchlistViewModel.MESSAGE_UPDATE_FAILED, vm.state.value.snackbarMessage)
+        }
+        assertEquals(2, repo.addCallCount)
     }
 
     private fun movie() = MediaItem(

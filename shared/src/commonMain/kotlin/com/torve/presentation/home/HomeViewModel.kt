@@ -1976,7 +1976,30 @@ class HomeViewModel(
         }
     }
 
-    private suspend fun loadUpcomingSchedule(): UpcomingScheduleLoadResult {
+    /** Read the underlying collection on demand without expanding Home's startup snapshot. */
+    suspend fun loadAllPersonalSectionItems(section: HomeSection): List<MediaItem> = withContext(ioDispatcher) {
+        contentPolicyFilter.awaitProfileBoundary()
+        val owner = contentPolicyFilter.profileOwnerKey()
+        val visible = when (section) {
+            HomeSection.RECENTLY_WATCHED -> visibleOptionalHomeItems(
+                watchHistoryRepo.getAll().mapNotNull { it.toCatalogHistoryItemOrNull() }
+                    .distinctBy { it.type to (it.tmdbId?.toString() ?: it.imdbId ?: it.id) },
+                ContentAccessContext.HISTORY_DERIVED, ContentSourceType.LOCAL_LIBRARY,
+            )
+            HomeSection.UPCOMING_SCHEDULE -> visibleOptionalHomeItems(
+                loadUpcomingSchedule(fullSchedule = true).items,
+                ContentAccessContext.HISTORY_DERIVED, ContentSourceType.LOCAL_LIBRARY,
+            )
+            HomeSection.RECOMMENDED -> visibleOptionalHomeItems(
+                recommendationsUseCase.execute(limit = Int.MAX_VALUE).map { it.item },
+                ContentAccessContext.GLOBAL_RECOMMENDATION, ContentSourceType.TMDB,
+            )
+            else -> error("Unsupported personal section: $section")
+        }
+        if (owner == contentPolicyFilter.profileOwnerKey()) visible else emptyList()
+    }
+
+    private suspend fun loadUpcomingSchedule(fullSchedule: Boolean = false): UpcomingScheduleLoadResult {
         val api = traktApi ?: return UpcomingScheduleLoadResult(
             items = emptyList(),
             status = UpcomingScheduleStatus.DISCONNECTED,
@@ -2034,7 +2057,7 @@ class HomeViewModel(
             .distinctBy { episode ->
                 "${episode.showTmdbId ?: episode.showTitle}:${episode.season}:${episode.episode}:${episode.firstAired}"
             }
-            .take(24)
+            .let { if (fullSchedule) it else it.take(24) }
 
         val items = hydrateUpcomingScheduleArtwork(
             entries = distinctEpisodes.map { episode -> episode to episode.toUpcomingScheduleItem() }

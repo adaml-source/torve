@@ -64,7 +64,8 @@ import com.torve.android.tv.components.rememberTvFocusMemory
 import com.torve.android.tv.focus.TvScreenFocusHandle
 import com.torve.android.tv.focus.TvLibraryFocusPolicy
 import com.torve.android.tv.focus.TvLibraryTab
-import com.torve.android.tv.toMediaItem
+import com.torve.android.tv.TvWatchlistRail
+import com.torve.android.tv.rememberTvWatchlistState
 import com.torve.android.ui.theme.*
 import com.torve.data.integrations.JellyfinBrowseItem
 import com.torve.data.mdblist.MdbListApi
@@ -83,7 +84,6 @@ import com.torve.presentation.library.AcquisitionLifecycleItem
 import com.torve.presentation.library.PermanentLibraryViewModel
 import com.torve.presentation.settings.SettingsViewModel
 import com.torve.presentation.settings.SettingsRefreshNotifier
-import com.torve.presentation.watchlist.WatchlistViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -329,6 +329,7 @@ internal fun TvLibraryScreen(
         }
         when (currentTab) {
             TvLibraryTab.WATCHLIST -> WatchlistContent(
+                isActive = isActive,
                 railFocusRequester = railFocusRequester,
                 headerFocusRequester = selectedTabRequester,
                 onMediaClick = onMediaClick,
@@ -472,6 +473,7 @@ private fun HistoryContent(
 
 @Composable
 private fun WatchlistContent(
+    isActive: Boolean,
     railFocusRequester: FocusRequester,
     headerFocusRequester: FocusRequester?,
     onMediaClick: (MediaItem) -> Unit,
@@ -486,19 +488,14 @@ private fun WatchlistContent(
     progressResolver: ((MediaItem, Float?) -> Float?)?,
     registerFocusHandle: ((TvScreenFocusHandle?) -> Unit)?,
 ) {
-    val watchlistViewModel: WatchlistViewModel = koinInject()
-    val watchlistState by watchlistViewModel.state.collectAsState()
+    val watchlistState = rememberTvWatchlistState(isActive)
     val focusMemory = rememberTvFocusMemory()
 
     val watchlistMoviesLabel = stringResource(R.string.tv_section_watchlist_movies)
     val watchlistShowsLabel = stringResource(R.string.tv_section_watchlist_shows)
 
-    LaunchedEffect(Unit) {
-        watchlistViewModel.loadWatchlist()
-    }
-
     val baseItems = remember(watchlistState.items) {
-        watchlistState.items.map { it.toMediaItem() }
+        TvWatchlistRail.ALL.cards(watchlistState.items).toList()
     }
     val enrichedItems = rememberLibraryEnrichedItems(
         baseItems = baseItems,

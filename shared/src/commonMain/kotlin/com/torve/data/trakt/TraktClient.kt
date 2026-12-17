@@ -538,8 +538,26 @@ class TraktClient(
         }
 
     suspend fun getWatchlist(accessToken: String): List<TraktWatchlistItemResponse> {
-        val response = getRaw("/sync/watchlist", accessToken)
-        return decodeTraktBody(response)
+        val pageSize = 100
+        val items = mutableListOf<TraktWatchlistItemResponse>()
+        var page = 1
+        while (true) {
+            val response = getRaw(
+                path = "/sync/watchlist",
+                accessToken = accessToken,
+                query = listOf("page" to page.toString(), "limit" to pageSize.toString()),
+            )
+            val slice = decodeTraktBody<List<TraktWatchlistItemResponse>>(response)
+            // Some responses are unpaged and ignore the requested offset.
+            if (slice.isEmpty() || (page > 1 && items.takeLast(slice.size) == slice)) break
+            items += slice
+            val pageCount = response.headers.entries
+                .firstOrNull { it.key.equals("X-Pagination-Page-Count", ignoreCase = true) }
+                ?.value?.substringBefore(',')?.trim()?.toIntOrNull()
+            if (pageCount?.let { page >= it } ?: (slice.size != pageSize)) break
+            page++
+        }
+        return items
     }
 
     suspend fun addToWatchlist(accessToken: String, body: TraktWatchlistBody) {

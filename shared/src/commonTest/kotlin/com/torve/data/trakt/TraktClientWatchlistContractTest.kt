@@ -33,6 +33,39 @@ class TraktClientWatchlistContractTest {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
+    fun watchlistFollowsAllReportedPagesEvenWhenTheServerUsesSmallerPages() = runTest {
+        val pages = mutableListOf<Int>()
+        val client = client { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("/sync/watchlist", request.url.encodedPath)
+            assertEquals("Bearer access-token", request.headers["Authorization"])
+            val page = request.url.parameters["page"]!!.toInt()
+            pages += page
+            respond(
+                """[{"id":$page,"type":"movie","movie":{"ids":{"tmdb":$page}}}]""",
+                headers = headersOf(
+                    HttpHeaders.ContentType to listOf("application/json"),
+                    "x-pagination-page-count" to listOf("3"),
+                ),
+            )
+        }
+        assertEquals(listOf(1L, 2L, 3L), client.getWatchlist("access-token").map { it.id })
+        assertEquals(listOf(1, 2, 3), pages)
+    }
+
+    @Test
+    fun watchlistKeepsAllTitlesWhenAnUnpagedResponseIgnoresTheOffset() = runTest {
+        var calls = 0
+        val client = client { request ->
+            check(++calls <= 2)
+            val size = request.url.parameters["limit"]!!.toInt()
+            respondJson((1..size).joinToString(prefix = "[", postfix = "]") { """{"id":$it}""" })
+        }
+        assertEquals((1L..100L).toList(), client.getWatchlist("access-token").map { it.id })
+        assertEquals(2, calls)
+    }
+
+    @Test
     fun addMovieWatchlistUsesTraktWatchlistEndpointAndMovieIds() = runTest {
         var captured: HttpRequestData? = null
         val client = client { request ->
