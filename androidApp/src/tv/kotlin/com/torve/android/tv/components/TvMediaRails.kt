@@ -220,7 +220,7 @@ fun List<TvContentRail>.dedupeAcrossRails(minItemsPerRail: Int = 20): List<TvCon
 }
 
 private fun shouldSeedPendingSeeAllItems(railKey: String): Boolean {
-    return canShowSeeAllForRail(railKey)
+    return canShowSeeAllForRail(railKey) && !com.torve.android.tv.screens.isLiveTvSeeAllRail(railKey)
 }
 
 private fun canShowSeeAllForRail(railKey: String): Boolean =

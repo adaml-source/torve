@@ -8,6 +8,7 @@ import com.torve.domain.model.HomeSectionConfig
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaType
 import com.torve.domain.model.PersonSummary
+import com.torve.domain.model.WatchlistItem
 import com.torve.presentation.home.HomeUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +16,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TvHomeRailsConfigurationTest {
+    @Test fun watchlistPreviewsKeepTitlesFromEarlierRowsAndSelectEachTypeBeforeLimiting() {
+        val movies = (1..45).map { media("movie-$it") }
+        val shows = (1..45).map { media("series-$it", MediaType.SERIES) }
+        val rails = buildTvHomeRails(
+            state = HomeUiState(
+                recentlyWatched = listOf(movies.first(), shows.first()),
+                watchlistItems = movies.take(20),
+            ),
+            watchlistItems = (movies + shows).map {
+                WatchlistItem(it.id, it.type, 0, title = it.title, posterUrl = it.posterUrl, addedAt = 1L)
+            },
+            sectionConfigs = listOf(
+                HomeSectionConfig(HomeSection.RECENTLY_WATCHED, true, 0),
+                HomeSectionConfig(HomeSection.WATCHLIST, true, 1),
+                HomeSectionConfig(HomeSection.WATCHLIST_MOVIES, true, 2),
+                HomeSectionConfig(HomeSection.WATCHLIST_TV, true, 3),
+            ),
+            customSections = emptyList(),
+            homeLayoutOrder = emptyList(),
+        ).associateBy { it.key }
+        assertEquals(movies.take(20), rails.getValue("watchlist").items)
+        assertEquals(movies.take(20), rails.getValue("watchlist_movies").items)
+        assertEquals(shows.take(20), rails.getValue("watchlist_tv").items)
+    }
+
+    @Test fun anEmptyLiveWatchlistClearsAnOlderHomeSnapshot() {
+        val rails = buildTvHomeRails(
+            HomeUiState(watchlistItems = listOf(media("removed"))),
+            listOf(HomeSectionConfig(HomeSection.WATCHLIST, true, 0)),
+            emptyList(), emptyList(), watchlistItems = emptyList(),
+        )
+        assertTrue(rails.isEmpty())
+    }
+
     @Test
     fun enabledSparseRailRemainsVisible() {
         val rails = buildTvHomeRails(

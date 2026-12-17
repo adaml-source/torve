@@ -20,6 +20,8 @@ import com.torve.android.tv.components.dedupeAcrossRails
 import com.torve.android.tv.components.rememberTvFocusMemory
 import com.torve.android.tv.focus.TvScreenFocusHandle
 import com.torve.android.tv.isTvCatalogProgress
+import com.torve.android.tv.TvWatchlistRail
+import com.torve.android.tv.rememberTvWatchlistState
 import com.torve.android.tv.toMediaItemOrNull
 import com.torve.android.ui.home.ALL_STREAMING_SERVICES
 import com.torve.domain.lanlibrary.NetworkMode
@@ -32,6 +34,7 @@ import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaRatings
 import com.torve.domain.model.MediaType
 import com.torve.domain.model.PersonSummary
+import com.torve.domain.model.WatchlistItem
 import com.torve.domain.model.withEnrichedRatingsFrom
 import com.torve.platform.NetworkMonitor
 import com.torve.platform.NetworkType
@@ -58,6 +61,7 @@ private data class TvHomeWatchingState(
 
 private data class TvHomeRailsInputs(
     val state: HomeUiState,
+    val watchlistItems: List<WatchlistItem>,
     val sectionConfigs: List<HomeSectionConfig>,
     val customSections: List<CustomSection>,
     val homeLayoutOrder: List<String>,
@@ -167,6 +171,7 @@ internal fun TvHomeScreen(
         ?: TvHomeWatchingState()
 
     val state by homeViewModel.state.collectAsState()
+    val watchlist = rememberTvWatchlistState(isActive)
     val sectionConfigs by homeViewModel.sectionConfigs.collectAsState()
     val customSections by homeViewModel.customSections.collectAsState()
     val homeLayoutOrder by homeViewModel.homeLayoutOrder.collectAsState()
@@ -193,6 +198,7 @@ internal fun TvHomeScreen(
     // rendering. Keep the last rails visible while a new snapshot is prepared.
     val railInputs = TvHomeRailsInputs(
         state,
+        watchlist.items,
         sectionConfigs,
         customSections,
         homeLayoutOrder,
@@ -222,6 +228,7 @@ internal fun TvHomeScreen(
                 )
                 val configuredRails = buildTvHomeRails(
                     state = state,
+                    watchlistItems = watchlistItems,
                     sectionConfigs = sectionConfigs.filter { tmdbCatalogueEnabled || it.section !in com.torve.android.ui.community.tmdbHomeSections },
                     customSections = customSections.takeIf { tmdbCatalogueEnabled }.orEmpty(),
                     homeLayoutOrder = homeLayoutOrder,
@@ -259,7 +266,7 @@ internal fun TvHomeScreen(
 
     if (!showSportsReplays && !settingsState.tmdbCatalogueEnabled && rails.isEmpty() && !state.isLoading &&
         sectionConfigs.isNotEmpty() && state.addonShelves.isEmpty() &&
-        state.continueWatching.isEmpty() && state.watchlistItems.isEmpty()) {
+        state.continueWatching.isEmpty() && watchlist.items.isEmpty()) {
         val entry = remember { FocusRequester() }
         LaunchedEffect(entry) { onFirstContentRequester(entry) }
         com.torve.android.ui.community.ExtensionCatalogueHome("all", onMediaClick, isTv = true,
@@ -494,6 +501,7 @@ internal fun buildTvHomeRails(
     showRemainingEpisodes: Boolean = true,
     hiddenContinueWatchingKeys: Set<String> = emptySet(),
     replayItems: List<MediaItem> = emptyList(),
+    watchlistItems: List<WatchlistItem>? = null,
 ): List<TvContentRail> {
     val orderIndex = homeLayoutOrder.withIndex().associate { it.value to it.index }
     val addonShelfVisibility = state.addonShelfVisibility
@@ -562,6 +570,7 @@ internal fun buildTvHomeRails(
                 rails += buildBuiltInRails(
                     config = item.config,
                     state = state,
+                    watchlistItems = watchlistItems,
                     enabledStreamingServiceIds = enabledStreamingServiceIds,
                     providerLogos = providerLogos,
                     replayItems = replayItems,
@@ -602,6 +611,7 @@ internal fun buildTvHomeRails(
 private fun buildBuiltInRails(
     config: HomeSectionConfig,
     state: HomeUiState,
+    watchlistItems: List<WatchlistItem>?,
     enabledStreamingServiceIds: Set<Int>,
     providerLogos: Map<Int, String>,
     replayItems: List<MediaItem>,
@@ -691,26 +701,34 @@ private fun buildBuiltInRails(
             }
         }
 
-        HomeSection.WATCHLIST -> {
-            val items = state.watchlistItems.tvHomeCardItems()
-            if (items.isEmpty()) emptyList()
-            else listOf(TvContentRail(key = "watchlist", title = title, items = items))
-        }
-
-        HomeSection.WATCHLIST_MOVIES -> {
-            val items = state.watchlistItems
-                .filter { it.type == MediaType.MOVIE }
-                .tvHomeCardItems()
-            if (items.isEmpty()) emptyList()
-            else listOf(TvContentRail(key = "watchlist_movies", title = title, items = items))
-        }
-
+        HomeSection.WATCHLIST,
+        HomeSection.WATCHLIST_MOVIES,
         HomeSection.WATCHLIST_TV -> {
-            val items = state.watchlistItems
-                .filter { it.type == MediaType.SERIES }
-                .tvHomeCardItems()
+            val rail = when (config.section) {
+                HomeSection.WATCHLIST_MOVIES -> TvWatchlistRail.MOVIES
+                HomeSection.WATCHLIST_TV -> TvWatchlistRail.SHOWS
+                else -> TvWatchlistRail.ALL
+            }
+            // Only reuse artwork from Home's short snapshot. The live list owns membership,
+            // even when a removal or profile change leaves it empty.
+            val cached = state.watchlistItems.associateBy { it.type to it.id }
+            val cards = watchlistItems?.let(rail::cards) ?: state.watchlistItems.asSequence()
+                .filter { rail.type == null || rail.type == it.type }
+            val items = cards
+                .filter { it.isTvHomeDisplayable() }
+                .take(20)
+                .map { card ->
+                    val previous = cached[card.type to card.id] ?: return@map card
+                    card.copy(
+                        posterUrl = card.posterUrl ?: previous.posterUrl,
+                        backdropUrl = card.backdropUrl ?: previous.backdropUrl,
+                        ratings = card.ratings ?: previous.ratings,
+                    )
+                }
+                .toList()
+                .withEnrichedRatingsFrom(state.continueWatchingRatings)
             if (items.isEmpty()) emptyList()
-            else listOf(TvContentRail(key = "watchlist_tv", title = title, items = items))
+            else listOf(TvContentRail(key = rail.key, title = title, items = items, allowCrossRailDuplicates = true))
         }
 
         HomeSection.TRENDING_MOVIES,

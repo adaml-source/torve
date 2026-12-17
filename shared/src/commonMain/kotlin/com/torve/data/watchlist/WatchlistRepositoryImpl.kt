@@ -14,6 +14,7 @@ import com.torve.data.trakt.TraktHistoryMovie
 import com.torve.data.trakt.TraktHistoryShow
 import com.torve.data.trakt.TraktIds
 import com.torve.data.trakt.TraktWatchlistBody
+import com.torve.data.trakt.TraktWatchlistItemResponse
 import com.torve.data.trakt.api.TraktAuthorizationRequiredException
 import com.torve.db.TorveDatabase
 import com.torve.domain.integrations.IntegrationSecretKey
@@ -23,10 +24,17 @@ import com.torve.domain.model.WatchlistItem
 import com.torve.domain.repository.PreferencesRepository
 import com.torve.domain.repository.WatchlistRepository
 import com.torve.domain.repository.WatchlistMutationResult
+import com.torve.util.ioDispatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 
@@ -42,11 +50,13 @@ class WatchlistRepositoryImpl(
 ) : WatchlistRepository {
 
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    override val watchlistChanges = changes.asSharedFlow()
     private fun signedInUserIdOrNull(): String? = userIdProvider.currentDataUserIdOrNull()
 
-    override suspend fun getAll(): List<WatchlistItem> {
-        val userId = signedInUserIdOrNull() ?: return emptyList()
-        return database.torveQueries.getAllWatchlist(userId = userId).executeAsList().map { row ->
+    override suspend fun getAll(): List<WatchlistItem> = withContext(ioDispatcher) {
+        val userId = signedInUserIdOrNull() ?: return@withContext emptyList()
+        database.torveQueries.getAllWatchlist(userId = userId).executeAsList().map { row ->
             WatchlistItem(
                 mediaId = row.media_id,
                 mediaType = MediaType.fromString(row.media_type),
@@ -95,6 +105,7 @@ class WatchlistRepositoryImpl(
     override suspend fun add(item: WatchlistItem) {
         val userId = signedInUserIdOrNull() ?: return
         insertLocal(userId, item)
+        changes.tryEmit(Unit)
         syncTraktAdd(item)
         syncSimklAdd(item)
     }
@@ -102,6 +113,7 @@ class WatchlistRepositoryImpl(
     override suspend fun add(item: WatchlistItem, syncTrakt: Boolean, syncSimkl: Boolean) {
         val userId = signedInUserIdOrNull() ?: return
         insertLocal(userId, item)
+        changes.tryEmit(Unit)
         if (syncTrakt) syncTraktAdd(item)
         if (syncSimkl) syncSimklAdd(item)
     }
@@ -112,6 +124,7 @@ class WatchlistRepositoryImpl(
         val item = database.torveQueries.getAllWatchlist(userId = userId).executeAsList()
             .firstOrNull { it.media_id == mediaId }
         database.torveQueries.removeFromWatchlist(userId = userId, mediaId = mediaId)
+        changes.tryEmit(Unit)
         item?.let {
             syncTraktRemove(
                 tmdbId = it.tmdb_id.toInt(),
@@ -136,6 +149,7 @@ class WatchlistRepositoryImpl(
         return try {
             traktApi.addToWatchlist(normalizedItem.toTraktWatchlistBody())
             insertLocal(userId, normalizedItem)
+            changes.tryEmit(Unit)
             WatchlistMutationResult.Success(
                 mediaId = normalizedItem.mediaId,
                 isInWatchlist = true,
@@ -162,6 +176,7 @@ class WatchlistRepositoryImpl(
         return try {
             traktApi.removeFromWatchlist(item.toTraktWatchlistBody())
             database.torveQueries.removeFromWatchlist(userId = userId, mediaId = normalizedMediaId)
+            changes.tryEmit(Unit)
             WatchlistMutationResult.Success(
                 mediaId = normalizedMediaId,
                 isInWatchlist = false,
@@ -188,76 +203,49 @@ class WatchlistRepositoryImpl(
     override suspend fun clear() {
         val userId = signedInUserIdOrNull() ?: return
         database.torveQueries.clearWatchlist(userId = userId)
+        changes.tryEmit(Unit)
     }
 
-    override suspend fun syncFromTrakt() {
-        val userId = signedInUserIdOrNull() ?: return
+    override suspend fun syncFromTrakt() = withContext(ioDispatcher) {
+        val userId = signedInUserIdOrNull() ?: return@withContext
         try {
-            val traktItems = traktApi.getWatchlist()
-            val traktIds = traktItems.mapNotNull { item ->
-                val media = if (item.type == "movie") item.movie else item.show
-                media?.ids?.tmdb?.toString()
-            }.toSet()
-
-            // Get existing local IDs to avoid duplicating
-            val localIds = database.torveQueries.getAllWatchlist(userId = userId).executeAsList()
-                .map { it.media_id }
-                .toSet()
-            val mergePlan = deriveWatchlistMerge(localIds, traktIds)
-
-            for (item in traktItems) {
-                val media = if (item.type == "movie") item.movie else item.show
-                val ids = media?.ids ?: continue
-                val tmdbId = ids.tmdb ?: continue
-
-                val mediaType = if (item.type == "movie") "movie" else "series"
-                val mediaId = tmdbId.toString()
-
-                if (mediaId !in mergePlan.toAdd) continue
-
-                val addedAt = try {
-                    Instant.parse(item.listedAt).toEpochMilliseconds()
-                } catch (_: Exception) {
-                    Clock.System.now().toEpochMilliseconds()
+            val traktItems = traktApi.getWatchlist().mapNotNull { it.asSavedTitle() }.associateBy { it.mediaId }
+            ensureActive()
+            if (userId != signedInUserIdOrNull()) return@withContext
+            // Publish one complete change, before the much slower artwork requests.
+            val context = currentCoroutineContext()
+            val changed = database.torveQueries.transactionWithResult {
+                val localIds = database.torveQueries.getAllWatchlist(userId).executeAsList()
+                    .mapTo(mutableSetOf()) { it.media_id }
+                val plan = deriveWatchlistMerge(localIds, traktItems.keys)
+                plan.toAdd.forEach { id ->
+                    context.ensureActive()
+                    insertLocal(userId, traktItems.getValue(id))
                 }
-
-                database.torveQueries.insertWatchlistItem(
-                    user_id = userId,
-                    media_id = mediaId,
-                    media_type = mediaType,
-                    tmdb_id = tmdbId.toLong(),
-                    imdb_id = ids.imdb,
-                    title = media.title,
-                    poster_url = null,
-                    backdrop_url = null,
-                    rating = null,
-                    year = media.year?.toLong(),
-                    genres = null,
-                    added_at = addedAt,
-                    sort_order = item.rank.toLong(),
-                )
+                plan.toRemove.forEach { id -> database.torveQueries.removeFromWatchlist(userId, id) }
+                plan.toAdd.isNotEmpty() || plan.toRemove.isNotEmpty()
             }
-
-            // Remove local items that no longer exist in Trakt
-            mergePlan.toRemove.forEach { mediaId ->
-                database.torveQueries.removeFromWatchlist(userId = userId, mediaId = mediaId)
-            }
+            if (changed) changes.emit(Unit)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             // Non-critical - don't block UI if sync fails
         }
 
         // Enrich items missing poster URLs from TMDB
-        enrichMissingPosters()
+        if (userId != signedInUserIdOrNull()) return@withContext
+        enrichMissingPosters(userId)
     }
 
-    private suspend fun enrichMissingPosters() {
+    private suspend fun enrichMissingPosters(userId: String) {
         try {
-            val userId = signedInUserIdOrNull() ?: return
             val itemsNeedingPosters = database.torveQueries.getAllWatchlist(userId = userId)
                 .executeAsList()
-                .filter { it.poster_url == null }
+                .filter { it.poster_url == null && it.tmdb_id > 0 }
 
             for (row in itemsNeedingPosters) {
+                currentCoroutineContext().ensureActive()
+                if (userId != signedInUserIdOrNull()) return
                 try {
                     val tmdbId = row.tmdb_id.toInt()
                     val isMovie = row.media_type == "movie"
@@ -282,10 +270,14 @@ class WatchlistRepositoryImpl(
                             mediaId = row.media_id,
                         )
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (_: Exception) {
                     // Skip individual failures, continue enriching others
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             // Non-critical
         }
@@ -433,6 +425,23 @@ class WatchlistRepositoryImpl(
             }
         }
     }
+}
+
+private fun TraktWatchlistItemResponse.asSavedTitle(): WatchlistItem? {
+    val media = (if (type == "movie") movie else show) ?: return null
+    val tmdb = media.ids?.tmdb?.takeIf { it > 0 }
+    val imdb = media.ids?.imdb?.takeIf { it.isNotBlank() }
+    return WatchlistItem(
+        mediaId = tmdb?.toString() ?: imdb ?: return null,
+        mediaType = if (type == "movie") MediaType.MOVIE else MediaType.SERIES,
+        tmdbId = tmdb ?: 0,
+        imdbId = imdb,
+        title = media.title,
+        year = media.year,
+        addedAt = runCatching { Instant.parse(listedAt).toEpochMilliseconds() }
+            .getOrElse { Clock.System.now().toEpochMilliseconds() },
+        sortOrder = rank,
+    )
 }
 
 private fun String.normalizeWatchlistMediaId(): String {

@@ -78,7 +78,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.zIndex
-import com.torve.android.tv.toMediaItemOrNull
+import com.torve.android.tv.TvWatchlistRail
+import com.torve.android.tv.rememberTvWatchlistState
 import com.torve.android.ui.theme.*
 import com.torve.domain.integrations.LibraryOverlayService
 import androidx.compose.ui.text.font.FontWeight
@@ -106,6 +107,10 @@ import com.torve.data.metadata.TmdbMappers
 import com.torve.domain.integrations.IntegrationSecretKey
 import com.torve.domain.integrations.IntegrationSecretStore
 import com.torve.domain.model.MediaItem
+import com.torve.domain.model.HomeSection
+import com.torve.domain.model.ContentAccessContext
+import com.torve.domain.model.ContentSourceType
+import com.torve.domain.model.toMediaItem
 import com.torve.domain.model.MediaRatings
 import com.torve.domain.model.PagedResult
 import com.torve.domain.model.resolveStreamingProviderIds
@@ -260,11 +265,16 @@ internal fun TvSeeAllScreen(
             ?.toIntOrNull()
     }
     val metadataRepo: MetadataRepository = koinInject()
+    val watchlistRail = TvWatchlistRail.fromKey(railKey)
+    val watchlist = if (watchlistRail != null) rememberTvWatchlistState() else null
     val isCustomSection = railKey.startsWith("custom:")
-    val customHome: HomeViewModel? = if (isCustomSection) koinInject() else null
-    val customSection = customHome?.customSections?.collectAsState()?.value?.firstOrNull {
+    val personalSection = tvSeeAllPersonalSection(railKey)
+    val home: HomeViewModel? = if (isCustomSection || personalSection != null) koinInject() else null
+    val customSection = if (isCustomSection) home?.customSections?.collectAsState()?.value?.firstOrNull {
         it.id == railKey.removePrefix("custom:")
-    }
+    } else null
+    val mdbListId = railKey.takeIf { it.startsWith("mdblist:mdblist_") }?.substringAfterLast('_')?.toIntOrNull()
+    val mdbListApi: MdbListApi? = if (mdbListId != null) koinInject() else null
     val customSearchLists: SearchListsRepository? = if (isCustomSection) koinInject() else null
     val addonRepository: com.torve.domain.repository.AddonRepository = koinInject()
     val addonClient: com.torve.data.addon.StremioAddonClient = koinInject()
@@ -567,6 +577,7 @@ internal fun TvSeeAllScreen(
     }
 
     fun persistSeeAllCache() {
+        if (isLiveTvSeeAllRail(railKey)) return
         rememberBaseFilterOptions()
         TvSeeAllCache.put(
             cacheKey,
@@ -621,6 +632,23 @@ internal fun TvSeeAllScreen(
             }
 
     suspend fun fetchRailPage(page: Int): PagedResult {
+        if (home != null && personalSection != null) {
+            val all = personalIds.withPersonalDataScope { home.loadAllPersonalSectionItems(personalSection) }
+            return PagedResult(all, 1, 1, all.size)
+        }
+        if (mdbListApi != null && mdbListId != null) {
+            return personalIds.withPersonalDataScope {
+                val key = secretStore.get(IntegrationSecretKey.MDBLIST_API_KEY)
+                    ?: prefsRepo.getString(SettingsViewModel.KEY_MDBLIST_API_KEY).orEmpty()
+                require(key.isNotBlank())
+                val result = mdbListApi.getListPage(mdbListId, key, page = page)
+                val allowed = addonContentFilter.filterItems(
+                    addonContentPolicy.state.value, ContentAccessContext.DEFAULT_DISCOVERY,
+                    result.items.map { it.toMediaItem() }, ContentSourceType.MDBLIST,
+                ).items
+                PagedResult(allowed, page, if (result.hasMore) page + 1 else page, 0)
+            }
+        }
         if (isCustomSection) {
             val section = customSection ?: return PagedResult(emptyList(), page, page, 0)
             return personalIds.withPersonalDataScope {
@@ -648,15 +676,6 @@ internal fun TvSeeAllScreen(
                 railKey.startsWith("genre_") -> {
                     val genreId = railKey.substringAfterLast("_")
                     metadataRepo.discover(type = queryType, page = page, withGenres = genreId)
-                }
-                railKey == "recommended" -> {
-                    val pending = SeeAllViewModel.pendingItems[railKey]?.second.orEmpty()
-                    PagedResult(
-                        items = pending,
-                        page = 1,
-                        totalPages = 1,
-                        totalResults = pending.size,
-                    )
                 }
                 else -> {
                     val pending = SeeAllViewModel.pendingItems[railKey]?.second.orEmpty()
@@ -815,38 +834,25 @@ internal fun TvSeeAllScreen(
                     "continue_watching_tv" -> MediaType.SERIES
                     else -> null
                 }
-                val overlayItems = try {
-                    libraryOverlayService.getContinueWatching(200)
-                } catch (_: Throwable) {
-                    emptyList()
-                }
-                val mergedProgress = (watchProgressRepo.getInProgress(200) + overlayItems)
-                    .groupBy { "${it.mediaType.name}:${it.mediaId}" }
-                    .mapNotNull { (_, entries) -> entries.maxByOrNull { it.updatedAt } }
-                    .sortedByDescending { it.updatedAt }
-                val baseItems = com.torve.presentation.watching.continueWatchingEntries(mergedProgress,
-                    currentContinuing?.upNext.orEmpty(), currentContinuing?.hiddenContinueWatchingKeys.orEmpty())
-                    .asSequence()
-                    .map { it.item }
-                    .filter { targetType == null || it.type == targetType }
-                    .distinctBy { it.seeAllStableKey() }
-                    .toList()
-                val mergedItems = coroutineScope {
-                    baseItems.map { item ->
-                        async {
-                            val tmdbId = item.tmdbId ?: return@async item
-                            val detailType = if (item.type == MediaType.SERIES) "tv" else "movie"
-                            val detail = runCatching { metadataRepo.getDetail(detailType, tmdbId) }.getOrNull()
-                            detail
-                                ?.copy(
-                                    id = item.id,
-                                    posterUrl = item.posterUrl ?: detail.posterUrl,
-                                    backdropUrl = item.backdropUrl ?: detail.backdropUrl,
-                                    logoUrl = item.logoUrl ?: detail.logoUrl,
-                                )
-                                ?: item
-                        }
-                    }.map { it.await() }
+                // Let the grid enrich visible cards instead of launching a detail request per title.
+                val mergedItems = personalIds.withPersonalDataScope {
+                    val overlayItems = try {
+                        libraryOverlayService.getContinueWatching(Int.MAX_VALUE)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    val progress = watchProgressRepo.getInProgress(Long.MAX_VALUE) + overlayItems
+                    val entries = com.torve.presentation.watching.continueWatchingEntries(
+                        progress, currentContinuing?.upNext.orEmpty(), currentContinuing?.hiddenContinueWatchingKeys.orEmpty(),
+                    )
+                    addonContentFilter.filterItems(
+                        addonContentPolicy.state.value, ContentAccessContext.HISTORY_DERIVED,
+                        entries.map { it.item }.filter { targetType == null || it.type == targetType }
+                            .distinctBy { it.seeAllStableKey() },
+                        ContentSourceType.LOCAL_LIBRARY,
+                    ).items
                 }
                 items.clear()
                 items.addAll(mergedItems)
@@ -858,13 +864,11 @@ internal fun TvSeeAllScreen(
                 return
             }
             if (railKey == "upcoming") {
-                val today = java.time.LocalDate.now().toString()
-                val pageItems = metadataRepo.getUpcoming(page)
-                    .filter { item -> item.releaseDate?.take(10)?.let { it >= today } == true }
+                val result = metadataRepo.getUpcomingPaged(page)
                 val existingKeys = items.mapTo(mutableSetOf()) { it.seeAllStableKey() }
-                items.addAll(pageItems.filter { existingKeys.add(it.seeAllStableKey()) })
+                items.addAll(result.items.filter { existingKeys.add(it.seeAllStableKey()) })
                 currentPage = page
-                totalPages = if (pageItems.size < 20) page else Int.MAX_VALUE
+                totalPages = result.totalPages
                 loading = false
                 initialLoad = false
                 persistSeeAllCache()
@@ -1052,11 +1056,6 @@ internal fun TvSeeAllScreen(
                     persistSeeAllCache()
                     return
                 }
-                railKey == "recommended" -> fetchRailPage(page)
-                railKey.startsWith("watchlist_") -> {
-                    loading = false
-                    return
-                }
                 else -> fetchRailPage(page)
             }
             totalPages = result.totalPages
@@ -1080,11 +1079,26 @@ internal fun TvSeeAllScreen(
     }
 
     LaunchedEffect(railKey, mediaType, providerQuerySignature, catalogQuerySignature, customSection,
+        watchlist?.items, watchlist?.isLoading,
         currentContinuing?.upNext, currentContinuing?.hiddenContinueWatchingKeys) {
+        // A watchlist is a live collection. Never restore a preview or a prior profile's grid.
+        if (watchlistRail != null && watchlist != null) {
+            val saved = withContext(Dispatchers.Default) {
+                watchlistRail.cards(watchlist.items).distinctBy { it.seeAllStableKey() }.toList()
+            }
+            items.clear()
+            items.addAll(saved)
+            val focusKey = focusedMediaItem?.seeAllStableKey()
+            if (focusKey != null) focusedMediaItem = saved.firstOrNull { it.seeAllStableKey() == focusKey }
+            currentPage = 1
+            totalPages = 1
+            initialLoad = watchlist.isLoading && saved.isEmpty()
+            return@LaunchedEffect
+        }
         if (isProviderSearchRail && providerDefaultRegion == null) return@LaunchedEffect
         if (isProviderSearchRail && providerRegionQueries.isEmpty()) return@LaunchedEffect
-        val cached = TvSeeAllCache.get(cacheKey)
-        if (!railKey.startsWith("continue_watching") && cached != null && shouldRestoreTvSeeAllCache(railKey, cached)) {
+        val cached = if (isLiveTvSeeAllRail(railKey)) null else TvSeeAllCache.get(cacheKey)
+        if (cached != null && shouldRestoreTvSeeAllCache(railKey, cached)) {
             items.clear()
             items.addAll(cached.items)
             filterOptionItems.clear()
@@ -2258,8 +2272,20 @@ private fun defaultSortKeyForRail(
         else -> sortOptions.firstOrNull()?.key ?: TvSeeAllSortKey.DEFAULT
     }
 
+private fun tvSeeAllPersonalSection(key: String): HomeSection? = when (key) {
+    "recently_watched" -> HomeSection.RECENTLY_WATCHED
+    "upcoming_schedule" -> HomeSection.UPCOMING_SCHEDULE
+    "recommended" -> HomeSection.RECOMMENDED
+    else -> null
+}
+
+internal fun isLiveTvSeeAllRail(key: String): Boolean =
+    TvWatchlistRail.fromKey(key) != null || key.startsWith("continue_watching") ||
+        tvSeeAllPersonalSection(key) != null || key.startsWith("mdblist:")
+
 internal fun shouldUsePendingItemsForTvSeeAll(railKey: String): Boolean =
     when {
+        isLiveTvSeeAllRail(railKey) -> false
         railKey.startsWith("custom:") -> false
         railKey.startsWith("addon:") -> false
         railKey.startsWith("trending_") -> false
@@ -2288,7 +2314,7 @@ private fun shouldRestoreTvSeeAllCache(
 ): Boolean {
     if (entry.items.isEmpty()) return false
     if (railKey.startsWith("custom:")) return false
-    if (shouldUsePendingItemsForTvSeeAll(railKey)) return true
+    if (shouldUsePendingItemsForTvSeeAll(railKey)) return SeeAllViewModel.pendingItems[railKey] == null
     if (railKey.startsWith("provider_") || railKey.startsWith("streaming_catalog_")) {
         return entry.currentPage > 1 || entry.items.size >= 40
     }

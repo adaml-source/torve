@@ -1,6 +1,5 @@
 package com.torve.presentation.watchlist
 
-import com.torve.presentation.error.defaultMessage
 import com.torve.data.contentpolicy.ContentPolicyCacheInvalidationCoordinator
 import com.torve.data.contentpolicy.ContentPolicyRepository
 import com.torve.domain.model.ContentAccessContext
@@ -9,25 +8,30 @@ import com.torve.domain.model.ContentSourceType
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaType
 import com.torve.domain.model.WatchlistItem
-import com.torve.domain.model.stableTmdbIdString
+import com.torve.domain.model.extractTmdbIdFromMediaId
 import com.torve.domain.repository.PreferencesRepository
 import com.torve.domain.repository.WatchlistRepository
 import com.torve.domain.repository.WatchlistMutationResult
 import com.torve.platform.torveVerboseLog
 import com.torve.presentation.contentpolicy.ContentPolicyFilter
+import com.torve.util.ioDispatcher
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
 
 class WatchlistViewModel(
@@ -36,6 +40,7 @@ class WatchlistViewModel(
     private val contentPolicyRepository: ContentPolicyRepository? = null,
     private val contentPolicyFilter: ContentPolicyFilter = ContentPolicyFilter(),
     invalidationCoordinator: ContentPolicyCacheInvalidationCoordinator? = null,
+    private val backgroundDispatcher: CoroutineDispatcher = ioDispatcher,
 ) {
     companion object {
         const val MESSAGE_ADDED = "Added to watchlist."
@@ -48,8 +53,23 @@ class WatchlistViewModel(
     private val _state = contentPolicyFilter.profileState(WatchlistUiState())
     val state: StateFlow<WatchlistUiState> = _state.asStateFlow()
     private var loadJob: Job? = null
+    // Keep an older local read from replacing a newly confirmed change. Network
+    // requests run outside this lock, and neither path holds up the UI thread.
+    private val itemsMutex = Mutex()
 
     init {
+        scope.launch(backgroundDispatcher) {
+            watchlistRepo.watchlistChanges.collectLatest {
+                try {
+                    contentPolicyFilter.awaitProfileBoundary()
+                    readWatchlist(contentPolicyFilter.profileOwnerKey(), localFirst = false)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Retain the last good list until the next refresh.
+                }
+            }
+        }
         loadWatchlist()
         scope.launch {
             contentPolicyFilter.profileOwners().distinctUntilChanged().drop(1).collectLatest {
@@ -65,31 +85,25 @@ class WatchlistViewModel(
         }
     }
 
+    /** Navigating between watchlist surfaces shouldn't restart a running Trakt import. */
+    fun refreshIfIdle() {
+        if (loadJob?.isActive != true) loadWatchlist()
+    }
+
     fun loadWatchlist() {
         loadJob?.cancel()
-        loadJob = scope.launch {
-            // Loading before the profile boundary settles can retain an empty
-            // list even though that profile already has cached Watchlist titles.
-            contentPolicyFilter.awaitProfileBoundary()
-            val owner = contentPolicyFilter.profileOwnerKey()
-            _state.update { it.copy(isLoading = it.items.isEmpty()) }
+        loadJob = scope.launch(backgroundDispatcher) {
+            var owner = contentPolicyFilter.profileOwnerKey()
             try {
-                val localItems = applyContentPolicy(watchlistRepo.getAll())
+                // Loading before the profile boundary settles can retain an empty
+                // list even though that profile already has cached Watchlist titles.
+                contentPolicyFilter.awaitProfileBoundary()
+                ensureActive()
+                owner = contentPolicyFilter.profileOwnerKey()
+                _state.update { it.copy(isLoading = it.items.isEmpty()) }
+                val cached = readWatchlist(owner, localFirst = true)
+                ensureActive()
                 if (owner != contentPolicyFilter.profileOwnerKey()) return@launch
-                if (localItems.isNotEmpty()) {
-                    torveVerboseLog { "watchlist_local_first_hit items=${localItems.size}" }
-                    _state.update {
-                        it.copy(
-                            items = localItems,
-                            watchlistIds = localItems.map { item -> item.mediaId.normalizedWatchlistMediaId() }.toSet(),
-                            isLoading = false,
-                            error = null,
-                        )
-                    }
-                } else {
-                    torveVerboseLog { "watchlist_local_first_empty" }
-                }
-
                 torveVerboseLog { "watchlist_sync_started" }
                 val syncResult = runCatching { watchlistRepo.syncFromTrakt() }
                 syncResult
@@ -99,20 +113,7 @@ class WatchlistViewModel(
                         torveVerboseLog { "watchlist_sync_failed_showing_cache type=${it::class.simpleName}" }
                     }
 
-                val items = applyContentPolicy(watchlistRepo.getAll())
-                if (owner != contentPolicyFilter.profileOwnerKey()) return@launch
-                _state.update {
-                    it.copy(
-                        items = items,
-                        watchlistIds = items.map { item -> item.mediaId.normalizedWatchlistMediaId() }.toSet(),
-                        isLoading = false,
-                        error = if (syncResult.isFailure && localItems.isEmpty()) {
-                            com.torve.presentation.error.UserFacingError.WATCHLIST_FAILED.messageKey
-                        } else {
-                            null
-                        },
-                    )
-                }
+                readWatchlist(owner, localFirst = false, syncFailed = syncResult.isFailure && !cached)
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
                 if (owner != contentPolicyFilter.profileOwnerKey()) return@launch
@@ -127,17 +128,47 @@ class WatchlistViewModel(
         }
     }
 
+    private suspend fun readWatchlist(owner: String, localFirst: Boolean, syncFailed: Boolean = false): Boolean =
+        itemsMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            if (owner != contentPolicyFilter.profileOwnerKey()) return@withLock false
+            val items = applyContentPolicy(watchlistRepo.getAll())
+            if (localFirst) torveVerboseLog {
+                if (items.isEmpty()) "watchlist_local_first_empty" else "watchlist_local_first_hit items=${items.size}"
+            }
+            if (localFirst && items.isEmpty()) return@withLock false
+            val ids = items.mapTo(mutableSetOf()) { it.mediaId.normalizedWatchlistMediaId() }
+            currentCoroutineContext().ensureActive()
+            _state.update {
+                if (owner != contentPolicyFilter.profileOwnerKey()) it else it.copy(
+                    items = items,
+                    watchlistIds = ids,
+                    isLoading = false,
+                    error = if (syncFailed && items.isEmpty()) {
+                        com.torve.presentation.error.UserFacingError.WATCHLIST_FAILED.messageKey
+                    } else null,
+                )
+            }
+            items.isNotEmpty()
+        }
+
     fun isInWatchlist(mediaId: String): Boolean {
         return _state.value.containsMedia(mediaId)
     }
 
     fun toggleWatchlist(mediaItem: MediaItem) {
-        val mediaId = mediaItem.watchlistMediaId()
-        if (_state.value.isMutatingMedia(mediaId)) return
-        val wasInWatchlist = isInWatchlist(mediaId)
-        val item = mediaItem.toWatchlistItem()
-        val normalizedMediaId = mediaId.normalizedWatchlistMediaId()
+        mutateWatchlist(mediaItem, remove = isInWatchlist(mediaItem.watchlistMediaId()), syncTrakt = true, syncSimkl = false)
+    }
 
+    fun addToWatchlist(mediaItem: MediaItem, syncTrakt: Boolean, syncSimkl: Boolean) {
+        mutateWatchlist(mediaItem, remove = false, syncTrakt = syncTrakt, syncSimkl = syncSimkl)
+    }
+
+    private fun mutateWatchlist(mediaItem: MediaItem, remove: Boolean, syncTrakt: Boolean, syncSimkl: Boolean) {
+        val owner = contentPolicyFilter.profileOwnerKey()
+        val item = mediaItem.toWatchlistItem()
+        val normalizedMediaId = item.mediaId
+        if (_state.value.isMutatingMedia(normalizedMediaId)) return
         if (mediaItem.isContentPlaceholder || item.title.isBlank() || (item.tmdbId <= 0 && item.imdbId.isNullOrBlank())) {
             publishMutationError(normalizedMediaId, MESSAGE_UPDATE_FAILED)
             return
@@ -149,58 +180,40 @@ class WatchlistViewModel(
                 snackbarMessage = null,
             )
         }
-        scope.launch {
-            val result = if (wasInWatchlist) {
-                watchlistRepo.removeFromTraktWatchlist(normalizedMediaId)
-            } else {
-                watchlistRepo.addToTraktWatchlist(item)
-            }
-            applyMutationResult(result)
-        }
-    }
-
-    fun addToWatchlist(mediaItem: MediaItem, syncTrakt: Boolean, syncSimkl: Boolean) {
-        val mediaId = mediaItem.watchlistMediaId()
-        val normalizedMediaId = mediaId.normalizedWatchlistMediaId()
-        if (_state.value.isMutatingMedia(normalizedMediaId)) return
-        val item = mediaItem.toWatchlistItem()
-        if (mediaItem.isContentPlaceholder || item.title.isBlank() || (item.tmdbId <= 0 && item.imdbId.isNullOrBlank())) {
-            publishMutationError(normalizedMediaId, MESSAGE_UPDATE_FAILED)
-            return
-        }
-        scope.launch {
+        scope.launch(backgroundDispatcher) {
+            if (owner != contentPolicyFilter.profileOwnerKey()) return@launch
             try {
-                if (syncTrakt) {
-                    _state.update {
-                        it.copy(
-                            mutationState = WatchlistMutationState.Loading(normalizedMediaId),
-                            snackbarMessage = null,
-                        )
-                    }
-                    val result = watchlistRepo.addToTraktWatchlist(item)
-                    applyMutationResult(result)
-                    if (syncSimkl && result is WatchlistMutationResult.Success) {
-                        watchlistRepo.add(item, syncTrakt = false, syncSimkl = true)
-                    }
-                } else {
-                    watchlistRepo.add(item, syncTrakt = false, syncSimkl = syncSimkl)
-                    _state.update {
-                        it.copy(
-                            items = listOf(item) + it.items.filter { existing -> existing.mediaId != mediaId },
-                            watchlistIds = it.watchlistIds + normalizedMediaId,
-                            snackbarMessage = MESSAGE_ADDED,
-                            mutationState = WatchlistMutationState.Success(normalizedMediaId, true),
-                        )
+                val result = when {
+                    remove -> watchlistRepo.removeFromTraktWatchlist(normalizedMediaId)
+                    syncTrakt -> watchlistRepo.addToTraktWatchlist(item)
+                    else -> {
+                        watchlistRepo.add(item, syncTrakt = false, syncSimkl = syncSimkl)
+                        WatchlistMutationResult.Success(normalizedMediaId, true, item)
                     }
                 }
-            } catch (e: Exception) {
-                publishMutationError(normalizedMediaId, MESSAGE_UPDATE_FAILED)
+                itemsMutex.withLock {
+                    if (owner != contentPolicyFilter.profileOwnerKey()) return@launch
+                    applyMutationResult(result)
+                }
+                if (syncTrakt && syncSimkl && result is WatchlistMutationResult.Success) {
+                    watchlistRepo.add(item, syncTrakt = false, syncSimkl = true)
+                }
+            } catch (cancelled: CancellationException) {
+                if (owner == contentPolicyFilter.profileOwnerKey()) _state.update {
+                    if (it.isMutatingMedia(normalizedMediaId)) it.copy(mutationState = WatchlistMutationState.Idle) else it
+                }
+                throw cancelled
+            } catch (_: Exception) {
+                if (owner == contentPolicyFilter.profileOwnerKey()) publishMutationError(normalizedMediaId, MESSAGE_UPDATE_FAILED)
             }
         }
     }
 
     fun clearSnackbar() {
-        _state.update { it.copy(snackbarMessage = null, mutationState = WatchlistMutationState.Idle) }
+        _state.update {
+            if (it.mutationState is WatchlistMutationState.Loading) it
+            else it.copy(snackbarMessage = null, mutationState = WatchlistMutationState.Idle)
+        }
     }
 
     private fun currentPolicy(): ContentPolicyState {
@@ -239,11 +252,11 @@ class WatchlistViewModel(
     }
 
     private fun MediaItem.toWatchlistItem(): WatchlistItem {
-        val stableTmdbId = stableTmdbIdString()?.toIntOrNull()
+        val stableTmdbId = watchlistTmdbId()
         return WatchlistItem(
-            mediaId = watchlistMediaId().normalizedWatchlistMediaId(),
+            mediaId = stableTmdbId ?: id,
             mediaType = type,
-            tmdbId = tmdbId ?: stableTmdbId ?: 0,
+            tmdbId = stableTmdbId?.toIntOrNull() ?: 0,
             imdbId = imdbId,
             title = title,
             posterUrl = posterUrl,
@@ -302,4 +315,7 @@ class WatchlistViewModel(
     }
 }
 
-internal fun MediaItem.watchlistMediaId(): String = stableTmdbIdString() ?: id
+private fun MediaItem.watchlistTmdbId(): String? =
+    tmdbId?.takeIf { it > 0 }?.toString() ?: id.extractTmdbIdFromMediaId()
+
+internal fun MediaItem.watchlistMediaId(): String = watchlistTmdbId() ?: id

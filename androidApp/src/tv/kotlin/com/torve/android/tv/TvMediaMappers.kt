@@ -35,7 +35,7 @@ fun WatchProgress.toMediaItemOrNull(): MediaItem? {
 fun WatchlistItem.toMediaItem(): MediaItem {
     return MediaItem(
         id = mediaId,
-        tmdbId = tmdbId,
+        tmdbId = tmdbId.takeIf { it > 0 },
         imdbId = imdbId,
         type = mediaType,
         title = title,
