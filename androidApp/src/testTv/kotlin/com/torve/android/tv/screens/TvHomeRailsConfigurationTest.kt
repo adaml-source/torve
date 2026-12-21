@@ -10,12 +10,49 @@ import com.torve.domain.model.MediaType
 import com.torve.domain.model.PersonSummary
 import com.torve.domain.model.WatchlistItem
 import com.torve.presentation.home.HomeUiState
+import com.torve.presentation.watching.ContinueWatchingEntry
+import com.torve.presentation.watching.homeViewingQueue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TvHomeRailsConfigurationTest {
+    @Test fun featuredEpisodeStaysInUpNextEvenWhenItIsTheOnlyItem() {
+        val series = media("tmdb:117488", MediaType.SERIES).copy(tmdbId = 117488, title = "Yellowjackets")
+        val episode = ContinueWatchingEntry(series, season = 3, episode = 1, positionMs = 827182,
+            progressPercent = .24f, remainingAired = 3)
+        val movie = ContinueWatchingEntry(media("tmdb:11423"), positionMs = 14000)
+        for (entries in listOf(listOf(episode), listOf(episode, movie))) {
+            val queue = homeViewingQueue(entries, emptyList(), emptySet())
+            val rails = buildTvHomeRails(
+                HomeUiState(), listOf(HomeSectionConfig(HomeSection.CONTINUE_WATCHING, true, 0)),
+                emptyList(), emptyList(), queue = queue,
+            )
+            assertEquals(episode, tvHomeResumeEntry(queue, rails))
+            val row = rails.single { it.key == "continue_watching" }
+            assertEquals(entries.map { it.item.id }, row.items.map { it.id })
+            assertEquals(episode.progressPercent, row.progressByMediaId[series.id])
+            assertEquals(3, row.remainingEpisodesByMediaId[series.id])
+            assertTrue(row.items.first().overview.orEmpty().startsWith("S3 E1"))
+        }
+    }
+
+    @Test fun resumeBannerWaitsForTheMatchingRowAndMediaType() {
+        val series = media("42", MediaType.SERIES)
+        val entry = ContinueWatchingEntry(series, season = 1, episode = 1, positionMs = 8000)
+        val queue = listOf(entry)
+        val rails = buildTvHomeRails(
+            HomeUiState(), listOf(HomeSectionConfig(HomeSection.CONTINUE_WATCHING, true, 0)),
+            emptyList(), emptyList(), queue = queue,
+        )
+        assertNull(tvHomeResumeEntry(queue, emptyList()))
+        assertNull(tvHomeResumeEntry(emptyList(), rails))
+        assertNull(tvHomeResumeEntry(listOf(entry.copy(item = media("42"))), rails))
+        assertNull(tvHomeResumeEntry(listOf(entry.copy(item = series.copy(isStubDetail = true))), rails))
+    }
+
     @Test fun watchlistPreviewsKeepTitlesFromEarlierRowsAndSelectEachTypeBeforeLimiting() {
         val movies = (1..45).map { media("movie-$it") }
         val shows = (1..45).map { media("series-$it", MediaType.SERIES) }

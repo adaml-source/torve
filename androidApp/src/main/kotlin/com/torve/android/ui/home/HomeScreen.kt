@@ -408,7 +408,6 @@ fun HomeScreen(
             watchingState.hiddenContinueWatchingKeys) else historyEntries
     }
     val lead = queue.firstOrNull()?.takeIf { combineQueue && showPhoneResumeBar && onResumeEntry != null }
-    val continuing = if (lead == null) queue else queue.drop(1)
     val quickResume = if (isSignedIn && sectionConfigs.any { it.section == HomeSection.CONTINUE_WATCHING && it.enabled }) {
         latestHomeResume(filteredContinueWatching)
     } else null
@@ -593,7 +592,7 @@ fun HomeScreen(
                             }
 
                             HomeSection.CONTINUE_WATCHING -> if (isSignedIn) {
-                                if (continuing.isNotEmpty()) {
+                                if (queue.isNotEmpty()) {
                                     item(key = "continue_watching") {
                                         androidx.compose.runtime.CompositionLocalProvider(
                                             LocalCardStyle provides sectionStyle,
@@ -604,7 +603,7 @@ fun HomeScreen(
                                                 action = stringResource(R.string.home_see_all),
                                                 onActionClick = {
                                                     val key = "continue_watching_$mediaType"
-                                                    SeeAllViewModel.pendingItems[key] = title to continuing.map { it.item }
+                                                    SeeAllViewModel.pendingItems[key] = title to queue.map { it.item }
                                                     onSeeAllClick("shelf:$key")
                                                 },
                                             )
@@ -621,7 +620,7 @@ fun HomeScreen(
                                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             ) {
-                                                itemsIndexed(continuing, key = { _, it -> "${it.item.type}:${it.item.id}" }) { index, entry ->
+                                                itemsIndexed(queue, key = { _, it -> "${it.item.type}:${it.item.id}" }) { index, entry ->
                                                     ContinueWatchingCard(
                                                         entry = entry,
                                                         onClick = {

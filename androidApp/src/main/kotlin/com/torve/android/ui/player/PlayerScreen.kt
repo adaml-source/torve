@@ -460,6 +460,9 @@ fun PlayerScreen(
         seekSuppressionUntilMs = maxOf(seekSuppressionUntilMs, nowMs + extensionMs)
     }
 
+    fun adjustingAudioDelay() = showAudioDelayDialog ||
+        (mobileSheetStack.lastOrNull() as? MobilePlaybackSheet.Picker)?.type == MobilePlaybackPicker.AUDIO_DELAY
+
     fun isSeekSuppressionActive(nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
         return nowMs <= seekSuppressionUntilMs
     }
@@ -731,6 +734,13 @@ fun PlayerScreen(
         return true
     }
 
+    fun previewAudioDelay(delayMs: Int) {
+        if (engine.getAudioDelay() == delayMs) return
+        // Exclude audio route transitions from stall detection and any pending Plex downshift.
+        markUserSeekActivity()
+        engine.setAudioDelay(delayMs)
+    }
+
     fun choosePlex(height: Int, locked: Boolean, stalled: Boolean) {
         val session = plexQuality ?: return
         val player = (engine as? ExoPlayerEngine)?.getExoPlayer() ?: return
@@ -741,7 +751,7 @@ fun PlayerScreen(
             currentSeasonNumber == season && currentEpisodeNumber == episode && currentUrl == session.original.url &&
             replayIds.currentDataUserId() == session.owner && seekMark == seekSuppressionUntilMs &&
             playbackAuthentication.qualityFor(currentUrl, session.owner) === session.plan &&
-            (!stalled || (session.autoReduce && player.playWhenReady && !isSeekSuppressionActive() &&
+            (!stalled || (session.autoReduce && player.playWhenReady && !adjustingAudioDelay() && !isSeekSuppressionActive() &&
                 session.stalled && !session.policy.manual))
         if (!valid()) return
         session.capture(audioTracks, subtitleTracks)
@@ -757,7 +767,7 @@ fun PlayerScreen(
     plexQuality?.let { session ->
         if (engine is ExoPlayerEngine) {
             MonitorPlexQuality(session, engine, allowed = {
-                !playerExitInFlight && !isSeeking && !showResumePrompt && !isSeekSuppressionActive() &&
+                !playerExitInFlight && !isSeeking && !showResumePrompt && !adjustingAudioDelay() && !isSeekSuppressionActive() &&
                     errorMessage == null && replayIds.currentDataUserId() == session.owner &&
                     currentUrl == session.original.url
             }, reduce = { choosePlex(it, false, true) }, restore = { restorePlex() })
@@ -1214,6 +1224,7 @@ fun PlayerScreen(
                 true
             }
             showAudioDelayDialog -> {
+                previewAudioDelay(audioDelayMs)
                 showAudioDelayDialog = false
                 showControls = true
                 topMenuFocusTick++
@@ -2995,19 +3006,19 @@ fun PlayerScreen(
                 RegisterFocusRegion(focusCoordinator, PlaybackFocusRegion.AudioDelayOverlay) { true }
                 TvAudioDelayOverlay(
                     currentDelayMs = audioDelayMs,
-                    onPreviewDelay = { engine.setAudioDelay(it) },
+                    onPreviewDelay = { previewAudioDelay(it) },
                     onSave = { newDelay ->
                         audioDelayMs = newDelay
-                        engine.setAudioDelay(newDelay)
+                        previewAudioDelay(newDelay)
                         showAudioDelayDialog = false
                         topMenuFocusTick++
                     },
                     onReset = {
                         audioDelayMs = 0
-                        engine.setAudioDelay(0)
+                        previewAudioDelay(0)
                     },
                     onDismiss = {
-                        engine.setAudioDelay(audioDelayMs) // restore to last saved value
+                        previewAudioDelay(audioDelayMs) // restore to last saved value
                         showAudioDelayDialog = false
                         topMenuFocusTick++
                     },
@@ -3017,11 +3028,11 @@ fun PlayerScreen(
                     currentDelayMs = audioDelayMs,
                     onDelayChange = { newDelay ->
                         audioDelayMs = newDelay
-                        engine.setAudioDelay(newDelay)
+                        previewAudioDelay(newDelay)
                     },
                     onReset = {
                         audioDelayMs = 0
-                        engine.setAudioDelay(0)
+                        previewAudioDelay(0)
                     },
                     onDismiss = { showAudioDelayDialog = false },
                 )
@@ -4070,7 +4081,7 @@ fun PlayerScreen(
                 audioTracks = audioTracks,
                 audioDelayMs = audioDelayMs,
                 subtitleDelayMs = subtitleDelayMs,
-                onPreviewAudioDelay = engine::setAudioDelay,
+                onPreviewAudioDelay = ::previewAudioDelay,
                 onPreviewSubtitleDelay = engine::setSubtitleDelay,
                 onApplySubtitleDelay = { delayMs ->
                     subtitleDelayMs = delayMs
@@ -4151,7 +4162,7 @@ fun PlayerScreen(
                 },
                 onApplyAudioDelay = { delayMs ->
                     audioDelayMs = delayMs
-                    engine.setAudioDelay(delayMs)
+                    previewAudioDelay(delayMs)
                     mobileSheetStack = mobileSheetStack.dropLast(1)
                 },
                 onApplyPlaybackSpeed = { speed ->

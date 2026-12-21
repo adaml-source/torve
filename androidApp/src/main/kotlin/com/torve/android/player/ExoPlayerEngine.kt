@@ -102,7 +102,8 @@ class ExoPlayerEngine(
     @androidx.annotation.VisibleForTesting
     internal fun pendingRequestHeadersForTest(): Map<String, String> = pendingRequestHeaders
     private val delayProcessor = DelayAudioProcessor()
-    private var changingAudioDelay = false
+    @Volatile private var sinkIsPcm = false
+    private val delayRoute = AudioDelayRoute()
     val equalizerProcessor = EqualizerAudioProcessor()
 
     /** Set by the player screen to enable codec-error fallback at the stream level. */
@@ -188,7 +189,6 @@ class ExoPlayerEngine(
         override fun onPlaybackStateChanged(playbackState: Int) {
             // The intentional stop/prepare below is neither completion nor a
             // failed live tune. Do not trigger episode/fallback handling for it.
-            if (changingAudioDelay && playbackState == Player.STATE_IDLE) return
             _state = _state.copy(
                 isBuffering = playbackState == Player.STATE_BUFFERING,
                 isIdle = playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED,
@@ -506,7 +506,7 @@ class ExoPlayerEngine(
                         DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor, equalizerProcessor),
                     )
                     .build()
-                return DelayCompatibleAudioSink(sink) { delayProcessor.getDelayMs() != 0 }
+                return DelayCompatibleAudioSink(sink, { sinkIsPcm = it }) { delayProcessor.getDelayMs() != 0 }
             }
 
             override fun buildTextRenderers(
@@ -713,6 +713,7 @@ class ExoPlayerEngine(
     override fun play(url: String) = play(url, positionMs = null, startPlaying = true)
 
     private fun play(url: String, positionMs: Long?, startPlaying: Boolean) {
+        delayRoute.reset()
         currentUrl = url
         compatibleModeFallbackAttempted = false
         alternateTrackFallbackAttempted = false
@@ -1895,21 +1896,31 @@ class ExoPlayerEngine(
         if (previous == target) return
         val player = exoPlayer ?: return
         if (player.currentMediaItem == null) return
-        // Re-prime from this position for every change. A seek to the exact
-        // current position can be ignored by Media3, leaving queued audio and
-        // previously skipped samples in place. Encoded passthrough/offload also
-        // needs renderer capabilities rechecked when entering/leaving PCM delay.
-        // Keep the player, surface, session, tracks, source and paused state.
-        val position = player.currentPosition.coerceAtLeast(0L)
-        val playWhenReady = player.playWhenReady
-        val seekable = !player.isCurrentMediaItemLive || player.isCurrentMediaItemSeekable
-        changingAudioDelay = true
-        try {
-            player.stop()
-            if (seekable) player.seekTo(position) else player.seekToDefaultPosition()
-            player.prepare()
-            player.playWhenReady = playWhenReady
-        } finally { changingAudioDelay = false }
+        // Never flush the video buffer for an audio adjustment. Only encoded output
+        // needs a route change to enter or leave PCM processing.
+        if (delayRoute.needsReconfigure(previous, target, sinkIsPcm, player.playbackState == Player.STATE_READY)) {
+            reselectAudioRenderer(player)
+        }
+    }
+
+    /** Encoded passthrough bypasses PCM processing. Re-select only audio, preserving video,
+     * the media item, buffered bytes, selection overrides, playback state and the clock. */
+    private fun reselectAudioRenderer(player: ExoPlayer) {
+        val selector = trackSelector ?: return
+        val params = selector.parameters
+        if (C.TRACK_TYPE_AUDIO in params.disabledTrackTypes) return
+        selector.setParameters(params.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build())
+        // Put the second selection after the renderer has consumed its first invalidation.
+        // Two consecutive changes on the UI thread can otherwise be merged by Media3.
+        Handler(player.playbackLooper).post {
+            mainHandler.post {
+                if (exoPlayer === player && trackSelector === selector &&
+                    C.TRACK_TYPE_AUDIO in selector.parameters.disabledTrackTypes) {
+                    selector.setParameters(selector.parameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false).build())
+                }
+            }
+        }
     }
 
     override fun getAudioDelay(): Int = delayProcessor.getDelayMs()
