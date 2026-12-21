@@ -528,7 +528,7 @@ class CatalogWarmupWorker(
             if (channels.isEmpty()) return@forEachIndexed
             localSettingsRepo.setString(
                 liveDisplayShelfBootstrapKey(userId, playlistId, category.name),
-                LiveBootstrapJson.encodeToString(LiveBootstrapShelf(entries = channels)),
+                LiveBootstrapJson.encodeToString(LiveBootstrapShelf(entries = channels, storedAtMs = System.currentTimeMillis())),
             )
             delay(WORK_YIELD_DELAY_MS)
         }

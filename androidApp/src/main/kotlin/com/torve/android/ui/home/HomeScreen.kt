@@ -95,6 +95,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.torve.presentation.watching.homeViewingQueue
+import com.torve.presentation.watching.minutesLeft
+import androidx.compose.material.icons.rounded.SentimentSatisfied
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.res.painterResource
 import coil3.compose.SubcomposeAsyncImage
 import com.torve.android.R
 import com.torve.android.premium.AccessTier
@@ -105,6 +110,8 @@ import com.torve.android.ui.components.PosterCard
 import com.torve.android.ui.components.SectionHeader
 import com.torve.android.ui.components.ShimmerBox
 import com.torve.android.ui.components.LocalCardStyle
+import com.torve.android.ui.components.LocalHomePosterImdb
+import com.torve.android.ui.components.rememberVisiblePosterImdb
 import com.torve.android.ui.components.LocalRatingPrefs
 import com.torve.android.ui.components.MultiRatingPills
 import com.torve.android.ui.image.MobileImagePrefetcher
@@ -114,7 +121,6 @@ import com.torve.domain.model.MediaRatings
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.Charcoal
 import com.torve.android.ui.theme.Gunmetal
-import com.torve.android.ui.theme.HeroGradient
 import com.torve.android.ui.theme.Obsidian
 import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.theme.Torve
@@ -156,6 +162,7 @@ fun HomeScreen(
     onWebReplaySettingsClick: () -> Unit = {},
     onWebReplayClick: (String) -> Unit = {},
     onContinueWatchingClick: (WatchProgress) -> Unit = {},
+    onResumeEntry: ((ContinueWatchingEntry) -> Unit)? = null,
     onSeeAllClick: (String) -> Unit = {},
     onProviderClick: (providerId: Int, providerName: String) -> Unit = { _, _ -> },
     onPersonClick: (Int) -> Unit = {},
@@ -192,7 +199,7 @@ fun HomeScreen(
         ?: com.torve.presentation.watching.WatchingHubState()
     var continueManagement by remember(watchingState.personalDataUserId) { mutableStateOf<MediaItem?>(null) }
     continueManagement?.let { item -> ContinueWatchingManager(item) { continueManagement = null } }
-    val continuing = remember(state.continueWatching, watchingState.upNext, watchingState.hiddenContinueWatchingKeys, mediaType) {
+    val historyEntries = remember(state.continueWatching, watchingState.upNext, watchingState.hiddenContinueWatchingKeys, mediaType) {
         continueWatchingEntries(state.continueWatching, watchingState.upNext, watchingState.hiddenContinueWatchingKeys)
             .filter { mediaType == "all" || it.item.type == if (mediaType == "tv") MediaType.SERIES else MediaType.MOVIE }
     }
@@ -278,9 +285,13 @@ fun HomeScreen(
             })
         }.filter { it.items.isNotEmpty() }
     }
-    val featured = remember(state, mediaType, settingsState.tmdbCatalogueEnabled) {
-        FeaturedDiscovery.home(state, settingsState.tmdbCatalogueEnabled,
-            mediaType.takeUnless { it == "all" }?.let(MediaType::fromString))
+    val featured by androidx.compose.runtime.produceState(emptyList<MediaItem>(), state, mediaType, settingsState.tmdbCatalogueEnabled) {
+        val snapshot = state
+        val builtIn = settingsState.tmdbCatalogueEnabled
+        val type = mediaType.takeUnless { it == "all" }?.let(MediaType::fromString)
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            FeaturedDiscovery.home(snapshot, builtIn, type)
+        }
     }
     LaunchedEffect(filteredShelves, state.popularActors, state.popularDirectors, isActive) {
         if (isActive) {
@@ -389,6 +400,15 @@ fun HomeScreen(
         focusManager.clearFocus()
     }
     BackHandler(enabled = searchExpanded || state.searchQuery.isNotEmpty()) { closeHomeSearch() }
+    val combineQueue = mediaType == "all" && isSignedIn &&
+        sectionConfigs.any { it.section == HomeSection.CONTINUE_WATCHING && it.enabled }
+    val includeUpcoming = sectionConfigs.any { it.section == HomeSection.UP_NEXT && it.enabled }
+    val queue = remember(historyEntries, watchingState.upNext, watchingState.hiddenContinueWatchingKeys, combineQueue, includeUpcoming) {
+        if (combineQueue) homeViewingQueue(historyEntries, if (includeUpcoming) watchingState.upNext else emptyList(),
+            watchingState.hiddenContinueWatchingKeys) else historyEntries
+    }
+    val lead = queue.firstOrNull()?.takeIf { combineQueue && showPhoneResumeBar && onResumeEntry != null }
+    val continuing = if (lead == null) queue else queue.drop(1)
     val quickResume = if (isSignedIn && sectionConfigs.any { it.section == HomeSection.CONTINUE_WATCHING && it.enabled }) {
         latestHomeResume(filteredContinueWatching)
     } else null
@@ -397,12 +417,15 @@ fun HomeScreen(
     } else null
     androidx.compose.runtime.CompositionLocalProvider(
         LocalCardStyle provides defaultCardStyle,
+        LocalHomePosterImdb provides rememberVisiblePosterImdb(settingsState.personalDataUserId),
         LocalRatingPrefs provides settingsState.ratingPrefs,
     ) {
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        if (showHeader) MobileHomeQuickAccessHeader(onChannelsClick.takeIf { settingsState.optionalAppFeaturesLoaded && settingsState.optionalAppFeatures.channels }, onSettingsClick,
-            profileState.activeProfile?.name ?: "Default", onProfilesClick, needsAttention,
-            onSearchClick = if (showSearchBar) ({ searchExpanded = !searchExpanded; if (!searchExpanded) closeHomeSearch() }) else null)
+        val header: @Composable () -> Unit = {
+            MobileHomeQuickAccessHeader(onSettingsClick, profileState.activeProfile?.name ?: "Default", onProfilesClick,
+                needsAttention, onSearchClick = if (showSearchBar) ({ searchExpanded = !searchExpanded; if (!searchExpanded) closeHomeSearch() }) else null)
+        }
+        if (showHeader && (lead == null || searchExpanded || state.searchQuery.isNotEmpty())) header()
         if (showSearchBar && (searchExpanded || state.searchQuery.isNotEmpty())) {
             Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 12.dp)) {
                 HomeSearchBar(searchQuery = state.searchQuery, onQueryChange = viewModel::updateSearchQuery,
@@ -411,11 +434,11 @@ fun HomeScreen(
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
         when {
-            state.isLoading && !replayState.enabled -> {
+            state.isLoading && !replayState.enabled && lead == null -> {
                 HomeSkeletonLoader()
             }
 
-            state.error != null && !replayState.enabled -> {
+            state.error != null && !replayState.enabled && lead == null -> {
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -476,14 +499,44 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy((settingsState.railSpacingDp ?: 0).dp),
                     contentPadding = PaddingValues(bottom = 24.dp),
                 ) {
-                    if (!settingsState.tmdbCatalogueEnabled && !showSportsReplays) item(key = "extensions_setup") {
+                    if (lead != null) item(key = "home_resume") {
+                        val picks = remember(featured, queue, sectionConfigs) {
+                            if (sectionConfigs.any { it.section == HomeSection.HERO && it.enabled })
+                                homeSpotlight(featured, queue) else emptyList()
+                        }
+                        val heroTitles = listOf(lead.item) + picks
+                        val pager = rememberPagerState(pageCount = { heroTitles.size })
+                        val scope = rememberCoroutineScope()
+                        Column {
+                            Box(Modifier.fillMaxWidth()) {
+                                HorizontalPager(pager, Modifier.fillMaxWidth(), key = { index ->
+                                    if (index == 0) "resume" else heroTitles[index].id + heroTitles[index].type.name
+                                }) { page ->
+                                    if (page == 0) {
+                                        HomePlaybackHero(lead,
+                                            onPlay = { onResumeEntry?.invoke(lead) },
+                                            onDetails = { lead.asWatchingEpisodeOrNull()?.let(onEpisodeClick) ?: onMediaClick(lead.item) },
+                                            onManage = { continueManagement = lead.item })
+                                    } else {
+                                        val title = heroTitles[page]
+                                        HeroSlide(title, { onMediaClick(title) }, refreshRating = pager.settledPage == page)
+                                    }
+                                }
+                                if (showHeader && !searchExpanded && state.searchQuery.isEmpty()) header()
+                            }
+                            if (picks.isNotEmpty()) HomePageIndicator(heroTitles, pager.currentPage) { index ->
+                                scope.launch { pager.animateScrollToPage(index) }
+                            }
+                        }
+                    }
+                    if (!settingsState.tmdbCatalogueEnabled && !showSportsReplays && lead == null) item(key = "extensions_setup") {
                         Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                             Text(localizedUiText("Your catalogues"), style = MaterialTheme.typography.titleLarge)
                             Text(localizedUiText("Add an extension or choose the optional TMDB catalogue."), color = Torve.colors.textSecondary)
                             TextButton(onClick = onExtensionsClick) { Text(localizedUiText("Manage extensions")) }
                         }
                     }
-                    if (showPhoneResumeBar && (quickResume != null || quickNext != null)) {
+                    if ((!combineQueue || onResumeEntry == null) && showPhoneResumeBar && (quickResume != null || quickNext != null)) {
                         item(key = "playback_shortcut") {
                             MobilePlaybackShortcut(quickResume, quickNext,
                                 onResume = onContinueWatchingClick, onEpisode = onEpisodeClick,
@@ -518,7 +571,7 @@ fun HomeScreen(
                                     )
                                 }
                             }
-                            HomeSection.HERO -> {
+                            HomeSection.HERO -> if (lead == null) {
                                 item(key = "hero") {
                                     val heroItems = featured.take(5)
                                     if (heroItems.isNotEmpty()) {
@@ -545,7 +598,7 @@ fun HomeScreen(
                                         androidx.compose.runtime.CompositionLocalProvider(
                                             LocalCardStyle provides sectionStyle,
                                         ) {
-                                            val title = config.customTitle ?: stringResource(R.string.home_continue_watching)
+                                            val title = config.customTitle ?: stringResource(if (combineQueue) R.string.flow_up_next else R.string.home_continue_watching)
                                             SectionHeader(
                                                 title = title,
                                                 action = stringResource(R.string.home_see_all),
@@ -585,7 +638,7 @@ fun HomeScreen(
                                             }
                                         }
                                     }
-                                } else if (mediaType == "all" && !state.isLoading) {
+                                } else if (lead == null && mediaType == "all" && !state.isLoading) {
                                     item(key = "continue_watching_empty") {
                                         SectionHeader(
                                             title = config.customTitle ?: stringResource(R.string.home_continue_watching),
@@ -965,7 +1018,7 @@ fun HomeScreen(
                                     }
                                 }
                             }
-                            HomeSection.UP_NEXT -> if (mediaType != "movie" && watchingState.upNext.isNotEmpty()) {
+                            HomeSection.UP_NEXT -> if (!combineQueue && mediaType != "movie" && watchingState.upNext.isNotEmpty()) {
                                 item(key = "up_next") {
                                     com.torve.android.ui.product.MobileUpNextShelf(watchingState, onEpisodeClick, onYourShowsClick,
                                         returningViewer = returningViewerHome)
@@ -1116,57 +1169,78 @@ fun HomeScreen(
 
 @Composable
 private fun MobileHomeQuickAccessHeader(
-    onChannelsClick: (() -> Unit)?,
     onSettingsClick: () -> Unit,
     profileName: String,
     onProfilesClick: () -> Unit,
     needsAttention: Boolean,
     onSearchClick: (() -> Unit)? = null,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClickLabel = "Switch household profile", onClick = onProfilesClick)) {
-            Text(
-                text = localizedUiText("Torve"),
-                style = MaterialTheme.typography.headlineSmall,
-                color = Torve.colors.textPrimary,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = profileName,
-                style = MaterialTheme.typography.bodySmall,
-                color = Torve.colors.textTertiary,
-            )
-        }
-        onSearchClick?.let { openSearch ->
-            IconButton(onClick = openSearch, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Rounded.Search, stringResource(R.string.nav_search), tint = Torve.colors.textSecondary)
-            }
-        }
-        onChannelsClick?.let { openChannels ->
-        IconButton(onClick = openChannels) {
-            Icon(
-                imageVector = Icons.Rounded.LiveTv,
-                contentDescription = stringResource(R.string.nav_channels),
-                tint = Amber,
-            )
-        }
+    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 12.dp, top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.foundation.Image(painterResource(R.drawable.torve_wordmark), "Torve",
+            Modifier.width(104.dp).height(32.dp).background(Obsidian.copy(alpha = .46f), RoundedCornerShape(8.dp)).padding(4.dp))
+        Spacer(Modifier.weight(1f))
+        onSearchClick?.let { search ->
+            IconButton(onClick = search) { Icon(Icons.Rounded.Search, stringResource(R.string.nav_search)) }
         }
         IconButton(onClick = onSettingsClick) {
-          Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = Icons.Rounded.Settings,
-                contentDescription = localizedUiText(if (needsAttention) "Settings · providers need attention" else stringResource(R.string.nav_settings)),
-                tint = Torve.colors.textSecondary,
-            )
-            if (needsAttention) Box(Modifier.align(Alignment.TopEnd).size(8.dp)
-                .background(MaterialTheme.colorScheme.error, CircleShape))
-          }
+            Box {
+                Icon(Icons.Rounded.Settings, stringResource(R.string.nav_settings))
+                if (needsAttention) Box(Modifier.align(Alignment.TopEnd).size(8.dp)
+                    .background(MaterialTheme.colorScheme.error, CircleShape))
+            }
+        }
+        androidx.compose.material3.IconButton(onClick = onProfilesClick) {
+            Icon(Icons.Rounded.SentimentSatisfied, profileName, Modifier.size(36.dp).background(Amber, CircleShape).padding(5.dp),
+                tint = Obsidian)
+        }
+    }
+}
+
+@Composable
+private fun queueCaption(entry: ContinueWatchingEntry): String {
+    val episode = if (entry.season != null && entry.episode != null) "S${entry.season} E${entry.episode}" else null
+    val time = entry.minutesLeft()?.let { stringResource(R.string.home_minutes_left, it) }
+        ?: stringResource(if ((entry.positionMs ?: 0L) > 0) R.string.player_resume else R.string.player_next_episode)
+    return listOfNotNull(episode, time).joinToString(" · ")
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HomePlaybackHero(entry: ContinueWatchingEntry, onPlay: () -> Unit, onDetails: () -> Unit,
+    onManage: () -> Unit) {
+    val item = entry.item
+    val height = (LocalConfiguration.current.screenHeightDp * .51f).coerceIn(310f, 520f)
+    val artwork = if (item.isStubDetail || item.isContentPlaceholder) null else item.backdropUrl ?: item.posterUrl
+    Box(Modifier.fillMaxWidth().heightIn(min = height.dp).background(Obsidian)
+        .combinedClickable(onClick = onDetails, onLongClick = onManage)) {
+        AsyncImage(artwork, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        HeroShade()
+        Column(Modifier.fillMaxWidth().heightIn(min = height.dp).padding(top = 60.dp), verticalArrangement = Arrangement.Bottom) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(stringResource(R.string.home_continue_watching).uppercase(), style = MaterialTheme.typography.labelMedium,
+                    color = Amber, fontWeight = FontWeight.Bold)
+                com.torve.android.ui.product.ArtworkTitle(item, logoUrl = item.logoUrl, onDarkArtwork = true)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    entry.progressPercent?.takeIf { it > 0f }?.let { fraction ->
+                        LinearProgressIndicator(progress = { fraction.coerceIn(0f, 1f) }, modifier = Modifier.width(128.dp).height(4.dp),
+                            color = Amber, trackColor = Color.White.copy(alpha = .24f))
+                    }
+                    Text(queueCaption(entry), color = Snow, style = MaterialTheme.typography.labelMedium)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    androidx.compose.material3.Button(onClick = onPlay, Modifier.weight(1f).heightIn(min = 48.dp).testTag("home_resume_play"),
+                        colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian)) {
+                        Icon(Icons.Default.PlayArrow, null)
+                        Text(stringResource(if ((entry.positionMs ?: 0L) > 0) R.string.player_resume else R.string.common_play),
+                            fontWeight = FontWeight.Bold)
+                    }
+                    androidx.compose.material3.Button(onClick = onDetails, Modifier.heightIn(min = 48.dp).testTag("home_resume_details"),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = .14f), contentColor = Snow)) {
+                        Text(stringResource(R.string.common_details))
+                    }
+                }
+            }
         }
     }
 }
@@ -1187,14 +1261,28 @@ private fun HeroPager(items: List<MediaItem>, onItemClick: (MediaItem) -> Unit,
             HeroSlide(items[page], { onItemClick(items[page]) },
                 refreshRating = page == pager.settledPage && !pager.isScrollInProgress)
         }
-        Row(Modifier.align(Alignment.CenterHorizontally).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            items.forEachIndexed { index, item ->
-                Box(Modifier.size(40.dp, 44.dp).clickable(role = androidx.compose.ui.semantics.Role.Button) {
-                    scope.launch { pager.animateScrollToPage(index) }
-                }.semantics { contentDescription = "Featured title ${index + 1} of ${items.size}: ${item.title}"; selected = pager.currentPage == index }, contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(if (pager.currentPage == index) 20.dp else 6.dp, 6.dp)
-                        .clip(CircleShape).background(if (pager.currentPage == index) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .4f)))
-                }
+        if (items.size > 1) HomePageIndicator(items, pager.currentPage) { index ->
+            scope.launch { pager.animateScrollToPage(index) }
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.HeroShade() {
+    Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+        0f to Color.Black.copy(alpha = .28f), .24f to Color.Transparent, .48f to Obsidian.copy(alpha = .14f),
+        .72f to Obsidian.copy(alpha = .69f), .88f to Obsidian.copy(alpha = .93f), 1f to Obsidian)))
+}
+
+@Composable
+private fun HomePageIndicator(items: List<MediaItem>, current: Int, select: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        items.forEachIndexed { index, item ->
+            Box(Modifier.size(48.dp).clickable(role = androidx.compose.ui.semantics.Role.Button) { select(index) }
+                .semantics { contentDescription = item.title; selected = current == index }, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(if (current == index) 20.dp else 6.dp, 6.dp)
+                    .clip(CircleShape).background(if (current == index) Amber else Snow.copy(alpha = .38f)))
             }
         }
     }
@@ -1204,7 +1292,7 @@ private fun HeroPager(items: List<MediaItem>, onItemClick: (MediaItem) -> Unit,
 private fun HeroSlide(item: MediaItem, onClick: () -> Unit,
     isInWatchlist: Boolean = false, isWatchlistLocked: Boolean = false, onWatchlistClick: () -> Unit = {},
     refreshRating: Boolean = true) {
-    val fontScale = LocalConfiguration.current.fontScale.coerceAtLeast(1f)
+    val height = (LocalConfiguration.current.screenHeightDp * .51f).coerceIn(310f, 520f)
     val ratings = LocalRatingPrefs.current
     val currentRatings = rememberMobileCurrentRatings(item, refreshRating)
     val metadata: com.torve.domain.repository.MetadataRepository = koinInject()
@@ -1216,17 +1304,23 @@ private fun HeroSlide(item: MediaItem, onClick: () -> Unit,
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { }
     }
-    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height((240 * fontScale).dp)
-        .clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick)) {
+    Box(Modifier.fillMaxWidth().heightIn(min = height.dp).background(Obsidian).clickable(onClick = onClick)) {
         AsyncImage(if (item.isContentPlaceholder || item.isStubDetail) null else item.backdropUrl ?: item.posterUrl,
-            item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .85f)))))
-        Column(Modifier.align(Alignment.BottomStart).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        HeroShade()
+        Column(Modifier.align(Alignment.BottomStart).padding(start = 20.dp, end = 20.dp, top = 60.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(localizedUiText("Featured").uppercase(), color = Amber, style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold)
             com.torve.android.ui.product.ArtworkTitle(item, logoUrl = logo, onDarkArtwork = true)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 item.year?.let { Text(it.toString(), color = Color.White.copy(alpha = .8f), style = MaterialTheme.typography.bodySmall) }
                 val scores = currentRatings ?: item.rating?.let { MediaRatings(tmdbScore = it.toFloat()) }
                 if (scores != null) MultiRatingPills(scores, prefs = ratings)
+            }
+            androidx.compose.material3.Button(onClick, Modifier.heightIn(min = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian)) {
+                Text(stringResource(R.string.common_details), fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -1250,15 +1344,15 @@ fun ContinueWatchingCard(
     val currentRatings = rememberMobileCurrentRatings(entry.item.copy(ratings = ratings), refreshRating)
     Column(
         modifier = modifier
-            .width(220.dp)
+            .width((LocalConfiguration.current.screenWidthDp * .46f).coerceIn(152f, 290f).dp)
             .testTag("continue_watching_card:${entry.item.id}")
             .combinedClickable(onClick = onClick, onLongClick = onManage),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(124.dp)
-                .clip(RoundedCornerShape(8.dp)),
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp)),
         ) {
             // Content-policy hardening: placeholder items get no real image
             val cwImageModel = if (entry.item.isContentPlaceholder) null
@@ -1308,22 +1402,6 @@ fun ContinueWatchingCard(
                 trackColor = Snow.copy(alpha = 0.15f),
             )
 
-            // Play icon center
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .align(Alignment.Center)
-                    .clip(CircleShape)
-                    .background(Obsidian.copy(alpha = 0.6f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Default.PlayArrow,
-                    contentDescription = stringResource(R.string.common_play),
-                    tint = Snow,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
         }
 
         Spacer(Modifier.height(6.dp))
@@ -1334,13 +1412,8 @@ fun ContinueWatchingCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (entry.season != null && entry.episode != null) {
-            Text(
-                text = "S${entry.season}E${entry.episode}",
-                style = MaterialTheme.typography.bodySmall,
-                color = Torve.colors.textTertiary,
-            )
-        }
+        Text(queueCaption(entry), style = MaterialTheme.typography.bodySmall, color = Torve.colors.textSecondary,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

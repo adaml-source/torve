@@ -82,6 +82,10 @@ data class ServerLibraryConnection(val provider: String, val url: String, val na
 }
 data class ServerLibraryTitle(val connection: ServerLibraryConnection, val detail: ServerLibraryDetail) {
     val key: String get() = "${connection.key}:${detail.entry.id}"
+    fun preferredVersion(quality: com.torve.domain.model.WatchNowQuality): ServerLibraryVersion? =
+        if (quality.preferred == 0) null else detail.versions.minByOrNull { quality.rank(it.title) }
+    fun preferenceRank(quality: com.torve.domain.model.WatchNowQuality) =
+        quality.rank(preferredVersion(quality)?.title ?: detail.video)
 }
 
 data class ServerLibraryQuery(val text: String = "", val sort: String = "title", val watched: String = "all",
@@ -119,7 +123,8 @@ internal fun ServerLibraryPage.withImdbFilter(minimum: Double, ratedEntries: Lis
 class ServerLibraryPlayback internal constructor(val connection: ServerLibraryConnection,
     val url: String, val title: String, private val headers: Map<String, String>,
     val initialAudioIndex: Int? = null, val initialSubtitleIndex: Int? = null, val subtitlesEnabled: Boolean? = null,
-    val nativeFallback: PlexPlaybackFallback? = null) {
+    val nativeFallback: PlexPlaybackFallback? = null, internal val isPlexUhd: Boolean = false,
+    val qualityPlan: PlexPlaybackQuality? = null) {
     fun requestHeadersForPlayer(): Map<String, String> = headers.toMap()
 }
 

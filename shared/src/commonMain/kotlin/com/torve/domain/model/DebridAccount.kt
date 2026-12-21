@@ -3,19 +3,11 @@ package com.torve.domain.model
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class DebridServiceType {
+expect enum class DebridServiceType {
     REAL_DEBRID,
-    ALL_DEBRID,
-    PREMIUMIZE,
-    TORBOX;
+    ALL_DEBRID;
 
     val label: String
-        get() = when (this) {
-            REAL_DEBRID -> "Real Debrid"
-            ALL_DEBRID -> "All Debrid"
-            PREMIUMIZE -> "Premiumize Me"
-            TORBOX -> "Torbox"
-        }
 }
 
 @Serializable
@@ -81,6 +73,7 @@ data class StreamPreferences(
     val nextEpisodePreloadBufferSeconds: Int = 30,
     val nextEpisodePreloadMaxBytes: Long = 128L * 1024L * 1024L,
     val nextEpisodePreloadWifiOnly: Boolean = true,
+    val watchNowQuality: WatchNowQuality = WatchNowQuality(),
 )
 
 @Serializable

@@ -32,6 +32,8 @@ import com.torve.android.ui.system.TorveModalBottomSheet as ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,8 +98,8 @@ fun CategoryManagerSheet(
             Spacer(Modifier.height(12.dp))
 
             // Global Select All / Deselect All
-            val hiddenLower = hiddenCategories.map { it.lowercase() }.toSet()
-            val allHidden = categories.all { it.name.lowercase() in hiddenLower }
+            val hiddenLower = remember(hiddenCategories) { hiddenCategories.mapTo(hashSetOf()) { it.lowercase() } }
+            val allHidden = remember(categories, hiddenLower) { categories.all { it.name.lowercase() in hiddenLower } }
             val noneHidden = hiddenCategories.isEmpty()
 
             Row(
@@ -131,8 +133,13 @@ fun CategoryManagerSheet(
             Spacer(Modifier.height(8.dp))
 
             // Group categories by country code
-            val grouped = categories.groupBy { it.countryCode ?: "Other" }
-                .toSortedMap(compareBy { if (it == "Other") "zzz" else it.lowercase() })
+            val grouped = remember(categories) {
+                categories.groupBy { it.countryCode ?: "Other" }
+                    .toSortedMap(compareBy { if (it == "Other") "zzz" else it.lowercase() })
+            }
+            val visibleCounts = remember(grouped, hiddenLower) {
+                grouped.mapValues { (_, rows) -> rows.count { it.name.lowercase() !in hiddenLower } }
+            }
 
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -141,7 +148,7 @@ fun CategoryManagerSheet(
                 grouped.forEach { (country, countryCats) ->
                     // Country header with bulk toggle
                     item(key = "country_$country") {
-                        val countryHiddenCount = countryCats.count { it.name.lowercase() in hiddenLower }
+                        val countryHiddenCount = countryCats.size - visibleCounts.getValue(country)
                         val allCountryHidden = countryHiddenCount == countryCats.size
                         val someCountryHidden = countryHiddenCount > 0 && !allCountryHidden
 
@@ -156,7 +163,7 @@ fun CategoryManagerSheet(
                                     if (allCountryHidden) onShowCountry(country)
                                     else onHideCountry(country)
                                 },
-                                modifier = Modifier.size(32.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     imageVector = when {
@@ -181,7 +188,7 @@ fun CategoryManagerSheet(
 
                             Spacer(Modifier.width(8.dp))
 
-                            val totalChannels = countryCats.sumOf { it.channelCount }
+                            val totalChannels = remember(countryCats) { countryCats.sumOf { it.channelCount } }
                             val visibleCount = countryCats.size - countryHiddenCount
                             Text(
                                 text = localizedUiText("$visibleCount/${countryCats.size} categories · $totalChannels ch"),
@@ -229,6 +236,7 @@ private fun CategoryToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(onClick = onToggle)
             .background(
                 if (isHidden) Gunmetal.copy(alpha = 0.3f) else Gunmetal,

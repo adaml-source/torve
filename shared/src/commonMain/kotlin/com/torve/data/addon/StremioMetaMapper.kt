@@ -7,21 +7,45 @@ import com.torve.domain.model.Season
 import com.torve.domain.model.Episode
 import com.torve.domain.model.CastMember
 
+private const val TMDB_ADDON = "tmdb-addon"
+private val imdbTitle = Regex("tt[0-9]{5,12}")
+private val imdbTitleLink = Regex("""https://(?:(?:www|m)\.)?imdb\.com/title/(tt[0-9]{5,12})/?(?:[?#][^\s]*)?""")
+
+internal fun String.imdbTitleOrNull(): String? = takeIf { imdbTitle.matches(it) }
+internal fun String.tmdbNumberOrNull(): Int? =
+    takeIf { it.length in 1..10 && it.all { c -> c in '0'..'9' } }?.toIntOrNull()?.takeIf { it > 0 }
+
+private fun List<StremioLink>.linkedImdbTitle(): String? {
+    var match: String? = null
+    for (link in this) {
+        val candidate = imdbTitleLink.matchEntire(link.url)?.groupValues?.get(1) ?: continue
+        if (match != null && match != candidate) return null
+        match = candidate
+    }
+    return match
+}
+
 /**
  * Maps Stremio catalog meta objects to the app's MediaItem domain model.
  */
 fun StremioMeta.toCatalogueMediaItem(manifestId: String): MediaItem {
-    val item = toMediaItem()
+    val item = toMediaItem(manifestId)
     // TMDB Addon 3.x parseMedia puts TMDB vote_average in imdbRating.
-    // Its /meta response instead performs an IMDb lookup. Scope the workaround
-    // to catalogue records from that manifest; explicit provider ratings win.
-    return if (manifestId == "tmdb-addon" && nativeRatings == null) item.copy(
+    // Its /meta response also falls back to vote_average if the IMDb lookup
+    // fails. Only the extension's explicit torve_ratings separates those scores.
+    return if (manifestId == TMDB_ADDON && nativeRatings == null) item.copy(
         ratings = item.rating?.takeIf { it > 0 && it <= 10 }?.let {
             com.torve.domain.model.MediaRatings(tmdbScore = it.toFloat())
         }) else item
 }
 
-fun StremioMeta.toMediaItem(): MediaItem {
+internal fun StremioMeta.toExtensionDetail(manifestId: String): MediaItem =
+    if (manifestId == TMDB_ADDON) copy(imdbRating = null).toMediaItem(manifestId)
+    else toMediaItem(manifestId)
+
+fun StremioMeta.toMediaItem(): MediaItem = toMediaItem(manifestId = null)
+
+private fun StremioMeta.toMediaItem(manifestId: String?): MediaItem {
     val notice = catalogueNoticeOrNull()
     val mediaType = when (type.lowercase()) {
         "movie" -> MediaType.MOVIE
@@ -32,10 +56,21 @@ fun StremioMeta.toMediaItem(): MediaItem {
     val parsedYear = releaseInfo?.take(4)?.toIntOrNull()
         ?: year?.take(4)?.toIntOrNull()
 
-    val parsedRating = imdbRating?.toDoubleOrNull()
+    val parsedRating = if (manifestId == TMDB_ADDON && nativeRatings != null) nativeRatings.tmdbScore?.toDouble()
+        else imdbRating?.toDoubleOrNull()?.takeIf { it > 0 && it <= 10 }
 
-    val imdbId = this.imdbId?.takeIf { it.matches(Regex("tt[0-9]+")) }
-        ?: if (id.startsWith("tt")) id else null
+    // Keep id untouched for playback. Only the known TMDB addon has a
+    // numeric ID namespace. Other providers must declare typed identities.
+    val sourceTmdb = when {
+        id.startsWith("tmdb:") -> id.removePrefix("tmdb:").tmdbNumberOrNull()
+        manifestId == TMDB_ADDON -> id.tmdbNumberOrNull()
+        else -> null
+    }
+    val sourceImdb = id.removePrefix("imdb:").imdbTitleOrNull()
+    val declaredTmdb = tmdbId?.takeIf { it > 0 }
+    val declaredImdb = imdbId?.imdbTitleOrNull()
+    val conflict = (sourceTmdb != null && declaredTmdb != null && sourceTmdb != declaredTmdb) ||
+        (sourceImdb != null && declaredImdb != null && sourceImdb != declaredImdb)
 
     val credits = (appExtras?.cast.orEmpty() + cast.map { StremioAppCast(name = it) })
         .map { it.copy(name = it.name.trim()) }.filter { it.name.isNotEmpty() }.distinctBy { it.name.lowercase() }
@@ -48,8 +83,8 @@ fun StremioMeta.toMediaItem(): MediaItem {
 
     return MediaItem(
         id = id,
-        tmdbId = id.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:")?.toIntOrNull()?.takeIf { it > 0 },
-        imdbId = imdbId,
+        tmdbId = sourceTmdb ?: if (conflict) null else declaredTmdb,
+        imdbId = sourceImdb ?: if (conflict) null else declaredImdb ?: links.linkedImdbTitle(),
         type = mediaType,
         title = name,
         catalogueNotice = notice,

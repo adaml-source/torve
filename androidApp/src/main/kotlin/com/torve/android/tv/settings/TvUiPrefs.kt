@@ -7,11 +7,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.torve.android.BuildConfig
 import androidx.compose.ui.platform.LocalContext
+import com.torve.android.BuildConfig
 
 private const val TV_UI_PREFS_NAME = "tv_ui_prefs"
 const val TV_REDUCE_MOTION_KEY = "tv_reduce_motion"
+private const val TV_HOME_CAROUSEL_KEY = "tv_home_carousel"
+private const val TV_SYNOPSIS_SCROLL_KEY = "tv_synopsis_scroll"
 const val TV_SHOW_POSTER_RATINGS_KEY = "tv_show_poster_ratings"
 private const val TV_IPTV_AUTO_RELOAD_KEY = "tv_iptv_auto_reload"
 private const val TV_SUBTITLE_POSITION_KEY = "tv_subtitle_position"
@@ -48,9 +50,19 @@ fun tvFocusPreviewPolicy(context: Context, owner: String?): TvFocusPreviewPolicy
     )
 }
 
+internal const val PREVIEW_TRAILERS_KEY = "inline_trailers"
+internal const val PREVIEW_YOUTUBE_KEY = "inline_trailer_youtube"
+
 fun setTvFocusPreview(context: Context, owner: String?, key: String, enabled: Boolean) {
-    context.getSharedPreferences(TV_UI_PREFS_NAME, Context.MODE_PRIVATE).edit()
-        .putBoolean(previewPrefix(owner) + key, enabled).apply()
+    val prefs = context.getSharedPreferences(TV_UI_PREFS_NAME, Context.MODE_PRIVATE)
+    val prefix = previewPrefix(owner)
+    val edit = prefs.edit().putBoolean(prefix + key, enabled)
+    // Both Settings and the poster menu use this path. Only an explicit
+    // off -> on transition opts in. Keep a later manual opt-out on relaunch.
+    if (key == PREVIEW_TRAILERS_KEY && enabled && !prefs.getBoolean(prefix + key, false)) {
+        edit.putBoolean(prefix + PREVIEW_YOUTUBE_KEY, true)
+    }
+    edit.apply()
 }
 
 @Composable
@@ -162,18 +174,37 @@ fun setTvSeeAllPosterColumns(context: Context, columns: Int) {
         .apply()
 }
 
+fun setTvHomeCarouselEnabled(context: Context, enabled: Boolean) {
+    context.getSharedPreferences(TV_UI_PREFS_NAME, Context.MODE_PRIVATE).edit()
+        .putBoolean(TV_HOME_CAROUSEL_KEY, enabled).apply()
+}
+
 @Composable
-fun rememberTvReduceMotionPreference(): Boolean {
+fun rememberTvHomeCarouselPreference(): Boolean = rememberTvBooleanPreference(TV_HOME_CAROUSEL_KEY, true)
+
+fun setTvSynopsisScrollEnabled(context: Context, enabled: Boolean) {
+    context.getSharedPreferences(TV_UI_PREFS_NAME, Context.MODE_PRIVATE).edit()
+        .putBoolean(TV_SYNOPSIS_SCROLL_KEY, enabled).apply()
+}
+
+@Composable
+fun rememberTvSynopsisScrollPreference(): Boolean = rememberTvBooleanPreference(TV_SYNOPSIS_SCROLL_KEY, true)
+
+@Composable
+fun rememberTvReduceMotionPreference(): Boolean = rememberTvBooleanPreference(TV_REDUCE_MOTION_KEY, false)
+
+@Composable
+private fun rememberTvBooleanPreference(key: String, default: Boolean): Boolean {
     val context = LocalContext.current
     val prefs = remember(context) {
         context.getSharedPreferences(TV_UI_PREFS_NAME, Context.MODE_PRIVATE)
     }
-    var enabled by remember(prefs) { mutableStateOf(prefs.getBoolean(TV_REDUCE_MOTION_KEY, false)) }
+    var enabled by remember(prefs, key, default) { mutableStateOf(prefs.getBoolean(key, default)) }
 
-    DisposableEffect(prefs) {
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == TV_REDUCE_MOTION_KEY) {
-                enabled = prefs.getBoolean(TV_REDUCE_MOTION_KEY, false)
+    DisposableEffect(prefs, key, default) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, changed ->
+            if (changed == key || changed == null) {
+                enabled = prefs.getBoolean(key, default)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -206,4 +237,28 @@ fun rememberTvSeeAllPosterColumnsPreference(): Int {
     }
 
     return columns
+}
+
+
+internal val previewDelaysMs = listOf(0, 1000, 2500, 5000, 8000, 10000)
+
+internal fun setTvPreviewDelay(context: Context, owner: String?, value: Int) {
+    if (value in previewDelaysMs) context.getSharedPreferences(TV_UI_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit().putInt(previewPrefix(owner) + "trailer_delay_ms", value).apply()
+}
+
+@Composable
+internal fun rememberTvPreviewDelay(owner: String?): Int {
+    val prefs = LocalContext.current.getSharedPreferences(TV_UI_PREFS_NAME, Context.MODE_PRIVATE)
+    val key = previewPrefix(owner) + "trailer_delay_ms"
+    fun read() = prefs.getInt(key, 2500).takeIf { it in previewDelaysMs } ?: 2500
+    var value by remember(prefs, key) { mutableStateOf(read()) }
+    DisposableEffect(prefs, key) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, changed ->
+            if (changed == key) value = read()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return value
 }

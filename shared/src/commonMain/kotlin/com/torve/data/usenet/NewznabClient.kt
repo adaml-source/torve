@@ -227,7 +227,7 @@ class NewznabClient(
             404 -> "The indexer API address was not found (HTTP 404). Check its URL in Usenet settings."
             429 -> "The indexer usage limit has been reached (HTTP 429). Try again after it resets."
             else -> "The indexer returned HTTP ${response.status.value}. Try again later."
-        })
+        }, response.status.value)
         body
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
@@ -331,7 +331,7 @@ class NewznabClient(
     }
 }
 
-private class NewznabRequestFailure(message: String) : IllegalStateException(message)
+internal class NewznabRequestFailure(message: String, val status: Int) : IllegalStateException(message)
 
 @Serializable
 data class NewznabItem(

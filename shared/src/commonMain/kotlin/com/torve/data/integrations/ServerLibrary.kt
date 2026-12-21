@@ -150,6 +150,50 @@ class ServerLibrary(
             if (allowed() && scope == family.contentSessionKey()) results.filterNotNull().flatten() else emptyList()
         }
 
+    /** Only a server's trailer extra is eligible. Never fall through to the feature or resume it. */
+    @Throws(Exception::class)
+    suspend fun previewTrailer(item: MediaItem): ServerLibraryPlayback? = users.withPersonalDataScope {
+        if (!allowed()) return@withPersonalDataScope null
+        val session = family.contentSessionKey()
+        fun current() = allowed() && session == family.contentSessionKey()
+        for ((server, detail) in catalogueDetails(item, null, null, null)) {
+            if (!current()) return@withPersonalDataScope null
+            val parent = detail.entry.id
+            try {
+                fun ServerLibraryTrailer.direct() = videoKey == null && id.isNotBlank() && id != parent &&
+                    !id.startsWith("youtube:", ignoreCase = true)
+                val extra = detail.trailers.firstOrNull { it.direct() }
+                    ?: trailers(server.provider, server.url, parent).firstOrNull { it.direct() }
+                    ?: continue
+                users.checkPersonalScope()
+                if (!current()) return@withPersonalDataScope null
+                val route = playback(server.provider, server.url, extra.id, null, "off") ?: continue
+                users.checkPersonalScope()
+                return@withPersonalDataScope route.takeIf { current() }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                users.checkPersonalScope()
+                // An unavailable extra on one server should not block another matched copy.
+            }
+        }
+        null
+    }
+
+    /** Select a matched catalogue copy only. A deliberate server/track selection uses playbackVersion directly. */
+    @Throws(Exception::class)
+    suspend fun preferredPlayback(item: MediaItem, season: Int?, episode: Int?, provider: String,
+        quality: com.torve.domain.model.WatchNowQuality, preferNativeHdr10: Boolean): ServerLibraryPlayback? {
+        if (quality.preferred == 0 || (item.type == com.torve.domain.model.MediaType.SERIES && (season == null || episode == null))) return null
+        val session = family.contentSessionKey()
+        val target = catalogueDetails(item, null, season, episode)
+            .filter { it.connection.provider.equals(provider, true) && it.detail.entry.type in setOf("movie", "episode") }
+            .minByOrNull { it.preferenceRank(quality) } ?: return null
+        if (session != family.contentSessionKey()) return null
+        return playbackVersion(target.connection.provider, target.connection.url, target.detail.entry.id,
+            target.preferredVersion(quality)?.id, null, null, preferNativeHdr10)?.takeIf { session == family.contentSessionKey() }
+    }
+
     @Throws(Exception::class)
     suspend fun trailers(provider: String, serverUrl: String, id: String): List<ServerLibraryTrailer> = bound(provider, serverUrl) { _, c ->
         if (provider == "plex") plex.libraryDetail(id, serverUrl)?.trailers.orEmpty() else rest.extras(c!!, id)
@@ -221,7 +265,8 @@ class ServerLibrary(
                 val route = plex.libraryPlaybackWithTracks(id, device.getDeviceId(), serverUrl, audioId,
                     subtitleId?.let { if (it == "off") "0" else it }, preferNativeHdr10, versionId) ?: return@bound null
                 ServerLibraryPlayback(connection, route.url, route.title, route.requestHeadersForPlayer(),
-                    route.initialAudioIndex, route.initialSubtitleIndex, route.subtitlesEnabled, route.nativeFallback)
+                    route.initialAudioIndex, route.initialSubtitleIndex, route.subtitlesEnabled, route.nativeFallback, isPlexUhd = route.isUhd,
+                    qualityPlan = route.qualityPlan)
             } else rest.playback(c!!, connection, id, audioId, subtitleId, versionId)
         }
 

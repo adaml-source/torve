@@ -25,22 +25,38 @@ import kotlinx.coroutines.sync.withLock
 class CatalogAggregator(
     private val addonClient: StremioAddonClient,
 ) {
-    /** Continue the installed catalogue itself, never a global discovery feed. */
-    suspend fun shelfPage(addons: List<InstalledAddon>, shelfId: String, offset: Int): AddonShelfPage {
-        require(offset >= 0)
-        val sources = addons.filter { it.isEnabled && it.policyFlags?.shelfEligible != false }.flatMap { addon ->
+    private fun shelfSource(addons: List<InstalledAddon>, shelfId: String): Pair<InstalledAddon, AddonCatalog> {
+        val sources = addons.filter { it.isEnabled && it.policyFlags?.shelfEligible != false }.flatMap { installed ->
+            val addon = installed.forBrowsing()
             addon.manifest.catalogs.filter { addon.catalogueShelfId(it) == shelfId }
                 .map { addon to it }
         }
         require(sources.size == 1) { "Catalogue is no longer available" }
-        val (addon, catalog) = sources.single()
+        return sources.single()
+    }
+
+    internal fun shelfGenres(addons: List<InstalledAddon>, shelfId: String): List<com.torve.domain.model.Genre> {
+        val (addon, shelf) = shelfSource(addons, shelfId)
+        return AppleCataloguePolicy.genreChoices(addon, shelf).map { it.second }
+    }
+
+    /** Continue the installed catalogue itself, never a global discovery feed. */
+    suspend fun shelfPage(addons: List<InstalledAddon>, shelfId: String, offset: Int, genreId: Int? = null): AddonShelfPage {
+        require(offset >= 0)
+        val (addon, shelf) = shelfSource(addons, shelfId)
+        val genreQuery = genreId?.let { id ->
+            AppleCataloguePolicy.genreChoices(addon, shelf).firstOrNull { it.second.id == id }
+        }
+        val catalog = genreQuery?.first ?: shelf
         val paged = catalog.extra.any { it.name == "skip" }
         val response = addonClient.fetchCatalog(addon.manifestUrl.removeSuffix("/manifest.json").trimEnd('/'),
-            catalog.type, catalog.id, skip = offset.takeIf { paged && it > 0 }, failOnError = true)
+            catalog.type, catalog.id, skip = offset.takeIf { paged && it > 0 },
+            genre = genreQuery?.second?.name ?: if (ExtensionRuntimePolicy.userMetadataOnly) AppleCataloguePolicy.defaultGenre(catalog) else null,
+            failOnError = true)
         val rows = if (paged) response.metas else response.metas.drop(offset)
         val items = rows.map { it.copy(type = it.type.ifBlank { catalog.type }).toCatalogueMediaItem(addon.manifest.id)
             .copy(familySourceKey = "extension:${addon.manifest.id}", metadataSourceKey = com.torve.domain.player.MediaIdentityFactory.stableHash(addon.manifestUrl)) }
-        return AddonShelfPage(items, offset + rows.size, paged && rows.isNotEmpty())
+        return AddonShelfPage(items, offset + rows.size, paged && rows.isNotEmpty(), genreFilteredBySource = genreQuery != null)
     }
     /** Publish ready rows without waiting for unrelated catalogues. Network concurrency stays bounded. */
     suspend fun fetchHomeCatalogs(plan: List<HomeCatalogRequest>,
@@ -62,7 +78,8 @@ class CatalogAggregator(
                     val shelf = try { withTimeoutOrNull(if (extensionOnly) 15_000 else 2_000) {
                         val manifest = request.addon.manifest
                         val items = fetchCatalogItems(request.addon.manifestUrl.removeSuffix("/manifest.json").trimEnd('/'),
-                            request.catalog.type, request.catalog.id, limit = 20, manifestId = manifest.id, failOnError = true)
+                            request.catalog.type, request.catalog.id, genre = if (extensionOnly) AppleCataloguePolicy.defaultGenre(request.catalog) else null,
+                            limit = 20, manifestId = manifest.id, failOnError = true)
                             .map { it.copy(familySourceKey = "extension:${manifest.id}", metadataSourceKey = com.torve.domain.player.MediaIdentityFactory.stableHash(request.addon.manifestUrl)) }
                         received = true
                         if (items.isEmpty()) null else CatalogShelf(request.shelfId,
@@ -202,7 +219,8 @@ class CatalogAggregator(
     }
 }
 
-data class AddonShelfPage(val items: List<MediaItem>, val nextOffset: Int, val hasMore: Boolean)
+data class AddonShelfPage(val items: List<MediaItem>, val nextOffset: Int, val hasMore: Boolean,
+    val genreFilteredBySource: Boolean = false)
 
 /** Stremio catalogues are identified by (type, id), not id alone. Preserve old
  * keys for manifests whose IDs were already unique, so existing layouts stay put. */

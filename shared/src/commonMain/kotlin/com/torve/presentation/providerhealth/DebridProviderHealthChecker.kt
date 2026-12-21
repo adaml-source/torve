@@ -24,8 +24,7 @@ class DebridProviderHealthChecker(
     private val label: String = when (provider) {
         DebridServiceType.REAL_DEBRID -> "Real-Debrid"
         DebridServiceType.ALL_DEBRID -> "AllDebrid"
-        DebridServiceType.PREMIUMIZE -> "Premiumize"
-        DebridServiceType.TORBOX -> "TorBox"
+        else -> com.torve.domain.model.additionalServiceLabels.getValue(provider)
     }
 
     private suspend fun credential(): String? = apiKeySource()?.trim()?.takeIf {

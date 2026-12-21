@@ -16,6 +16,7 @@ internal suspend fun EpgParser.parseXmlTvToDbStreaming(
     resolveEpgChannelKey: ((String, String?) -> String?)?, batchSize: Int,
     maxProgrammesPerChannel: Int = 240, maxProgrammesTotal: Int = 150_000,
     onProgress: ((EpgBatchProgress) -> Unit)? = null,
+    channelMatcher: EpgChannelMatcher? = null,
 ): EpgDbParseStats {
     val started = TimeSource.Monotonic.markNow()
     val size = batchSize.coerceIn(50, 200)
@@ -35,7 +36,7 @@ internal suspend fun EpgParser.parseXmlTvToDbStreaming(
         db.torveQueries.transaction {
             channelBatch.forEach { (channel, key) ->
                 db.torveQueries.insertEpgChannel(user_id = userId, playlist_id = playlistId, generation_id = generationId,
-                    channel_id = key, epg_channel_key = key, xmltv_channel_id = channel.id,
+                    channel_id = channelMatcher?.scheduleKey(channel.id) ?: key, epg_channel_key = key, xmltv_channel_id = channel.id,
                     display_name = channel.displayName, icon_url = channel.iconUrl, updated_at = Clock.System.now().toEpochMilliseconds())
             }
             programmeBatch.forEach { (programme, key) ->
@@ -51,7 +52,11 @@ internal suspend fun EpgParser.parseXmlTvToDbStreaming(
     }
     fun resolve(id: String, name: String?): String? {
         if (id in mapping) return mapping[id]
-        val key = if (resolveEpgChannelKey != null) resolveEpgChannelKey(id, name) else id
+        val key = when {
+            channelMatcher != null -> channelMatcher.registerProgrammeId(id)
+            resolveEpgChannelKey != null -> resolveEpgChannelKey(id, name)
+            else -> id
+        }
         mapping[id] = key
         return key
     }
@@ -65,13 +70,17 @@ internal suspend fun EpgParser.parseXmlTvToDbStreaming(
     }
     try {
         try {
-            readXmlTvRecords(readChunk, ::parseXmltvTimestamp, { value ->
+            readXmlTvRecords(readChunk, ::parseXmltvTimestamp, { value, names ->
                 channelsSeen++
                 if (channelsSeen > 120_000) throw EpgStreamLimitException("XMLTV channel limit exceeded")
-                metadata[value.id] = value
-                mapping.remove(value.id)
-                val key = resolve(value.id, value.displayName)
-                if (key != null && (channelFilter == null || key in channelFilter)) channel(value, key)
+                if (channelMatcher != null) {
+                    mapping[value.id] = channelMatcher.register(value.id, names, value.iconUrl)
+                } else {
+                    metadata[value.id] = value
+                    mapping.remove(value.id)
+                    val key = resolve(value.id, value.displayName)
+                    if (key != null && (channelFilter == null || key in channelFilter)) channel(value, key)
+                }
             }, { value ->
                 seen++
                 if (seen > 2_000_000 || kept >= maxProgrammesTotal.coerceAtLeast(1)) { aborted = true; throw EpgScanComplete() }
@@ -83,10 +92,10 @@ internal suspend fun EpgParser.parseXmlTvToDbStreaming(
                         val key = resolve(value.channelId, info?.displayName)
                         when {
                             key == null -> unmapped++
-                            channelFilter != null && key !in channelFilter -> filtered++
+                            channelMatcher == null && channelFilter != null && key !in channelFilter -> filtered++
                             (counts[key] ?: 0) >= maxProgrammesPerChannel.coerceAtLeast(1) -> capped++
                             else -> {
-                                channel(info ?: EpgChannel(value.channelId, key), key)
+                                if (channelMatcher == null) channel(info ?: EpgChannel(value.channelId, key), key)
                                 programmeBatch += value to key; kept++; counts[key] = (counts[key] ?: 0) + 1
                                 if (programmeBatch.size >= size) flush()
                             }
@@ -96,6 +105,13 @@ internal suspend fun EpgParser.parseXmlTvToDbStreaming(
                 if (seen % 25_000 == 0) progress()
             })
         } catch (_: EpgScanComplete) { /* A bounded, deliberately truncated generation. */ }
+        // Resolve competing names only after seeing the complete channel list.
+        // Variants share a schedule, even when their playlist keys differ.
+        channelMatcher?.matches(counts.keys)?.forEach { (key, source) ->
+            if (channelFilter == null || key in channelFilter) {
+                channel(EpgChannel(source.id, source.displayName, source.iconUrl), key)
+            }
+        }
         flush()
     } catch (error: Throwable) {
         db.torveQueries.transaction {
@@ -113,30 +129,44 @@ private class EpgScanComplete : RuntimeException()
 /** XML tokenization is incremental and strictly checks balanced tags and feed completion. */
 internal suspend fun readXmlTvRecords(
     readChunk: suspend (ByteArray) -> Int, timestamp: (String) -> Long,
-    onChannel: (EpgChannel) -> Unit, onProgramme: (EpgProgramme) -> Unit,
+    onChannel: (EpgChannel, List<String>) -> Unit, onProgramme: (EpgProgramme) -> Unit,
 ) {
     val bytes = ByteArray(64 * 1024)
     val decoder = EpgUtf8Decoder()
+    // The same half-hour boundaries repeat across thousands of channels.
+    val times = mutableMapOf<String, Long>()
+    fun parseTime(value: String?): Long {
+        if (value.isNullOrBlank() || value.length > 64) return 0L
+        if (times.size >= 8192) times.clear()
+        return times.getOrPut(value) { timestamp(value) }
+    }
     var buffer = ""
     val stack = mutableListOf<String>()
     var rootSeen = false; var rootClosed = false
-    var id = ""; var start = 0L; var stop = 0L; var display = ""; var icon: String? = null; var title = ""
+    var id = ""; var start = 0L; var stop = 0L; var icon: String? = null; var title = ""
+    val names = mutableListOf<String>()
     var subtitle: String? = null; var description: String? = null
     var text = StringBuilder()
     fun appendText(value: String, cdata: Boolean = false) {
-        if (stack.lastOrNull() !in setOf("display-name", "title", "sub-title", "desc")) return
+        if (value.isEmpty()) return
+        when (stack.lastOrNull()) {
+            "display-name", "title", "sub-title", "desc" -> Unit
+            else -> return
+        }
         if (text.length < 2048) text.append((if (cdata) value else xmlTvText(value)).take(2048 - text.length))
     }
     fun end(name: String) {
         check(stack.lastOrNull() == name) { "Malformed XMLTV closing tag" }
         if (stack.size == 3) {
-            if (name == "display-name" && display.isEmpty()) display = text.toString().trim().take(120)
+            if (name == "display-name" && stack[1] == "channel" && names.size < 32) {
+                text.toString().trim().take(120).takeIf { it.isNotBlank() }?.let(names::add)
+            }
             if (name == "title" && title.isEmpty()) title = text.toString().trim().take(120)
             if (name == "sub-title" && subtitle == null) subtitle = text.toString().trim().take(120).ifBlank { null }
             if (name == "desc" && description == null) description = text.toString().trim().ifBlank { null }
         }
         if (stack.size == 2) {
-            if (name == "channel" && id.isNotBlank()) onChannel(EpgChannel(id, display.ifBlank { id }, icon))
+            if (name == "channel" && id.isNotBlank()) onChannel(EpgChannel(id, names.firstOrNull() ?: id, icon), names.toList())
             if (name == "programme") onProgramme(EpgProgramme(id, start, stop, title.ifBlank { "Unknown" },
                 subTitle = subtitle, description = description))
         }
@@ -190,16 +220,16 @@ internal suspend fun readXmlTvRecords(
                                 check(name == "tv" && !rootSeen && !rootClosed) { "Not an XMLTV feed" }; rootSeen = true
                             }
                             check(stack.size < 64) { "XMLTV nesting limit exceeded" }
-                            val attrs = xmlTvAttributes(raw.drop(name.length))
                             stack += name
                             if (stack.size == 2) {
+                                val attrs = xmlTvAttributes(raw, name.length)
                                 id = attrs[if (name == "programme") "channel" else "id"].orEmpty()
-                                start = timestamp(attrs["start"].orEmpty()); stop = timestamp(attrs["stop"].orEmpty())
-                                display = ""; icon = null; title = ""; subtitle = null; description = null
+                                start = parseTime(attrs["start"]); stop = parseTime(attrs["stop"])
+                                names.clear(); icon = null; title = ""; subtitle = null; description = null
                             }
                             if (stack.size == 3) {
                                 text = StringBuilder()
-                                if (name == "icon" && stack[1] == "channel") icon = attrs["src"]
+                                if (name == "icon" && stack[1] == "channel") icon = xmlTvAttributes(raw, name.length)["src"]
                             }
                             if (raw.endsWith('/')) end(name)
                         }
@@ -225,12 +255,33 @@ private fun xmlTvTagEnd(value: String, from: Int): Int {
     }
     return -1
 }
-private val xmlTvAttribute = Regex("""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
-private fun xmlTvAttributes(value: String): Map<String, String> = xmlTvAttribute.findAll(value).associate {
-    it.groupValues[1] to xmlTvText(it.groups[2]?.value ?: it.groups[3]?.value.orEmpty())
+// Read quoted attributes in either order without running a regex per XML tag.
+private fun xmlTvAttributes(value: String, start: Int): Map<String, String> {
+    val result = mutableMapOf<String, String>()
+    var index = start
+    fun spaces() { while (index < value.length && value[index].isWhitespace()) index++ }
+    while (index < value.length) {
+        spaces()
+        if (index == value.length || value[index] == '/') break
+        val name = index
+        while (index < value.length && !value[index].isWhitespace() && value[index] != '=') index++
+        val key = value.substring(name, index)
+        spaces()
+        check(key.isNotEmpty() && value.getOrNull(index++) == '=') { "Invalid XMLTV attribute" }
+        spaces()
+        val quote = value.getOrNull(index++)
+        check(quote == '"' || quote == '\'') { "Unquoted XMLTV attribute" }
+        val end = value.indexOf(quote, index)
+        check(end >= index) { "Incomplete XMLTV attribute" }
+        if (key == "id" || key == "start" || key == "stop" || key == "channel" || key == "src") {
+            result[key] = xmlTvText(value.substring(index, end))
+        }
+        index = end + 1
+    }
+    return result
 }
 private val xmlTvEntity = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);")
-private fun xmlTvText(value: String): String = xmlTvEntity.replace(value) {
+private fun xmlTvText(value: String): String = if ('&' !in value) value else xmlTvEntity.replace(value) {
     when (val entity = it.groupValues[1]) {
         "amp" -> "&"; "lt" -> "<"; "gt" -> ">"; "quot" -> "\""; "apos" -> "'"
         else -> {

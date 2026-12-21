@@ -93,6 +93,7 @@ fun ChannelsScreen(
     viewModel: ChannelsViewModel = koinInject(),
 ) {
     val state by viewModel.state.collectAsState()
+    val guideMemory = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val availableCountries = remember(state.availableCountries, state.selectedCountries, state.allCategories,
         state.categories, state.groupedChannels) { MobileChannelCountryFilter.available(state) }
     val countryCategories = remember(state.categories, state.selectedCountries) {
@@ -285,16 +286,18 @@ fun ChannelsScreen(
                         onChannelFavorite = { viewModel.toggleFavorite(it) },
                     )
 
-                    ChannelsSubTab.GUIDE -> MobileChannelsGuide(
-                        state = state,
-                        categories = countryCategories,
-                        onGroupSelected = viewModel::loadCategoryChannels,
-                        onRetry = viewModel::retryGuideLoad,
-                        onChannelPlay = { channel ->
-                            viewModel.recordChannelViewed(channel)
-                            onChannelPlay(channel)
-                        },
-                    )
+                    ChannelsSubTab.GUIDE -> guideMemory.SaveableStateProvider("guide:" + state.selectedPlaylistId) {
+                        MobileChannelsGuide(
+                            state = state,
+                            categories = countryCategories,
+                            onGroupSelected = viewModel::loadCategoryChannels,
+                            onRetry = viewModel::retryGuideLoad,
+                            onChannelPlay = { channel ->
+                                viewModel.recordChannelViewed(channel)
+                                onChannelPlay(channel)
+                            },
+                        )
+                    }
 
                     ChannelsSubTab.MOVIES -> VodMoviesContent(
                         categories = state.vodCategories,

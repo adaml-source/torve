@@ -255,6 +255,7 @@ internal fun ServerLibraryDetail(entry: ServerLibraryEntry, connection: ServerLi
             val value = detail!!
 
             val selectedVersion = value.versions.firstOrNull { it.id == versionId }
+                ?: com.torve.data.integrations.ServerLibraryTitle(connection, value).preferredVersion(prefs.watchNowQuality)
             versionId = selectedVersion?.id
             val availableAudio = selectedVersion?.audio ?: value.audioOptions
             val availableSubtitles = selectedVersion?.subtitles ?: value.subtitleOptions
@@ -376,7 +377,7 @@ internal fun ServerLibraryDetail(entry: ServerLibraryEntry, connection: ServerLi
 
                 if (!settings.state.value.serverLibraries.any { it.key == route.connection.key }) error("Connection changed")
 
-                PendingAuthenticatedPlayback.stage(route.url, users.currentDataUserId(), route.requestHeadersForPlayer(),
+                PendingAuthenticatedPlayback.stage(route.url, users.currentDataUserId(), route.requestHeadersForPlayer(), quality = route.qualityPlan,
 
                     tracks = ServerInitialTracks(route.initialAudioIndex, route.initialSubtitleIndex, route.subtitlesEnabled))
 

@@ -115,7 +115,6 @@ internal fun TvEpgGrid(
     playlistId: String? = null,
     windowStartMs: Long,
     windowEndMs: Long,
-    canPageBackward: Boolean,
     canPageForward: Boolean,
     focusRowIndex: Int,
     focusColIndex: Int,
@@ -161,7 +160,7 @@ internal fun TvEpgGrid(
     }
 
     val targetRow = focusRowIndex.coerceIn(0, (channels.lastIndex).coerceAtLeast(0))
-    val targetCol = focusColIndex.coerceAtLeast(0)
+    val targetCol = focusColIndex
     var lastVerticalMoveMs by remember { mutableLongStateOf(0L) }
 
     // Compose an offscreen restored row before its requester runs. Visible rows
@@ -302,7 +301,6 @@ internal fun TvEpgGrid(
                             windowStartMs = windowStartMs,
                             windowEndMs = windowEndMs,
                             timelineWidth = timelineWidth,
-                            canPageBackward = canPageBackward,
                             canPageForward = canPageForward,
                             rowIndex = rowIndex,
                             focusTargetRow = targetRow,
@@ -542,7 +540,6 @@ private fun EpgChannelRow(
     windowStartMs: Long,
     windowEndMs: Long,
     timelineWidth: androidx.compose.ui.unit.Dp,
-    canPageBackward: Boolean,
     canPageForward: Boolean,
     rowIndex: Int,
     focusTargetRow: Int,

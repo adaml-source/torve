@@ -97,7 +97,7 @@ internal class PhonePlexConnection(
 
     fun stage(route: PlexMediaPlayback): Boolean {
         if (!isCurrent() || servers.none { it.url == route.server.url }) return false
-        PendingAuthenticatedPlayback.stage(route.url, owner, route.requestHeadersForPlayer(), tracks = route.initialTracks())
+        PendingAuthenticatedPlayback.stage(route.url, owner, route.requestHeadersForPlayer(), quality = route.qualityPlan, tracks = route.initialTracks())
         return true
     }
 }

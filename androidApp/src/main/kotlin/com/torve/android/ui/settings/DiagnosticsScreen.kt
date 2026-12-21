@@ -50,6 +50,7 @@ import org.koin.compose.koinInject
 fun DiagnosticsScreen(
     onBack: () -> Unit,
     viewModel: SettingsViewModel = koinInject(),
+    onCloudStorage: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
@@ -84,7 +85,8 @@ fun DiagnosticsScreen(
                 Text(localizedUiText("Build: release"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 Text(localizedUiText("Device: ${Build.MANUFACTURER} ${Build.MODEL}"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 Text(localizedUiText("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                Text(localizedUiText("Region: ${state.regionCode}"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text("Device region · ${java.util.Locale.getDefault().displayCountry.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
+                Text(localizedUiText("Catalogue region · ${state.regionCode}"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -93,11 +95,13 @@ fun DiagnosticsScreen(
         Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Charcoal)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(stringResource(R.string.diagnostics_service_health), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                StatusRow(localizedUiText("Cloud"), state.debridConnected)
+                if (state.debridConnected) StatusRow(localizedUiText("Playback accounts"), true)
+                if (onCloudStorage != null) OutlinedButton(onClick = onCloudStorage) { Text("Cloud storage") }
                 StatusRow(localizedUiText("Trakt"), state.traktConnected)
                 StatusRow(localizedUiText("SIMKL"), state.simklConnected)
-                StatusRow(localizedUiText("Jellyfin"), state.jellyfinApiKey.isNotBlank())
-                StatusRow(localizedUiText("Plex"), state.plexConnected)
+                StatusRow(localizedUiText("Jellyfin"), state.jellyfinSaved || state.jellyfinServers.isNotEmpty())
+                StatusRow(localizedUiText("Emby"), state.embyServers.isNotEmpty())
+                StatusRow(localizedUiText("Plex"), state.plexAccountConnected || state.plexServers.isNotEmpty())
                 StatusRow(localizedUiText("AI (${state.aiProvider.name})"), state.activeAiApiKey.isNotBlank())
                 StatusRow(localizedUiText("MDBList"), state.mdblistApiKey.isNotBlank())
             }
@@ -166,9 +170,10 @@ fun DiagnosticsScreen(
         Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Charcoal)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(stringResource(R.string.diagnostics_integrations_detail), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                DiagRow(localizedUiText("Jellyfin URL"), if (state.jellyfinServerUrl.isNotBlank()) state.jellyfinServerUrl else "Not configured")
+                DiagRow("Jellyfin servers", state.jellyfinServers.size.toString())
+                DiagRow("Emby servers", state.embyServers.size.toString())
                 DiagRow(localizedUiText("Jellyfin profiles"), "${state.jellyfinProfiles.size}")
-                DiagRow(localizedUiText("Plex URL"), if (state.plexServerUrl.isNotBlank()) state.plexServerUrl else "Not configured")
+                DiagRow("Plex servers", state.plexServers.size.toString())
                 DiagRow(localizedUiText("Plex connected"), state.plexConnected.toString())
                 DiagRow(localizedUiText("Trakt scrobble"), state.traktScrobbleEnabled.toString())
                 DiagRow(localizedUiText("Theme"), state.themeMode.name)
@@ -262,10 +267,12 @@ private fun buildDiagnosticsText(
         "connectedDebridCount" to settingsState.connectedDebridProviders.size.toString(),
         "simklConnected" to settingsState.simklConnected.toString(),
         "jellyfinConfigured" to settingsState.jellyfinApiKey.isNotBlank().toString(),
-        "jellyfinUrl" to settingsState.jellyfinServerUrl.takeIf { it.isNotBlank() }.orEmpty(),
+        "jellyfinServers" to settingsState.jellyfinServers.size.toString(),
+        "embyServers" to settingsState.embyServers.size.toString(),
         "plexConnected" to settingsState.plexConnected.toString(),
-        "plexUrl" to settingsState.plexServerUrl.takeIf { it.isNotBlank() }.orEmpty(),
-        "regionCode" to settingsState.regionCode,
+        "plexServers" to settingsState.plexServers.size.toString(),
+        "deviceRegion" to java.util.Locale.getDefault().country,
+        "catalogueRegion" to settingsState.regionCode,
         "traktLastSync" to (settingsState.traktLastSyncTime?.toString() ?: ""),
         "availabilityLastSync" to (settingsState.availabilityLastSyncTime?.toString() ?: ""),
         "libraryOverlayLastSync" to (settingsState.libraryOverlayLastSyncTime?.toString() ?: ""),

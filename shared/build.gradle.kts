@@ -117,7 +117,9 @@ kotlin {
             api(libs.koin.core)
         }
 
+        // Native provider clients are shared by Android and desktop only.
         androidMain {
+            kotlin.srcDir("src/fullProvidersMain/kotlin")
             kotlin.srcDir(generateAndroidTmdbApiKey)
             dependencies {
                 implementation(libs.ktor.okhttp)
@@ -129,6 +131,7 @@ kotlin {
         }
 
         val desktopMain by getting {
+            kotlin.srcDir("src/fullProvidersMain/kotlin")
             dependencies {
                 implementation(libs.ktor.cio)
                 implementation(libs.sqldelight.sqlite)
@@ -147,12 +150,16 @@ kotlin {
         iosMain { kotlin.setSrcDirs(emptyList<String>()) }
 
         val desktopTest by getting {
+            kotlin.srcDir("src/fullProvidersTest/kotlin")
             dependencies {
                 implementation(libs.kotlin.test)
                 implementation(libs.kotlinx.coroutines.test)
             }
         }
 
+        matching { it.name == "androidUnitTest" || it.name == "androidHostTest" }.configureEach {
+            kotlin.srcDir("src/fullProvidersTest/kotlin")
+        }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)

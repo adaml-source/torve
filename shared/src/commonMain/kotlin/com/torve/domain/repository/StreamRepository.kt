@@ -37,6 +37,7 @@ data class StreamFetchResult(
     val filterFeedback: StreamRuntimeFilterFeedback = StreamRuntimeFilterFeedback(),
     val providerStats: List<com.torve.domain.model.ProviderSourceStat> = emptyList(),
     val sourceErrors: List<String> = emptyList(),
+    val noSourceConfigured: Boolean = false,
 )
 
 interface StreamRepository {

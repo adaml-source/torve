@@ -144,7 +144,7 @@ fun StreamPickerSheet(
                         style = MaterialTheme.typography.titleLarge,
                         color = Snow,
                     )
-                    Text(
+                    if (filteredStreams.isNotEmpty()) Text(
                         text = stringResource(R.string.picker_streams_found, filteredStreams.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = Silver,
@@ -164,7 +164,23 @@ fun StreamPickerSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
             ) {
-                item {
+                if (filteredStreams.isEmpty() && streams.isNotEmpty() && !isResolving &&
+                    !languagePicker.checking && !isLoadingMoreSources) {
+                    val notice = com.torve.presentation.detail.SourceLookupPresentation.notice(
+                        streams.size, 0, false, 0, null, sourceStatistics, false)
+                    if (notice != null) item {
+                        Text(localizedUiText(notice.title), style = MaterialTheme.typography.titleMedium, color = Snow)
+                        Text(localizedUiText(notice.detail), color = Silver, modifier = Modifier.padding(vertical = 10.dp))
+                        Button(onClick = {
+                            languagePicker.language = ""
+                            languagePicker.provider = "ALL"
+                        }, colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian)) {
+                            Text(localizedUiText(notice.action))
+                        }
+                    }
+                    return@LazyColumn
+                }
+                if (streams.isNotEmpty()) item {
                     SourceLanguageControls(languagePicker, textColor = Silver, extraFilter = {
                         SourceFilterButton(
                             onClick = {
@@ -190,7 +206,7 @@ fun StreamPickerSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        com.torve.android.ui.community.SourceStatisticsButton(sourceStatistics, isLoadingMoreSources)
+                        if (sourceStatistics.isNotEmpty()) com.torve.android.ui.community.SourceStatisticsButton(sourceStatistics, isLoadingMoreSources)
                         onRefresh?.let { refresh ->
                             TextButton(onClick = refresh, enabled = !isResolving && !isLoadingMoreSources) {
                                 Text(localizedUiText("Refresh"))
@@ -199,6 +215,10 @@ fun StreamPickerSheet(
                     }
                 }
 
+                if (sourceStatistics.any { it.failed } && filteredStreams.isNotEmpty()) item {
+                    Text(localizedUiText("Some providers couldn’t finish. Available results are shown."),
+                        style = MaterialTheme.typography.bodySmall, color = Silver)
+                }
                 if (recommended != null && !isResolving) {
                     item {
                         Button(

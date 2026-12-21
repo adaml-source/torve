@@ -33,7 +33,7 @@ class RatingsEnricher(
     private val backendRatingsApi: BackendRatingsApi? = null,
     private val detailImdbApi: com.torve.data.ratings.CinemetaImdbRatingsApi? = null,
     private val installedImdbRating: (suspend (MediaItem) -> MediaRatings?)? = null,
-    private val externalImdbRating: (suspend (String, Boolean) -> com.torve.data.trakt.TraktPublicRating?)? = null,
+    private val externalTitleRatings: (suspend (String, Boolean) -> MediaRatings?)? = null,
 ) {
 
     private val imdbCache = mutableMapOf<String, String?>()
@@ -44,35 +44,36 @@ class RatingsEnricher(
         item.imdbId?.extractImdbIdOrNull() ?: item.id.extractImdbIdOrNull()
         ?: tmdbId?.let { resolveImdbIdForTmdb(item.type, it) }
 
+    private suspend fun externalScores(type: MediaType, imdbId: String): MediaRatings? {
+        val provider = externalTitleRatings ?: return null
+        val key = type to imdbId
+        return externalImdbMutex.withLock {
+            val now = Clock.System.now().toEpochMilliseconds()
+            externalImdbCache[key]?.takeIf { it.first > now }?.let { return@withLock it.second }
+            val rating = kotlinx.coroutines.withTimeoutOrNull(3_000) {
+                try { provider(imdbId, type == MediaType.SERIES) }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            }
+            externalImdbCache[key] = (now + if (rating == null) 60_000 else 3_600_000) to rating
+            if (externalImdbCache.size > 256) externalImdbCache.remove(externalImdbCache.keys.first())
+            rating
+        }
+    }
+
     private suspend fun currentImdbRating(item: MediaItem, imdbId: String, allowUnverifiedFallback: Boolean = true): MediaRatings? {
         val identified = item.copy(imdbId = imdbId)
         val installed = try { installedImdbRating?.invoke(identified) }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
         if (installed != null) return installed
-        val provider = externalImdbRating
-        if (provider != null) {
-            val key = item.type to imdbId
-            val external = externalImdbMutex.withLock {
-                val now = Clock.System.now().toEpochMilliseconds()
-                externalImdbCache[key]?.takeIf { it.first > now }?.let { return@withLock it.second }
-                val rating = kotlinx.coroutines.withTimeoutOrNull(3_000) {
-                    try { provider(imdbId, item.type == MediaType.SERIES) }
-                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { null }
-                }?.let { MediaRatings(imdbScore = it.rating, imdbVotes = it.votes) }
-                externalImdbCache[key] = (now + if (rating == null) 60_000 else 3_600_000) to rating
-                if (externalImdbCache.size > 256) externalImdbCache.remove(externalImdbCache.keys.first())
-                rating
-            }
-            val previousVotes = item.ratings?.imdbVotes ?: 0
-            if (external != null && (external.imdbVotes ?: 0) >= previousVotes) return external
-        }
+        val external = externalScores(item.type, imdbId)
+        if (external?.imdbScore != null && (external.imdbVotes ?: 0) >= (item.ratings?.imdbVotes ?: 0)) return external
         val fallback = detailImdbApi?.fetch(imdbId, item.type) ?: return null
         // A score-only mirror can fill a missing badge, but it has no vote
         // evidence that would justify replacing a score already on screen.
         if (!allowUnverifiedFallback && item.ratings?.imdbScore != null) return null
-        if (provider != null && item.ratings?.imdbScore != null &&
+        if (externalTitleRatings != null && item.ratings?.imdbScore != null &&
             (fallback.votes ?: 0) <= (item.ratings.imdbVotes ?: 0)) return null
         return MediaRatings(imdbScore = fallback.score, imdbVotes = fallback.votes)
     }
@@ -397,16 +398,43 @@ class RatingsEnricher(
             // even with configured OMDb/MDBList or a newly fetched backend response.
             val imdbId = ratingImdbId(hydrated, tmdbId)
             val current = imdbId?.let { currentImdbRating(hydrated, it, allowUnverifiedFallback = selection == null) }
-            fun withCurrentImdb(value: MediaItem): MediaItem = if (current == null) value else
-                value.copy(imdbId = imdbId).withSelectedImdbRating(value.copy(imdbId = imdbId, ratings = current))
-            if (current != null) onUpdate?.invoke(withCurrentImdb(hydrated))
+            // Reuse the extended response, including when a metadata extension supplied IMDb.
+            val critics = current?.rottenTomatoesScore ?: if (imdbId != null && hydrated.ratings?.rottenTomatoesScore == null)
+                externalScores(item.type, imdbId)?.rottenTomatoesScore else null
+            fun withTitleScores(value: MediaItem): MediaItem {
+                val identified = value.copy(imdbId = imdbId ?: value.imdbId)
+                val rated = if (current == null) identified else
+                    identified.withSelectedImdbRating(identified.copy(ratings = current))
+                if (critics == null || rated.ratings?.rottenTomatoesScore != null) return rated
+                return rated.copy(ratings = (rated.ratings ?: MediaRatings()).copy(rottenTomatoesScore = critics))
+            }
+            if (current != null || critics != null) onUpdate?.invoke(withTitleScores(hydrated))
             // Reapply after slower providers finish so their older IMDb value cannot
             // undo the early update. Other rating sources retain their own values.
-            val result = withCurrentImdb(providers.await().withSelectedImdbRating(selection))
+            val result = withTitleScores(providers.await().withSelectedImdbRating(selection))
             val cacheKey = key ?: imdbId?.let { "${item.type.name}:$it" }
-            if (current != null) result.ratings?.let { ratings -> cacheKey?.let { cacheRepo.put(it, ratings) } }
+            if (current != null || critics != null) result.ratings?.let { ratings -> cacheKey?.let { cacheRepo.put(it, ratings) } }
             result
         }
+    }
+
+    /** Episode data is independent of the series cache, including specials and alternate seasons. */
+    suspend fun episodeRatings(showImdbId: String, season: Int, episode: Int): MediaRatings? = withContext(Dispatchers.Default) {
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly || tmdbApi.usesTorveBackend ||
+            showImdbId.extractImdbIdOrNull() != showImdbId || season < 0 || episode < 1) return@withContext null
+        suspend fun lookup(block: suspend () -> MediaRatings?) = kotlinx.coroutines.withTimeoutOrNull(4_000) {
+            try { block() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        }
+        val scores = lookup { traktClient.getExternalEpisodeRatings(showImdbId, season, episode) }
+        if (scores?.imdbScore != null && scores.rottenTomatoesScore != null) return@withContext scores
+        val extra = lookup { omdbClient.fetchEpisodeRatings(showImdbId, season, episode) } ?: return@withContext scores
+        if (scores == null) extra else scores.copy(
+            imdbScore = scores.imdbScore ?: extra.imdbScore,
+            imdbVotes = if (scores.imdbScore == null) extra.imdbVotes else scores.imdbVotes,
+            rottenTomatoesScore = scores.rottenTomatoesScore ?: extra.rottenTomatoesScore,
+        )
     }
 
     suspend fun enrichList(
@@ -479,7 +507,7 @@ class RatingsEnricher(
     suspend fun enrichVisibleImdbList(items: List<MediaItem>): List<MediaItem> = withContext(Dispatchers.Default) {
         if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return@withContext items
         val hydrated = hydrateListFromCache(items)
-        if (detailImdbApi == null && installedImdbRating == null && externalImdbRating == null) return@withContext hydrated
+        if (detailImdbApi == null && installedImdbRating == null && externalTitleRatings == null) return@withContext hydrated
         coroutineScope {
             hydrated.map { item -> async {
                 if (item.ratings?.imdbScore?.let { it.isFinite() && it > 0f && it <= 10f } == true) return@async item

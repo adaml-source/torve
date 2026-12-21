@@ -196,7 +196,6 @@ fun PosterCard(
     val appearance = cardStyle.appearance
     val cornerRadius = appearance.cornerRadiusDp.dp
     val rawRatingPrefs = cardStyle.ratingPrefs
-    val ratingPrefs = rawRatingPrefs.forAvailableCardRatings(item.ratings.withFallbackTmdbScore(item.rating) ?: MediaRatings())
     val posterRatingsEnabled = com.torve.android.tv.settings.rememberTvPosterRatingsPreference()
     val layoutSpec = resolveCardLayoutSpec(sizeOverride, cardStyle)
     if (item.catalogueNotice != null) {
@@ -205,6 +204,13 @@ fun PosterCard(
         return
     }
     val isLandscapeCard = layoutSpec.useBackdrop
+    val loader = LocalHomePosterImdb.current
+    val ratedItem = if (loader != null && posterRatingsEnabled && showRating && rawRatingPrefs.maxRatingsOnCard > 0 &&
+        (!isLandscapeCard || rawRatingPrefs.allowRatingsOnLandscapeCards) &&
+        com.torve.domain.model.RatingSource.IMDB in rawRatingPrefs.enabledProviders
+    ) rememberRatedPoster(item, loader) else item
+    val effectiveRatings = ratedItem.ratings.withFallbackTmdbScore(item.rating)
+    val ratingPrefs = rawRatingPrefs.forAvailableCardRatings(effectiveRatings ?: MediaRatings())
 
     // Hover / Focus zoom
     var isFocused by remember { mutableStateOf(false) }
@@ -235,7 +241,6 @@ fun PosterCard(
         val showCardRatings = posterRatingsEnabled && showRating &&
             (!isLandscapeCard || ratingPrefs.allowRatingsOnLandscapeCards) &&
             ratingPrefs.maxRatingsOnCard > 0
-        val effectiveRatings = item.ratings.withFallbackTmdbScore(item.rating)
         // Let MultiRatingPills handle empty-pill gracefully; avoid extra gating
         val showInsideRatings = showCardRatings && effectiveRatings != null && !ratingPrefs.pillPosition.isOutside()
         val showOutsideRatings = showCardRatings && ratingPrefs.pillPosition.isOutside()

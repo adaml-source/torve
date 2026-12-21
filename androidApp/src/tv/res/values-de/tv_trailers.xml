@@ -1,0 +1,14 @@
+<resources>
+    <string name="tv_menu_play_trailer">Trailer abspielen</string>
+    <string name="tv_preview_trailers">Trailer in der Fokusvorschau abspielen</string>
+    <string name="tv_preview_trailers_hint">Drücke während der Vorschau Wiedergabe/Pause für Vollbild. Mit Zurück kehrst du zur Karte zurück.</string>
+    <string name="tv_preview_trailers_on">Vorschautrailer aktivieren</string>
+    <string name="tv_preview_trailers_off">Vorschautrailer deaktivieren</string>
+    <string name="tv_preview_sound">Ton für Vorschautrailer</string>
+    <string name="tv_preview_sound_on">Vorschautrailer mit Ton</string>
+    <string name="tv_preview_sound_off">Vorschautrailer stummschalten</string>
+    <string name="tv_preview_delay">Verzögerung vor dem Trailer</string>
+    <string name="tv_preview_now">Sofort</string>
+    <string name="tv_preview_youtube">YouTube als Alternative erlauben</string>
+    <string name="tv_preview_source_hint">Torve spielt zuerst Trailer von deinen Medienservern ab. Ist YouTube deaktiviert und kein Trailer verfügbar, bleibt das Poster sichtbar. Im Menü kannst du weiterhin „Trailer abspielen“ wählen.</string>
+</resources>

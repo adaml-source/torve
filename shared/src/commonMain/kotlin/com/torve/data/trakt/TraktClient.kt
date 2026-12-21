@@ -1,5 +1,6 @@
 package com.torve.data.trakt
 
+import com.torve.domain.model.MediaRatings
 import com.torve.data.trakt.api.TraktAuthorizationRequiredException
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -128,6 +129,13 @@ class TraktClient(
             .distinct().singleOrNull()
     }
 
+    internal suspend fun titleFacts(imdbId: String, series: Boolean, token: String): TraktTitleFacts? {
+        require(imdbId.matches(Regex("tt[0-9]+")))
+        val group = if (series) "shows" else "movies"
+        val response = getRaw("/$group/$imdbId", token, query = listOf("extended" to "full"))
+        return decodeTraktBody<TraktTitleFacts>(response).takeIf { it.ids.imdb == imdbId }
+    }
+
     suspend fun getContentComments(imdbId: String, series: Boolean, page: Int, accessToken: String? = null): com.torve.presentation.detail.ContentCommentPage {
         require(Regex("tt[0-9]+").matches(imdbId))
         val response = getRaw("/${if (series) "shows" else "movies"}/$imdbId/comments/newest", accessToken,
@@ -168,12 +176,25 @@ class TraktClient(
 
     /** Trakt's external ratings response keeps IMDb and Trakt in separate fields. */
     suspend fun getExternalImdbRating(imdbId: String, series: Boolean): TraktPublicRating? {
+        val scores = getExternalTitleRatings(imdbId, series) ?: return null
+        return TraktPublicRating(scores.imdbScore ?: return null, scores.imdbVotes ?: return null)
+    }
+
+    suspend fun getExternalTitleRatings(imdbId: String, series: Boolean): MediaRatings? {
         require(imdbId.matches(Regex("tt[0-9]+")))
         val group = if (series) "shows" else "movies"
-        val response = getRaw("/$group/$imdbId/ratings", null, listOf("extended" to "all"))
+        return externalRatings("/$group/$imdbId")
+    }
+
+    suspend fun getExternalEpisodeRatings(showImdbId: String, season: Int, episode: Int): MediaRatings? {
+        require(showImdbId.matches(Regex("tt[0-9]+")) && season >= 0 && episode > 0)
+        return externalRatings("/shows/$showImdbId/seasons/$season/episodes/$episode")
+    }
+
+    private suspend fun externalRatings(path: String): MediaRatings? {
+        val response = getRaw("$path/ratings", null, listOf("extended" to "all"))
         if (response.status !in 200..299) return null
-        return decodeTraktBody<TraktExternalRatings>(response).imdb
-            ?.takeIf { it.rating.isFinite() && it.rating > 0f && it.rating <= 10f && it.votes > 0 }
+        return decodeTraktBody<TraktExternalRatings>(response).scores()
     }
 
     // -------------------------------------------------------------------------

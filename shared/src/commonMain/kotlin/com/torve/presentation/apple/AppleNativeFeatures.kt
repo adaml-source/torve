@@ -22,6 +22,7 @@ import com.torve.presentation.search.order
 import com.torve.presentation.search.SearchFilter
 import com.torve.presentation.search.SearchViewModel
 import com.torve.presentation.settings.SettingsViewModel
+import com.torve.presentation.settings.SettingsUiState
 import com.torve.presentation.settings.OpenSubtitlesKeySaveResult
 import com.torve.presentation.settings.ThemeMode
 import kotlinx.serialization.encodeToString
@@ -73,6 +74,12 @@ class AppleNativeFeatures(private val koin: Koin) {
     @Throws(Exception::class)
     suspend fun extensionGenreCatalogues(type: String): List<com.torve.data.metadata.ExtensionGenreCatalogue> =
         koin.get<UserIdProvider>().withPersonalDataScope { koin.get<com.torve.data.metadata.ExtensionMetadataRepository>().genreCatalogues(type) }
+    @Throws(Exception::class)
+    suspend fun extensionShelfGenres(section: String): List<com.torve.domain.model.Genre> =
+        koin.get<UserIdProvider>().withPersonalDataScope {
+            koin.get<com.torve.data.addon.CatalogAggregator>().shelfGenres(
+                koin.get<com.torve.domain.repository.AddonRepository>().getEnabledAddons(), section.removePrefix("addon:"))
+        }
     @Throws(Exception::class)
     suspend fun extensionGenreItems(type: String, key: String): List<MediaItem> =
         koin.get<UserIdProvider>().withPersonalDataScope { koin.get<com.torve.data.metadata.ExtensionMetadataRepository>().genreItems(type, key) }
@@ -301,8 +308,7 @@ class AppleNativeFeatures(private val koin: Koin) {
         val muted = if (enabled) current - category else current + category
         prefs.setString(KEY_CONNECTION_ALERT_MUTED_CATEGORIES, kotlinx.serialization.json.Json.encodeToString(muted.sorted()))
     } }
-    fun cardStyle(state: com.torve.presentation.settings.SettingsUiState): CardStyle =
-        resolveCardStyle(state.cardStylePresets, null, state.globalDefaultPresetId)
+    fun cardStyle(state: SettingsUiState): CardStyle = resolveAppleCardStyle(state)
     fun editCardPreset(presetId: String, field: String, value: String) {
         val settings = koin.get<SettingsViewModel>()
         val style = settings.state.value.cardStylePresets.firstOrNull { it.presetId == presetId }?.cardStyle ?: return
@@ -332,13 +338,16 @@ class AppleNativeFeatures(private val koin: Koin) {
             presetId.takeUnless { it.isBlank() || it == "global" })
         if (existing == null) home.addCustomSection(row) else home.updateCustomSection(row)
     }
-    fun cardStyleForPreset(state: com.torve.presentation.settings.SettingsUiState, presetId: String?): CardStyle =
-        resolveCardStyle(state.cardStylePresets, presetId, state.globalDefaultPresetId)
+    fun cardStyleForPreset(state: SettingsUiState, presetId: String?): CardStyle =
+        resolveAppleCardStyle(state, presetId)
     fun presetWidth(state: com.torve.presentation.settings.SettingsUiState, presetId: String?): Int =
         cardStyleForPreset(state, presetId).size.resolvedWidthDp()
     fun presetAspect(state: com.torve.presentation.settings.SettingsUiState, presetId: String?): Float =
         cardStyleForPreset(state, presetId).size.resolvedAspectRatio()
-    fun ratingsForStyle(item: MediaItem, style: CardStyle): List<AppleTvRating> = displayAppleRatings(item, style.ratingPrefs, false)
+    // The card checks its resolved style before requesting IMDb. Use that
+    // exact snapshot when rendering, even while a profile is changing.
+    fun ratingsForStyle(item: MediaItem, style: CardStyle): List<AppleTvRating> =
+        displayAppleRatings(item, style.ratingPrefs, false)
     fun retainHomeShelf(key: String, title: String, items: List<MediaItem>) {
         com.torve.presentation.seeall.SeeAllViewModel.pendingItems[key] = title to items
     }
@@ -410,7 +419,7 @@ class AppleNativeFeatures(private val koin: Koin) {
     @Throws(Exception::class)
     suspend fun hasPlaybackSources(): Boolean = koin.get<com.torve.domain.repository.AddonRepository>()
         .getEnabledAddons().any { it.canResolveStreams() } ||
-        koin.get<com.torve.data.usenet.ConfiguredUsenetSources>().hasSources()
+        koin.getOrNull<com.torve.data.usenet.NativeUsenetSources>()?.hasSources() == true
     @Throws(Exception::class)
     suspend fun catalogLibraryAvailability(item: MediaItem): AppleCatalogLibraryAvailability? {
         val ids = koin.get<UserIdProvider>()
@@ -456,9 +465,19 @@ class AppleNativeFeatures(private val koin: Koin) {
         return true
     }
 
+    private suspend fun preferredVersionUrl(item: MediaItem, season: Int?, episode: Int?, provider: String): String? {
+        val owner = owner()
+        val state = koin.get<SettingsViewModel>().state.value
+        if (state.personalDataUserId != owner || state.watchNowQuality.preferred == 0 || !canOpenExternalLibrary()) return null
+        val route = koin.get<com.torve.data.integrations.ServerLibrary>()
+            .preferredPlayback(item, season, episode, provider, state.watchNowQuality, true) ?: return null
+        return route.url.takeIf { stageServerLibraryPlayback(route, owner) }
+    }
+
     @Throws(Exception::class)
     suspend fun prepareLibraryServerPlayback(item: MediaItem, season: Int?, episode: Int?, provider: String, serverUrl: String?): String? {
         val owner = owner()
+        if (serverUrl == null) preferredVersionUrl(item, season, episode, provider)?.let { return it }
         val route = libraryServerPlaybackOptions(item, season, episode, provider, serverUrl).firstOrNull() ?: return null
         return route.url.takeIf { stageLibraryServerPlayback(route, owner) }
     }
@@ -574,6 +593,7 @@ class AppleNativeFeatures(private val koin: Koin) {
             val owner = owner()
             val service = koin.get<PlexLibraryOverlayService>()
             val client = koin.get<com.torve.domain.device.DeviceIdProvider>().getDeviceId()
+            if (serverUrl == null) preferredVersionUrl(item, season, episode, "plex")?.let { return@withPersonalDataScope it }
             val route = if (serverUrl == null) service.catalogPlayback(item, null, season, episode, client)
             else service.catalogPlaybackOnServer(item, null, season, episode, client, serverUrl)
             route?.url?.takeIf { stagePlexPlayback(route, owner) }
@@ -589,13 +609,15 @@ class AppleNativeFeatures(private val koin: Koin) {
             else -> false
         }
         if (!current) return false
-        com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff.stageExact(route.url, route.requestHeadersForPlayer(), route.nativeFallback)
+        com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff.stageExact(route.url, route.requestHeadersForPlayer(),
+            route.nativeFallback, isPlexUhd = route.isPlexUhd, qualityPlan = route.qualityPlan)
         return true
     }
     fun stagePlexPlayback(route: com.torve.data.integrations.PlexMediaPlayback, expectedOwner: String): Boolean {
         if (owner() != expectedOwner || !canOpenExternalLibrary() ||
             koin.get<SettingsViewModel>().state.value.plexServers.none { it.url == route.server.url }) return false
-        com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff.stageExact(route.url, route.headers, route.nativeFallback)
+        com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff.stageExact(route.url, route.headers,
+            route.nativeFallback, isPlexUhd = route.isUhd, qualityPlan = route.qualityPlan)
         return true
     }
     private val seerrGuests get() = koin.get<com.torve.data.integrations.SeerrGuestRequests>()
@@ -962,9 +984,28 @@ data class AppleCatalogLibraryAvailability(
 
 data class ApplePlexEpisodeAvailability(val episodeNumber: Int, val audioLanguages: List<String>?)
 
-internal fun appleRatingPreferences(state: com.torve.presentation.settings.SettingsUiState, detail: Boolean): RatingDisplayPrefs =
-    if (detail) state.ratingPrefs
-    else resolveCardStyle(state.cardStylePresets, null, state.globalDefaultPresetId).ratingPrefs
+/** Built-in presets may have a stale provider list from when they were first
+ * created. Resolve the current selection before deciding which scores to fetch.
+ * The preset still owns presentation, including a zero badge count. */
+internal fun resolveAppleCardStyle(state: SettingsUiState, presetId: String? = null): CardStyle {
+    val selectedId = presetId ?: state.globalDefaultPresetId
+    val preset = selectedId?.let { id ->
+        state.cardStylePresets.lastOrNull { it.presetId == id } ?: state.cardStylePresets.firstOrNull()
+    } ?: return CardStyle(ratingPrefs = state.ratingPrefs)
+    val style = preset.cardStyle
+    val prefs = style.ratingPrefs
+    val global = state.ratingPrefs
+    val builtIn = preset.isBuiltIn || preset.presetId == "portrait-default" || preset.presetId == "landscape-default"
+    if (!builtIn) {
+        if (RatingSource.IMDB in global.enabledProviders || RatingSource.IMDB !in prefs.enabledProviders) return style
+        return style.copy(ratingPrefs = prefs.copy(enabledProviders = prefs.enabledProviders.filterNot { it == RatingSource.IMDB }))
+    }
+    if (prefs.enabledProviders == global.enabledProviders && prefs.providerOrder == global.providerOrder) return style
+    return style.copy(ratingPrefs = prefs.copy(enabledProviders = global.enabledProviders, providerOrder = global.providerOrder))
+}
+
+internal fun appleRatingPreferences(state: SettingsUiState, detail: Boolean): RatingDisplayPrefs =
+    if (detail) state.ratingPrefs else resolveAppleCardStyle(state).ratingPrefs
 
 internal fun displayAppleRatings(item: MediaItem, prefs: RatingDisplayPrefs, detail: Boolean): List<AppleTvRating> {
     if (detail && !prefs.showRatingsOnDetailPage) return emptyList()

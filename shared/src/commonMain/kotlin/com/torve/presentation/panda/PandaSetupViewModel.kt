@@ -1,5 +1,6 @@
 package com.torve.presentation.panda
 
+import com.torve.domain.model.*
 import com.torve.data.addon.AddonSyncService
 import com.torve.data.debrid.DebridClient
 import com.torve.data.debrid.DeviceCodeInfo
@@ -24,8 +25,8 @@ import com.torve.domain.repository.AddonRepository
 import com.torve.presentation.addon.AddonViewModel
 import com.torve.domain.diagnostics.DiagnosticsRedactor
 import com.torve.platform.torveVerboseLog
-import com.torve.presentation.integrations.findTorBoxCredential
-import com.torve.presentation.integrations.syncTorBoxCredentialPair
+import com.torve.presentation.integrations.findSharedCredential
+import com.torve.presentation.integrations.syncSharedCredential
 import com.torve.presentation.settings.SettingsRefreshNotifier
 import com.torve.presentation.settings.SettingsViewModel
 import com.torve.util.ioDispatcher
@@ -301,8 +302,7 @@ internal fun hydratedPandaProviderSelection(
 
 private val FALLBACK_DOWNLOAD_CLIENT_FIELDS: Map<String, DownloadClientFieldSpec> = mapOf(
     "none" to DownloadClientFieldSpec(emptyList()),
-    "premiumize" to DownloadClientFieldSpec(listOf("apiKey"), cloud = true),
-    "torbox" to DownloadClientFieldSpec(listOf("apiKey"), cloud = true),
+    *additionalProviders.map { it.providerId to DownloadClientFieldSpec(listOf("apiKey"), cloud = true) }.toTypedArray(),
     "alldebrid" to DownloadClientFieldSpec(listOf("apiKey"), cloud = true),
     "nzbget" to DownloadClientFieldSpec(listOf("url", "username", "password")),
     "sabnzbd" to DownloadClientFieldSpec(listOf("url", "apiKey")),
@@ -310,12 +310,11 @@ private val FALLBACK_DOWNLOAD_CLIENT_FIELDS: Map<String, DownloadClientFieldSpec
 
 internal val FALLBACK_SCHEMA = PandaSchema(
     debridServices = listOf(
-        "none", "realdebrid", "premiumize", "alldebrid", "debridlink",
-        "easydebrid", "offcloud", "torbox", "putio",
+        "none", "realdebrid", *additionalProviders.map { it.providerId }.toTypedArray(), "alldebrid", "debridlink", "easydebrid", "offcloud", "putio",
     ),
     usenetProviders = listOf("none", "easynews", "generic"),
     nzbIndexers = listOf("none", "nzbgeek", "scenenzbs", "dognzb", "nzbplanet", "custom"),
-    downloadClients = listOf("none", "premiumize", "torbox", "alldebrid", "nzbget", "sabnzbd"),
+    downloadClients = listOf("none") + additionalProviders.map { it.providerId } + listOf("alldebrid", "nzbget", "sabnzbd"),
     qualityOptions = listOf("2160p", "1080p", "720p", "480p"),
     qualityProfiles = listOf("balanced", "best_quality", "fast_start", "data_saver"),
     releaseLanguages = listOf(
@@ -373,12 +372,11 @@ class PandaSetupViewModel(
     // All debrid services supported by Panda web config — supplements the API response
     private val allPandaProviders = listOf(
         PandaProvider("realdebrid", "Real-Debrid", listOf("oauth", "apikey"), helpUrl = "https://real-debrid.com/apitoken"),
-        PandaProvider("premiumize", "Premiumize", listOf("oauth", "apikey"), helpUrl = "https://www.premiumize.me/account"),
+        *additionalPandaProviders.toTypedArray(),
         PandaProvider("alldebrid", "AllDebrid", listOf("oauth", "apikey"), helpUrl = "https://alldebrid.com/apikeys/"),
         PandaProvider("debridlink", "DebridLink", listOf("apikey"), helpUrl = "https://debrid-link.com/webapp/apikey"),
         PandaProvider("easydebrid", "EasyDebrid", listOf("apikey"), helpUrl = "https://easydebrid.com/settings"),
         PandaProvider("offcloud", "Offcloud", listOf("apikey"), helpUrl = "https://offcloud.com/#/account"),
-        PandaProvider("torbox", "TorBox", listOf("apikey"), helpUrl = "https://torbox.app/settings"),
         PandaProvider("putio", "Put.io", listOf("apikey"), helpUrl = "https://app.put.io/settings/account/oauth/apps"),
     )
 
@@ -401,19 +399,14 @@ class PandaSetupViewModel(
     private val defaultEnabledSources = setOf("yts", "eztv", "1337x", "thepiratebay", "torrentgalaxy", "nyaasi")
 
     // Maps provider IDs to IntegrationSecretKey for credential detection
-    private val providerSecretKeys = mapOf(
-        "realdebrid" to IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID,
-        "alldebrid" to IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID,
-        "premiumize" to IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE,
-        "torbox" to IntegrationSecretKey.DEBRID_API_KEY_TORBOX,
-    )
+    private val providerSecretKeys = nativeProviders.mapValues { it.value.credentialKey }
 
     private suspend fun readStoredDebridApiKeys(): Map<String, String> {
         val entries = linkedMapOf<String, String>()
         for ((providerId, secretKey) in providerSecretKeys) {
-            val key = if (providerId == "torbox") {
-                integrationSecretStore.syncTorBoxCredentialPair()
-                integrationSecretStore.findTorBoxCredential()
+            val key = if (providerId == sharedDownloadService?.providerId) {
+                integrationSecretStore.syncSharedCredential()
+                integrationSecretStore.findSharedCredential()
             } else {
                 integrationSecretStore.get(secretKey)
             }
@@ -474,23 +467,23 @@ class PandaSetupViewModel(
      */
     private fun mergeSchemaWithFallback(server: com.torve.data.panda.PandaSchema): com.torve.data.panda.PandaSchema =
         com.torve.data.panda.PandaSchema(
-            debridServices = server.debridServices.ifEmpty { FALLBACK_SCHEMA.debridServices },
+            debridServices = server.debridServices.ifEmpty { FALLBACK_SCHEMA.debridServices }.filter { localClientOptions == null || it == "none" || it in nativeProviders },
             usenetProviders = server.usenetProviders.ifEmpty { FALLBACK_SCHEMA.usenetProviders },
             nzbIndexers = server.nzbIndexers.ifEmpty { FALLBACK_SCHEMA.nzbIndexers },
-            downloadClients = server.downloadClients.ifEmpty { FALLBACK_SCHEMA.downloadClients },
+            downloadClients = server.downloadClients.ifEmpty { FALLBACK_SCHEMA.downloadClients }.filter(::supportsDownloadClient),
             qualityOptions = server.qualityOptions.ifEmpty { FALLBACK_SCHEMA.qualityOptions },
             qualityProfiles = server.qualityProfiles.ifEmpty { FALLBACK_SCHEMA.qualityProfiles },
             releaseLanguages = server.releaseLanguages.ifEmpty { FALLBACK_SCHEMA.releaseLanguages },
             sortOptions = server.sortOptions.ifEmpty { FALLBACK_SCHEMA.sortOptions },
             resultLimits = server.resultLimits.ifEmpty { FALLBACK_SCHEMA.resultLimits },
-            downloadClientFields = server.downloadClientFields.ifEmpty { FALLBACK_SCHEMA.downloadClientFields },
+            downloadClientFields = server.downloadClientFields.ifEmpty { FALLBACK_SCHEMA.downloadClientFields }.filterKeys(::supportsDownloadClient),
         )
 
     private fun loadProviders() {
         scope.launch {
             _state.update { it.copy(providersLoading = true, error = null) }
             try {
-                val apiProviders = pandaClient.getProviders()
+                val apiProviders = pandaClient.getProviders().filter { localClientOptions == null || it.id in nativeProviders }
                 // Merge: use API data for providers it knows, add missing ones from the full list,
                 // and always keep the "no debrid" skip row at the top.
                 val apiIds = apiProviders.map { it.id }.toSet()
@@ -667,22 +660,8 @@ class PandaSetupViewModel(
         setAuthMethod("apikey")
     }
 
-    private fun toDebridServiceType(providerId: String): DebridServiceType? {
-        return when (providerId) {
-            "realdebrid" -> DebridServiceType.REAL_DEBRID
-            "premiumize" -> DebridServiceType.PREMIUMIZE
-            "alldebrid" -> DebridServiceType.ALL_DEBRID
-            "torbox" -> DebridServiceType.TORBOX
-            else -> null
-        }
-    }
-
-    private fun providerIdForDebridType(provider: DebridServiceType): String = when (provider) {
-        DebridServiceType.REAL_DEBRID -> "realdebrid"
-        DebridServiceType.ALL_DEBRID -> "alldebrid"
-        DebridServiceType.PREMIUMIZE -> "premiumize"
-        DebridServiceType.TORBOX -> "torbox"
-    }
+    private fun toDebridServiceType(providerId: String): DebridServiceType? = nativeProviders[providerId]
+    private fun providerIdForDebridType(provider: DebridServiceType): String = provider.providerId
 
     fun startOAuth() {
         val provider = _state.value.selectedProvider ?: return
@@ -740,8 +719,8 @@ class PandaSetupViewModel(
                             debridSecretKey(debridType),
                             result.apiKey,
                         )
-                        if (debridType == DebridServiceType.TORBOX) {
-                            integrationSecretStore.syncTorBoxCredentialPair(result.apiKey)
+                        if (debridType == com.torve.domain.model.sharedDownloadService) {
+                            integrationSecretStore.syncSharedCredential(result.apiKey)
                         }
                         result.oauthTokens?.let { tokens ->
                             integrationSecretStore.put(
@@ -782,12 +761,7 @@ class PandaSetupViewModel(
         }
     }
 
-    private fun debridSecretKey(provider: DebridServiceType): IntegrationSecretKey = when (provider) {
-        DebridServiceType.REAL_DEBRID -> IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID
-        DebridServiceType.ALL_DEBRID -> IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID
-        DebridServiceType.PREMIUMIZE -> IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE
-        DebridServiceType.TORBOX -> IntegrationSecretKey.DEBRID_API_KEY_TORBOX
-    }
+    private fun debridSecretKey(provider: DebridServiceType) = provider.credentialKey
 
     private suspend fun cachedDownloadClientApiKey(downloadClient: String): String? {
         val cached = integrationSecretStore.get(
@@ -795,14 +769,14 @@ class PandaSetupViewModel(
             subKey = downloadClient,
         )?.takeIf { it.isNotBlank() && !isRedactedPlaceholder(it) }
         if (cached != null) {
-            if (downloadClient == "torbox") {
-                integrationSecretStore.syncTorBoxCredentialPair(cached)
+            if (downloadClient == sharedDownloadService?.providerId) {
+                integrationSecretStore.syncSharedCredential(cached)
             }
             return cached
         }
-        return if (downloadClient == "torbox") {
-            integrationSecretStore.syncTorBoxCredentialPair()
-            integrationSecretStore.findTorBoxCredential()
+        return if (downloadClient == sharedDownloadService?.providerId) {
+            integrationSecretStore.syncSharedCredential()
+            integrationSecretStore.findSharedCredential()
         } else {
             null
         }
@@ -829,8 +803,8 @@ class PandaSetupViewModel(
                 )
                 toDebridServiceType(provider.id)?.let { debridType ->
                     integrationSecretStore.put(debridSecretKey(debridType), key)
-                    if (debridType == DebridServiceType.TORBOX) {
-                        integrationSecretStore.syncTorBoxCredentialPair(key)
+                    if (debridType == com.torve.domain.model.sharedDownloadService) {
+                        integrationSecretStore.syncSharedCredential(key)
                     }
                 }
                 _state.update {
@@ -1142,7 +1116,7 @@ class PandaSetupViewModel(
     fun setBandwidthSaver(on: Boolean) {
         editUsenet { it.copy(easynewsPreferNzb = on) }
     }
-    fun setDownloadClient(client: String) { editUsenet { it.copy(downloadClient = client) } }
+    fun setDownloadClient(client: String) { if (!supportsDownloadClient(client)) return; editUsenet { it.copy(downloadClient = client) } }
     fun setDownloadClientUrl(url: String) { editUsenet { it.copy(downloadClientUrl = url) } }
     fun setDownloadClientUsername(username: String) { editUsenet { it.copy(downloadClientUsername = username) } }
     fun setDownloadClientPassword(password: String) { editUsenet { it.copy(downloadClientPassword = password) } }
@@ -1516,8 +1490,8 @@ class PandaSetupViewModel(
                     val debridType = toDebridServiceType(connection.provider) ?: return@forEach
                     val secretKey = debridSecretKey(debridType)
                     integrationSecretStore.put(secretKey, connection.apiKey)
-                    if (debridType == DebridServiceType.TORBOX) {
-                        integrationSecretStore.syncTorBoxCredentialPair(connection.apiKey)
+                    if (debridType == com.torve.domain.model.sharedDownloadService) {
+                        integrationSecretStore.syncSharedCredential(connection.apiKey)
                     }
                 }
                 toDebridServiceType(primaryDebrid.provider)?.let { prefsRepo.setString("debrid_provider", it.name) }
@@ -1565,8 +1539,8 @@ class PandaSetupViewModel(
                             value = s.downloadClientApiKey,
                             subKey = s.downloadClient,
                         )
-                        if (s.downloadClient == "torbox") {
-                            integrationSecretStore.syncTorBoxCredentialPair(s.downloadClientApiKey)
+                        if (s.downloadClient == sharedDownloadService?.providerId) {
+                            integrationSecretStore.syncSharedCredential(s.downloadClientApiKey)
                         }
                     }
                     if (s.downloadClientPassword.isNotBlank() &&
@@ -1738,7 +1712,7 @@ class PandaSetupViewModel(
                             if (result.isSuccess) {
                                 val s = result.getOrNull()
                                 torveVerboseLog {
-                                    "TORVE PANDA | getConfigSecrets ok indexers=${s?.nzbIndexers?.size ?: 0} hasDebridCredential=${s?.debridApiKey?.isNotBlank()} hasTorBoxCredential=${s?.downloadClientApiKey?.isNotBlank()} hasUsenetPassword=${s?.usenetPassword?.isNotBlank()}"
+                                    "TORVE PANDA | getConfigSecrets ok indexers=${s?.nzbIndexers?.size ?: 0} hasDebridCredential=${s?.debridApiKey?.isNotBlank()} hasDownloadCredential=${s?.downloadClientApiKey?.isNotBlank()} hasUsenetPassword=${s?.usenetPassword?.isNotBlank()}"
                                 }
                             } else {
                                 torveVerboseLog { "TORVE PANDA | getConfigSecrets failed: ${DiagnosticsRedactor.redact(result.exceptionOrNull()?.message)}" }
@@ -1824,7 +1798,7 @@ class PandaSetupViewModel(
                     "usenet_password",
                     secret(secrets?.usenetPassword) ?: cachedUsenetPassword,
                 )
-                val cachedDownloadClientPassword = if (config.downloadClient != "none") {
+                val cachedDownloadClientPassword = if (config.downloadClient != "none" && supportsDownloadClient(config.downloadClient)) {
                     integrationSecretStore.get(
                         IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_PASSWORD,
                         subKey = config.downloadClient,
@@ -1835,7 +1809,7 @@ class PandaSetupViewModel(
                     "download_client_password",
                     secret(secrets?.downloadClientPassword) ?: cachedDownloadClientPassword,
                 )
-                val cachedDownloadClientApiKey = if (config.downloadClient != "none") {
+                val cachedDownloadClientApiKey = if (config.downloadClient != "none" && supportsDownloadClient(config.downloadClient)) {
                     cachedDownloadClientApiKey(config.downloadClient)
                 } else null
                 val cleanDownloadClientApiKey = cleanSecret(
@@ -1882,8 +1856,8 @@ class PandaSetupViewModel(
                         val dtype = toDebridServiceType(config.debridService)
                         if (dtype != null && config.debridService !in effectiveDisconnectedProviderIds) {
                             integrationSecretStore.put(debridSecretKey(dtype), key)
-                            if (dtype == DebridServiceType.TORBOX) {
-                                integrationSecretStore.syncTorBoxCredentialPair(key)
+                            if (dtype == com.torve.domain.model.sharedDownloadService) {
+                                integrationSecretStore.syncSharedCredential(key)
                             }
                         }
                     }
@@ -1893,8 +1867,8 @@ class PandaSetupViewModel(
                         val key = cleanCredential(row.apiKey) ?: return@forEach
                         val dtype = toDebridServiceType(row.provider) ?: return@forEach
                         integrationSecretStore.put(debridSecretKey(dtype), key)
-                        if (dtype == DebridServiceType.TORBOX) {
-                            integrationSecretStore.syncTorBoxCredentialPair(key)
+                        if (dtype == com.torve.domain.model.sharedDownloadService) {
+                            integrationSecretStore.syncSharedCredential(key)
                         }
                     }
                     secret(secrets.usenetPassword)?.let { v ->
@@ -1907,19 +1881,19 @@ class PandaSetupViewModel(
                         }
                     }
                     secret(secrets.downloadClientApiKey)?.let { v ->
-                        if (config.downloadClient != "none") {
+                        if (config.downloadClient != "none" && supportsDownloadClient(config.downloadClient)) {
                             integrationSecretStore.put(
                                 key = IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_API_KEY,
                                 value = v,
                                 subKey = config.downloadClient,
                             )
-                            if (config.downloadClient == "torbox") {
-                                integrationSecretStore.syncTorBoxCredentialPair(v)
+                            if (config.downloadClient == sharedDownloadService?.providerId) {
+                                integrationSecretStore.syncSharedCredential(v)
                             }
                         }
                     }
                     secret(secrets.downloadClientPassword)?.let { v ->
-                        if (config.downloadClient != "none") {
+                        if (config.downloadClient != "none" && supportsDownloadClient(config.downloadClient)) {
                             integrationSecretStore.put(
                                 key = IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_PASSWORD,
                                 value = v,
@@ -2033,11 +2007,11 @@ class PandaSetupViewModel(
                                 listOf(com.torve.data.panda.NzbIndexerRow())
                             }
                         },
-                        downloadClient = config.downloadClient,
+                        downloadClient = config.downloadClient.takeIf(::supportsDownloadClient) ?: "none",
                         downloadClientUrl = config.downloadClientUrl,
                         downloadClientUsername = config.downloadClientUsername,
-                        downloadClientPassword = cleanDownloadClientPassword,
-                        downloadClientApiKey = cleanDownloadClientApiKey,
+                        downloadClientPassword = cleanDownloadClientPassword.takeIf { supportsDownloadClient(config.downloadClient) }.orEmpty(),
+                        downloadClientApiKey = cleanDownloadClientApiKey.takeIf { supportsDownloadClient(config.downloadClient) }.orEmpty(),
                         easynewsPreferNzb = config.easynewsPreferNzb,
                         serverHasSecrets = secretsOnServer.toSet(),
                     )
@@ -2323,3 +2297,5 @@ class PandaSetupViewModel(
         }
     }
 }
+
+internal expect val additionalPandaProviders: List<PandaProvider>

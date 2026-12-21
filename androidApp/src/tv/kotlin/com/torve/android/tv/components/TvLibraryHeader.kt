@@ -60,7 +60,9 @@ internal fun TvLibraryHeader(
     filesRequester: FocusRequester? = null, onFiles: (() -> Unit)? = null,
     yourShowsSelected: Boolean = false,
     selectedTabDownRequester: FocusRequester? = null,
+    onCalendar: (() -> Unit)? = null,
 ) {
+    val calendarRequester = androidx.compose.runtime.remember { FocusRequester() }.takeIf { onCalendar != null }
     LazyRow(modifier.testTag("library_header"),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
         contentPadding = PaddingValues(start = TV_PAGE_CONTENT_GUTTER, end = TV_PAGE_END_GUTTER,
@@ -85,15 +87,22 @@ internal fun TvLibraryHeader(
                         event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown &&
                         runCatching { selectedTabDownRequester.requestFocus() }.isSuccess
                 }.focusProperties {
-                    if (index == 0) { left = filesRequester ?: toolsRequester; if (yourShowsRequester != null) right = yourShowsRequester }
+                    if (index == 0) { left = filesRequester ?: toolsRequester; right = calendarRequester ?: yourShowsRequester ?: FocusRequester.Default }
                     if (index == 1 && yourShowsRequester != null) left = yourShowsRequester
                 },
                 { onFocused(requester) }, { onTab(index) })
             }
+            if (index == 0 && calendarRequester != null && onCalendar != null) item("calendar") {
+                LibraryHeaderChip(androidx.compose.ui.res.stringResource(com.torve.android.R.string.nav_calendar),
+                    false, calendarRequester, Modifier.testTag("library_calendar").focusProperties {
+                        left = requester
+                        right = yourShowsRequester ?: tabRequesters.getOrElse(1) { requester }
+                    }, { onFocused(calendarRequester) }, onCalendar)
+            }
             if (index == 0 && yourShowsRequester != null && onYourShows != null) item("your_shows") {
                 LibraryHeaderChip(localizedUiText("Your shows"), yourShowsSelected, yourShowsRequester,
                     Modifier.testTag("library_your_shows").focusProperties {
-                        left = requester; right = tabRequesters.getOrElse(1) { requester }
+                        left = calendarRequester ?: requester; right = tabRequesters.getOrElse(1) { requester }
                     }, { onFocused(yourShowsRequester) }, onYourShows)
             }
         }

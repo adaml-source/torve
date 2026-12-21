@@ -1,6 +1,7 @@
 package com.torve.android.tv.components
 
 import com.torve.android.tv.withTvHeroDetail
+import com.torve.android.tv.isTvRankLabel
 import com.torve.domain.model.*
 import com.torve.domain.repository.MetadataRepository
 import kotlinx.coroutines.CancellationException
@@ -9,7 +10,7 @@ internal fun MediaItem.isTvPreviewTitle() = !id.startsWith("person:") &&
     !id.startsWith("web-replay") && familySourceKey != "web-replays" && catalogueNotice == null && !isContentPlaceholder
 
 internal fun MediaItem.needsTvPreviewDetails() = isTvPreviewTitle() &&
-    (overview.isNullOrBlank() || cast.isEmpty() || logoUrl.isNullOrBlank() || runtime == null || year == null)
+    (title.isTvRankLabel() || overview.isNullOrBlank() || overview?.trimEnd()?.let { it.endsWith("...") || it.endsWith("…") } == true || cast.isEmpty() || logoUrl.isNullOrBlank() || runtime == null || year == null)
 
 private val tvTmdbId = Regex("tmdb:[1-9][0-9]*")
 
@@ -67,6 +68,8 @@ internal suspend fun loadTvPreviewDetails(item: MediaItem, source: TvPreviewLook
     }
     val id = direct ?: match?.tvPreviewTmdbId() ?: return null
     val detail = source.detail(type, id)
+    if (detail.type != item.type || detail.tmdbId?.let { it != id } == true ||
+        (imdb != null && detail.imdbId?.let { it != imdb } == true)) return null
     var result = item.withTvHeroDetail(detail).copy(tmdbId = id, isStubDetail = false)
     if (result.logoUrl.isNullOrBlank()) {
         val logo = try { source.logo(type, id) }

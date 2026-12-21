@@ -108,7 +108,7 @@ class StreamSelector(
                 val policyAdjustment = policyDecisions.getValue(stream).scoreAdjustment
                 stream.copy(score = (base + qualityBias + hostAdj + directPlayableBonus + policyAdjustment).coerceIn(0, 100))
             }
-            .sortedByDescending { it.score }
+            .sortedWith(compareBy<ParsedStream> { preferences.watchNowQuality.priority(it) }.thenByDescending { it.score })
     }
 
     /**

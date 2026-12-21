@@ -1,9 +1,18 @@
 package com.torve.domain.model
 
-val DebridServiceType.apiValue: String
-    get() = when (this) {
-        DebridServiceType.REAL_DEBRID -> "real_debrid"
-        DebridServiceType.ALL_DEBRID -> "all_debrid"
-        DebridServiceType.PREMIUMIZE -> "premiumize"
-        DebridServiceType.TORBOX -> "torbox"
-    }
+import com.torve.domain.integrations.IntegrationSecretKey
+
+val DebridServiceType.apiValue: String get() = name.lowercase()
+internal val DebridServiceType.providerId: String get() = apiValue.replace("_", "")
+internal val DebridServiceType.credentialKey: IntegrationSecretKey
+    get() = IntegrationSecretKey.valueOf("DEBRID_API_KEY_$name")
+internal val nativeCredentialKeys = DebridServiceType.entries.map { it.credentialKey }
+internal val nativeProviders = DebridServiceType.entries.associateBy { it.providerId }
+internal val additionalProviders = DebridServiceType.entries.filter {
+    it != DebridServiceType.REAL_DEBRID && it != DebridServiceType.ALL_DEBRID
+}
+internal expect val sharedDownloadService: DebridServiceType?
+internal expect val providerAliases: Map<String, IntegrationSecretKey>
+internal expect val localClientOptions: Set<String>?
+internal fun supportsDownloadClient(id: String): Boolean = localClientOptions?.contains(id) ?: true
+internal expect val additionalServiceLabels: Map<DebridServiceType, String>

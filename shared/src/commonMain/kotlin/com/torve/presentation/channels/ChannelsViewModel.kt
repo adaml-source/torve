@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -104,6 +105,11 @@ class ChannelsViewModel(
     private var savedPlaylistSyncJob: Job? = null
     private var categoryLoadJob: Job? = null
     private var categorySelectionGeneration = 0L
+    // Identifies the existing guide in state, never a second cache of programme or channel data.
+    private data class GroupGuide(val playlist: String, val group: String, val generation: Long, val source: String)
+    private var activeGroupGuide: GroupGuide? = null
+    private var channelSelectionJob: Job? = null
+    private val selectedChannelWriteMutex = Mutex()
     private var startupPhase = "idle"
     private val liveCategoryCountsMutex = Mutex()
     private val favoriteMutationMutex = Mutex()
@@ -274,7 +280,7 @@ class ChannelsViewModel(
             val playlist = _state.value.playlists.firstOrNull { it.id == playlistId }
             val lastUpdated = playlist?.lastUpdated ?: 0L
             val ageMs = Clock.System.now().toEpochMilliseconds() - lastUpdated
-            val shouldRefresh = ageMs > STALE_THRESHOLD_MS
+            val shouldRefresh = !systemManagesLiveLineup && playlist != null && ageMs > STALE_THRESHOLD_MS
             println("REFRESH_GATE: playlistId=$playlistId lastUpdated=$lastUpdated ageMs=$ageMs ageSec=${ageMs / 1000} decision=${if (shouldRefresh) "REFRESH" else "SKIP"}")
             if (shouldRefresh) {
                 refreshPlaylistInBackground(
@@ -424,6 +430,8 @@ class ChannelsViewModel(
     }
 
     companion object {
+        // Set once at iOS app startup. tvOS and Android keep their own refresh policies.
+        internal var systemManagesLiveLineup = false
         private const val KEY_CACHED_CATEGORIES = "channels_cached_categories"
         private const val STALE_THRESHOLD_MS = 15 * 60 * 1000L
     }
@@ -561,6 +569,7 @@ class ChannelsViewModel(
     }
 
     fun stopBackgroundUpdates() {
+        activeGroupGuide = null
         startupJob?.cancel()
         savedPlaylistSyncJob?.cancel()
         backgroundRefreshJob?.cancel()
@@ -757,9 +766,27 @@ class ChannelsViewModel(
 
     // --- Sub-tab management ---
 
+    private fun ChannelsUiState.groupGuide(): GroupGuide? {
+        val playlist = selectedPlaylistId ?: return null
+        val group = selectedGroup ?: return null
+        if (categoryChannels.isEmpty() || isLoadingChannels || searchQuery.isNotBlank() ||
+            selectedSubTab == ChannelsSubTab.FAVOURITES || activeFilter == ChannelsFilterType.FAVORITES) return null
+        val source = playlists.firstOrNull { it.id == playlist }.resolveEpgSourceUrl().orEmpty()
+        return GroupGuide(playlist, group, categorySelectionGeneration, source)
+    }
+
     fun selectSubTab(tab: ChannelsSubTab) {
+        val previous = _state.value.selectedSubTab
         _state.update { it.copy(selectedSubTab = tab) }
-        if (tab == ChannelsSubTab.GUIDE || _state.value.hasGuideData()) {
+        val current = _state.value
+        // Channels and Guide are presentations of the same group. Switching between
+        // them must neither restart an in-flight lookup nor re-read the local EPG.
+        // Category loads, filter changes and explicit refreshes build independently.
+        val switchingViews = (previous == ChannelsSubTab.GUIDE || previous == ChannelsSubTab.LIVE) &&
+            (tab == ChannelsSubTab.GUIDE || tab == ChannelsSubTab.LIVE)
+        val reuse = switchingViews && activeGroupGuide != null && activeGroupGuide == current.groupGuide() &&
+            (current.isLoadingGuide || current.epgState is EpgState.Loaded || current.epgState is EpgState.NotConfigured)
+        if (!reuse && (tab == ChannelsSubTab.GUIDE || current.hasGuideData())) {
             buildGuideChannels()
         }
         if (tab == ChannelsSubTab.MOVIES && _state.value.vodCategories.isEmpty()) {
@@ -919,8 +946,57 @@ class ChannelsViewModel(
         }
     }
 
-    private fun buildGuideChannels(forceRefreshEpg: Boolean = false) {
+    /** Replace a visible lineup without toggling loading state or resetting the current player. */
+    fun backgroundLineupReady(playlistId: String) {
+        if (_state.value.selectedPlaylistId != playlistId) return
+        scope.launch {
+            try {
+                val counts = withContext(backgroundDispatcher) {
+                    invalidateLiveCategoryCounts(playlistId)
+                    CategoryNameCleaner.processCategoryCountsOnly(liveCategoryCounts(playlistId))
+                }
+                val initial = _state.value
+                if (initial.selectedPlaylistId != playlistId) return@launch
+                val hidden = initial.hiddenCategories.map { it.lowercase() }.toSet()
+                val visible = counts.filter { it.name.lowercase() !in hidden }
+                val group = initial.selectedGroup?.let { old ->
+                    visible.firstOrNull { it.name == old }?.name ?: visible.firstOrNull()?.name
+                }
+                val selection = categorySelectionGeneration
+                val rows = withContext(backgroundDispatcher) {
+                    group?.let { getChannelsForCategoryDirect(playlistId, it) }.orEmpty()
+                }
+                if (_state.value.selectedPlaylistId != playlistId) return@launch
+                val sameSelection = selection == categorySelectionGeneration && _state.value.selectedGroup == initial.selectedGroup
+                _state.update { current ->
+                    val refreshed = current.copy(categories = visible, allCategories = counts,
+                        channels = emptyList(), groupedChannels = emptyMap())
+                    if (!sameSelection) refreshed else refreshed.copy(
+                        selectedGroup = group, categoryChannels = rows, guideChannels = rows,
+                        guideProgrammes = if (rows.isEmpty()) emptyMap() else current.guideProgrammes,
+                    )
+                }
+                if (sameSelection && rows.isNotEmpty()) buildGuideChannels(silent = true)
+                withContext(backgroundDispatcher) { persistCachedCategoriesNow(counts) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A background update should leave the last rendered group usable.
+            }
+        }
+    }
+
+    /** Re-read just the visible category after a committed background generation. */
+    fun backgroundGuideReady(playlistId: String) {
+        val current = _state.value
+        if (current.selectedPlaylistId != playlistId || current.categoryChannels.isEmpty()) return
+        if (current.epgRefreshProgress != null) return
+        buildGuideChannels(silent = true)
+    }
+
+    private fun buildGuideChannels(forceRefreshEpg: Boolean = false, silent: Boolean = false) {
         val st = _state.value
+        activeGroupGuide = st.groupGuide()
         val playlistId = st.selectedPlaylistId ?: return
         // Guide requires enriched channels (with EPG data). If not loaded yet,
         // trigger the full load — guide is an explicit feature activation, not normal browse.
@@ -986,7 +1062,7 @@ class ChannelsViewModel(
         }
 
         guideJob?.cancel()
-        _state.update { it.copy(guideChannels = guide, isLoadingGuide = true, guideError = null) }
+        if (!silent) _state.update { it.copy(guideChannels = guide, isLoadingGuide = true, guideError = null) }
         guideJob = scope.launch {
             val buildStartedAt = Clock.System.now().toEpochMilliseconds()
             try {
@@ -1013,7 +1089,7 @@ class ChannelsViewModel(
                             guideChannels = guide,
                             guideProgrammes = buildResult.programmesByKey,
                             isLoadingGuide = false,
-                            guideError = null,
+                            guideError = epgLoadError,
                             epgState = EpgState.Loaded(
                                 sourceUrl = epgSourceUrl,
                                 sourceChannelCount = epgData.channels.size,
@@ -1038,6 +1114,10 @@ class ChannelsViewModel(
                     )
                 }
 
+                if (silent) {
+                    _state.update { it.copy(isLoadingGuide = false) }
+                    return@launch
+                }
                 println("ChannelsEPG: no local EPG for playlistId=$playlistId, starting independent refresh")
                 ensureEpgLoaded(playlistId, forceRefresh = false)
                 return@launch
@@ -2018,6 +2098,8 @@ class ChannelsViewModel(
     }
 
     private fun clearInMemoryCatalogForAccountTransition() {
+        activeGroupGuide = null
+        channelSelectionJob?.cancel()
         savedPlaylistSyncJob?.cancel()
         guideJob?.cancel()
         epgRefreshJob?.cancel()
@@ -2034,20 +2116,37 @@ class ChannelsViewModel(
 
     // --- Channel detail / EPG ---
 
+    private fun Channel?.sameStreamAs(other: Channel): Boolean =
+        this != null && playlistId == other.playlistId && url == other.url && tvgId == other.tvgId
+
     fun selectChannel(channel: Channel) {
-        _state.update { it.copy(selectedChannel = channel) }
+        val sameStream = _state.value.selectedChannel.sameStreamAs(channel)
+        _state.update { it.copy(selectedChannel = channel, programmes = if (sameStream) it.programmes else emptyList()) }
+        if (sameStream && channelSelectionJob?.isActive == true) return
+        channelSelectionJob?.cancel()
         val selectedPlaylistId = _state.value.selectedPlaylistId ?: channel.playlistId
-        scope.launch { persistSelectedChannel(selectedPlaylistId, channel) }
-        scope.launch {
+        channelSelectionJob = scope.launch {
+            // Navigation advances immediately. Only load and save a settled selection.
+            delay(120)
+            if (!_state.value.selectedChannel.sameStreamAs(channel)) return@launch
+            launch(backgroundDispatcher) { persistSelectedChannel(selectedPlaylistId, channel) }
             try {
                 val programmes = withContext(backgroundDispatcher) {
                     LiveTvEpgResolver.lookupKeys(selectedPlaylistId, channel)
                         .firstNotNullOfOrNull { key ->
+                            ensureActive()
                             channelRepo.getProgrammes(key).takeIf { it.isNotEmpty() }
                         }
                         .orEmpty()
                 }
-                _state.update { it.copy(programmes = programmes) }
+                ensureActive()
+                _state.update {
+                    if (it.selectedChannel.sameStreamAs(channel) &&
+                        (it.selectedPlaylistId ?: channel.playlistId) == selectedPlaylistId
+                    ) it.copy(programmes = programmes) else it
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) { }
         }
     }
@@ -2057,13 +2156,13 @@ class ChannelsViewModel(
         val channels = currentChannelSelection()
         if (channels.isEmpty()) return null
 
-        val currentIndex = _state.value.selectedChannel
-            ?.let { selected ->
-                channels.indexOfFirst { candidate ->
-                    channelMatchesIdentity(candidate, stableChannelId(selected))
-                }
+        // Different streams (for example HD and SD) can share a guide ID.
+        val currentIndex = _state.value.selectedChannel?.let { selected ->
+            channels.indexOfFirst { it.sameStreamAs(selected) }.takeIf { it >= 0 } ?: run {
+                val identity = stableChannelId(selected)
+                channels.indexOfFirst { channelMatchesIdentity(it, identity) }.takeIf { it >= 0 }
             }
-            ?.takeIf { it >= 0 }
+        }
 
         val nextIndex = when {
             currentIndex == null -> if (direction > 0) 0 else channels.lastIndex
@@ -2081,6 +2180,7 @@ class ChannelsViewModel(
     }
 
     fun clearSelectedChannel() {
+        channelSelectionJob?.cancel()
         _state.update { it.copy(selectedChannel = null, programmes = emptyList()) }
     }
 
@@ -2321,7 +2421,7 @@ class ChannelsViewModel(
                 }
 
                 // Background refresh — only if explicitly requested and playlist is stale.
-                if (triggerBackgroundRefresh && !recoveryRefreshStarted) {
+                if (triggerBackgroundRefresh && !recoveryRefreshStarted && !systemManagesLiveLineup) {
                     val playlist = _state.value.playlists.firstOrNull { it.id == playlistId }
                     val lastUpdated = playlist?.lastUpdated ?: 0L
                     val nowMs = Clock.System.now().toEpochMilliseconds()
@@ -2657,7 +2757,8 @@ class ChannelsViewModel(
                     }
                 }
                 val epg = withContext(backgroundDispatcher) { channelRepo.getEpg(playlistId) }
-                if (requestId != epgRefreshRequestId) return@launch
+                if (requestId != epgRefreshRequestId || _state.value.selectedPlaylistId != playlistId) return@launch
+                val refreshError = withContext(backgroundDispatcher) { channelRepo.getEpgLoadError(playlistId) }
                 if (epg.programmesByChannelKey.isNotEmpty()) {
                     _state.update {
                         it.copy(
@@ -2668,17 +2769,21 @@ class ChannelsViewModel(
                                 matchedChannelCount = (it.epgState as? EpgState.Loaded)?.matchedChannelCount ?: 0,
                                 unmatchedChannelCount = (it.epgState as? EpgState.Loaded)?.unmatchedChannelCount ?: 0,
                             ),
-                            guideProgrammes = epg.programmesByChannelKey,
-                            guideError = null,
+                            // The general cache only contains the first 160 schedules. Keep the
+                            // visible group intact until its indexed lookups finish below.
+                            guideProgrammes = if (it.selectedSubTab == ChannelsSubTab.GUIDE) it.guideProgrammes else epg.programmesByChannelKey,
+                            guideError = refreshError,
                             isLoadingGuide = false,
                             epgRefreshProgress = null,
                         )
                     }
-                    refreshSelectedCategoryChannels(playlistId)
+                    if (_state.value.selectedSubTab == ChannelsSubTab.GUIDE && _state.value.categoryChannels.isNotEmpty()) {
+                        buildGuideChannels()
+                    } else {
+                        refreshSelectedCategoryChannels(playlistId)
+                    }
                 } else {
-                    val message = withContext(backgroundDispatcher) {
-                        channelRepo.getEpgLoadError(playlistId)
-                    } ?: "EPG did not return any programme data."
+                    val message = refreshError ?: "EPG did not return any programme data."
                     _state.update {
                         it.copy(
                             epgState = EpgState.Error(message),
@@ -2833,7 +2938,7 @@ class ChannelsViewModel(
                     "StartupRecovery: background refresh start playlistId=$playlistId " +
                         "preserveVisibleCatalog=$preserveVisibleCatalog includeEpg=$includeEpg",
                 )
-                _state.update { it.copy(isLoadingChannels = true) }
+                if (!preserveVisibleCatalog) _state.update { it.copy(isLoadingChannels = true) }
                 withContext(backgroundDispatcher) {
                     if (includeEpg) {
                         channelRepo.refreshPlaylist(playlistId)
@@ -2985,7 +3090,21 @@ class ChannelsViewModel(
         playlistId: String,
         channel: Channel,
     ) {
-        prefsRepo.setString(selectedChannelKey(playlistId), stableChannelId(channel))
+        // A database write already in progress may not stop on cancellation.
+        // Serialize it with newer writes so the last selection wins.
+        selectedChannelWriteMutex.withLock {
+            val current = _state.value
+            if (!current.selectedChannel.sameStreamAs(channel) ||
+                (current.selectedPlaylistId ?: channel.playlistId) != playlistId
+            ) return@withLock
+            try {
+                prefsRepo.setString(selectedChannelKey(playlistId), stableChannelId(channel))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A failed preference write must not interrupt live playback.
+            }
+        }
     }
 
     private suspend fun persistLastWatchedChannel(channel: Channel) {

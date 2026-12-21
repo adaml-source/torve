@@ -627,7 +627,15 @@ internal fun TvSettingsScreen(
 
     // Channel manager
     var showChannelManager by remember { mutableStateOf(false) }
-    var expandedCountry by remember { mutableStateOf<String?>(null) }
+    var expandedCountry by remember(channelsState.selectedPlaylistId) { mutableStateOf<String?>(null) }
+    val managedCountries = remember(channelsState.allCategories) {
+        channelsState.allCategories.groupBy { it.countryCode?.uppercase() ?: "OTHER" }
+            .toSortedMap(compareBy { if (it == "OTHER") "ZZZ" else it })
+    }
+    val visibleCounts = remember(managedCountries, channelsState.hiddenCategories) {
+        val hidden = channelsState.hiddenCategories
+        managedCountries.mapValues { (_, rows) -> rows.count { it.name !in hidden } }
+    }
 
     // Remove playlist confirmation
     var confirmRemoveId by remember { mutableStateOf<String?>(null) }
@@ -690,7 +698,7 @@ internal fun TvSettingsScreen(
         var index = 0
         index += 1 // section_account
         if (authUser == null) {
-            index += 1 // auth_info_banner
+            index += 1 // auth_pair_with_phone
             index += 2 // auth_email + auth_password
             if (authShowRegister) index += 1 // auth_confirm_password
             index += 2 // auth_submit + auth_toggle
@@ -941,6 +949,7 @@ internal fun TvSettingsScreen(
     val addAddonCardRequester = remember { FocusRequester() }
     val authAccountRequester = remember { FocusRequester() }
     val authPrimaryActionRequester = remember { FocusRequester() }
+    val authPairRequester = remember { FocusRequester() }
     val authEmailRequester = remember { FocusRequester() }
     val accountSyncStatusCardRequester = remember { FocusRequester() }
     val accountSyncErrorCardRequester = remember { FocusRequester() }
@@ -1343,10 +1352,7 @@ internal fun TvSettingsScreen(
         TvSettingsFocusTarget(
             itemId = TvSettingsItemIds.ACCOUNT_AUTH_PAIR_WITH_PHONE,
             category = TvSettingsCategory.ACCOUNT,
-            // Sit between auth_toggle (24) and the existing auth_forgot_password (25)
-            // is the natural reading order; use 26 to stay above the
-            // subscription-management cluster (30+) without colliding.
-            listIndex = 26,
+            listIndex = 19,
             focusTargetType = "navigation",
         )
     }
@@ -2241,7 +2247,7 @@ internal fun TvSettingsScreen(
 
     val detailRequesterForCategory: (TvSettingsCategory) -> FocusRequester = {
         when (it) {
-            TvSettingsCategory.ACCOUNT -> if (authUser != null) authAccountRequester else authEmailRequester
+            TvSettingsCategory.ACCOUNT -> if (authUser != null) authAccountRequester else authPairRequester
             TvSettingsCategory.PLAYBACK -> playbackPresetCardRequester
             TvSettingsCategory.APPEARANCE -> communityAppearanceRequester
             TvSettingsCategory.LIBRARY -> channelsTopRequester
@@ -3226,37 +3232,8 @@ internal fun TvSettingsScreen(
         item(key = "section_account") {
             TvSectionHeader(
                 text = stringResource(R.string.tv_settings_section_profile_signin),
-                description = stringResource(R.string.tv_settings_account_manage_desc),
+                description = stringResource(if (authUser == null) R.string.tv_settings_sign_in_share else R.string.tv_settings_account_manage_desc),
             )
-        }
-
-        // Account benefit notice
-        if (authUser == null) {
-            item(key = "auth_info_banner") {
-                androidx.compose.foundation.layout.Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            com.torve.android.ui.theme.Amber.copy(alpha = 0.10f),
-                            androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                        )
-                        .border(
-                            1.dp,
-                            com.torve.android.ui.theme.Amber.copy(alpha = 0.25f),
-                            androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                        )
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.tv_settings_sign_in_share),
-                        color = com.torve.android.ui.theme.Silver,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                    )
-                }
-            }
         }
 
         // Torve account login/signup
@@ -3521,7 +3498,26 @@ internal fun TvSettingsScreen(
                 }
             }
         } else {
-            // Not logged in — show email/password fields + login/register
+            item(key = "auth_pair_with_phone") {
+                val requester = rememberRegisteredTvSettingsFocusRequester(
+                    controller = settingsFocusController,
+                    target = authPairWithPhoneTarget,
+                    externalRequester = authPairRequester,
+                )
+                val providers by androidx.compose.runtime.produceState(initialValue = emptyList<String>(), authClient) {
+                    value = authClient.signInProviders()
+                }
+                TvSettingCard(
+                    title = stringResource(R.string.tv_settings_pair_phone_title),
+                    subtitle = if (providers.isEmpty()) stringResource(R.string.tv_settings_pair_phone_subtitle)
+                        else providers.joinToString("  ·  ") { if (it == "apple") "Apple" else "Google" } + "  ·  Torve",
+                    modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
+                    focusRequester = requester,
+                    onFocused = { onSettingsRowFocused(authPairWithPhoneTarget, requester) },
+                    onClick = onNavigateToPairingSignIn,
+                    rowType = TvSettingRowType.NAVIGATION,
+                )
+            }
             item(key = "auth_email") {
                 val requester = rememberRegisteredTvSettingsFocusRequester(
                     controller = settingsFocusController,
@@ -3625,27 +3621,6 @@ internal fun TvSettingsScreen(
                         authConfirmPassword = ""
                         authError = null
                     },
-                    rowType = TvSettingRowType.NAVIGATION,
-                )
-            }
-            // QR sign-in escape hatch — typing email + password on a TV
-            // remote is the worst onboarding moment in the app. This card
-            // takes the user to a screen that displays a one-time pairing
-            // code as a QR; their phone scans, claims, and the TV silently
-            // signs in via the same persisted-tokens path as email login.
-            item(key = "auth_pair_with_phone") {
-                val requester = rememberRegisteredTvSettingsFocusRequester(
-                    controller = settingsFocusController,
-                    target = authPairWithPhoneTarget,
-                    externalRequester = remember("auth_pair_with_phone") { FocusRequester() },
-                )
-                TvSettingCard(
-                    title = stringResource(R.string.tv_settings_pair_phone_title),
-                    subtitle = stringResource(R.string.tv_settings_pair_phone_subtitle),
-                    modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
-                    focusRequester = requester,
-                    onFocused = { onSettingsRowFocused(authPairWithPhoneTarget, requester) },
-                    onClick = onNavigateToPairingSignIn,
                     rowType = TvSettingRowType.NAVIGATION,
                 )
             }
@@ -5452,7 +5427,7 @@ internal fun TvSettingsScreen(
                 externalRequester = remember("manage_channels") { FocusRequester() },
             )
             val allCats = channelsState.allCategories
-            val hiddenCount = allCats.count { it.name in channelsState.hiddenCategories }
+            val hiddenCount = allCats.size - visibleCounts.values.sum()
             val visibleCount = allCats.size - hiddenCount
             TvSettingCard(
                 title = stringResource(R.string.tv_settings_manage_channels),
@@ -5582,15 +5557,9 @@ internal fun TvSettingsScreen(
                 }
             }
 
-            // Group categories by country (computed outside LazyListScope)
-            val allCats = channelsState.allCategories
             val hiddenCats = channelsState.hiddenCategories
-            val countryCats = allCats
-                .groupBy { it.countryCode?.uppercase() ?: "OTHER" }
-                .toSortedMap(compareBy { if (it == "OTHER") "ZZZ" else it })
-
-            countryCats.forEach { (country, cats) ->
-                val visibleInCountry = cats.count { it.name !in hiddenCats }
+            managedCountries.forEach { (country, cats) ->
+                val visibleInCountry = visibleCounts.getValue(country)
                 val allHiddenInCountry = visibleInCountry == 0
                 val isExpanded = expandedCountry == country
 
@@ -6005,6 +5974,8 @@ internal fun TvSettingsScreen(
                 target = playbackRowTargets.getValue("autoplayTarget"),
                 externalRequester = remember("autoplay") { FocusRequester() },
             )
+            com.torve.android.ui.settings.WatchNowSettings(settingsViewModel,
+                Modifier.fillMaxWidth().focusProperties { left = railFocusRequester })
             TvSettingCard(
                 title = stringResource(R.string.tv_settings_autoplay),
                 subtitle = if (settingsState.autoPlayEnabled) stringResource(R.string.tv_settings_autoplay_on)

@@ -31,6 +31,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,7 +72,6 @@ private val CHANNEL_COL_WIDTH = 100.dp
 private val ROW_HEIGHT = 64.dp
 private val TIME_HEADER_HEIGHT = 32.dp
 private const val PIXELS_PER_MINUTE = 3f // 3dp per minute = 180dp per hour
-private const val GUIDE_HOURS = 6 // show 6 hours of timeline
 
 @Composable
 fun ChannelsGuideContent(
@@ -116,27 +123,34 @@ fun ChannelsGuideContent(
     val now by androidx.compose.runtime.produceState(System.currentTimeMillis()) {
         while (true) { kotlinx.coroutines.delay(60_000); value = System.currentTimeMillis() }
     }
-    // Round down to current hour
-    val baseTime = now - (now % 3600000L)
-    val timelineWidthDp = (GUIDE_HOURS * 60 * PIXELS_PER_MINUTE).dp
+    val range = remember(guideProgrammes, now / GUIDE_HALF_HOUR) {
+        mobileGuideRange(guideProgrammes.values, now)
+    }
+    val baseTime = range.start
+    val scale = PIXELS_PER_MINUTE * LocalDensity.current.density
+    val timelineWidthDp = (range.minutes * PIXELS_PER_MINUTE).dp
     val scrollState = rememberScrollState()
-
-    // Pre-calculate initial scroll to current time
-    val density = LocalDensity.current
-    val initialScroll = remember {
-        val minutesFromBase = ((now - baseTime) / 60000f)
-        (minutesFromBase * PIXELS_PER_MINUTE * density.density).toInt()
+    val scope = rememberCoroutineScope()
+    var priorBase by rememberSaveable { mutableStateOf<Long?>(null) }
+    var priorScale by rememberSaveable { mutableStateOf(scale) }
+    fun offsetOf(time: Long) = ((time - baseTime) / 60_000f * scale).toInt().coerceAtLeast(0)
+    androidx.compose.runtime.LaunchedEffect(baseTime, scale, guideProgrammes.isEmpty()) {
+        // Keep the absolute time across an earlier import, rotation or a Live/Guide round trip.
+        val anchor = priorBase?.let { it + (scrollState.value / priorScale * 60_000).toLong() }
+        scrollState.scrollTo(offsetOf(anchor ?: (now - 3 * 60_000)))
+        priorBase = baseTime.takeIf { guideProgrammes.isNotEmpty() }
+        priorScale = scale
     }
-
-    // Scroll to current time on first composition
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        scrollState.scrollTo((initialScroll - 50 * density.density).toInt().coerceAtLeast(0))
-    }
+    val halfHour by remember(scrollState, scale) { derivedStateOf { (scrollState.value / (30 * scale)).toInt() } }
+    val visibleStart = baseTime + halfHour * GUIDE_HALF_HOUR
+    val visibleEnd = visibleStart + GUIDE_HALF_HOUR * (2 + (scrollState.viewportSize / (30 * scale)).toInt())
+    val day = remember(visibleStart) { java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.getDefault()).format(visibleStart) }
 
     // In-screen search filters the channel list locally by name.
     // Pure client-side — no VM call — so it stays responsive even on
     // playlists with thousands of channels.
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searching by rememberSaveable { mutableStateOf(false) }
     val filteredChannels = remember(channels, searchQuery) {
         if (searchQuery.isBlank()) channels
         else {
@@ -146,14 +160,24 @@ fun ChannelsGuideContent(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TorveSearchField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = stringResource(R.string.channels_guide_search_placeholder),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (searching) {
+                TorveSearchField(value = searchQuery, onValueChange = { searchQuery = it },
+                    placeholder = stringResource(R.string.channels_guide_search_placeholder), modifier = Modifier.weight(1f))
+            } else {
+                Text(day, modifier = Modifier.weight(1f).testTag("guide_date"), style = MaterialTheme.typography.titleSmall,
+                    color = Torve.colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton(onClick = { scope.launch { scrollState.scrollTo(offsetOf(System.currentTimeMillis() - 3 * 60_000)) } },
+                    modifier = Modifier.testTag("guide_now")) {
+                    Text(localizedUiText("Now"), color = Amber, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            IconButton(onClick = { searching = !searching; if (!searching) searchQuery = "" }) {
+                Icon(if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
+                    contentDescription = if (searching) stringResource(R.string.common_close) else stringResource(R.string.channels_guide_search_placeholder),
+                    tint = Torve.colors.textSecondary)
+            }
+        }
 
         // Time header row
         Row(modifier = Modifier.fillMaxWidth()) {
@@ -180,7 +204,7 @@ fun ChannelsGuideContent(
                     .height(TIME_HEADER_HEIGHT)
                     .horizontalScroll(scrollState),
             ) {
-                TimeHeaderRow(baseTime = baseTime, totalWidth = timelineWidthDp, now = now)
+                TimeHeaderRow(baseTime, timelineWidthDp, now, visibleStart, minOf(range.end, visibleEnd))
             }
         }
 
@@ -228,6 +252,9 @@ fun ChannelsGuideContent(
                             channel = enriched.channel,
                             programmes = progs,
                             baseTime = baseTime,
+                            endTime = range.end,
+                            visibleStart = visibleStart,
+                            visibleEnd = visibleEnd,
                             now = now,
                             totalWidth = timelineWidthDp,
                             onPlay = { onChannelPlay(enriched.channel) },
@@ -249,15 +276,12 @@ fun ChannelsGuideContent(
 }
 
 @Composable
-private fun TimeHeaderRow(baseTime: Long, totalWidth: Dp, now: Long) {
+private fun TimeHeaderRow(baseTime: Long, totalWidth: Dp, now: Long, first: Long, last: Long) {
     val nowLineColor = Amber
     Box(modifier = Modifier.width(totalWidth).height(TIME_HEADER_HEIGHT)) {
-        // Hour markers
-        for (h in 0 until GUIDE_HOURS) {
-            val offsetDp = (h * 60 * PIXELS_PER_MINUTE).dp
-            val hourTime = baseTime + h * 3600000L
-            val isNowHour = now in hourTime until hourTime + 3600000L
-
+        for (hourTime in first until last step GUIDE_HALF_HOUR) {
+            val offsetDp = ((hourTime - baseTime) / 60_000f * PIXELS_PER_MINUTE).dp
+            val isNowHour = now in hourTime until hourTime + GUIDE_HALF_HOUR
             val label = remember(hourTime) {
                 val cal = java.util.Calendar.getInstance().apply { timeInMillis = hourTime }
                 String.format("%02d:%02d", cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
@@ -354,6 +378,9 @@ private fun ProgrammeTimeline(
     channel: Channel,
     programmes: List<EpgProgramme>,
     baseTime: Long,
+    endTime: Long,
+    visibleStart: Long,
+    visibleEnd: Long,
     now: Long,
     totalWidth: Dp,
     onPlay: () -> Unit,
@@ -378,8 +405,8 @@ private fun ProgrammeTimeline(
                 )
 
                 // Draw hour grid lines
-                for (h in 0 until GUIDE_HOURS) {
-                    val x = h * 60 * PIXELS_PER_MINUTE * density.density
+                for (tick in visibleStart until visibleEnd step GUIDE_HALF_HOUR) {
+                    val x = (tick - baseTime) / 60_000f * PIXELS_PER_MINUTE * density.density
                     drawLine(
                         color = nowLineColor.copy(alpha = 0.1f),
                         start = Offset(x, 0f),
@@ -389,8 +416,11 @@ private fun ProgrammeTimeline(
                 }
             },
     ) {
-        val visibleProgrammes = remember(programmes, baseTime) {
-            mobileGuideProgrammeSlots(programmes, baseTime, baseTime + GUIDE_HOURS * 3_600_000L)
+        val slots = remember(programmes, baseTime, endTime) {
+            mobileGuideProgrammeSlots(programmes, baseTime, endTime)
+        }
+        val visibleProgrammes = remember(slots, visibleStart, visibleEnd) {
+            slots.filter { it.endTime > visibleStart && it.startTime < visibleEnd }
         }
         if (visibleProgrammes.isEmpty()) {
             // No programme data — show placeholder
@@ -406,7 +436,8 @@ private fun ProgrammeTimeline(
                     text = stringResource(R.string.channels_no_programme),
                     style = MaterialTheme.typography.labelSmall,
                     color = Torve.colors.textHint,
-                    modifier = Modifier.padding(horizontal = 8.dp),
+                    modifier = Modifier.offset(x = ((visibleStart - baseTime) / 60_000f * PIXELS_PER_MINUTE).dp)
+                        .padding(horizontal = 8.dp),
                 )
             }
         } else {
@@ -427,7 +458,6 @@ private fun ProgrammeTimeline(
                         isPast -> Torve.colors.inputBackground.copy(alpha = 0.3f)
                         else -> Torve.colors.inputBackground.copy(alpha = 0.7f)
                     }
-                    val borderColor = if (isCurrent) Amber else Torve.colors.border.copy(alpha = 0.3f)
 
                     Box(
                         modifier = Modifier
@@ -435,7 +465,7 @@ private fun ProgrammeTimeline(
                             .width(blockWidth)
                             .testTag("guide_programme_${prog.startTime}")
                             .fillMaxHeight()
-                            .padding(end = 1.dp)
+                            .padding(end = 3.dp)
                             .mobileGlassSurface(RoundedCornerShape(10.dp), selected = isCurrent, quiet = true, tint = bgColor)
                             .drawBehind {
                                 // Left border accent for current programme

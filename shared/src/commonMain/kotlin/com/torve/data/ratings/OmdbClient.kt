@@ -27,10 +27,20 @@ class OmdbClient(
     private var loggedOmdbDisabled = false
     private val plotLock = Mutex()
     private var plotCredential: String? = null
-    private val plots = linkedMapOf<String, Pair<Long, String?>>()
+    private val plots = linkedMapOf<String, Pair<Long, OmdbResponse?>>()
 
     /** Exact-ID, on-demand full plots. Episode results must confirm the series and episode. */
-    suspend fun fetchFullPlot(imdbId: String, type: String, season: Int? = null, episode: Int? = null): String? {
+    suspend fun fetchFullPlot(imdbId: String, type: String, season: Int? = null, episode: Int? = null): String? =
+        verifiedTitle(imdbId, type, season, episode)?.plot?.trim()?.takeIf { it.isNotBlank() && !it.equals("N/A", true) }
+
+    /** OMDb reports a dollar amount, not necessarily worldwide gross. Reuse the exact-title plot request. */
+    internal suspend fun movieBoxOfficeUsd(imdbId: String): Long? {
+        val raw = verifiedTitle(imdbId, "movie", null, null)?.boxOffice?.trim() ?: return null
+        if (!raw.startsWith('$') || !raw.drop(1).matches(Regex("[0-9]+|[0-9]{1,3}(,[0-9]{3})+"))) return null
+        return raw.drop(1).replace(",", "").toLongOrNull()?.takeIf { it > 0 }
+    }
+
+    private suspend fun verifiedTitle(imdbId: String, type: String, season: Int?, episode: Int?): OmdbResponse? {
         if (!imdbId.matches(Regex("tt[0-9]+")) || type !in setOf("movie", "series", "episode")) return null
         if (type == "episode" && (season == null || season < 0 || episode == null || episode < 1)) return null
         val key = configuredApiKey()?.takeIf { it.isNotBlank() } ?: return null
@@ -48,7 +58,7 @@ class OmdbClient(
                 val matches = result.type == type && if (type == "episode") {
                     result.seriesId == imdbId && result.season?.toIntOrNull() == season && result.episode?.toIntOrNull() == episode
                 } else result.imdbId == imdbId
-                result.plot?.trim()?.takeIf { result.response == "True" && matches && it.isNotBlank() && !it.equals("N/A", true) }
+                result.takeIf { matches && result.response == "True" }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null }
             plots[identity] = Clock.System.now().toEpochMilliseconds() to plot
@@ -62,13 +72,13 @@ class OmdbClient(
      * Returns a partial MediaRatings with IMDb, Rotten Tomatoes, and Metacritic.
      * Returns null if OMDB key not configured or request fails.
      */
-    suspend fun fetchRatings(imdbId: String): MediaRatings? {
+    suspend fun fetchRatings(imdbId: String, expectedType: String? = null): MediaRatings? {
         val apiKey = configuredApiKey()
         if (apiKey.isNullOrBlank()) {
             logOmdbDisabled()
             return null
         }
-        if (!imdbId.startsWith("tt")) return null
+        if (!imdbId.matches(Regex("tt[0-9]+"))) return null
 
         return runCatching {
             val response: OmdbResponse = httpClient.get("https://www.omdbapi.com/") {
@@ -76,35 +86,43 @@ class OmdbClient(
                 parameter("apikey", apiKey)
             }.body()
 
-            if (response.response == "False") return null
+            if (response.response != "True") return null
+            if (expectedType != null && (response.imdbId != imdbId || response.type != expectedType)) return null
 
-            val imdbScore = response.imdbRating?.toFloatOrNull()?.takeIf { it > 0f }
-            val imdbVotes = response.imdbVotes
-                ?.replace(",", "")
-                ?.toIntOrNull()
-                ?.takeIf { it > 0 }
-
-            val rtScore = response.ratings
-                ?.find { it.source == "Rotten Tomatoes" }
-                ?.value
-                ?.replace("%", "")
-                ?.toIntOrNull()
-                ?.takeIf { it > 0 }
-
-            val metacriticScore = response.metascore
-                ?.toIntOrNull()
-                ?.takeIf { it > 0 }
-
-            // Only return if we got at least one valid rating
-            if (imdbScore == null && rtScore == null && metacriticScore == null) return null
-
-            MediaRatings(
-                imdbScore = imdbScore,
-                imdbVotes = imdbVotes,
-                rottenTomatoesScore = rtScore,
-                metacriticScore = metacriticScore,
-            )
+            response.validRatings()
         }.getOrNull()
+    }
+
+    suspend fun fetchEpisodeRatings(showImdbId: String, season: Int, episode: Int): MediaRatings? =
+        verifiedTitle(showImdbId, "episode", season, episode)?.validRatings()
+
+    private fun OmdbResponse.validRatings(): MediaRatings? {
+        val imdbScore = imdbRating?.toFloatOrNull()?.takeIf { it > 0f && it <= 10f }
+        val imdbVotes = this.imdbVotes
+            ?.replace(",", "")
+            ?.toIntOrNull()
+            ?.takeIf { it > 0 }
+
+        val rtScore = ratings
+            ?.find { it.source == "Rotten Tomatoes" }
+            ?.value
+            ?.replace("%", "")
+            ?.toIntOrNull()
+            ?.takeIf { it in 1..100 }
+
+        val metacriticScore = metascore
+            ?.toIntOrNull()
+            ?.takeIf { it > 0 }
+
+        // Only return if we got at least one valid rating
+        if (imdbScore == null && rtScore == null && metacriticScore == null) return null
+
+        return MediaRatings(
+            imdbScore = imdbScore,
+            imdbVotes = imdbVotes.takeIf { imdbScore != null },
+            rottenTomatoesScore = rtScore,
+            metacriticScore = metacriticScore,
+        )
     }
 
     suspend fun isConfigured(): Boolean = !configuredApiKey().isNullOrBlank()
@@ -124,6 +142,7 @@ class OmdbClient(
 internal data class OmdbResponse(
     @SerialName("Response") val response: String = "False",
     @SerialName("Plot") val plot: String? = null,
+    @SerialName("BoxOffice") val boxOffice: String? = null,
     @SerialName("imdbID") val imdbId: String? = null,
     @SerialName("Type") val type: String? = null,
     @SerialName("seriesID") val seriesId: String? = null,

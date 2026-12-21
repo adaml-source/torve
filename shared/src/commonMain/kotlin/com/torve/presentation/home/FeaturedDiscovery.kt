@@ -75,15 +75,20 @@ object FeaturedDiscovery {
         val selected = mutableListOf<MediaItem>()
         val sourceCounts = mutableMapOf<String, Int>()
         val typeCounts = mutableMapOf<MediaType, Int>()
+        val yearCounts = mutableMapOf<Int, Int>()
         while (candidates.isNotEmpty() && selected.size < 7) {
             val (key, pick) = candidates.maxBy { (_, candidate) ->
-                candidate.score - 14 * (sourceCounts[candidate.source] ?: 0) - 3 * (typeCounts[candidate.item.type] ?: 0)
+                // Several trending rows can otherwise fill the entire carousel with one release year.
+                val repeats = candidate.item.year?.let { yearCounts[it] } ?: 0
+                candidate.score - 14 * (sourceCounts[candidate.source] ?: 0) - 3 * (typeCounts[candidate.item.type] ?: 0) -
+                    18 * (repeats - 1).coerceAtLeast(0)
             }
             candidates.remove(key)
             val (item, _, source) = pick
             selected += item
             sourceCounts[source] = (sourceCounts[source] ?: 0) + 1
             typeCounts[item.type] = (typeCounts[item.type] ?: 0) + 1
+            item.year?.let { yearCounts[it] = (yearCounts[it] ?: 0) + 1 }
         }
         return selected
     }

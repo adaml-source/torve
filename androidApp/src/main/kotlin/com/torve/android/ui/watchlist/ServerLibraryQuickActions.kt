@@ -155,7 +155,7 @@ internal data class ServerLibraryQuickAction(val id: String, val label: String, 
                             val route = withTimeoutOrNull(15_000) { service.playback(connection.provider, connection.url, trailer.id, null, null) }
                                 ?: error("Trailer unavailable")
                             check(settings.state.value.serverLibraries.any { it.key == route.connection.key })
-                            PendingAuthenticatedPlayback.stage(route.url, users.currentDataUserId(), route.requestHeadersForPlayer(),
+                            PendingAuthenticatedPlayback.stage(route.url, users.currentDataUserId(), route.requestHeadersForPlayer(), quality = route.qualityPlan,
                                 tracks = ServerInitialTracks(route.initialAudioIndex, route.initialSubtitleIndex, route.subtitlesEnabled))
                             onDismiss(); onPlay(route.url, route.title, null)
                         } catch (cancelled: CancellationException) { throw cancelled }

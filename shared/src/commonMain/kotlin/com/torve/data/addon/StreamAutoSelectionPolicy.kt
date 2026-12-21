@@ -15,6 +15,7 @@ enum class StreamRejectionReason {
     BELOW_MINIMUM_QUALITY,
     ABOVE_MAXIMUM_QUALITY,
     BELOW_MINIMUM_SIZE_PER_HOUR,
+    OUTSIDE_AUTOPLAY_SIZE_RANGE,
     UNKNOWN_SIZE,
     LANGUAGE_MISMATCH,
     UNKNOWN_LANGUAGE,
@@ -41,6 +42,9 @@ object StreamAutoSelectionPolicy {
         preferences: StreamPreferences,
         context: StreamSelectionContext = StreamSelectionContext(),
     ): StreamPolicyDecision {
+        if (context.automatic && !preferences.watchNowQuality.withinSizeRange(stream)) {
+            return rejected(StreamRejectionReason.OUTSIDE_AUTOPLAY_SIZE_RANGE, "Outside autoplay size range or file size unknown")
+        }
         if (preferences.excludeSeasonPacks && stream.isSeasonPack()) {
             return rejected(StreamRejectionReason.SEASON_PACK, "Season packs are excluded")
         }

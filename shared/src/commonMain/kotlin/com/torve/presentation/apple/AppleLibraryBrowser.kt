@@ -1,5 +1,6 @@
 package com.torve.presentation.apple
 
+import com.torve.domain.model.credentialKey
 import com.torve.data.auth.UserIdProvider
 import com.torve.data.auth.withPersonalDataScope
 import com.torve.data.debrid.DebridClient
@@ -187,9 +188,9 @@ class AppleLibraryBrowser(private val koin: Koin) {
             error = warning?.takeIf { rows.isEmpty() })
     }
     private suspend fun cloud(folder: String, value: String): AppleBrowsePage {
-        val service = DebridServiceType.entries.firstOrNull { it.name == value } ?: DebridServiceType.REAL_DEBRID
-        if (service !in setOf(DebridServiceType.REAL_DEBRID, DebridServiceType.TORBOX)) return AppleBrowsePage("Cloud files", emptyList(), "This provider does not support Torve's cloud browser. Select Real-Debrid or TorBox.")
-        val providerName = if (service == DebridServiceType.TORBOX) "TorBox" else "Real-Debrid"
+        if (value.isNotBlank() && value != "REAL_DEBRID") return AppleBrowsePage("Cloud files", emptyList(), "Select Real-Debrid to browse cloud files.")
+        val service = DebridServiceType.REAL_DEBRID
+        val providerName = "Real-Debrid"
         val key = cloudKey(service)?.takeIf { it.isNotBlank() } ?: return AppleBrowsePage("Cloud files", emptyList(), "Connect $providerName in Connections to browse your stored downloads.", "cloud")
         val client = koin.get<DebridClient>()
         val inventory = if (folder.isBlank()) client.cloudInventory(service, key) else null
@@ -201,12 +202,7 @@ class AppleLibraryBrowser(private val koin: Koin) {
             AppleBrowseRow(it.id, it.name, if (it.ready) "Ready" else "Preparing", kind = "stream", size = it.size, ready = it.ready && video)
         }, notice = inventory?.notice)
     }
-    private suspend fun cloudKey(service: DebridServiceType) = secrets.get(when (service) {
-        DebridServiceType.REAL_DEBRID -> IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID
-        DebridServiceType.TORBOX -> IntegrationSecretKey.DEBRID_API_KEY_TORBOX
-        DebridServiceType.ALL_DEBRID -> IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID
-        DebridServiceType.PREMIUMIZE -> IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE
-    })
+    private suspend fun cloudKey(service: DebridServiceType) = secrets.get(service.credentialKey)
     @Throws(Exception::class)
     suspend fun play(id: String, onStatus: (String) -> Unit): String = lock.withLock {
         koin.get<UserIdProvider>().withPersonalDataScope {
@@ -214,14 +210,9 @@ class AppleLibraryBrowser(private val koin: Koin) {
             val scopeOwner = owner()
             val url = if (destination == "sports") {
                 val item = sports[id] ?: error("Refresh the sports list.")
-                val key = secrets.get(IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_API_KEY, "torbox")?.takeIf { it.isNotBlank() }
-                    ?: secrets.get(IntegrationSecretKey.DEBRID_API_KEY_TORBOX)?.takeIf { it.isNotBlank() }
-                if (key != null) koin.get<TorBoxUsenetClient>().resolve(item.nzbUrl, key, onStatus).getOrThrow().streamUrl
-                else {
-                    val repo = koin.get<UsenetRepository>()
-                    check(repo.getNzbdavStatus().configured) { "Connect TorBox Usenet or NzbDAV to play sports releases." }
-                    BackendNzbResolver(repo).resolve(item.nzbUrl, onStatus).getOrThrow().streamUrl
-                }
+                val repo = koin.get<UsenetRepository>()
+                check(repo.getNzbdavStatus().configured) { "Connect NzbDAV to play sports releases." }
+                BackendNzbResolver(repo).resolve(item.nzbUrl, onStatus).getOrThrow().streamUrl
             } else {
                 val service = DebridServiceType.valueOf(provider)
                 koin.get<DebridClient>().playCloudFile(service, cloudKey(service) ?: error("Connect your cloud account."), parent, id)

@@ -51,6 +51,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.zIndex
@@ -74,6 +77,8 @@ import coil3.compose.AsyncImage
 import com.torve.android.R
 import com.torve.android.tv.focus.isTvPlaybackEpisodeFocusTargetReady
 import com.torve.android.ui.components.PreferredRatingPills
+import com.torve.android.ui.detail.forEpisode
+import com.torve.android.ui.detail.rememberEpisodeRatings
 import com.torve.android.ui.theme.*
 import com.torve.domain.model.Episode
 import com.torve.domain.model.MediaRatings
@@ -126,6 +131,7 @@ fun TvEpisodePicker(
     heroFocusRequester: FocusRequester? = null,
     onNavigateUpFromSeasonControls: (() -> Unit)? = null,
     hideUnwatchedSpoilers: Boolean = false,
+    loadEpisodeRatings: (suspend (Int) -> MediaRatings?)? = null,
     plexEpisodeAudio: Map<Int, List<String>?> = emptyMap(),
     onSelectedSeasonRequester: (FocusRequester) -> Unit = {},
     onSeasonControlsFocusChanged: (Boolean) -> Unit = {},
@@ -462,6 +468,7 @@ fun TvEpisodePicker(
 
                         TvEpisodeCard(
                             episode = episode.forPresentation(hideUnwatchedSpoilers, isWatched),
+                            loadRatings = loadEpisodeRatings.takeUnless { hideUnwatchedSpoilers && !isWatched },
                             seasonNumber = selectedSeason,
                             isWatched = isWatched,
                             isAvailableInJellyfin = jellyfinCopies?.contains(episodeKey),
@@ -490,6 +497,15 @@ fun TvEpisodePicker(
                         )
                     }
                 }
+                // Always derive the plot from the selected season, including after a remote
+                // watch-state update or a return from playback. Never fall back to another plot.
+                val focused = selectedSeasonDetail.episodes.firstOrNull { it.episodeNumber == focusedEpisodeNumber }
+                val plot = focused?.forPresentation(
+                    hideUnwatchedSpoilers, "s${selectedSeason}e${focused.episodeNumber}" in watchedEpisodes,
+                )?.overview?.trim()
+                if (!plot.isNullOrEmpty()) {
+                    TvEpisodeSynopsis(plot, Modifier.padding(horizontal = 8.dp), identity = "s${selectedSeason}e$focusedEpisodeNumber")
+                }
             }
 
             seasonDetailError != null -> {
@@ -511,6 +527,25 @@ fun TvEpisodePicker(
             }
         }
     }
+}
+
+/** Keep the TV focus pivot on the card. Asking the plot to scroll into view as
+ * its line count changes would move the entire row on horizontal D-pad input. */
+@Composable
+internal fun TvEpisodeSynopsis(plot: String, modifier: Modifier = Modifier, lines: Int = TV_SYNOPSIS_LINES, identity: String) {
+    TvScrollingSynopsis(
+        identity = identity,
+        text = plot,
+        style = MaterialTheme.typography.bodyLarge,
+        color = Snow.copy(alpha = .92f),
+        lines = lines,
+        modifier = modifier.fillMaxWidth()
+            .drawBehind {
+                val width = 2.dp.toPx()
+                drawRoundRect(Amber, size = Size(width, size.height), cornerRadius = CornerRadius(width))
+            }
+            .padding(start = 12.dp, end = 12.dp),
+    )
 }
 
 @Composable
@@ -748,6 +783,7 @@ private fun TvSeasonWatchedActionChip(
 @OptIn(ExperimentalFoundationApi::class)
 private fun TvEpisodeCard(
     episode: Episode,
+    loadRatings: (suspend (Int) -> MediaRatings?)?,
     seasonNumber: Int,
     isWatched: Boolean,
     isAvailableInJellyfin: Boolean?,
@@ -789,12 +825,9 @@ private fun TvEpisodeCard(
         val formatted = "$month ${parts[2].trimStart('0')}, ${parts[0]}"
         if (d > todayStr) "Airs $formatted" else formatted
     }
-    val episodeRatings = remember(episode.rating) {
-        episode.rating
-            .takeIf { it > 0.0 }
-            ?.let { MediaRatings(tmdbScore = it.toFloat()) }
-    }
-    val hasEpisodeRating = episodeRatings?.hasAnyEnabledDisplayValue(ratingPrefs) == true
+    val episodeRatings = rememberEpisodeRatings(episode, visible = true, load = loadRatings)
+    val hasEpisodeRating = ratingPrefs.showRatingsOnDetailPage && ratingPrefs.maxRatingsOnCard > 0 &&
+        episodeRatings?.hasAnyEnabledDisplayValue(ratingPrefs) == true
 
     Box(
         modifier = modifier
@@ -953,21 +986,8 @@ private fun TvEpisodeCard(
                     if (episodeRatings != null && hasEpisodeRating) {
                         PreferredRatingPills(
                             ratings = episodeRatings,
-                            prefs = ratingPrefs.copy(maxRatingsOnCard = 1),
+                            prefs = ratingPrefs.forEpisode(episodeRatings),
                         )
-                    } else if (episode.rating < 0.0) {
-                        Box(
-                            modifier = Modifier
-                                .background(Amber.copy(alpha = 0.18f), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                text = "★ ${"%.1f".format(episode.rating)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AmberLight,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
                     }
                 }
             }

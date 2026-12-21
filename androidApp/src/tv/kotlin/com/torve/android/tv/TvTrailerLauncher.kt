@@ -7,7 +7,7 @@ import android.net.Uri
 private val singleVideoTrailerPlayers = listOf("org.smarttube.stable", "org.smarttube.beta")
 
 /** Play one trailer, then close the external player instead of playing recommendations. */
-fun launchTvTrailer(context: Context, youtubeKey: String): Boolean {
+fun launchTvTrailer(context: Context, youtubeKey: String, singleVideoOnly: Boolean = false): Boolean {
     if (youtubeKey.isBlank()) return false
 
     val intent = Intent(
@@ -34,6 +34,7 @@ fun launchTvTrailer(context: Context, youtubeKey: String): Boolean {
         }
     // Prefer a player that supports closing at the end, including when Android would
     // otherwise show a chooser. Keep the existing YouTube-link fallback on other TVs.
+    if (singleVideoOnly && preferredPackage == null) return false
     preferredPackage?.let(intent::setPackage)
 
     return runCatching { context.startActivity(intent) }.isSuccess

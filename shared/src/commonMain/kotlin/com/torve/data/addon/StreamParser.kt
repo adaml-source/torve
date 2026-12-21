@@ -178,7 +178,7 @@ object StreamParser {
 
     private fun hasDebridCachedMarker(text: String): Boolean {
         val t = text.uppercase()
-        return Regex("\\[(?:RD|AD|PM|TB|DL|ED|OC|PP|TORBOX)\\s*⚡\\uFE0F?]", RegexOption.IGNORE_CASE).containsMatchIn(text) || listOf(
+        return Regex("\\[(?:RD|AD|PM|TB|DL|ED|OC|PP|${com.torve.domain.model.sharedDownloadService?.name ?: "(?!)"})\\s*⚡\\uFE0F?]", RegexOption.IGNORE_CASE).containsMatchIn(text) || listOf(
             "RD+",
             "AD+",
             "PM+",
@@ -187,8 +187,7 @@ object StreamParser {
             "REAL-DEBRID+",
             "ALLDEBRID+",
             "ALL-DEBRID+",
-            "PREMIUMIZE+",
-            "TORBOX+",
+            *com.torve.domain.model.additionalProviders.map { it.name + "+" }.toTypedArray(),
         ).any { marker -> t.contains(marker) }
     }
 }

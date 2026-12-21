@@ -104,7 +104,7 @@ object DiagnosticsRedactor {
             "panda_token", "pandaToken",
             "management_token", "managementToken",
             "manifest_token", "manifestToken",
-            "torbox_api_key", "torboxApiKey",
+            *com.torve.domain.model.additionalProviders.flatMap { listOf(it.name.lowercase() + "_api_key", it.name.lowercase() + "ApiKey") }.toTypedArray(),
             "openai_api_key", "openaiApiKey", "openai_key", "openaiKey",
             "anthropic_api_key", "anthropicApiKey", "claude_api_key", "claudeApiKey",
             "gemini_api_key", "geminiApiKey",

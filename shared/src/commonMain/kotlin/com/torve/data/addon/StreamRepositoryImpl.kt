@@ -71,7 +71,7 @@ class StreamRepositoryImpl(
     preferencesRepository: PreferencesRepository? = null,
     subscriptionRepository: SubscriptionRepository? = null,
     private val family: com.torve.data.profile.FamilyControls? = null,
-    private val configuredUsenet: com.torve.data.usenet.ConfiguredUsenetSources? = null,
+    private val configuredUsenet: com.torve.data.usenet.NativeUsenetSources? = null,
 ) : StreamRepository {
     override suspend fun hasConfiguredUsenetSources(): Boolean = configuredUsenet?.hasSources() == true
     private data class FamilyStreamGrant(val stamp: String, val source: String, val item: com.torve.domain.model.MediaItem)
@@ -88,7 +88,7 @@ class StreamRepositoryImpl(
         preferencesRepository: PreferencesRepository? = null,
         subscriptionRepository: SubscriptionRepository? = null,
         family: com.torve.data.profile.FamilyControls? = null,
-        configuredUsenet: com.torve.data.usenet.ConfiguredUsenetSources? = null,
+        configuredUsenet: com.torve.data.usenet.NativeUsenetSources? = null,
     ) : this(
         debridClient = debridClient,
         streamAggregator = StreamAggregator(
@@ -232,7 +232,7 @@ class StreamRepositoryImpl(
         val familyStamp = family?.sessionKey()
         val familyAddons = addons.filter { family?.allowsSource("extension:${it.manifest.id}") != false }
         val allowUsenet = configuredUsenet != null && family?.allowsSource("usenet") != false &&
-            familyAddons.none { isPandaExtension(it.manifest.id, it.manifestUrl) }
+            (ExtensionRuntimePolicy.userManagedOnly || familyAddons.none { isPandaExtension(it.manifest.id, it.manifestUrl) })
         if (family?.state?.value?.isKids == true && familyAddons.isEmpty() && !allowUsenet) return@coroutineScope StreamFetchResult(emptyList())
         val familySource = familyAddons.firstOrNull()?.let { "extension:${it.manifest.id}" } ?: if (allowUsenet) "usenet" else "catalogue"
         family?.requireMediaAccess(type, contentId ?: imdbId, imdbId, familySource)
@@ -341,7 +341,11 @@ class StreamRepositoryImpl(
         rememberStreamRequest(request, allowedStreams)
         val memoryAdjustedStreams = applyResolveMemory(request, allowedStreams)
         applyRuntimeStreamFilters(withEpisodeTarget(memoryAdjustedStreams).sortedByDescending { it.score }).copy(
-            providerStats = providerStats + usenet.providerStats, sourceErrors = usenet.sourceErrors)
+            providerStats = providerStats + usenet.providerStats, sourceErrors = usenet.sourceErrors,
+            noSourceConfigured = fetchPolicy == StreamFetchPolicy.FULL && family?.state?.value?.isKids != true &&
+                combined.isEmpty() && providerStats.isEmpty() && usenet.providerStats.isEmpty() &&
+                (configuredUsenet == null || usenet.noSourceConfigured) &&
+                resolveStreamAddonBaseUrls(addons, debridAccounts).isEmpty())
     }
 
     private fun grantFamilyStreams(streams: List<ParsedStream>, familyAddons: List<InstalledAddon>,

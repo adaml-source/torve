@@ -1,4 +1,5 @@
 package com.torve.presentation.settings
+import com.torve.domain.model.credentialKey
 import com.torve.data.metadata.tmdbExtensionSelection
 
 import com.torve.presentation.error.defaultMessage
@@ -76,7 +77,7 @@ import com.torve.domain.sync.SyncRepository
 import com.torve.platform.NetworkMonitor
 import com.torve.platform.recommendedMaxQuality
 import com.torve.platform.torveVerboseLog
-import com.torve.presentation.integrations.syncTorBoxCredentialPair
+import com.torve.presentation.integrations.syncSharedCredential
 import com.torve.presentation.settings.SettingsRefreshNotifier
 import com.torve.util.ioDispatcher
 import kotlinx.serialization.encodeToString
@@ -141,7 +142,7 @@ class SettingsViewModel(
     private val userIdProvider: UserIdProvider,
     private val mediaLifecycleService: MediaLifecycleService? = null,
     private val simklSyncService: com.torve.data.simkl.SimklSyncService? = null,
-    private val configuredUsenet: com.torve.data.usenet.ConfiguredUsenetSources? = null,
+    private val configuredUsenet: com.torve.data.usenet.NativeUsenetSources? = null,
     private val embyLibrary: com.torve.data.integrations.EmbyLibrary? = null,
     private val householdSync: com.torve.data.profile.HouseholdSyncService? = null,
     private val plexAccount: com.torve.data.integrations.PlexAccountConnection? = null,
@@ -248,6 +249,7 @@ class SettingsViewModel(
         const val KEY_SHOW_REMAINING_EPISODES = "show_remaining_episodes"
         const val KEY_RAIL_SPACING_DP = "rail_spacing_dp"
         const val KEY_APP_LANGUAGE = "app_language"
+        const val KEY_WATCH_NOW_QUALITY = "watch_now_quality_v1"
         const val KEY_AUTO_PLAY_ENABLED = "auto_play_enabled"
         const val KEY_CODEC_PREFERENCE = "codec_preference"
         const val KEY_HDR_MODE = "hdr_mode"
@@ -353,12 +355,7 @@ class SettingsViewModel(
     private val jsonParser = Json { ignoreUnknownKeys = true }
     private val seerrRequestSitesLock = Mutex()
 
-    private fun debridSecretKey(provider: DebridServiceType): IntegrationSecretKey = when (provider) {
-        DebridServiceType.REAL_DEBRID -> IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID
-        DebridServiceType.ALL_DEBRID -> IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID
-        DebridServiceType.PREMIUMIZE -> IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE
-        DebridServiceType.TORBOX -> IntegrationSecretKey.DEBRID_API_KEY_TORBOX
-    }
+    private fun debridSecretKey(provider: DebridServiceType): IntegrationSecretKey = provider.credentialKey
 
     private suspend fun buildDebridSyncCredentials(
         provider: DebridServiceType,
@@ -718,6 +715,7 @@ class SettingsViewModel(
                     lanServingEnabled = lanServingEnabled,
                     lanServingBindToLan = lanServingBindToLan,
                     lanPlaybackWifiOnly = lanPlaybackWifiOnly,
+                    watchNowQuality = com.torve.domain.model.WatchNowQuality.decode(savedPlaybackPreferences[KEY_WATCH_NOW_QUALITY]),
                     autoPlayEnabled = autoPlayEnabled,
                     autoPlayNextEpisodeEnabled = autoPlayNextEpisodeEnabled,
                     nextEpisodeMode = smartPlayback.nextEpisodeMode,
@@ -809,6 +807,7 @@ class SettingsViewModel(
             KEY_LAN_SERVING_ENABLED,
             KEY_LAN_SERVING_BIND,
             KEY_LAN_PLAYBACK_WIFI_ONLY,
+            KEY_WATCH_NOW_QUALITY,
             KEY_AUTO_PLAY_ENABLED,
             KEY_AUTO_PLAY_NEXT_EPISODE,
             KEY_PROTECT_POST_CREDIT,
@@ -1109,8 +1108,8 @@ class SettingsViewModel(
                         .withExplicitMutation(providerId, enabled = true),
                 )
                 integrationSecretStore.put(debridSecretKey(provider), apiKey)
-                if (provider == DebridServiceType.TORBOX) {
-                    integrationSecretStore.syncTorBoxCredentialPair(apiKey)
+                if (provider == com.torve.domain.model.sharedDownloadService) {
+                    integrationSecretStore.syncSharedCredential(apiKey)
                 }
                 val activation = prefsRepo.readPandaDebridActivationSnapshot()
                 val updated = _state.value.connectedDebridProviders.toMutableMap()
@@ -1186,8 +1185,8 @@ class SettingsViewModel(
                             .withExplicitMutation(providerId, enabled = true),
                     )
                     integrationSecretStore.put(debridSecretKey(provider), result.apiKey)
-                    if (provider == DebridServiceType.TORBOX) {
-                        integrationSecretStore.syncTorBoxCredentialPair(result.apiKey)
+                    if (provider == com.torve.domain.model.sharedDownloadService) {
+                        integrationSecretStore.syncSharedCredential(result.apiKey)
                     }
                     result.oauthTokens?.let { tokens ->
                         integrationSecretStore.put(IntegrationSecretKey.DEBRID_RD_REFRESH_TOKEN, tokens.refreshToken)
@@ -2884,6 +2883,18 @@ class SettingsViewModel(
         scope.launch { prefsRepo.setString(KEY_HDR_ENABLED, enabled.toString()) }
     }
 
+    fun setWatchNowQuality(preferred: Int, torrent: Int, minMb: Int, maxMb: Int) {
+        val rules = com.torve.domain.model.WatchNowQuality(preferred, torrent, minMb, maxMb)
+        val owner = userIdProvider.currentDataUserIdOrNull() ?: return
+        if (!rules.valid || _state.value.personalDataUserId != owner) return
+        _state.update { it.copy(watchNowQuality = rules) }
+        scope.launch(com.torve.data.auth.PersonalDataScope(userIdProvider.currentUserId(), userIdProvider.currentProfileId())) {
+            if (owner == userIdProvider.currentDataUserIdOrNull() && _state.value.watchNowQuality == rules) {
+                prefsRepo.setString(KEY_WATCH_NOW_QUALITY, rules.encoded())
+            }
+        }
+    }
+
     fun setAutoPlayEnabled(enabled: Boolean) {
         _state.update { it.copy(autoPlayEnabled = enabled) }
         scope.launch { prefsRepo.setString(KEY_AUTO_PLAY_ENABLED, enabled.toString()) }
@@ -3122,6 +3133,7 @@ class SettingsViewModel(
         // Network-aware: cap quality on cellular
         val effectiveMaxQuality = networkMonitor.recommendedMaxQuality(s.maxQuality)
         val preferences = StreamPreferences(
+            watchNowQuality = s.watchNowQuality,
             preferredQuality = effectiveMaxQuality,
             maxQuality = effectiveMaxQuality,
             minQuality = s.minQuality,

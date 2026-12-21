@@ -57,8 +57,7 @@ class DebridIntentValidator(
     private fun DebridServiceType.label(): String = when (this) {
         DebridServiceType.REAL_DEBRID -> "Real-Debrid"
         DebridServiceType.ALL_DEBRID -> "AllDebrid"
-        DebridServiceType.PREMIUMIZE -> "Premiumize"
-        DebridServiceType.TORBOX -> "TorBox"
+        else -> com.torve.domain.model.additionalServiceLabels.getValue(this)
     }
 }
 
@@ -251,7 +250,7 @@ class UsenetIntentValidator(
         // sending users to fix something they don't need. Mirrors the
         // same short-circuit in PandaUsenetProviderProviderHealthChecker.
         // SABnzbd / NZBGet still need direct NNTP creds.
-        val debridNzbClientCoversIt = state.downloadClient.equals("torbox", ignoreCase = true) &&
+        val debridNzbClientCoversIt = state.downloadClient.equals(com.torve.domain.model.sharedDownloadService?.name, ignoreCase = true) &&
             downloadClientOk &&
             indexersWithKey.isNotEmpty()
         val providerOk = !state.enableUsenet ||

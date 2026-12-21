@@ -123,6 +123,8 @@ import com.torve.domain.model.MediaItem
 import com.torve.domain.model.allowsTmdbRatingProvider
 import com.torve.presentation.seeall.SeeAllViewModel
 import com.torve.presentation.settings.SettingsViewModel
+import com.torve.android.ui.components.rememberRatedPoster
+import com.torve.android.ui.components.rememberVisiblePosterImdb
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import org.koin.compose.koinInject
@@ -155,6 +157,8 @@ data class TvContentRail(
     val showSeeAllCard: Boolean = true,
     val allowCrossRailDuplicates: Boolean = false,
     val remainingEpisodesByMediaId: Map<String, Int> = emptyMap(),
+    // Keep episode plots out of the series metadata and artwork caches.
+    val episodeSynopsisByMediaId: Map<String, String> = emptyMap(),
 )
 
 private fun TvContentRail.progressFor(item: MediaItem): Float? {
@@ -340,6 +344,7 @@ internal fun TvMediaRails(
     onExitUp: (() -> Unit)? = null,
     restoreFocusAcrossRows: Boolean = false,
     initialFocusFollowsTop: Boolean = false,
+    homeBannerFocus: androidx.compose.runtime.State<Boolean>? = null,
     wrapRowFocus: Boolean = false,
     onContentLaidOut: (() -> Unit)? = null,
 ) {
@@ -351,8 +356,11 @@ internal fun TvMediaRails(
     val tvCardRatingPrefs = remember(ratingPrefs) { ratingPrefs.tvExternalCardRatingPrefs() }
     val showTmdbRating = tvCardRatingPrefs.allowsTmdbRatingProvider()
     val showPosterRatings = rememberTvPosterRatingsPreference()
+    val posterImdb = if (showPosterRatings) rememberVisiblePosterImdb(settingsState.personalDataUserId) else null
     val previewPolicy = com.torve.android.tv.settings.rememberTvFocusPreviewPolicy(settingsState.personalDataUserId)
     val previewPage = com.torve.android.tv.settings.tvFocusPreviewPage(screenId)
+    val previewTrailers = previewPolicy.choices[TV_PREVIEW_TRAILERS] == true
+    val previewSound = previewPolicy.choices[TV_PREVIEW_SOUND] == true
     val expandingPosters = rails.any { it.cardStyle != TvCardStyle.SERVICE && it.items.any(MediaItem::isTvPreviewTitle) && previewPolicy.enabled(previewPage, it.key) }
     val context = LocalContext.current
     val tvPrefs = remember { context.getSharedPreferences("tv_prefs", Context.MODE_PRIVATE) }
@@ -363,6 +371,7 @@ internal fun TvMediaRails(
     val rowListStateByKey = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
     val modalFocusRestoreController = rememberTvModalFocusRestoreController(key = "media_rails_$screenId")
     val showLeadingContentBeforeRails = leadingContent != null
+    val homeHero = screenId == "home" && showLeadingContentBeforeRails
     val railListItemOffset = if (showLeadingContentBeforeRails) 1 else 0
     val coroutineScope = rememberCoroutineScope()
     val allowInactivePeekRows = true
@@ -380,6 +389,22 @@ internal fun TvMediaRails(
     // positions its rows. Ordinary replay/service rows still need horizontal
     // bring-into-view; capture their native policy before the outer override.
     val ordinaryRowBringIntoViewSpec = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
+    // TV's default pivot would centre the button instead of keeping the entire
+    // banner visible. Check focus at scroll time, including the first focus frame.
+    val columnScroll = remember(homeBannerFocus, ordinaryRowBringIntoViewSpec) {
+        if (homeBannerFocus == null) ordinaryRowBringIntoViewSpec else
+            object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+                override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+                    if (homeBannerFocus.value) 0f
+                    else ordinaryRowBringIntoViewSpec.calculateScrollDistance(offset, size, containerSize)
+            }
+    }
+    LaunchedEffect(columnListState, homeBannerFocus?.value) {
+        if (homeBannerFocus?.value == true) {
+            // Cancel any unfinished movement from the row below, even at offset zero.
+            columnListState.scrollToItem(0)
+        }
+    }
     val signature = remember(rails) { rails.joinToString("|") { r -> "${r.key}:${r.items.joinToString(",") { it.tvRailItemKey() }}" } }
     var contextMenuState by remember { mutableStateOf<TvMediaContextMenuState?>(null) }
     var pendingRemovalOrigin by remember(screenId) { mutableStateOf<TvFocusOrigin?>(null) }
@@ -448,10 +473,18 @@ internal fun TvMediaRails(
     var initialTopEntryPending by rememberSaveable(screenId) {
         mutableStateOf(initialFocusFollowsTop && focusMemory.lastFocusedRowKey == null)
     }
-    val followInitialTop = initialFocusFollowsTop && initialTopEntryPending
+    // A provisional rail can get focus before the watch queue and discovery data arrive.
+    // Only physical navigation ends the startup handoff, never a placeholder focus event.
+    var homeNavigationStarted by rememberSaveable(screenId) { mutableStateOf(false) }
+    val startOnHero = homeHero && initialFocusFollowsTop && !homeNavigationStarted
+    val followInitialTop = initialFocusFollowsTop && initialTopEntryPending && !homeHero
+    val trailerControls = remember(settingsState.personalDataUserId, screenId) { TvPreviewControls() }
     val contentModifier = modifier.onPreviewKeyEvent { event ->
+        if (trailerControls.full && trailerControls.key(event.nativeKeyEvent as NativeKeyEvent))
+            return@onPreviewKeyEvent true
         if (event.type == KeyEventType.KeyDown) {
             initialTopEntryPending = false
+            homeNavigationStarted = true
             if (contextMenuState == null && pendingRemovalOrigin != null) {
                 pendingRemovalOrigin = null
                 modalFocusRestoreController.clearPendingRestore()
@@ -489,6 +522,9 @@ internal fun TvMediaRails(
     val currentOnMediaFocused by rememberUpdatedState(onMediaFocused)
     LaunchedEffect(pendingMediaFocusItem) {
         val item = pendingMediaFocusItem ?: return@LaunchedEffect
+        // Focus and the card update immediately. Don't recompose the entire
+        // TV shell for each poster the remote passes on the way there.
+        kotlinx.coroutines.delay(140)
         currentOnMediaFocused?.invoke(item)
     }
 
@@ -708,7 +744,17 @@ internal fun TvMediaRails(
         anchorBounds: Rect?,
         rowListState: androidx.compose.foundation.lazy.LazyListState,
     ) {
-        val actions = contextMenuActionsForItem?.invoke(item, progress).orEmpty().filter { it.label.isNotBlank() } +
+        val titleActions = contextMenuActionsForItem?.invoke(item, progress).orEmpty().filter { it.label.isNotBlank() }.toMutableList()
+        val trailerIndex = titleActions.indexOfFirst { it.id == "trailer" }
+        if (trailerIndex >= 0 && previewPolicy.enabled(previewPage, target.rowKey)) {
+            val label = if (previewTrailers) R.string.tv_preview_trailers_off else R.string.tv_preview_trailers_on
+            titleActions.add(trailerIndex + 1, TvMediaContextMenuAction(TV_PREVIEW_TRAILERS, context.getString(label)))
+            if (previewTrailers) {
+                val sound = if (previewSound) R.string.tv_preview_sound_off else R.string.tv_preview_sound_on
+                titleActions.add(trailerIndex + 2, TvMediaContextMenuAction(TV_PREVIEW_SOUND, context.getString(sound)))
+            }
+        }
+        val actions = titleActions +
             if (!previewPolicy.global && rails.firstOrNull { it.key == target.rowKey }?.cardStyle == TvCardStyle.POSTER) {
                 listOf(TvMediaContextMenuAction("focus_preview_row", if (previewPolicy.enabled(previewPage, target.rowKey))
                     "Use posters for this row" else "Use expanding landscape for this row"))
@@ -752,8 +798,16 @@ internal fun TvMediaRails(
         }
     }
 
+    LaunchedEffect(startOnHero, shouldAutoFocus, homeHero) {
+        if (startOnHero || (homeHero && shouldAutoFocus && focusMemory.lastFocusedRowKey == null)) {
+            columnListState.scrollToItem(0)
+            if (!leadingContentHasFocus) moveToLeadingContent()
+        }
+    }
+
     val autoFocusNavigationSignal = remember(signature, shouldAutoFocus, autoFocusRequestNonce) { navigationSignal }
-    LaunchedEffect(signature, shouldAutoFocus, autoFocusRequestNonce, followInitialTop) {
+    LaunchedEffect(signature, shouldAutoFocus, autoFocusRequestNonce, followInitialTop, homeHero) {
+        if (startOnHero || (homeHero && focusMemory.lastFocusedRowKey == null)) return@LaunchedEffect
         if (pendingRemovalOrigin != null) return@LaunchedEffect
         if (!shouldAutoFocus && !followInitialTop) return@LaunchedEffect
         if (rails.isEmpty()) return@LaunchedEffect
@@ -802,7 +856,7 @@ internal fun TvMediaRails(
 
     LaunchedEffect(signature) {
         if (pendingRemovalOrigin != null) return@LaunchedEffect
-        if (followInitialTop) return@LaunchedEffect
+        if (followInitialTop || startOnHero || leadingContentHasFocus || leadingContentEntryPending) return@LaunchedEffect
         val origin = focusBeforeRailsUpdate ?: return@LaunchedEffect
         withFrameNanos { }
         if (contextMenuState != null || navigationSignal != navigationSignalBeforeRailsUpdate) return@LaunchedEffect
@@ -943,8 +997,8 @@ internal fun TvMediaRails(
                 androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides
                     if (stablePreviewRows || (compactColumn && !showLeadingContentBeforeRails)) {
                         TvAnchoredPreviewBringIntoViewSpec
-                    } else ordinaryRowBringIntoViewSpec,
-            ) { BoxWithConstraints(modifier = contentModifier.fillMaxSize().padding(top = if (compactPreviewRows || libraryHeroMode) 12.dp else 24.dp)) {
+                    } else columnScroll,
+            ) { BoxWithConstraints(modifier = contentModifier.fillMaxSize().padding(top = if (homeHero) 0.dp else if (compactPreviewRows || libraryHeroMode) 12.dp else 24.dp)) {
                 val availableRailWidth = maxWidth
                 val density = LocalDensity.current
                 val posterTitleStyle = if (compactPosterTitles) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
@@ -1094,7 +1148,14 @@ internal fun TvMediaRails(
                                     .graphicsLayer { alpha = if (catalogHeroMode && !leadingContentHasFocus && !leadingContentEntryPending) 0f else 1f }
                                     .onFocusChanged {
                                         leadingContentHasFocus = it.hasFocus
-                                        if (it.hasFocus) leadingContentEntryPending = false
+                                        if (it.hasFocus) {
+                                            leadingContentEntryPending = false
+                                            if (homeHero) {
+                                                focusedCardKey = null
+                                                focusedRowIndex = null
+                                                focusedSeeAllRowKey = null
+                                            }
+                                        }
                                     }
                                     .focusGroup()
                                     .onPreviewKeyEvent { event ->
@@ -1156,19 +1217,30 @@ internal fun TvMediaRails(
                     // landscape artwork. This also fits accessibility text sizes.
                     val previewTextHeight = with(density) {
                         MaterialTheme.typography.bodySmall.lineHeight.toDp() +
-                            MaterialTheme.typography.bodyMedium.lineHeight.toDp() * 3f +
+                            MaterialTheme.typography.bodyMedium.lineHeight.toDp() * TV_SYNOPSIS_LINES +
                             MaterialTheme.typography.labelMedium.lineHeight.toDp()
                     } + 32.dp
                     val homePreviewWidth = (availableRailWidth * .48f).coerceIn(320.dp, 440.dp)
                     val gridColumns = (posterColumns ?: 5).coerceIn(4, 10)
                     val gridImageHeight = ((availableRailWidth - railStartPad - TV_ROW_END_GUTTER -
                         rowItemSpacing * (gridColumns - 1)) / (16f / 9f + (gridColumns - 1) * 2f / 3f))
-                    val previewImageHeight = if (compactPreviewRows) {
+                    val artworkHeight = if (compactPreviewRows) {
                         (railPageHeight - previewTextHeight - rowVerticalFocusInset * 2f - 32.dp)
                             .coerceIn(80.dp, gridImageHeight.coerceAtLeast(80.dp))
                     } else (railPageHeight - rowChromeHeight - previewTextHeight - 48.dp)
                         .coerceIn(80.dp, homePreviewWidth * 9f / 16f)
-                    val previewWidth = if (compactPreviewRows) previewImageHeight * 16f / 9f else homePreviewWidth
+                    // Borrow space from the gap below the row, never from its synopsis.
+                    // The player needs a full 200dp inside the focus ring on a 960x540dp TV.
+                    val roomForTrailer = railPageHeight - previewTextHeight - 16.dp -
+                        (if (compactPreviewRows) rowVerticalFocusInset * 2f else rowChromeHeight)
+                    val previewImageHeight = if (rowExpands && previewTrailers && roomForTrailer >= minimumTrailerFrame)
+                        maxOf(artworkHeight, minimumTrailerFrame) else artworkHeight
+                    val previewWidth = when {
+                        rowExpands && previewTrailers && previewImageHeight >= minimumTrailerFrame ->
+                            (previewImageHeight - tvTrailerInset * 2) * (16f / 9f) + tvTrailerInset * 2
+                        compactPreviewRows -> previewImageHeight * 16f / 9f
+                        else -> homePreviewWidth
+                    }
                     // Focus owns the horizontal anchor. Set the next measure's
                     // position together with the final card widths; animating
                     // widths and scrolling separately briefly squeezed the new
@@ -1351,8 +1423,10 @@ internal fun TvMediaRails(
                                     itemKeys[itemIndex]
                                 },
                             ) { itemIndex, sourceItem ->
-                                val item = rememberTvPosterItem(sourceItem,
+                                val preview = rememberTvPosterItem(sourceItem,
                                     settingsState.personalDataUserId, settingsState.appLanguage.code, settingsState.tmdbEnrichmentEnabled)
+                                val item = if (row.cardStyle == TvCardStyle.SERVICE) preview else
+                                    rememberRatedPoster(preview, posterImdb, ::cacheTvBrowsePreviewEnrichedItem)
                                 val mapKey = "${row.key}:$itemIndex"
                                 val target = remember(row.key, rowIndex, itemIndex, item.id, item.tmdbId) {
                                     TvFocusTargetId(
@@ -1389,7 +1463,7 @@ internal fun TvMediaRails(
                                 val railProgress = row.progressFor(item)
                                 val progress = progressResolver?.invoke(item, railProgress) ?: railProgress
                                 var cardHasFocus by remember { mutableStateOf(false) }
-                                LaunchedEffect(item) { if (cardHasFocus) onMediaFocused?.invoke(item) }
+                                LaunchedEffect(item) { if (cardHasFocus) queueMediaFocus(item) }
                                 val cardModifier = Modifier
                                     .onGloballyPositioned {
                                         if ((isFirstItem || isActiveEntryItem) && it.size.height > 0) {
@@ -1437,6 +1511,10 @@ internal fun TvMediaRails(
                                                     } == true) return@launch
                                                 }
                                             }
+                                            return@onPreviewKeyEvent true
+                                        }
+                                        if (homeHero && rowIndex == 0 && event.key == Key.DirectionUp) {
+                                            if (event.type == KeyEventType.KeyDown) moveToLeadingContent()
                                             return@onPreviewKeyEvent true
                                         }
                                         if (!effectiveFocusExclusive) return@onPreviewKeyEvent false
@@ -1567,12 +1645,18 @@ internal fun TvMediaRails(
                                                 .padding(vertical = if (libraryHeroMode) 8.dp else 0.dp)
                                         ) {
                                             TvPosterCard(
-                                                item = item,
+                                                item = if (expanded) row.episodeSynopsisByMediaId[item.id]
+                                                    ?.let { item.copy(overview = it) } ?: item else item,
                                                 modifier = cardModifier
                                                     .width(if (expanded) previewWidth else posterCardWidth),
                                                 imageHeight = if (rowExpands) previewImageHeight else null,
                                                 expandedCaptionHeight = previewTextHeight,
                                                 expanded = expanded,
+                                                controls = trailerControls.takeIf { expanded && previewTrailers && contextMenuState == null },
+                                                allowYouTube = previewPolicy.choices[TV_PREVIEW_YOUTUBE] == true,
+                                                trailerOwner = settingsState.personalDataUserId,
+                                                trailerSound = previewSound,
+                                                trailerLanguage = settingsState.appLanguage.code,
                                                 onClick = onItemClick,
                                                 onFocused = onItemFocused,
                                                 progress = progress,
@@ -1713,6 +1797,14 @@ internal fun TvMediaRails(
                         }
                         }
 
+                        if (!rowExpands && row.episodeSynopsisByMediaId.isNotEmpty()) {
+                            val focused = focusedCardKey?.takeIf { it.startsWith("${row.key}:") }
+                                ?.substringAfterLast(':')?.toIntOrNull()?.let(row.items::getOrNull)
+                            if (focused != null) row.episodeSynopsisByMediaId[focused.id]?.let { plot ->
+                                TvEpisodeSynopsis(plot, Modifier.padding(horizontal = railStartPad), lines = 2, identity = focused.id)
+                            }
+                        }
+
                         if (row.key == "streaming_services") {
                             Text(
                                 text = stringResource(R.string.home_tmdb_credit),
@@ -1753,7 +1845,13 @@ internal fun TvMediaRails(
                             pendingRemovalOrigin = modalFocusRestoreController.pendingRestore
                                 ?.takeIf { it.rowKey.contains("continue_watching") }
                         }
-                        if (action.id == "focus_preview_row") previewMenuRow?.let { row ->
+                        if (action.id == TV_PREVIEW_TRAILERS) {
+                            com.torve.android.tv.settings.setTvFocusPreview(context, settingsState.personalDataUserId,
+                                TV_PREVIEW_TRAILERS, !previewTrailers)
+                        } else if (action.id == TV_PREVIEW_SOUND) {
+                            com.torve.android.tv.settings.setTvFocusPreview(context, settingsState.personalDataUserId,
+                                TV_PREVIEW_SOUND, !previewSound)
+                        } else if (action.id == "focus_preview_row") previewMenuRow?.let { row ->
                             com.torve.android.tv.settings.setTvFocusPreview(context, settingsState.personalDataUserId,
                                 "row:$previewPage:$row", !previewPolicy.enabled(previewPage, row))
                         } else onContextMenuAction?.invoke(menuState.item, action, menuState.progress)
@@ -1822,6 +1920,11 @@ private fun TvPosterCard(
     imageHeight: Dp? = null,
     expandedCaptionHeight: Dp? = null,
     expanded: Boolean = false,
+    controls: TvPreviewControls? = null,
+    allowYouTube: Boolean = false,
+    trailerOwner: String? = null,
+    trailerSound: Boolean = false,
+    trailerLanguage: String = "en",
     artworkOnlyTitles: Boolean = false,
     progress: Float? = null,
     showTitles: Boolean = true,
@@ -1865,6 +1968,7 @@ private fun TvPosterCard(
                 if (it.isFocused) onFocused()
             }
             .onPreviewKeyEvent { event ->
+                if (controls != null && controls.key(event.nativeKeyEvent as NativeKeyEvent)) return@onPreviewKeyEvent true
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val isMenuKey = event.key == Key.Menu
                 val isCenterLongPress = (
@@ -2020,6 +2124,12 @@ private fun TvPosterCard(
                     )
                 }
             }
+            if (controls != null && focused && item.canRequestTvTrailer()) {
+                androidx.compose.runtime.key(trailerOwner, item.type, item.id, trailerSound, trailerLanguage, allowYouTube) {
+                    TvPreviewTrailer(item, Modifier.matchParentSize().padding(tvTrailerInset), sound = trailerSound,
+                        controls = controls, owner = trailerOwner, language = trailerLanguage, allowYouTube = allowYouTube)
+                }
+            }
         }
 
         if (shouldShowCaption) {
@@ -2098,9 +2208,13 @@ internal fun TvExpandedPosterMetadata(item: MediaItem, prefs: com.torve.domain.m
                     modifier = Modifier.weight(1f).testTag("catalog_expanded_votes:${item.id}"))
             }
         }
-        Text(item.overview.orEmpty(), style = MaterialTheme.typography.bodyMedium,
-            color = Snow.copy(alpha = .94f), minLines = 3, maxLines = 3, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.testTag("catalog_expanded_synopsis:${item.id}"))
+        val bodyStyle = MaterialTheme.typography.bodyMedium
+        val plotHeight = with(LocalDensity.current) { bodyStyle.lineHeight.toDp() * TV_SYNOPSIS_LINES }
+        TvScrollingSynopsis(
+            identity = "${item.type}:${item.id}", text = item.overview.orEmpty(), style = bodyStyle,
+            color = Snow.copy(alpha = .94f),
+            modifier = Modifier.height(plotHeight).testTag("catalog_expanded_synopsis:${item.id}"),
+        )
         Text(item.cast.take(6).map { it.name }.filter { it.isNotBlank() }.joinToString(", "),
             style = MaterialTheme.typography.labelMedium, color = Silver, minLines = 1, maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("catalog_expanded_cast:${item.id}"))

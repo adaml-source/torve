@@ -700,6 +700,8 @@ fun SettingsScreen(
 
         }
         if (selectedSettingsGroup == "playback") {
+        WatchNowSettings(viewModel)
+        Spacer(Modifier.height(12.dp))
         // ── Stream Quality & Size ──
         com.torve.android.ui.product.MobilePlaybackPresetSelector(viewModel.buildStreamPreferences(), viewModel::applyPlaybackPreset)
         Spacer(Modifier.height(16.dp))

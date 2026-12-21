@@ -39,4 +39,6 @@
     <string name="tv_grouped_menu_home_cards">Home &amp; cards</string>
     <string name="tv_grouped_menu_browsing_style">Browsing style</string>
     <string name="tv_grouped_menu_episode_badges">Episode badges</string>
+    <string name="tv_auto_rotate_home_banners">Auto-rotate Home banners</string>
+    <string name="tv_auto_scroll_synopses">Auto-scroll synopses</string>
 </resources>

@@ -1,5 +1,6 @@
 package com.torve.presentation.session
 
+import com.torve.domain.model.credentialKey
 import com.torve.data.auth.checkPersonalScope
 import com.torve.data.integrations.profileIntegrationType
 import com.torve.data.integrations.baseIntegrationType
@@ -40,8 +41,9 @@ import com.torve.domain.security.SecureStorage
 import com.torve.domain.diagnostics.DiagnosticsRedactor
 import com.torve.presentation.settings.SettingsViewModel
 import com.torve.presentation.settings.SettingsRefreshNotifier
-import com.torve.presentation.integrations.setTorBoxCredentialStorageMode
-import com.torve.presentation.integrations.syncTorBoxCredentialPair
+import com.torve.presentation.integrations.sharedCredentialKeys
+import com.torve.presentation.integrations.setSharedCredentialStorageMode
+import com.torve.presentation.integrations.syncSharedCredential
 import com.torve.platform.torveVerboseLog
 import com.torve.util.ioDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -96,11 +98,6 @@ internal fun integrationSecretKeyForRestore(integrationType: String): Integratio
     return when (normalized.lowercase()) {
         "real_debrid", "realdebrid", "rd" -> IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID
         "all_debrid", "alldebrid", "ad" -> IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID
-        "premiumize", "pm" -> IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE
-        "torbox", "tb" -> IntegrationSecretKey.DEBRID_API_KEY_TORBOX
-        "panda_download_client_api_key",
-        "torbox_download_client",
-        "torbox_download_client_api_key" -> IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_API_KEY
         "trakt" -> IntegrationSecretKey.TRAKT_TOKENS
         "simkl" -> IntegrationSecretKey.SIMKL_ACCESS_TOKEN
         "plex" -> IntegrationSecretKey.PLEX_ACCESS_TOKEN
@@ -110,7 +107,8 @@ internal fun integrationSecretKeyForRestore(integrationType: String): Integratio
         "mdblist", "mdb_list" -> IntegrationSecretKey.MDBLIST_API_KEY
         "panda", "panda_token" -> IntegrationSecretKey.PANDA_TOKEN
         "seerr", "overseerr", "jellyseerr", "seerr_api_key" -> IntegrationSecretKey.SEERR_API_KEY
-        else -> null
+        else -> com.torve.domain.model.providerAliases[normalized.lowercase()]
+            ?: com.torve.domain.model.nativeProviders[normalized.lowercase()]?.credentialKey
     }
 }
 
@@ -1269,10 +1267,8 @@ class AccountSessionCoordinator(
                 else -> IntegrationStorageMode.DEVICE_ONLY
             }
             integrationSecretStore.setStorageMode(secretKey, mode)
-            if (secretKey == IntegrationSecretKey.DEBRID_API_KEY_TORBOX ||
-                secretKey == IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_API_KEY
-            ) {
-                integrationSecretStore.setTorBoxCredentialStorageMode(mode)
+            if (secretKey in sharedCredentialKeys) {
+                integrationSecretStore.setSharedCredentialStorageMode(mode)
             }
             if (secretKey == IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID) {
                 integrationSecretStore.setStorageMode(IntegrationSecretKey.DEBRID_RD_REFRESH_TOKEN, mode)
@@ -1302,9 +1298,8 @@ class AccountSessionCoordinator(
                         }
                     }
                     IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID -> integrationSecretStore.hasSecret(IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID)
-                    IntegrationSecretKey.DEBRID_API_KEY_TORBOX,
-                    IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_API_KEY -> {
-                        integrationSecretStore.syncTorBoxCredentialPair()
+                    in sharedCredentialKeys -> {
+                        integrationSecretStore.syncSharedCredential()
                     }
                     IntegrationSecretKey.PANDA_TOKEN -> {
                         // Always re-fetch on restore. The synced bundle
@@ -1491,10 +1486,8 @@ class AccountSessionCoordinator(
                         }
                         val value = restoredSingleCredentialValue(credsMap)
                         if (!value.isNullOrBlank()) {
-                            if (secretKey == IntegrationSecretKey.DEBRID_API_KEY_TORBOX ||
-                                secretKey == IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_API_KEY
-                            ) {
-                                integrationSecretStore.syncTorBoxCredentialPair(value)
+                            if (secretKey in sharedCredentialKeys) {
+                                integrationSecretStore.syncSharedCredential(value)
                             } else {
                                 integrationSecretStore.put(secretKey, value)
                             }
@@ -1547,7 +1540,7 @@ class AccountSessionCoordinator(
                 }
             }
         }
-        integrationSecretStore.syncTorBoxCredentialPair()
+        integrationSecretStore.syncSharedCredential()
         restored += ensureUnifiedTraktTokensAfterRestore()
         torveVerboseLog { "[IntegrationRestore] Done: $restored/${integrations.size}" }
         return IntegrationRestoreResult(
@@ -1569,12 +1562,7 @@ class AccountSessionCoordinator(
         val remoteKeys = integrations.mapNotNullTo(hashSetOf()) { integration ->
             integrationSecretKeyForRestore(integration.integrationType)
         }
-        val debridKeys = listOf(
-            IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID,
-            IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID,
-            IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE,
-            IntegrationSecretKey.DEBRID_API_KEY_TORBOX,
-        )
+        val debridKeys = com.torve.domain.model.nativeCredentialKeys
         debridKeys.forEach { key ->
             if (
                 key !in remoteKeys &&
@@ -1591,21 +1579,11 @@ class AccountSessionCoordinator(
         }
     }
 
-    private fun IntegrationSecretKey.pandaDebridProviderId(): String? = when (this) {
-        IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID -> "realdebrid"
-        IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID -> "alldebrid"
-        IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE -> "premiumize"
-        IntegrationSecretKey.DEBRID_API_KEY_TORBOX -> "torbox"
-        else -> null
-    }
+    private fun IntegrationSecretKey.pandaDebridProviderId(): String? =
+        com.torve.domain.model.nativeProviders.entries.firstOrNull { it.value.credentialKey == this }?.key
 
-    private fun debridAccountIntegrationType(providerId: String): String? = when (providerId) {
-        "realdebrid" -> "DEBRID_API_KEY_REAL_DEBRID"
-        "alldebrid" -> "DEBRID_API_KEY_ALL_DEBRID"
-        "premiumize" -> "DEBRID_API_KEY_PREMIUMIZE"
-        "torbox" -> "DEBRID_API_KEY_TORBOX"
-        else -> null
-    }
+    private fun debridAccountIntegrationType(providerId: String): String? =
+        com.torve.domain.model.nativeProviders[providerId]?.credentialKey?.name
 
     private suspend fun ensureUnifiedTraktTokensAfterRestore(): Int {
         val traktTokenStore = com.torve.data.trakt.auth.TraktTokenStore(

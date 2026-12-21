@@ -68,7 +68,7 @@ object TmdbMappers {
     }
 
     fun movieToMediaItem(m: TmdbMovie, preferredLanguage: String = "en"): MediaItem {
-        val trailer = pickBestTrailer(m.videos?.results)
+        val trailer = pickBestTrailer(m.videos?.results, preferredLanguage)
         val director = m.credits?.crew?.firstOrNull { it.job == "Director" }
         val selectedPoster = posterUrl(bestImagePath(m.images?.posters.orEmpty(), preferredLanguage) ?: m.posterPath)
         val selectedBackdrop = backdropUrl(titlelessBackdropPath(m.images) ?: bestImagePath(m.images?.backdrops.orEmpty(), preferredLanguage) ?: m.backdropPath)
@@ -119,7 +119,7 @@ object TmdbMappers {
     }
 
     fun tvToMediaItem(t: TmdbTv, preferredLanguage: String = "en"): MediaItem {
-        val trailer = pickBestTrailer(t.videos?.results)
+        val trailer = pickBestTrailer(t.videos?.results, preferredLanguage)
         val director = t.credits?.crew?.firstOrNull { it.job == "Director" }
         val selectedPoster = posterUrl(bestImagePath(t.images?.posters.orEmpty(), preferredLanguage) ?: t.posterPath)
         val selectedBackdrop = backdropUrl(titlelessBackdropPath(t.images) ?: bestImagePath(t.images?.backdrops.orEmpty(), preferredLanguage) ?: t.backdropPath)
@@ -251,36 +251,18 @@ object TmdbMappers {
         )
     }
 
-    /**
-     * Pick the best YouTube trailer for the user's locale.
-     *
-     * The detail request is already filtered to the user's language plus
-     * English (see [TmdbApiClient.getMovieDetail]/`getTvDetail`'s
-     * `include_video_language` param). With that pre-filter:
-     *
-     *  1. Prefer official trailers in a non-English language (= the user's
-     *     language when it differs from English).
-     *  2. Otherwise prefer official English trailers.
-     *  3. Otherwise any trailer in the user's language.
-     *  4. Otherwise any English trailer.
-     *  5. Last resort: any YouTube trailer at all.
-     *
-     * Always restricted to `site == "YouTube"` and `type == "Trailer"` so
-     * we don't accidentally surface a behind-the-scenes clip or a teaser
-     * marked as `Featurette`.
-     */
-    fun pickBestTrailer(videos: List<TmdbVideo>?): TmdbVideo? {
-        val candidates = videos?.filter { it.site == "YouTube" && it.type == "Trailer" }
-            ?: return null
-        if (candidates.isEmpty()) return null
-        val officialNonEn = candidates.firstOrNull { it.official && !it.language.equals("en", true) }
-        if (officialNonEn != null) return officialNonEn
-        val officialEn = candidates.firstOrNull { it.official && it.language.equals("en", true) }
-        if (officialEn != null) return officialEn
-        val anyNonEn = candidates.firstOrNull { !it.language.equals("en", true) }
-        if (anyNonEn != null) return anyNonEn
-        val anyEn = candidates.firstOrNull { it.language.equals("en", true) }
-        if (anyEn != null) return anyEn
-        return candidates.firstOrNull()
+    /** Match the requested language before considering English. Prefer official uploads within each language. */
+    fun pickBestTrailer(videos: List<TmdbVideo>?, preferredLanguage: String? = null): TmdbVideo? {
+        val trailers = videos.orEmpty().filter { it.site == "YouTube" && it.type == "Trailer" && it.key.isNotBlank() }
+        val language = preferredLanguage?.substringBefore('-')?.substringBefore('_')?.lowercase()
+        if (!language.isNullOrBlank()) {
+            for (locale in listOf(language, "en").distinct()) {
+                val matches = trailers.filter { it.language.equals(locale, ignoreCase = true) }
+                if (matches.isNotEmpty()) return matches.firstOrNull { it.official } ?: matches.first()
+            }
+            return trailers.firstOrNull { it.language.isNullOrBlank() }
+        }
+        // Single-language responses (the personal trailer endpoint) may omit the locale.
+        return trailers.firstOrNull { it.official } ?: trailers.firstOrNull()
     }
 }

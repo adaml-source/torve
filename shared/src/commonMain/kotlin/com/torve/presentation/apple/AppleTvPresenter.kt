@@ -15,10 +15,10 @@ import com.torve.presentation.search.SearchViewModel
 import com.torve.presentation.settings.SettingsViewModel
 import com.torve.presentation.watching.*
 import com.torve.presentation.watchlist.WatchlistViewModel
+import com.torve.presentation.home.personalSeeAllRoute
 import com.torve.presentation.providerhealth.ProviderHealthCoordinator
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -27,6 +27,16 @@ import org.koin.core.Koin
 @Serializable data class AppleTvRating(val provider: String, val value: String)
 @Serializable data class AppleTvProgramme(val id: String, val title: String, val start: Long, val end: Long,
     val description: String = "", val replay: Boolean = false, val displayStart: Long = start, val displayEnd: Long = end)
+
+internal fun appleTvSchedule(state: ChannelsUiState, channel: Channel, replay: (EpgProgramme) -> Boolean): List<AppleTvProgramme> {
+    val channelId = stableChannelId(channel)
+    return guideProgrammeSlots(programmesForGuideChannel(state, channel)).map { slot ->
+        val p = slot.programme
+        AppleTvProgramme(channelId + ":" + p.startTime, p.title, p.startTime, p.endTime, p.description.orEmpty(),
+            replay(p), displayStart = slot.startTime, displayEnd = slot.endTime)
+    }
+}
+
 @Serializable data class AppleTvRow(val id: String, val title: String, val subtitle: String = "", val artwork: String? = null,
     val mediaType: String = "movie", val season: Int = 0, val episode: Int = 0, val progress: Float = 0f,
     val targetId: String = id, val backdrop: String? = null, val logo: String? = null, val overview: String? = null,
@@ -50,6 +60,7 @@ import org.koin.core.Koin
     val detailId: String? = null, val detailType: String = "movie", val hideUnwatchedSpoilers: Boolean = false,
     val hero: AppleTvRow? = null, val channelCountries: Map<String, String> = emptyMap(),
     val selectedCountry: String? = null, val featuredHeroEnabled: Boolean = true, val collectionId: Int? = null, val collectionName: String? = null,
+    val guideRevision: Long = 0, val guideStartMs: Long? = null, val guideEndMs: Long? = null,
     val catalogueFeatured: List<AppleTvRow> = emptyList())
 
 /** Native TV renders shared policy and state rather than maintaining a separate content implementation. */
@@ -83,7 +94,10 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
     private var cachedOnly = false
     private var channelMode = "guide"
     private var calendarMode = false
-    private var guideOffsetHours = 0
+    private var guideRevision = 0L
+    private var guideState: ChannelsUiState? = null
+    private var guideBounds: GuideTimelineBounds? = null
+    private var guideChannels = emptyMap<String, Channel>()
     private var libraryMode = "watchlist"
     private val home by lazy { koin.get<HomeViewModel>() }
     private val details by lazy { koin.get<DetailViewModel>() }
@@ -97,11 +111,12 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
     private val features by lazy { AppleNativeFeatures(koin) }
     private val movies by lazy { catalog("movie") }
     private val series by lazy { catalog("tv") }
-    private fun MediaItem.row(): AppleTvRow {
+    private fun MediaItem.row(style: CardStyle? = null): AppleTvRow {
         remember(this)
         val typeName = if (type == MediaType.SERIES) "tv" else "movie"
+        val badges = if (style == null) ratingRows(this) else features.ratingsForStyle(this, style)
         return AppleTvRow("$typeName:$id", title, listOfNotNull(year?.toString(), runtime?.let { "${it}m" }).joinToString(" · "),
-            posterUrl, typeName, targetId = id, backdrop = backdropUrl, logo = logoUrl, overview = overview, ratings = ratingRows(this), year = year,
+            posterUrl, typeName, targetId = id, backdrop = backdropUrl, logo = logoUrl, overview = overview, ratings = badges, year = year,
             status = if (catalogueNotice != null) "provider_error" else "")
     }
     private fun ratingRows(item: MediaItem): List<AppleTvRating> = features.ratings(item, false)
@@ -127,17 +142,31 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
     fun activate(destination: String) {
         if (destination != "detail") { detailOpenJob?.cancel(); detailOpenJob = null }
         if (screen == "detail" && destination != "detail") details.cancelSourceLookup()
+        if (destination != "channels") {
+            guideState = null
+            guideBounds = null
+            guideChannels = emptyMap()
+        }
         observer?.cancel(); screen = destination; playbackUrl = null; playbackFallback = null; playbackToken = null
         emit(AppleTvSnapshot(screen = screen, busy = true))
         observer = scope.launch {
             when (destination) {
                 "home" -> {
+                    watches.refreshIfIdle()
+                    val cardSettings = settings.state.distinctUntilChanged { old, new ->
+                        old.tmdbCatalogueEnabled == new.tmdbCatalogueEnabled && old.ratingPrefs == new.ratingPrefs &&
+                            old.cardStylePresets == new.cardStylePresets && old.globalDefaultPresetId == new.globalDefaultPresetId
+                    }
                     val layout = combine(home.state, home.sectionConfigs, home.customSections, home.homeLayoutOrder,
-                        settings.state.map { it.tmdbCatalogueEnabled }.distinctUntilChanged()) { state, configs, custom, order, catalogue ->
-                        Triple(state, AppleHomeLayoutPolicy.rows(state, configs, custom, order), catalogue)
+                        watches.state) { state, configs, custom, order, saved ->
+                        state to AppleHomeLayoutPolicy.rowsWithWatchlist(state, configs, custom, order, saved)
+                    }.combine(cardSettings) { (state, rows), appearance ->
+                        Triple(state, rows, appearance)
                     }
                     combine(layout, shows.state, channels.state, home.enabledServiceIds, home.providerLogos) { value, watching, live, services, logos ->
-                        val (s, rows, catalogueEnabled) = value
+                        val (s, rows, appearance) = value
+                        val catalogueEnabled = appearance.tmdbCatalogueEnabled
+                        val styles = mutableMapOf<String?, CardStyle>()
                         val liveRows = channels.filterVisibleLiveChannels(
                             (live.favorites.ifEmpty { live.recentlyViewedChannels }).map { EnrichedChannel(it) }
                         ).map { it.channel }.filter { AppleChannelBrowsePolicy.isDisplayable(it) }.distinctBy(::stableChannelId)
@@ -145,23 +174,37 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
                         val heroEnabled = rows.any { it.section == HomeSection.HERO }
                         val featured = if (heroEnabled) AppleTvHomeLayout.featuredItems(s, catalogueEnabled,
                             ExtensionRuntimePolicy.userMetadataOnly) else emptyList()
+                        val hasQueue = rows.any { it.section == HomeSection.CONTINUE_WATCHING }
+                        val owner = koin.get<UserIdProvider>().currentDataUserId()
+                        val upcoming = watching.upNext.takeIf { watching.personalDataUserId == owner &&
+                            rows.any { it.section == HomeSection.UP_NEXT } }.orEmpty()
+                        val queue = if (hasQueue) homeViewingQueue(
+                            AppleTvContinueWatching.entries(s, watching, owner), upcoming, watching.hiddenContinueWatchingKeys
+                        ).map { entry ->
+                            val item = AppleTvLibraryLayout.rated(entry.item, s)
+                            remember(item)
+                            AppleTvContinueWatching.row(entry.copy(item = item), ratingRows(item))
+                        } else emptyList()
                         val special = mapOf(
                             HomeSection.HERO to featured.map { it.row() },
-                            HomeSection.UP_NEXT to watching.upNext.map { it.row(watching.hideSpoilers) },
-                            HomeSection.CONTINUE_WATCHING to continuingRows(s, watching),
+                            HomeSection.UP_NEXT to if (hasQueue) emptyList() else upcoming.map { it.row(watching.hideSpoilers) },
+                            HomeSection.CONTINUE_WATCHING to queue,
                             HomeSection.ON_NOW to liveRows.map { AppleTvRow(stableChannelId(it), it.name, artwork = it.tvgLogo, mediaType = "channel") },
                             HomeSection.STREAMING_SERVICES to services.sorted().map { id -> AppleTvRow("provider:$id",
                                 streamingServiceNames[id] ?: "Provider $id", artwork = logos[id], mediaType = "provider", targetId = id.toString()) }
                         )
                         val hero = featured.firstOrNull()
                         AppleTvSnapshot(screen, hero?.title.orEmpty(), s.isLoading, s.error,
-                            AppleTvHomeLayout.shelves(rows, special, catalogueEnabled) { it.row() },
+                            AppleTvHomeLayout.shelvesByPreset(rows, special, catalogueEnabled) { item, presetId ->
+                                item.row(styles.getOrPut(presetId) { resolveAppleCardStyle(appearance, presetId) })
+                            },
                             artwork = hero?.backdropUrl, logo = hero?.logoUrl, overview = hero?.overview,
                             ratings = hero?.let { ratingRows(it) }.orEmpty(), hero = hero?.row(),
                             featuredHeroEnabled = heroEnabled && (catalogueEnabled || featured.isNotEmpty()))
                     }.collect { emit(it) }
                 }
                 "library" -> coroutineScope {
+                    if (libraryMode == "watchlist") watches.refreshIfIdle()
                     val latestHistory = MutableStateFlow<List<WatchHistoryEntry>>(emptyList())
                     if (libraryMode == "history") launch {
                         merge(home.state.map { it.recentlyWatched }.distinctUntilChanged().map { Unit },
@@ -250,13 +293,8 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
                     emit(AppleTvSnapshot(screen, "Your shows", s.loading, s.error, rows = showRows.map { it.row(s.hideSpoilers) }))
                 }
                 "channels" -> {
-                    if (channelMode == "guide") channels.selectSubTab(ChannelsSubTab.GUIDE)
-                    launch {
-                        channels.state.map { it.selectedPlaylistId to Triple(it.selectedGroup, it.categoryChannels, it.selectedCountries) }
-                            .distinctUntilChanged().collect {
-                                if (channelMode == "guide") channels.requestGuideBuild()
-                            }
-                    }
+                    // Category hydration already owns the local guide read. Keep it warm in Live too.
+                    channels.selectSubTab(ChannelsSubTab.GUIDE)
                     channels.state.collect { s -> renderChannels(s) }
                 }
                 "detail" -> combine(details.state, watches.state, settings.state, favorites.state) { d, w, s, f ->
@@ -309,16 +347,24 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
         }).let(channels::filterVisibleLiveChannels).filter { AppleChannelBrowsePolicy.isDisplayable(it.channel) && stableChannelId(it.channel) !in s.hiddenChannels &&
             (s.searchQuery.isBlank() || it.channel.name.contains(s.searchQuery, ignoreCase = true)) }
         channelRows = enriched.map { it.channel }
-        val start = Clock.System.now().toEpochMilliseconds() + guideOffsetHours * 3_600_000L
-        emit(AppleTvSnapshot(screen, "Channels", s.isLoading || s.isLoadingChannels || (channelMode == "guide" && s.isLoadingGuide),
-            s.error ?: s.guideError.takeIf { channelMode == "guide" }, rows = enriched.map { e ->
-                val programmes = channels.guideProgrammeSlotsForChannel(e.channel)
-                AppleTvRow(stableChannelId(e.channel), e.channel.name, e.currentProgramme?.title.orEmpty(), e.channel.tvgLogo, "channel",
-                    favorite = s.favorites.any { stableChannelId(it) == stableChannelId(e.channel) }, programmes = programmes.filter { it.endTime > start && it.startTime < start + 3 * 3_600_000L }.take(16).map { slot ->
-                        val p = slot.programme
-                        AppleTvProgramme("${stableChannelId(e.channel)}:${p.startTime}", p.title, p.startTime, p.endTime, p.description.orEmpty(), channels.resolveCatchupUrl(e.channel, p) != null,
-                            displayStart = slot.startTime, displayEnd = slot.endTime)
-                    })
+        val previous = guideState
+        if (previous == null || previous.guideProgrammes !== s.guideProgrammes ||
+            previous.selectedPlaylistId != s.selectedPlaylistId || previous.categoryChannels !== s.categoryChannels ||
+            previous.channels !== s.channels) {
+            guideRevision++
+            guideBounds = s.guideTimelineBounds()
+        }
+        guideState = s
+        guideChannels = channelRows.associateBy(::stableChannelId)
+        val favorites = s.favorites.mapTo(mutableSetOf(), ::stableChannelId)
+        emit(AppleTvSnapshot(screen, "Channels", s.isLoading || s.isLoadingChannels ||
+            (channelMode == "guide" && s.isLoadingGuide && s.guideProgrammes.isEmpty()),
+            s.error ?: s.guideError.takeIf { channelMode == "guide" },
+            guideRevision = guideRevision, guideStartMs = guideBounds?.startMs, guideEndMs = guideBounds?.endMs,
+            rows = enriched.map { e ->
+                val id = stableChannelId(e.channel)
+                AppleTvRow(id, e.channel.name, e.currentProgramme?.title.orEmpty(), e.channel.tvgLogo, "channel",
+                    favorite = id in favorites)
             }, groups = AppleChannelBrowsePolicy.visibleCategories(s).map { it.name }, selectedGroup = s.selectedGroup,
             playlists = s.playlists.map { AppleTvRow(it.id, it.name, mediaType = "playlist") }, selectedPlaylist = s.selectedPlaylistId,
             channelMode = channelMode, hiddenGroups = s.hiddenCategories.toList(), allGroups = s.allCategories.map { it.name },
@@ -375,10 +421,31 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
         if (channelMode == "guide") channels.selectSubTab(ChannelsSubTab.GUIDE)
     }
     fun group(value: String) {
-        if (value.isBlank()) channels.selectGroup(null) else channels.loadCategoryChannels(value)
+        if (value.isBlank()) {
+            channels.selectGroup(null)
+            channels.requestGuideBuild()
+        } else if (channels.state.value.selectedGroup != value) {
+            channels.loadCategoryChannels(value)
+        }
     }
-    fun channelMode(value: String) { channelMode = value; if (value == "guide") channels.selectSubTab(ChannelsSubTab.GUIDE); renderChannels(channels.state.value) }
-    fun guideOffset(hours: Int) { guideOffsetHours = hours.coerceIn(-168, 72); renderChannels(channels.state.value) }
+    fun channelMode(value: String) {
+        if (value == channelMode) return
+        channelMode = value
+        renderChannels(channels.state.value)
+    }
+
+    /** Fetch a single lazy row, never encode every channel's full schedule into the TV snapshot. */
+    fun tvSchedule(channelId: String, revision: Long): List<AppleTvProgramme> {
+        val state = guideState ?: return emptyList()
+        if (screen != "channels" || revision != guideRevision ||
+            state.selectedPlaylistId != channels.state.value.selectedPlaylistId) return emptyList()
+        val channel = guideChannels[channelId] ?: return emptyList()
+        return appleTvSchedule(state, channel) { channels.resolveCatchupUrl(channel, it) != null }
+    }
+
+    fun backgroundLineupReady(playlistId: String) = channels.backgroundLineupReady(playlistId)
+    fun backgroundGuideReady(playlistId: String) = channels.backgroundGuideReady(playlistId)
+    fun refreshGuide() = channels.ensureEpgLoaded(forceRefresh = true)
     fun playlist(id: String) = channels.selectPlaylist(id)
     fun hideGroup(name: String) = channels.toggleHiddenCategory(name)
     fun hideChannel(id: String) = channels.toggleHiddenChannel(id)
@@ -397,7 +464,8 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
         } else AppleHomeLayoutPolicy.rows(home.state.value, home.sectionConfigs.value,
             home.customSections.value, home.homeLayoutOrder.value).firstOrNull { it.key == key } ?: return null
         val destination = AppleTvHomeLayout.seeAll(row, settings.state.value.tmdbCatalogueEnabled)
-        features.retainHomeShelf(destination.seedKey, destination.title, destination.items)
+        if (personalSeeAllRoute(row.section) == null)
+            features.retainHomeShelf(destination.seedKey, destination.title, destination.items)
         return destination.sectionId
     }
     fun searchFilter(type: String, rating: Float, from: Int, to: Int, sort: String) = features.searchFilter(search, type, rating, from, to, sort)
@@ -483,7 +551,10 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
         emit(AppleTvSnapshot("channels", programme.title, playerUrl = url, channelMode = channelMode))
     }
     fun playerClosed() { details.resumeDetail(); playbackUrl = null; playbackToken = null; activate(screen) }
-    fun refresh() { when (screen) { "home", "library" -> home.refresh(); "yourshows" -> shows.refresh(true); "channels" -> channels.refreshPlaylist(); "movies", "shows" -> if (!settings.state.value.tmdbCatalogueEnabled) home.refresh() else if (screen == "movies") movies.refresh() else series.refresh(); "connections" -> { settings.refreshSettings(); health.runAll() } } }
+    fun refreshVisibleWatchlist() {
+        if (screen == "home" || (screen == "library" && libraryMode == "watchlist")) watches.refreshIfIdle()
+    }
+    fun refresh() { when (screen) { "home", "library" -> { refreshVisibleWatchlist(); home.refresh() }; "yourshows" -> shows.refresh(true); "channels" -> channels.refreshPlaylist(); "movies", "shows" -> if (!settings.state.value.tmdbCatalogueEnabled) home.refresh() else if (screen == "movies") movies.refresh() else series.refresh(); "connections" -> { settings.refreshSettings(); health.runAll() } } }
     fun refreshMetadataSelection() {
         home.refresh(); movies.refresh(); series.refresh()
     }

@@ -26,6 +26,14 @@ class AppleSourceRecovery(
     private val owner = ids.currentDataUserId()
     private var plan: ContinuationRetryPlan? = null
     private var attempts = 0
+    // Keep the first known edition across retries, even when a later provider omits it.
+    private var edition: String? = null
+    private fun compatible(profile: SourceProfile): Boolean {
+        val target = sessions.identity(token) ?: return false
+        if (target.season != null && profile.seasonNumber != null && target.season != profile.seasonNumber) return false
+        if (target.episode != null && profile.episodeNumber != null && target.episode != profile.episodeNumber) return false
+        return edition == null || profile.edition == null || edition == profile.edition
+    }
     private val candidates = sessions.sourceSnapshot(token)?.streams.orEmpty()
     private fun valid() = ids.currentDataUserId() == owner && sessions.identity(token) != null
     fun available(): Boolean = valid() && candidates.isNotEmpty() && plan?.remainingCount() != 0 && attempts < preferences().maxFallbackAttempts.coerceIn(0, 3)
@@ -33,7 +41,9 @@ class AppleSourceRecovery(
         if (!valid()) return
         val identity = sessions.identity(token) ?: return
         continuation.recordPlaybackStarted(url, durationMs.takeIf { it > 0 }, identity.season, identity.episode)
-        sessions.recordSource(token, continuation.profileForPlayback(url))
+        val profile = continuation.profileForPlayback(url)
+        if (edition == null) edition = profile?.edition
+        sessions.recordSource(token, profile)
     }
     @Throws(Exception::class)
     suspend fun recover(url: String, durationMs: Long, automatic: Boolean): AppleRecoveredSource? {
@@ -44,7 +54,10 @@ class AppleSourceRecovery(
         if (plan == null) {
             val reference = failed?.let { SourceProfile.from(it, resolvedUrl = url, durationMs = durationMs) }
                 ?: continuation.currentProfile()?.takeIf { current -> candidates.any { continuationSourceKey(it) == current.sourceKey } }
-            val ranked = if (reference == null) candidates else StreamContinuationSelector().rankSourcesForContinuation(candidates, reference).map { it.stream }
+            if (edition == null) edition = reference?.edition
+            val ranked = if (reference == null) candidates.filter { compatible(SourceProfile.from(it)) }
+                else StreamContinuationSelector().rankSourcesForContinuation(candidates, reference)
+                    .filter { compatible(it.profile) }.map { it.stream }
             plan = ContinuationRetryPlan(ranked).also { retry -> failed?.let(retry::markAttempted) }
         } else failed?.let { plan?.markFailed(it) }
         return ids.withPersonalDataScope {
@@ -57,6 +70,9 @@ class AppleSourceRecovery(
                   catch (_: Exception) { null }
                 if (!valid()) return@withPersonalDataScope null
                 if (resolved == null || resolved.url.isBlank() || resolved.url == url) continue
+                // Some providers only disclose the actual file after resolving a pack.
+                if (!resolved.fileName.isNullOrBlank() &&
+                    !compatible(SourceProfile.from(candidate, resolvedFileName = resolved.fileName))) continue
                 val primary = resolved.transcodeUrls?.hls?.takeIf(String::isNotBlank) ?: resolved.url
                 val ready = if (candidate.isAddonHostedUrl()) {
                     try { withTimeoutOrNull(5_000) { repository.probeStreamReadiness(primary) } }

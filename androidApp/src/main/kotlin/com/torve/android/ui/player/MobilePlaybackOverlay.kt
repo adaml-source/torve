@@ -119,11 +119,12 @@ internal fun MobilePlayerControlsOverlay(
     onSliderValueChange: (Float) -> Unit,
     onSliderValueChangeFinished: () -> Unit,
     onOpenSynopsis: (() -> Unit)? = null,
+    pausedStory: Boolean = false,
 ) {
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.28f)),
+            .background(Color.Black.copy(alpha = if (pausedStory) 0.04f else 0.28f)),
     ) {
         Row(
             modifier = Modifier
@@ -238,9 +239,10 @@ internal fun MobilePlayerControlsOverlay(
             }
         }
 
-        if (showPlaybackTransport) {
+        @Composable
+        fun transport(placement: Modifier) {
             Row(
-                modifier = Modifier.align(Alignment.Center),
+                modifier = placement,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MobileTransportButton(onClick = onSeekBack) {
@@ -275,6 +277,9 @@ internal fun MobilePlayerControlsOverlay(
             }
         }
 
+        val sideBySide = maxHeight < 460.dp && maxWidth >= 520.dp
+        if (showPlaybackTransport && !pausedStory) transport(Modifier.align(Alignment.Center))
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -283,7 +288,14 @@ internal fun MobilePlayerControlsOverlay(
                 .padding(horizontal = 14.dp, vertical = 14.dp),
         ) {
             if (showPlaybackTransport) {
-                Spacer(Modifier.height(14.dp))
+                if (pausedStory) {
+                    // Let the timeline measure below the buttons, including variable text and system insets.
+                    // On short landscape screens the title artwork occupies the left side.
+                    transport(Modifier.align(if (sideBySide) Alignment.End else Alignment.CenterHorizontally))
+                    Spacer(Modifier.height(4.dp))
+                } else {
+                    Spacer(Modifier.height(14.dp))
+                }
                 Slider(
                     value = sliderPosition,
                     onValueChange = onSliderValueChange,
@@ -455,6 +467,7 @@ private fun buildTrackSubtitle(track: TrackDescription): String? {
 
 @Composable
 internal fun MobilePlaybackSheetHost(
+    plexQuality: PlexQualitySession? = null,
     activeSheet: MobilePlaybackSheet?,
     canNavigateBack: Boolean,
     sheetLoading: Boolean,
@@ -532,6 +545,10 @@ internal fun MobilePlaybackSheetHost(
             when (activeSheet) {
             MobilePlaybackSheet.QuickActions -> {
                 MobileSheetScaffold(title = localizedUiText("More")) {
+                    if (plexQuality != null) {
+                        MobileSheetActionRow("Playback quality", subtitle = plexQuality.label,
+                            onClick = { plexQuality.visible = true })
+                    }
                     MobileSheetActionRow(localizedUiText("Stream info"), onClick = { onPushSheet(MobilePlaybackSheet.StreamInfo) })
                     if (isLivePlayback && currentChannel != null) {
                         MobileSheetActionRow(

@@ -39,4 +39,6 @@
     <string name="tv_grouped_menu_home_cards">Home ve kartlar</string>
     <string name="tv_grouped_menu_browsing_style">Görünüm</string>
     <string name="tv_grouped_menu_episode_badges">Bölüm rozetleri</string>
+    <string name="tv_auto_rotate_home_banners">Ana sayfa afişlerini otomatik değiştir</string>
+    <string name="tv_auto_scroll_synopses">Özetleri otomatik kaydır</string>
 </resources>

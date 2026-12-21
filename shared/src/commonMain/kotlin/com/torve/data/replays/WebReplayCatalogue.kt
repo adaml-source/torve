@@ -264,6 +264,16 @@ class WebReplayCatalogue internal constructor(
         }
         return result
     }
+    @Throws(Exception::class)
+    suspend fun resolveDownload(download: Download): ResolvedReplay? {
+        if (!ReplayDownloads.isReplay(download)) return null
+        val expected = owner()
+        val event = event("web-replay:" + download.mediaId.removePrefix("web-replay:").substringBefore(':')) ?: return null
+        val option = ReplayDownloads.match(download, sources(event)) ?: return null
+        if (owner() != expected || ReplayDownloads.plan(expected, event, option).id != download.id) return null
+        return resolve(event, option)
+    }
+
     /** Try the selected host first, then alternatives, within one bounded wait. */
     @Throws(Exception::class)
     suspend fun resolveAvailable(event: ReplayEvent, preferred: ReplaySourceOption, options: List<ReplaySourceOption>): ResolvedReplay? =
