@@ -88,7 +88,7 @@ internal fun TvSourcePickerSheet(
         val firstFocusRequester = optionFocusRequesters.firstOrNull() ?: return@LaunchedEffect
         repeat(4) {
             delay(if (it == 0) 60L else 40L)
-            runCatching { firstFocusRequester.requestFocus() }
+            if (runCatching { firstFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
         }
     }
     Box(

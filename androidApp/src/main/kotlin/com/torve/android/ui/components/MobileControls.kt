@@ -43,7 +43,6 @@ internal fun MobileBottomDestination(label: String, icon: ImageVector, selected:
     onClick: () -> Unit, modifier: Modifier = Modifier, showLabel: Boolean = true, accessibilityLabel: String = label) {
     val color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Column(modifier.height(56.dp).testTag("bottom_$label")
-        .then(if (selected) Modifier.mobileGlassSurface(RoundedCornerShape(28.dp), selected = true, quiet = true) else Modifier)
         .selectable(selected, role = Role.Tab, onClick = onClick).semantics(mergeDescendants = true) { contentDescription = accessibilityLabel },
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Icon(icon, null, Modifier.size(22.dp).testTag("bottom_icon_$label"), tint = color)

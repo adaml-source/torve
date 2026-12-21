@@ -1518,6 +1518,7 @@ class DetailViewModel(
                 var startupResolveResult = AutoResolveResult(resolved = false)
 
                 if (shouldAutoPlay && startupPresentation.rankedPlayable.isNotEmpty() &&
+                    preferences.watchNowQuality.priority(startupPresentation.rankedPlayable.first()) == 0 &&
                     StreamContinuationSelector().canStartFromPartialResults(startupPresentation.rankedPlayable, continuationReference)) {
                     val bestStartup = startupPresentation.rankedPlayable.first()
                     _state.update {
@@ -1612,7 +1613,8 @@ class DetailViewModel(
                     )
                     _state.update {
                         it.copy(
-                            streamsError = fullFetch.sourceErrors.firstOrNull() ?: filteredMessage ?: "No streams found",
+                            streamsError = if (fullFetch.noSourceConfigured) SourceLookupPresentation.MISSING
+                                else fullFetch.sourceErrors.firstOrNull() ?: filteredMessage ?: "No streams found",
                             streamsErrorHint = StreamFilterUiText.allHiddenHint(
                                 visibleCount = mergedPresentation.ordered.size,
                                 hiddenCount = fullFilterHiddenCount,
@@ -1748,6 +1750,10 @@ class DetailViewModel(
         manual: Boolean, continuationReference: SourceProfile?, continuingEpisode: Boolean) {
         val item = _state.value.mediaItem ?: return
         val lookupOwner = contentPolicyFilter.profileOwnerKey()
+        fun currentTarget(): Boolean = lookupOwner == contentPolicyFilter.profileOwnerKey() && _state.value.let {
+            it.mediaItem?.id == item.id && it.mediaItem.type == item.type &&
+                it.streamContextSeason == season && it.streamContextEpisode == episode
+        }
         cancelSourceLookup()
         warmupJob?.cancel()
         _state.update { it.copy(streams = emptyList(), sourceStatistics = emptyList(), startupCandidates = emptyList(),
@@ -1778,7 +1784,7 @@ class DetailViewModel(
                         preferences = preferences, fetchPolicy = StreamFetchPolicy.FULL,
                         onPartialResults = { partial ->
                             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                            if (lookupOwner == contentPolicyFilter.profileOwnerKey() && _state.value.mediaItem?.id == item.id) {
+                            if (currentTarget()) {
                                 latestPartial = partial
                                 _state.update { it.copy(streams = partial.streams, isLoadingStreams = partial.streams.isEmpty(),
                                     isLoadingMoreSources = true, streamFilterHiddenCount = partial.filterFeedback.hiddenCount,
@@ -1787,7 +1793,8 @@ class DetailViewModel(
                             }
                         })
                 }
-                if (lookupOwner != contentPolicyFilter.profileOwnerKey() || _state.value.mediaItem?.id != item.id) return@launch
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (!currentTarget()) return@launch
                 // A slow provider must not erase usable, already-filtered rows
                 // from another provider when the overall search budget expires.
                 val result = completedResult ?: latestPartial?.takeIf { it.streams.isNotEmpty() }
@@ -1796,7 +1803,14 @@ class DetailViewModel(
                 _state.update { it.copy(streams = streams, isLoadingStreams = false, isLoadingMoreSources = false,
                     isResolving = false, streamFilterHiddenCount = result?.filterFeedback?.hiddenCount ?: 0,
                     streamsError = when {
+                        streams.isEmpty() && result?.noSourceConfigured == true -> SourceLookupPresentation.MISSING
+                        streams.isEmpty() && result?.providerStats?.any { it.requiresService } == true ->
+                            "This extension returned torrent references. Connect a playback service in the extension and install its configured link."
                         streams.isEmpty() && !result?.sourceErrors.isNullOrEmpty() -> result?.sourceErrors?.firstOrNull()
+                        streams.isEmpty() && result?.providerStats?.any { it.found > 0 } == true ->
+                            SourceLookupPresentation.LIMITED
+                        streams.isEmpty() && result?.providerStats?.any { it.failed } == true ->
+                            "A provider could not be reached. Check Source statistics and try again."
                         result == null -> com.torve.presentation.error.UserFacingError.STREAMS_SEARCH_TIMEOUT.messageKey
                         streams.isEmpty() && result.filterFeedback.hiddenCount > 0 ->
                             com.torve.presentation.error.UserFacingError.STREAMS_FILTERED_OUT.messageKey
@@ -1832,6 +1846,8 @@ class DetailViewModel(
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (!currentTarget()) return@launch
                 _state.update { it.copy(isLoadingStreams = false, isLoadingMoreSources = false,
                     isResolving = false, showStreamPicker = true,
                     streamsError = com.torve.presentation.error.UserFacingError.STREAMS_LOAD_FAILED.messageKey) }
@@ -2341,8 +2357,9 @@ class DetailViewModel(
                     ?: _state.value.mediaItem?.runtime)?.takeIf { it > 0 }?.times(60_000L)),
         )
         // Compatibility and the user's filters remain authoritative before continuity ranking.
-        val rankedPlayable = if (continuationReference == null) playable else
+        val continued = if (continuationReference == null) playable else
             StreamContinuationSelector().rankSourcesForContinuation(playable, continuationReference).map { it.stream }
+        val rankedPlayable = continued.sortedBy { preferences.watchNowQuality.priority(it) }
         val rankedKeys = rankedPlayable.mapTo(linkedSetOf()) { it.presentationKey() }
         val remaining = enriched
             .filterNot { it.presentationKey() in rankedKeys }
@@ -2808,7 +2825,7 @@ class DetailViewModel(
 
     private fun resolvingStatusMessage(stream: ParsedStream, provider: DebridServiceType?): String {
         return when {
-            stream.configuredNzb != null -> "Preparing Usenet video with TorBox..."
+            stream.configuredNzb != null -> "Preparing Usenet video..."
             stream.accelerationProvenanceKind == com.torve.domain.model.CandidateProvenanceKind.USENET_NZBDAV ->
                 "Preparing Usenet stream..."
             stream.isAddonHostedUrl() -> "Checking cloud stream readiness..."
@@ -2820,6 +2837,7 @@ class DetailViewModel(
     }
 
     private fun streamResolveErrorKey(error: Exception): String {
+        if (error is com.torve.data.usenet.NewsPlaybackException) return error.reason
         if (error is StreamHandoffApiException) {
             return when (error.errorCode) {
                 "device_required", "device_not_registered" ->
@@ -2951,31 +2969,6 @@ class DetailViewModel(
                 }
             }
         }
-    }
-
-    /** Recover the selected extension source using an already-prepared TorBox
-     * file. The native caller binds the file to its exact existing job and keeps
-     * account/source generation checks around the provider request.
-     */
-    fun resolvePreparedTorBoxStream(stream: ParsedStream, url: String, fileName: String, fileSize: Long): Boolean {
-        val resolved = DetailPlaybackStartupOrchestrator.preparedTorBoxStream(stream, url, fileName, fileSize)
-            ?: return false
-        streamFetchJob?.cancel()
-        streamFetchJob = scope.launch {
-            cancelPreparingLoop()
-            _state.update { it.copy(isResolving = true, resolveError = null, resolvedStream = null,
-                streamsError = null, autoPlayMessage = null, preparing = null) }
-            try {
-                val approved = streamRepo.authorizePreparedStream(stream, resolved)
-                dispatchResolved(stream, DebridServiceType.TORBOX, approved)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                _state.update { it.copy(isResolving = false, autoPlayMessage = null,
-                    resolveError = streamResolveErrorKey(error)) }
-            }
-        }
-        return true
     }
 
     private fun stageContinuationSelection(

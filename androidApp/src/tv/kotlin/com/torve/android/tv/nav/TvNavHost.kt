@@ -296,8 +296,13 @@ internal fun TvNavHost(
         }
         composable(TvRoutes.SUB_NAV_START) { /* nothing */ }
 
-        composable(TvRoutes.WATCHING_HUB) {
+        composable(TvRoutes.WATCHING_HUB + "?calendar={calendar}",
+            arguments = listOf(androidx.navigation.navArgument("calendar") {
+                type = androidx.navigation.NavType.BoolType
+                defaultValue = false
+            })) { entry ->
             com.torve.android.tv.screens.TvWatchingHubScreen(
+                initialCalendar = entry.arguments?.getBoolean("calendar") == true,
                 onBack = { navController.popBackStack() },
                 onEpisode = { next ->
                     if (!navController.openExtensionDetailIfNeeded(next.show, tv = true, season = next.season, episode = next.episode.episodeNumber)) {

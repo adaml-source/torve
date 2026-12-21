@@ -12,27 +12,27 @@ import androidx.compose.ui.graphics.Color
 // ── Core Palette ──
 // Deep blacks for backgrounds — not pure black (#000) which
 // feels cheap on OLED. These have subtle warm undertones.
-val Obsidian = Color(0xFF0A0A0F)       // Deepest background
-val Charcoal = Color(0xFF12121A)       // Card/surface background
-val Graphite = Color(0xFF1A1A25)       // Elevated surfaces
+val Obsidian = Color(0xFF090B10)       // Deepest background
+val Charcoal = Color(0xFF191C23)       // Card/surface background
+val Graphite = Color(0xFF21252F)       // Elevated surfaces
 val Gunmetal = Color(0xFF242432)       // Input fields, chips
 val Steel = Color(0xFF2E2E40)          // Borders, dividers
 val Pewter = Color(0xFF3D3D54)         // Subtle interactive elements
 
 // ── Text Colors ──
 val Snow = Color(0xFFF5F5F7)           // Primary text (not pure white — easier on eyes)
-val Silver = Color(0xFFB8B8C7)         // Secondary text
+val Silver = Color(0xFFB3B7C1)         // Secondary text
 val Ash = Color(0xFF7C7C92)            // Tertiary/disabled text
 val Smoke = Color(0xFF52526A)          // Hint text, timestamps
 
 // ── Accent: Amber Gold ──
 // Warm amber that feels premium and cinematic.
 // Used for CTAs, highlights, selected states.
-val Amber = Color(0xFFE8A838)          // Primary accent
-val AmberLight = Color(0xFFF0C060)     // Hover/pressed state
+val Amber = Color(0xFFFFCA53)          // Primary accent
+val AmberLight = Color(0xFFFFD777)     // Hover/pressed state
 val AmberDark = Color(0xFFBF8A28)      // Darker variant
-val AmberSubtle = Color(0x33E8A838)    // 20% opacity — backgrounds
-val AmberGlow = Color(0x1AE8A838)      // 10% opacity — very subtle
+val AmberSubtle = Color(0x33FFCA53)    // 20% opacity — backgrounds
+val AmberGlow = Color(0x1AFFCA53)      // 10% opacity — very subtle
 
 // ── Semantic Colors ──
 val Emerald = Color(0xFF34D399)        // Success, cached, online
@@ -46,7 +46,7 @@ val Badge4K = Color(0xFFD4AF37)        // Gold
 val Badge1080p = Color(0xFF34D399)     // Emerald
 val Badge720p = Color(0xFF60A5FA)      // Sapphire
 val BadgeSD = Color(0xFF7C7C92)        // Ash
-val BadgeHDR = Color(0xFFE8A838)       // Amber
+val BadgeHDR = Color(0xFFFFCA53)       // Amber
 val BadgeDV = Color(0xFFA78BFA)        // Amethyst (Dolby Vision)
 
 // ── Gradients (defined as lists for Brush usage) ──

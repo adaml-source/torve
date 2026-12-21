@@ -88,6 +88,7 @@ class TorveApp : Application(), androidx.work.Configuration.Provider, coil3.Sing
         // when Koin module registration is pushed onto a worker thread. Keep DI
         // startup on the main thread, and defer only non-critical warm-up work.
         com.torve.android.debug.AnrDebugLogger.log("STARTUP startKoin BEGIN (main thread)")
+        com.torve.presentation.channels.AndroidLiveMaintenance.enable()
         startKoin {
             if (BuildConfig.DEBUG) {
                 androidLogger()

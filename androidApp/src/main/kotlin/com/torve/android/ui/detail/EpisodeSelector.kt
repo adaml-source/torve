@@ -45,18 +45,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.torve.android.R
 import com.torve.android.ui.components.PreferredRatingPills
+import com.torve.android.ui.components.LocalRatingPrefs
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.Torve
 import com.torve.domain.model.Episode
 import com.torve.domain.model.MediaRatings
 import com.torve.domain.model.Season
-import com.torve.domain.model.withFallbackTmdbScore
+import com.torve.domain.model.hasAnyEnabledDisplayValue
 import com.torve.presentation.watching.forPresentation
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -74,7 +77,7 @@ internal fun EpisodeSelector(
     jellyfinCopies: com.torve.data.integrations.LibraryServerAvailability? = null,
     embyCopies: com.torve.data.integrations.EmbyAvailability? = null,
     plexAvailability: Map<Int, PhonePlexAvailability> = emptyMap(),
-    seriesRatings: MediaRatings? = null,
+    loadEpisodeRatings: (suspend (Int) -> MediaRatings?)? = null,
     onSeasonSelected: (Int) -> Unit,
     onEpisodePlay: (season: Int, episode: Int) -> Unit,
     onEpisodeDownload: (season: Int, episode: Int) -> Unit,
@@ -216,7 +219,7 @@ internal fun EpisodeSelector(
                 CircularProgressIndicator(color = Amber, modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
             }
         } else {
-            val episodes = seasonDetail?.episodes ?: emptyList()
+            val episodes = seasonDetail?.takeIf { it.seasonNumber == selectedSeason }?.episodes.orEmpty()
             if (episodes.isEmpty()) {
                 // Fallback: simple numbered grid (when TMDB season detail is unavailable)
                 val currentSeason = seasons.find { it.seasonNumber == selectedSeason }
@@ -240,7 +243,7 @@ internal fun EpisodeSelector(
                             isWatched = watchedEpisodes.contains(key),
                             isAvailableInJellyfin = jellyfinCopies?.contains(key),
                             isAvailableInEmby = embyCopies?.episodeStatus(key),
-                            seriesRatings = seriesRatings,
+                            loadRatings = loadEpisodeRatings.takeUnless { hideUnwatchedSpoilers && key !in watchedEpisodes },
                             onPlay = { onEpisodePlay(selectedSeason, episode.episodeNumber) },
                             onDownload = if (showDownloads) ({ onEpisodeDownload(selectedSeason, episode.episodeNumber) }) else null,
                             onToggleWatched = { onToggleEpisodeWatched(selectedSeason, episode.episodeNumber) },
@@ -261,14 +264,19 @@ private fun EpisodeCard(
     isWatched: Boolean = false,
     isAvailableInJellyfin: Boolean? = null,
     isAvailableInEmby: Boolean? = null,
-    seriesRatings: MediaRatings? = null,
+    loadRatings: (suspend (Int) -> MediaRatings?)? = null,
     onPlay: () -> Unit,
     onDownload: (() -> Unit)?,
     onToggleWatched: () -> Unit = {},
     plexAvailability: PhonePlexAvailability? = null,
 ) {
+    val prefs = LocalRatingPrefs.current
+    // This is a regular Column, so composition alone doesn't imply a visible episode.
+    var visible by remember(season, episode.episodeNumber) { mutableStateOf(false) }
+    val episodeRatings = rememberEpisodeRatings(episode, visible, loadRatings)
     Row(
         modifier = Modifier
+            .onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -352,7 +360,6 @@ private fun EpisodeCard(
             if (airDate != null) {
                 Text(airDate, style = MaterialTheme.typography.labelSmall, color = Torve.colors.textTertiary)
             }
-            val episodeRatings = seriesRatings.withFallbackTmdbScore(episode.rating)
             if ((episode.runtime ?: 0) > 0 || episodeRatings != null) {
                 Spacer(Modifier.height(2.dp))
                 Row(
@@ -366,8 +373,9 @@ private fun EpisodeCard(
                             color = Torve.colors.textTertiary,
                         )
                     }
-                    episodeRatings?.let { ratings ->
-                        PreferredRatingPills(ratings = ratings)
+                    if (prefs.showRatingsOnDetailPage && prefs.maxRatingsOnCard > 0 &&
+                        episodeRatings?.hasAnyEnabledDisplayValue(prefs) == true) {
+                        PreferredRatingPills(ratings = episodeRatings, prefs = prefs.forEpisode(episodeRatings))
                     }
                 }
             }

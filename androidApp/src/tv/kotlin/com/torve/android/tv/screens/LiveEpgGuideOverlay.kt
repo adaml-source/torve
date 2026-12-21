@@ -54,7 +54,6 @@ import com.torve.android.R
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.AmberSubtle
 import com.torve.android.ui.theme.Charcoal
-import com.torve.android.ui.theme.Coral
 import com.torve.android.ui.theme.Graphite
 import com.torve.android.ui.theme.Obsidian
 import com.torve.android.ui.theme.Silver
@@ -72,9 +71,7 @@ import kotlinx.coroutines.delay
 private const val CHANNEL_COL_WIDTH_DP = 200
 private const val SLOT_WIDTH_DP = 180 // width per 30-min slot
 private const val EPG_WINDOW_HOURS = 6
-private const val EPG_MAX_FORWARD_HOURS = 12
 private const val EPG_WINDOW_DURATION_MS = EPG_WINDOW_HOURS * 3600_000L
-private const val EPG_MAX_PAGE_OFFSET = EPG_MAX_FORWARD_HOURS / EPG_WINDOW_HOURS
 private const val SLOTS = EPG_WINDOW_HOURS * 2 // 12 half-hour slots
 private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 
@@ -113,10 +110,15 @@ fun LiveEpgGuideOverlay(
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
     }
-    val windowStart = alignedWindowStart + (windowPageOffset * EPG_WINDOW_DURATION_MS)
+    val lastListing = remember(guideProgrammes) {
+        guideProgrammes.values.maxOfOrNull { rows -> rows.maxOfOrNull { it.endTime } ?: 0L } ?: 0L
+    }
+    val span = (lastListing - alignedWindowStart).coerceIn(0L, 7 * 86_400_000L)
+    val lastPage = ((span - 1).coerceAtLeast(0L) / EPG_WINDOW_DURATION_MS).toInt()
+    val windowStart = alignedWindowStart + windowPageOffset.coerceAtMost(lastPage) * EPG_WINDOW_DURATION_MS
     val windowEnd = windowStart + EPG_WINDOW_DURATION_MS
-    val canPageBackward = windowPageOffset > 0
-    val canPageForward = windowPageOffset < EPG_MAX_PAGE_OFFSET
+    val canPageBackward = minOf(windowPageOffset, lastPage) > 0
+    val canPageForward = windowPageOffset < lastPage
     val totalWidthDp = SLOTS * SLOT_WIDTH_DP
 
     val listState = rememberLazyListState()
@@ -155,7 +157,9 @@ fun LiveEpgGuideOverlay(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = localizedUiText("Recordings managed on desktop"),
+                    text = remember(windowStart) {
+                        SimpleDateFormat("EEE d MMM · HH:mm", Locale.getDefault()).format(Date(windowStart))
+                    },
                     color = Silver,
                     fontSize = 12.sp,
                 )
@@ -251,12 +255,12 @@ fun LiveEpgGuideOverlay(
                                 val now = System.currentTimeMillis()
                                 if (windowPageOffset > 0 && now - lastPageChangeMs >= pageThrottleMs) {
                                     lastPageChangeMs = now
-                                    windowPageOffset -= 1
+                                    windowPageOffset = (minOf(windowPageOffset, lastPage) - 1).coerceAtLeast(0)
                                 }
                             },
                             onTimeForward = {
                                 val now = System.currentTimeMillis()
-                                if (windowPageOffset < EPG_MAX_PAGE_OFFSET && now - lastPageChangeMs >= pageThrottleMs) {
+                                if (windowPageOffset < lastPage && now - lastPageChangeMs >= pageThrottleMs) {
                                     lastPageChangeMs = now
                                     windowPageOffset += 1
                                 }
@@ -266,13 +270,12 @@ fun LiveEpgGuideOverlay(
                     }
                 }
 
-                // "Now" time indicator (red vertical line)
-                Box(
+                if (nowMs in windowStart until windowEnd) Box(
                     modifier = Modifier
                         .offset(x = CHANNEL_COL_WIDTH_DP.dp + nowOffsetDp)
                         .width(2.dp)
                         .fillMaxHeight()
-                        .background(Coral),
+                        .background(Amber),
                 )
             }
         }

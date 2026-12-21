@@ -1,6 +1,6 @@
 package com.torve.domain.integrations
 
-enum class IntegrationSecretKey {
+expect enum class IntegrationSecretKey {
     TRAKT_TOKENS,
     TRAKT_ACCESS_TOKEN,
     TRAKT_REFRESH_TOKEN,
@@ -9,8 +9,6 @@ enum class IntegrationSecretKey {
     DEBRID_API_KEY,              // legacy single-key (migration only)
     DEBRID_API_KEY_REAL_DEBRID,
     DEBRID_API_KEY_ALL_DEBRID,
-    DEBRID_API_KEY_PREMIUMIZE,
-    DEBRID_API_KEY_TORBOX,
     DEBRID_RD_REFRESH_TOKEN,
     DEBRID_RD_CLIENT_ID,
     DEBRID_RD_CLIENT_SECRET,

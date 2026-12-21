@@ -1,5 +1,6 @@
 package com.torve.di
 
+import com.torve.domain.model.credentialKey
 import com.torve.data.addon.AddonRepositoryImpl
 import com.torve.data.account.AccountAwarePreferencesRepository
 import com.torve.data.account.AccountSettingsApi
@@ -179,6 +180,18 @@ val sharedModule = module {
     }
     single { com.torve.data.metadata.ExtensionMetadataRepository(get(), get(),
         owner = { get<UserIdProvider>().currentDataUserId() }, language = { get<TmdbApiClient>().resolvedContentLanguage() },
+        personalImdbRating = { imdb, type ->
+            // Only use the active profile's configured ratings services. No default key or title search.
+            val series = type == com.torve.domain.model.MediaType.SERIES
+            val omdb = get<OmdbClient>()
+            val score = if (omdb.isConfigured()) omdb.fetchRatings(imdb, if (series) "series" else "movie") else null
+            if (score?.imdbScore != null && (score.imdbVotes ?: 0) > 0) score
+            else if (get<TraktTokenStore>().accessToken() != null) {
+                get<TraktClient>().getExternalImdbRating(imdb, series)?.let {
+                    com.torve.domain.model.MediaRatings(imdbScore = it.rating, imdbVotes = it.votes)
+                }
+            } else null
+        },
         personalTmdbImdbId = { item ->
             val id = item.tmdbId
             if (!com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly || id == null ||
@@ -292,7 +305,7 @@ val sharedModule = module {
     // Trakt
     single<TraktAuthScopeProvider> { PersistedTraktAuthScopeProvider(get()) }
     single { TraktClient(get(), get(), authScopeProvider = get()) }
-    single { com.torve.presentation.detail.ContentCommunity(get(), get(), get()) }
+    single { com.torve.presentation.detail.ContentCommunity(get(), get(), get(), get()) }
     single { com.torve.presentation.detail.CommunityModeration(get(), get(), get(), get(), get()) }
     single { TraktTokenStore(get(), get()) }
     single { com.torve.data.profile.SharedTraktConnection(get(), get(), get(), get()) }
@@ -332,7 +345,7 @@ val sharedModule = module {
         val trakt = get<TraktClient>()
         RatingsEnricher(get(), get(), trakt, get(), get(), get(), get(),
             installedImdbRating = extensions::installedImdbRating,
-            externalImdbRating = trakt::getExternalImdbRating)
+            externalTitleRatings = trakt::getExternalTitleRatings)
     }
 
     // Catalog top-cache: pre-paginated top-1000 per genre (movie/tv).
@@ -434,7 +447,7 @@ val sharedModule = module {
             telemetry = get(),
             preferencesRepository = get(),
             subscriptionRepository = get(), family = get(),
-            configuredUsenet = get(),
+            configuredUsenet = getOrNull(),
         )
     }
     single {
@@ -641,18 +654,8 @@ val sharedModule = module {
         )
     }
 
-    // Cross-platform Newznab + TorBox usenet plumbing for the shared
-    // Sports surface (and future Adult / NZB-Movies surfaces). Both
-    // are stateless, thread-safe wrappers around the shared Ktor
-    // HttpClient — single() is fine.
     single { com.torve.data.usenet.NewznabClient(httpClient = get()) }
-    single { com.torve.data.usenet.TorBoxUsenetClient(httpClient = get()) }
-    single { com.torve.data.usenet.AccountUsenetSourceSettings(
-        session = { get<com.torve.presentation.session.AccountSessionCoordinator>() }, api = get(), ids = get()) }
-    single { com.torve.data.usenet.ConfiguredUsenetSources(
-        newznab = get(), torbox = get(),
-        readSettings = { get<com.torve.data.usenet.AccountUsenetSourceSettings>().read() },
-        currentOwner = { get<UserIdProvider>().currentDataUserId() }) }
+    registerNativeUsenet()
     factory {
         com.torve.presentation.pairing.TvPairingSignInViewModel(
             pairingApi = get(),
@@ -1136,7 +1139,7 @@ val sharedModule = module {
             get(),
             mediaLifecycleService = getOrNull(),
             simklSyncService = get(),
-            configuredUsenet = get(),
+            configuredUsenet = getOrNull(),
             embyLibrary = get(),
             householdSync = get(),
             plexAccount = get(),
@@ -1294,6 +1297,8 @@ val sharedModule = module {
     factoryOf(::WatchStatsViewModel)
     factory {
         SeeAllViewModel(
+            watchlistProvider = { get<WatchlistViewModel>() },
+            loadPersonalSection = { get<HomeViewModel>().loadAllPersonalSectionItems(it) },
             metadataRepo = get(),
             watchHistoryRepo = get(),
             watchlistRepo = get(),
@@ -1305,9 +1310,9 @@ val sharedModule = module {
             ratingsEnricher = getOrNull(),
             integrationSecretStore = getOrNull(),
             traktApi = getOrNull(), searchLists = get(),
-            addonCatalogPage = { shelfId, offset ->
+            addonCatalogPage = { shelfId, offset, genreId ->
                 get<com.torve.data.addon.CatalogAggregator>().shelfPage(
-                    get<com.torve.domain.repository.AddonRepository>().getInstalledAddons(), shelfId, offset)
+                    get<com.torve.domain.repository.AddonRepository>().getInstalledAddons(), shelfId, offset, genreId)
             },
             extensionGenrePage = { type, key, offset ->
                 get<com.torve.data.metadata.ExtensionMetadataRepository>().genrePage(type, key, offset)
@@ -1338,13 +1343,6 @@ val sharedModule = module {
  */
 private fun debridSecretKey(
     provider: com.torve.domain.model.DebridServiceType,
-): com.torve.domain.integrations.IntegrationSecretKey = when (provider) {
-    com.torve.domain.model.DebridServiceType.REAL_DEBRID ->
-        com.torve.domain.integrations.IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID
-    com.torve.domain.model.DebridServiceType.ALL_DEBRID ->
-        com.torve.domain.integrations.IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID
-    com.torve.domain.model.DebridServiceType.PREMIUMIZE ->
-        com.torve.domain.integrations.IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE
-    com.torve.domain.model.DebridServiceType.TORBOX ->
-        com.torve.domain.integrations.IntegrationSecretKey.DEBRID_API_KEY_TORBOX
-}
+): com.torve.domain.integrations.IntegrationSecretKey = provider.credentialKey
+
+internal expect fun org.koin.core.module.Module.registerNativeUsenet()

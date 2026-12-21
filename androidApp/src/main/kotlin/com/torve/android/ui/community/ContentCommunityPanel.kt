@@ -115,11 +115,15 @@ fun SourceStatisticsButton(rows: List<ProviderSourceStat>, loading: Boolean = fa
             Text(localizedUiText("Response time measures the provider search, including retries. It is not network ping. Cached counts are provider reports before deduplication and your filters."))
             if (loading) Text(localizedUiText("Searching providers…"))
             if (rows.isEmpty() && !loading) Text(localizedUiText("No completed provider searches for this lookup yet."))
-            rows.forEach { row ->
-                Text(row.provider, fontWeight = FontWeight.SemiBold)
+            rows.forEachIndexed { index, row ->
+                Text(row.displayName(index + 1), fontWeight = FontWeight.SemiBold)
                 Text(localizedUiText("Found ${row.found} · Cached ${row.cached}"))
                 Text(localizedUiText((if (row.fromCache) "Reused search · Previous response " else "Response ") + "${row.responseMs} ms"))
-                if (row.failed) Text(localizedUiText("Provider search failed or timed out"), color = MaterialTheme.colorScheme.error)
+                if (row.failed || row.requiresService) {
+                    val notice = com.torve.presentation.detail.SourceLookupPresentation.notice(
+                        0, 0, false, 0, null, listOf(row), false)
+                    if (notice != null) Text(localizedUiText(notice.title), color = MaterialTheme.colorScheme.error)
+                }
                 HorizontalDivider()
             }
         }

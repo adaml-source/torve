@@ -9,8 +9,7 @@ import kotlinx.serialization.json.*
 class ProfileConnectionCopier(private val database: TorveDatabase, private val ids: UserIdProvider,
     private val secrets: IntegrationSecretStore, private val family: FamilyControls, private val auth: AuthClient,
     private val api: AccountSettingsApi) {
-    private val keys = listOf(IntegrationSecretKey.DEBRID_API_KEY_TORBOX, IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID,
-        IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID, IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE,
+    private val keys = com.torve.domain.model.nativeCredentialKeys + listOf(
         IntegrationSecretKey.TRAKT_TOKENS, IntegrationSecretKey.SIMKL_ACCESS_TOKEN, IntegrationSecretKey.JELLYFIN_API_KEY,
         IntegrationSecretKey.PLEX_ACCESS_TOKEN, IntegrationSecretKey.MDBLIST_API_KEY, IntegrationSecretKey.OMDB_API_KEY,
         IntegrationSecretKey.CLAUDE_API_KEY, IntegrationSecretKey.CHATGPT_API_KEY, IntegrationSecretKey.GEMINI_API_KEY,
@@ -126,30 +125,23 @@ class ProfileConnectionCopier(private val database: TorveDatabase, private val i
                 }
             }
             val preferences = when (key) {
-                IntegrationSecretKey.DEBRID_API_KEY_TORBOX, IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID, IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID, IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE -> emptyList()
+        in com.torve.domain.model.nativeCredentialKeys -> emptyList()
                 IntegrationSecretKey.JELLYFIN_API_KEY -> listOf("jellyfin_server_url", "jellyfin_selected_user_id", "app_feature_jellyfin_enabled")
                 IntegrationSecretKey.PLEX_ACCESS_TOKEN -> listOf("plex_server_url")
                 IntegrationSecretKey.OMDB_API_KEY -> listOf("rating_display_prefs")
                 else -> emptyList()
             }
             preferences.forEach { name -> pref(name)?.let { q.setPreference(targetPerson, name, it) } }
-            val provider = when (key) {
-                IntegrationSecretKey.DEBRID_API_KEY_TORBOX -> "TORBOX"
-                IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID -> "REAL_DEBRID"
-                IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID -> "ALL_DEBRID"
-                IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE -> "PREMIUMIZE"
-                else -> null
-            }
+            val provider = key.takeIf { it in com.torve.domain.model.nativeCredentialKeys }?.name?.removePrefix("DEBRID_API_KEY_")
             if (provider != null) q.setPreference(targetPerson, "debrid_provider", provider)
         }
     }
 }
 
 fun connectionLabel(key: String): String = when (key) {
-    "DEBRID_API_KEY_TORBOX" -> "TorBox"
     "DEBRID_API_KEY_REAL_DEBRID" -> "Real-Debrid"
     "DEBRID_API_KEY_ALL_DEBRID" -> "AllDebrid"
-    "DEBRID_API_KEY_PREMIUMIZE" -> "Premiumize"
+    in com.torve.domain.model.nativeCredentialKeys.map { it.name } -> com.torve.domain.model.additionalServiceLabels.getValue(com.torve.domain.model.DebridServiceType.valueOf(key.removePrefix("DEBRID_API_KEY_")))
     "TRAKT_TOKENS" -> "Trakt"
     "SIMKL_ACCESS_TOKEN" -> "SIMKL"
     "JELLYFIN_API_KEY" -> "Jellyfin"

@@ -124,6 +124,7 @@ data class SettingsUiState(
     val cachedOnly: Boolean = true,
     val hdrEnabled: Boolean = false,
     // Playback
+    val watchNowQuality: com.torve.domain.model.WatchNowQuality = com.torve.domain.model.WatchNowQuality(),
     val autoPlayEnabled: Boolean = true,
     val codecPreference: CodecPreference = CodecPreference.HEVC_PREFERRED,
     val hdrMode: HdrMode = HdrMode.AUTO,

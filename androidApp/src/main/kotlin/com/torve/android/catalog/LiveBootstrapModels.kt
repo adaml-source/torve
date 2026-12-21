@@ -14,6 +14,7 @@ internal val LiveBootstrapJson = Json {
 
 @Serializable
 internal data class LiveBootstrapShelf(
+    val storedAtMs: Long = 0L,
     val entries: List<LiveBootstrapShelfEntry> = emptyList(),
 )
 

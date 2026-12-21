@@ -14,6 +14,13 @@ object AppleContinueWatching {
         return entries(progress, watching.upNext, watching.hiddenContinueWatchingKeys)
     }
 
+    fun homeQueue(progress: List<WatchProgress>, watching: WatchingHubState,
+        progressOwner: String?, currentOwner: String, includeUpcoming: Boolean): List<ContinueWatchingEntry> {
+        if (progressOwner != currentOwner || watching.personalDataUserId != currentOwner) return emptyList()
+        return homeViewingQueue(scopedEntries(progress, watching, progressOwner, currentOwner),
+            if (includeUpcoming) watching.upNext else emptyList(), watching.hiddenContinueWatchingKeys)
+    }
+
     fun episode(entry: ContinueWatchingEntry): WatchingEpisode? {
         if (entry.item.type != MediaType.SERIES) return null
         val season = entry.season ?: return null

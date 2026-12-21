@@ -95,12 +95,7 @@ suspend fun PreferencesRepository.writePandaDebridActivationSnapshot(snapshot: P
     setString(PANDA_DEBRID_ACTIVATION_PREF_KEY, activationJson.encodeToString(snapshot))
 }
 
-fun DebridServiceType.pandaProviderId(): String = when (this) {
-    DebridServiceType.REAL_DEBRID -> "realdebrid"
-    DebridServiceType.ALL_DEBRID -> "alldebrid"
-    DebridServiceType.PREMIUMIZE -> "premiumize"
-    DebridServiceType.TORBOX -> "torbox"
-}
+fun DebridServiceType.pandaProviderId(): String = name.lowercase().replace("_", "")
 
 fun PandaDebridActivationSnapshot.enabledCredentials(
     credentials: Map<DebridServiceType, String>,

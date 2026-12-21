@@ -6,6 +6,8 @@ import android.os.Looper
 import android.webkit.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -19,14 +21,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Composable
 internal fun ReplayYouTubeEmbed(videoId: String, modifier: Modifier = Modifier,
     onReady: () -> Unit, onState: (Int) -> Unit, onError: (Int) -> Unit,
-    onViewReady: (WebView) -> Unit = {}) {
+    onViewReady: (WebView) -> Unit = {}, mutedPreview: Boolean = false, inlinePreview: Boolean = mutedPreview,
+    trailer: Boolean = inlinePreview, showInlinePlayer: Boolean = true) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val ready by rememberUpdatedState(onReady)
     val state by rememberUpdatedState(onState)
     val error by rememberUpdatedState(onError)
-    val web = remember(videoId) { WebView(context) }
+    val web = remember(videoId) {
+        try { WebView(context) } catch (_: RuntimeException) { null }
+    }
+    if (web == null) {
+        LaunchedEffect(videoId) { error(-3) }
+        return
+    }
     val active = remember(web) { AtomicBoolean(true) }
+    var playerReady by remember(web) { mutableStateOf(false) }
     DisposableEffect(web, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
@@ -44,7 +54,9 @@ internal fun ReplayYouTubeEmbed(videoId: String, modifier: Modifier = Modifier,
             web.removeAllViews(); web.destroy()
         }
     }
-    AndroidView(factory = {
+    // Prepare the official player without starting video. Only attach it
+    // when the focused card's dwell timer has expired.
+    LaunchedEffect(web) {
         web.apply {
             setBackgroundColor(android.graphics.Color.BLACK)
             settings.javaScriptEnabled = true
@@ -53,7 +65,7 @@ internal fun ReplayYouTubeEmbed(videoId: String, modifier: Modifier = Modifier,
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            addJavascriptInterface(ReplayYouTubeBridge(active, { ready() }, { state(it) }, { error(it) }), "TorveYouTube")
+            addJavascriptInterface(ReplayYouTubeBridge(active, { playerReady = true; ready() }, { state(it) }, { error(it) }), "TorveYouTube")
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
@@ -70,10 +82,23 @@ internal fun ReplayYouTubeEmbed(videoId: String, modifier: Modifier = Modifier,
             else {
                 val origin = "https://${context.packageName.lowercase()}"
                 onViewReady(this)
-                loadDataWithBaseURL("$origin/", replayYouTubeHtml(videoId, origin), "text/html", "utf-8", null)
+                loadDataWithBaseURL("$origin/", replayYouTubeHtml(videoId, origin, mutedPreview, inlinePreview, trailer), "text/html", "utf-8", null)
             }
         }
-    }, modifier = modifier)
+    }
+    if (!inlinePreview || showInlinePlayer) {
+        var visible by remember(web) { mutableStateOf(false) }
+        AndroidView(factory = { web }, modifier = if (!inlinePreview) modifier else modifier.onGloballyPositioned {
+            val bounds = it.boundsInWindow()
+            visible = bounds.width * bounds.height > it.size.width * it.size.height * .5f
+        })
+        if (inlinePreview && visible && playerReady) LaunchedEffect(web) {
+            withFrameNanos { }
+            if (web.isShown && active.get()) {
+                web.evaluateJavascript("if(window.startPreview)startPreview();", null)
+            }
+        }
+    }
 }
 
 private class ReplayYouTubeBridge(private val active: AtomicBoolean,
@@ -85,7 +110,8 @@ private class ReplayYouTubeBridge(private val active: AtomicBoolean,
     @JavascriptInterface fun error(value: Int) { main.post { if (active.get()) errorCallback(value) } }
 }
 
-internal fun replayYouTubeHtml(videoId: String, origin: String) = """
+internal fun replayYouTubeHtml(videoId: String, origin: String, mutedPreview: Boolean = false, inlinePreview: Boolean = mutedPreview,
+    trailer: Boolean = inlinePreview) = """
 <!doctype html><html><head>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -95,6 +121,14 @@ html,body{position:fixed;inset:0;width:100vw;height:100vh;margin:0;padding:0;bac
 </style>
 </head><body><div id="player"></div><script>
 var player;
+${if (inlinePreview) """
+function preparePreview(e){
+  window.startPreview=function(){
+    window.startPreview=null;
+    ${if (mutedPreview) "e.target.mute();" else "e.target.unMute();"}e.target.playVideo();
+  };
+}
+""" else ""}
 function fitPlayer(){
   var w=window.innerWidth,h=window.innerHeight;
   if(w<1||h<1)return;
@@ -107,8 +141,10 @@ function fitPlayer(){
 window.addEventListener('resize',fitPlayer);
 function onYouTubeIframeAPIReady(){player=new YT.Player('player',{
 width:window.innerWidth,height:window.innerHeight,videoId:'$videoId',
-playerVars:{origin:'$origin',controls:1,playsinline:1,autoplay:1,rel:0,fs:0},
-events:{onReady:function(e){fitPlayer();TorveYouTube.ready();e.target.loadVideoById('$videoId',0);},
+playerVars:{origin:'$origin',controls:${if (inlinePreview) 0 else 1},playsinline:1,autoplay:${if (inlinePreview) 0 else 1},rel:0,fs:0},
+events:{onReady:function(e){fitPlayer();${if (inlinePreview) "preparePreview(e);" else "e.target.loadVideoById('$videoId',0);"}TorveYouTube.ready();},
+${if (trailer) "onApiChange:function(e){try{if(e.target.unloadModule && e.target.getOptions().indexOf('captions')>=0)e.target.unloadModule('captions');}catch(ignore){} }," else ""}
+${if (inlinePreview) "onAutoplayBlocked:function(){TorveYouTube.error(-4);}," else ""}
 onStateChange:function(e){fitPlayer();TorveYouTube.state(Number(e.data));},
 onError:function(e){TorveYouTube.error(Number(e.data));}}
 });}

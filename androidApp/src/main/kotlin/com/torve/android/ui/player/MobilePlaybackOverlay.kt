@@ -119,11 +119,12 @@ internal fun MobilePlayerControlsOverlay(
     onSliderValueChange: (Float) -> Unit,
     onSliderValueChangeFinished: () -> Unit,
     onOpenSynopsis: (() -> Unit)? = null,
+    pausedStory: Boolean = false,
 ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.28f)),
+            .background(Color.Black.copy(alpha = if (pausedStory) 0.04f else 0.28f)),
     ) {
         Row(
             modifier = Modifier
@@ -240,7 +241,8 @@ internal fun MobilePlayerControlsOverlay(
 
         if (showPlaybackTransport) {
             Row(
-                modifier = Modifier.align(Alignment.Center),
+                modifier = if (pausedStory) Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 92.dp)
+                    else Modifier.align(Alignment.Center),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MobileTransportButton(onClick = onSeekBack) {
@@ -455,6 +457,7 @@ private fun buildTrackSubtitle(track: TrackDescription): String? {
 
 @Composable
 internal fun MobilePlaybackSheetHost(
+    plexQuality: PlexQualitySession? = null,
     activeSheet: MobilePlaybackSheet?,
     canNavigateBack: Boolean,
     sheetLoading: Boolean,
@@ -532,6 +535,10 @@ internal fun MobilePlaybackSheetHost(
             when (activeSheet) {
             MobilePlaybackSheet.QuickActions -> {
                 MobileSheetScaffold(title = localizedUiText("More")) {
+                    if (plexQuality != null) {
+                        MobileSheetActionRow("Playback quality", subtitle = plexQuality.label,
+                            onClick = { plexQuality.visible = true })
+                    }
                     MobileSheetActionRow(localizedUiText("Stream info"), onClick = { onPushSheet(MobilePlaybackSheet.StreamInfo) })
                     if (isLivePlayback && currentChannel != null) {
                         MobileSheetActionRow(

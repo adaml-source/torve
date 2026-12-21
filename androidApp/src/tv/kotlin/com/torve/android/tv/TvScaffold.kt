@@ -29,14 +29,8 @@ import androidx.compose.ui.zIndex
 import com.torve.android.ui.theme.Obsidian
 import com.torve.android.tv.settings.rememberTvReduceMotionPreference
 
-/** Fixed icon strip; focused labels sit below their icon. */
-internal val TV_NAV_RAIL_WIDTH = 52.dp
-internal val TV_CONTENT_START_INSET = TV_NAV_RAIL_WIDTH + 2.dp
-// Reserve the complete collapsed navigation width plus focus-outline room.
-// Top-level TV pages add TV_PAGE_CONTENT_GUTTER exactly once. The edge
-// gutters below define the normal TV page bounds; avoid
-// custom first-layer 0/12/22/24/32/34/40/48.dp edge values unless a page is
-// intentionally special, or the value is inner card/chip/focus spacing.
+/** Navigation stays mounted when collapsed so focus restoration keeps its target. */
+private val TV_TOP_NAV_HEIGHT = 52.dp
 internal val TV_PAGE_CONTENT_GUTTER = 28.dp
 internal val TV_PAGE_TOP_GUTTER = 22.dp
 internal val TV_PAGE_END_GUTTER = 28.dp
@@ -65,7 +59,7 @@ fun TvScaffold(
 ) {
     val allowContentFocus by rememberUpdatedState(contentFocusEnabled)
     // Opening navigation must not resize the rails or move the focused poster.
-    val contentInset = if (isFullscreen) 0.dp else TV_CONTENT_START_INSET
+    val contentInset = if (isFullscreen || !showRail) 0.dp else TV_TOP_NAV_HEIGHT
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -95,7 +89,7 @@ fun TvScaffold(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = contentInset)
+                .padding(top = contentInset)
                 // Page previews can compose their own entry/restore effects.
                 // Keep those requests inside the page until Right/OK grants entry.
                 .focusProperties {
@@ -142,7 +136,7 @@ fun TvScaffold(
             }
         }
 
-        // Navigation stays inside its fixed strip while content keeps its width.
+        // Keep the top menu above the artwork and outside the scrolling content.
         Box(modifier = Modifier.zIndex(1f)) {
             leftRail()
         }

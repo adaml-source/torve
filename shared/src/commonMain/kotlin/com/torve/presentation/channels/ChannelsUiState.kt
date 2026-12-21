@@ -127,7 +127,23 @@ data class ChannelsUiState(
     val audioPassthroughEnabled: Boolean = false,
     val preferSurroundCodecs: Boolean = true,
     val liveAudioOutputMode: LiveAudioOutputMode = LiveAudioOutputMode.PREFER_COMPATIBLE,
-)
+) {
+    /** Summarize the loaded group before crossing the native bridge. Never scan it during a pan. */
+    fun guideTimelineBounds(): GuideTimelineBounds? {
+        var first = Long.MAX_VALUE
+        var last = Long.MIN_VALUE
+        for (schedule in guideProgrammes.values) {
+            for (programme in schedule) {
+                if (programme.endTime <= programme.startTime) continue
+                first = minOf(first, programme.startTime)
+                last = maxOf(last, programme.endTime)
+            }
+        }
+        return if (last > first) GuideTimelineBounds(first, last) else null
+    }
+}
+
+data class GuideTimelineBounds(val startMs: Long, val endMs: Long)
 
 /**
  * Sort mode for the EPG guide channel list (desktop). NUMBER preserves

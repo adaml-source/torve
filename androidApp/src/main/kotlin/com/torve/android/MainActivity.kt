@@ -62,7 +62,11 @@ class MainActivity : AppCompatActivity() {
     private var keepSplash = true
     private var storeUpdates: com.torve.android.update.StoreUpdateController = com.torve.android.update.NoStoreUpdateController
     private val usageReporter = com.torve.android.usage.AppUsageReporter()
-    override fun onStart() { super.onStart(); usageReporter.start() }
+    override fun onStart() {
+        super.onStart()
+        usageReporter.start()
+        com.torve.android.epg.EpgWarmupWorker.checkOnActivation(applicationContext)
+    }
     override fun onStop() { usageReporter.stop(); super.onStop() }
     private var hasResumedBefore = false
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)

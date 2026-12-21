@@ -1,6 +1,8 @@
 package com.torve.android.tv.components
 
 import com.torve.android.tv.withTvHeroDetail
+import com.torve.android.tv.isTvRankLabel
+import com.torve.android.tv.withResolvedTvTitle
 import com.torve.data.addon.StremioAddonClient
 import com.torve.data.addon.toMediaItem
 import com.torve.data.trakt.TraktClient
@@ -28,10 +30,20 @@ internal class ClientTvAddonPreviewLookup(private val client: StremioAddonClient
 
 internal fun MediaItem.withSavedTvPreviewIdentity(saved: List<WatchlistItem>): MediaItem {
     if (!(imdbId ?: id.extractImdbIdOrNull()).isNullOrBlank()) return this
-    val tmdb = tvPreviewTmdbId() ?: return this
+    val tmdb = tvPreviewTmdbId()
+    if (title.isTvRankLabel() && tmdb == null) {
+        // Only reuse a unique, same-kind library match. Never search for the chart position.
+        val known = saved.filter { it.mediaType == type && (it.mediaId == id ||
+            (!posterUrl.isNullOrBlank() && it.posterUrl == posterUrl &&
+                !backdropUrl.isNullOrBlank() && it.backdropUrl == backdropUrl)) }
+            .distinctBy { it.mediaId }.singleOrNull() ?: return this
+        return copy(title = title.withResolvedTvTitle(known.title), tmdbId = known.tmdbId.takeIf { it > 0 },
+            imdbId = known.imdbId, year = year ?: known.year)
+    }
+    if (tmdb == null) return this
     val match = saved.filter { it.mediaType == type && it.tmdbId == tmdb && !it.imdbId.isNullOrBlank() }
         .distinctBy { it.imdbId }.singleOrNull() ?: return this
-    return copy(imdbId = match.imdbId, year = year ?: match.year)
+    return copy(title = title.withResolvedTvTitle(match.title), imdbId = match.imdbId, year = year ?: match.year)
 }
 
 /** Descriptions come from installed providers. Resolve numeric identities first;

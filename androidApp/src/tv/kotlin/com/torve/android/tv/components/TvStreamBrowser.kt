@@ -149,7 +149,7 @@ internal fun TvStreamBrowserContent(
                 Text(title, color = Silver, style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(stringResource(R.string.tv_source_count,
+            if (showPlex || visible.isNotEmpty()) Text(stringResource(R.string.tv_source_count,
                 visible.size + if (showPlex) 1 else 0,
                 picker.streams.size + if (hasPlex) 1 else 0), color = Silver,
                 style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("tv.sources.count")
@@ -219,10 +219,16 @@ internal fun TvStreamBrowserContent(
                     .testTag("tv.source.${stream.streamUiKey()}"),
                     onClick = { onSelect(stream, requester) })
             }
-            if (!showPlex && visible.isEmpty()) item {
-                Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(stringResource(R.string.source_language_no_match), color = Snow)
-                    TvSourceControl(stringResource(R.string.tv_source_clear), Modifier.testTag("tv.sources.clear")) {
+            if (!showPlex && visible.isEmpty() && !loading && !picker.checking) item {
+                val count = picker.streams.size + if (hasPlex) 1 else 0
+                val notice = com.torve.presentation.detail.SourceLookupPresentation.notice(count, 0, false, 0, null, emptyList(), false)
+                Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (notice != null) {
+                        Text(localizedUiText(notice.title), style = MaterialTheme.typography.titleMedium, color = Snow)
+                        Text(localizedUiText(notice.detail), color = Silver)
+                    }
+                    if (count == 0) TvSourceControl(localizedUiText("Search again"), Modifier.testTag("tv.sources.retry")) { onRefresh() }
+                    else TvSourceControl(stringResource(R.string.tv_source_clear), Modifier.testTag("tv.sources.clear"), active = true) {
                         picker.language = ""; picker.provider = "ALL"; quality = ""; cached = false
                     }
                 }

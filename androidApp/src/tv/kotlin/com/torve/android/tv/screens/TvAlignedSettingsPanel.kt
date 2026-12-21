@@ -351,6 +351,14 @@ internal fun TvAlignedSettingsPanel(
                         val context = androidx.compose.ui.platform.LocalContext.current
                         val reduced = com.torve.android.tv.settings.rememberTvReduceMotionPreference()
                         toggle(localizedUiText("Reduce motion"), reduced) { com.torve.android.tv.settings.setTvReduceMotionEnabled(context, it) }
+                        val rotateBanners = com.torve.android.tv.settings.rememberTvHomeCarouselPreference()
+                        toggle(stringResource(R.string.tv_auto_rotate_home_banners), rotateBanners) {
+                            com.torve.android.tv.settings.setTvHomeCarouselEnabled(context, it)
+                        }
+                        val scrollPlots = com.torve.android.tv.settings.rememberTvSynopsisScrollPreference()
+                        toggle(stringResource(R.string.tv_auto_scroll_synopses), scrollPlots) {
+                            com.torve.android.tv.settings.setTvSynopsisScrollEnabled(context, it)
+                        }
                         toggle(localizedUiText("Hide watched titles in discovery"), state.hideWatched, vm::setHideWatched)
                     }
                     "Trakt" -> {
@@ -432,6 +440,28 @@ internal fun TvAlignedSettingsPanel(
                         toggle(localizedUiText("Global Focus Preview"), preview.global) {
                             com.torve.android.tv.settings.setTvFocusPreview(context, state.personalDataUserId, "global", it)
                         }
+                        val trailerKey = com.torve.android.tv.components.TV_PREVIEW_TRAILERS
+                        toggle(stringResource(R.string.tv_preview_trailers), preview.choices[trailerKey] == true) {
+                            com.torve.android.tv.settings.setTvFocusPreview(context, state.personalDataUserId, trailerKey, it)
+                        }
+                        if (preview.choices[trailerKey] == true) {
+                            val soundKey = com.torve.android.tv.components.TV_PREVIEW_SOUND
+                            val fallbackKey = com.torve.android.tv.components.TV_PREVIEW_YOUTUBE
+                            toggle(stringResource(R.string.tv_preview_youtube), preview.choices[fallbackKey] == true) {
+                                com.torve.android.tv.settings.setTvFocusPreview(context, state.personalDataUserId, fallbackKey, it)
+                            }
+                            note(stringResource(R.string.tv_preview_source_hint))
+                            val immediate = stringResource(R.string.tv_preview_now)
+                            val timing = com.torve.android.tv.settings.rememberTvPreviewDelay(state.personalDataUserId)
+                            pick(stringResource(R.string.tv_preview_delay), timing,
+                                com.torve.android.tv.settings.previewDelaysMs,
+                                { ms -> if (ms == 0) immediate else java.text.NumberFormat.getInstance().format(ms / 1000.0) + " s" },
+                                { ms -> com.torve.android.tv.settings.setTvPreviewDelay(context, state.personalDataUserId, ms) })
+                            toggle(stringResource(R.string.tv_preview_sound), preview.choices[soundKey] == true) {
+                                com.torve.android.tv.settings.setTvFocusPreview(context, state.personalDataUserId, soundKey, it)
+                            }
+                        }
+                        note(stringResource(R.string.tv_preview_trailers_hint))
                         note(localizedUiText(if (preview.global) "Expanding landscape on every movie and TV poster row. Your individual choices are kept."
                             else "Choose pages below. On any poster row, hold OK or press Menu to override that row. Expanded cards replace the hero while focused."))
                         if (!preview.global) {

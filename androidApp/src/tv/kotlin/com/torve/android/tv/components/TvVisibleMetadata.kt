@@ -41,6 +41,7 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
     val ids: UserIdProvider = koinInject()
     val state by settings.state.collectAsState()
     val profileScope = "${state.personalDataUserId}:${state.appLanguage}:$scope"
+    val disk = remember(profileScope) { TvMetadataSnapshot() }
     val candidates = remember(items, maximumCandidates) {
         items.asSequence().filter { it.isTvPreviewTitle() }
             .distinctBy { "${it.type}:${it.tmdbId ?: it.imdbId ?: it.id}" }.take(maximumCandidates.coerceIn(1, 80)).toList()
@@ -52,12 +53,15 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
     }
     LaunchedEffect(profileScope, signature, needsOverview, needsDetails, state.tmdbEnrichmentEnabled, state.tmdbCatalogueEnabled, state.mdblistApiKey.hashCode()) {
         if (candidates.isEmpty()) return@LaunchedEffect
+        // Poster composition already uses the in-memory cells. Coalesce
+        // adjacent D-pad moves before touching disk or querying the library.
+        delay(300)
         val prefs = context.getSharedPreferences("tv_visible_metadata", Context.MODE_PRIVATE)
         val storageKey = "localized_v2:$profileScope".hashCode().toString()
-        val saved = withContext(Dispatchers.IO) {
+        val saved = disk.items ?: withContext(Dispatchers.IO) {
             if (System.currentTimeMillis() - prefs.getLong("$storageKey:time", 0) > 7L * 86_400_000) emptyList()
             else runCatching { visibleMetadataJson.decodeFromString(ListSerializer(MediaItem.serializer()), prefs.getString(storageKey, "[]").orEmpty()) }.getOrDefault(emptyList())
-        }
+        }.also { disk.items = it }
         val visibleKeys = candidates.map { it.type to (it.tmdbId?.toString() ?: it.id) }.toSet()
         saved.filter { (it.type to (it.tmdbId?.toString() ?: it.id)) in visibleKeys }.forEach {
             cacheTvBrowsePreviewEnrichedItem(it)
@@ -80,23 +84,28 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
         hydrated.forEach(::cacheTvBrowsePreviewEnrichedItem)
         // Let focus and cached tiles render first. Rapidly passing a row cancels
         // its work before it joins the bounded network queue.
-        delay(900)
+        delay(600)
         val enabledAddons = withContext(Dispatchers.IO) { ids.withPersonalDataScope { addons.getEnabledAddons() } }
         supervisorScope {
             launch {
                 val ratingTargets = candidates.map(::withCachedTvBrowsePreviewEnrichment).filter {
-                    (it.ratings?.imdbScore == null || it.ratings?.rottenTomatoesScore == null) &&
+                    (it.ratings?.hasValueFor(RatingSource.IMDB) != true || it.ratings?.rottenTomatoesScore == null) &&
                         System.currentTimeMillis() - (visibleMetadataAttempts["$profileScope:ratings:${it.type}:${it.id}"] ?: 0) > 60_000
                 }
                 if (ratingTargets.isNotEmpty()) {
-                    try {
-                        for (batch in ratingTargets.chunked(4)) {
+                    for (batch in ratingTargets.chunked(4)) {
+                        try {
                             val loaded = withTimeoutOrNull(8_000) { ratings.enrichList(batch, state.mdblistApiKey) }
-                            loaded?.forEach(::cacheTvBrowsePreviewEnrichedItem)
-                            if (loaded != null) batch.forEach { visibleMetadataAttempts["$profileScope:ratings:${it.type}:${it.id}"] = System.currentTimeMillis() }
-                        }
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { }
+                            loaded?.forEach { item ->
+                                cacheTvBrowsePreviewEnrichedItem(item)
+                                // An empty/partial backend response is not a successful IMDb lookup.
+                                if (item.ratings?.hasValueFor(RatingSource.IMDB) == true) {
+                                    visibleMetadataAttempts["$profileScope:ratings:${item.type}:${item.id}"] = System.currentTimeMillis()
+                                }
+                            }
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { /* Continue with the remaining visible posters. */ }
+                    }
                 }
             }
             candidates.map { original -> async {
@@ -168,10 +177,12 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
         val retained = (saved + candidates.map { localizedTvPresentation(withCachedTvBrowsePreviewEnrichment(it), state.personalDataUserId, state.appLanguage.code, state.tmdbEnrichmentEnabled) })
             .associateBy { "${it.type}:${it.id}" }.values.toList().takeLast(120)
             .map { it.copy(cast = it.cast.take(6), seasons = emptyList(), overview = it.overview?.take(1200)) }
+        if (retained == saved) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             prefs.edit().putString(storageKey, visibleMetadataJson.encodeToString(ListSerializer(MediaItem.serializer()), retained))
                 .putLong("$storageKey:time", System.currentTimeMillis()).apply()
         }
+        disk.items = retained
     }
     val owner = state.personalDataUserId
     val language = state.appLanguage.code
@@ -193,6 +204,13 @@ internal fun rememberTvPosterItem(item: MediaItem, owner: String?, language: Str
         }
     }.value
 
+// Composition-local and scoped by profile and language. Never deserialize
+// the same 100–120 titles on every change of the focused card.
+private class TvMetadataSnapshot {
+    var items: List<MediaItem>? = null
+    var timestamp: Long = 0L
+}
+
 /** The focused title must not wait behind a whole rail or restart when its
  * neighbours receive artwork/ratings. Sparse rows get their own bounded lookup. */
 @Composable
@@ -207,6 +225,7 @@ internal fun RememberFocusedTvPreviewDetails(item: MediaItem?, screen: String) {
     val owner = state.personalDataUserId
     val context = LocalContext.current
     val checked = remember(owner, state.appLanguage, screen, state.tmdbCatalogueEnabled, state.tmdbEnrichmentEnabled) { mutableMapOf<String, Long>() }
+    val disk = remember(owner, state.appLanguage, screen) { TvMetadataSnapshot() }
     val identity = item?.takeIf { it.isTvPreviewTitle() }?.let { "${it.type}:${it.id}" }
     LaunchedEffect(owner, state.appLanguage, identity, state.tmdbExtensionsLoaded, state.tmdbCatalogueEnabled, state.tmdbEnrichmentEnabled) {
         if (!state.tmdbExtensionsLoaded) return@LaunchedEffect
@@ -216,10 +235,13 @@ internal fun RememberFocusedTvPreviewDetails(item: MediaItem?, screen: String) {
         if (!withCachedTvBrowsePreviewEnrichment(original).needsTvPreviewDetails()) return@LaunchedEffect
         val prefs = context.getSharedPreferences("tv_focused_preview_v1", Context.MODE_PRIVATE)
         val storageKey = "$owner:${state.appLanguage}".hashCode().toString()
-        val retained = withContext(Dispatchers.IO) {
-            if (System.currentTimeMillis() - prefs.getLong("$storageKey:time", 0) > 7L * 86_400_000) emptyList()
+        // The hero and rails share this profile's saved details. Invalidate
+        // the local copy if a different screen has written a newer snapshot.
+        val stamp = withContext(Dispatchers.IO) { prefs.getLong("$storageKey:time", 0) }
+        val retained = disk.items?.takeIf { disk.timestamp == stamp } ?: withContext(Dispatchers.IO) {
+            if (System.currentTimeMillis() - stamp > 7L * 86_400_000) emptyList()
             else runCatching { visibleMetadataJson.decodeFromString(ListSerializer(MediaItem.serializer()), prefs.getString(storageKey, "[]").orEmpty()) }.getOrDefault(emptyList())
-        }
+        }.also { disk.items = it; disk.timestamp = stamp }
         retained.filter { it.type == original.type && (it.id == original.id ||
             (original.tvPreviewTmdbId() != null && it.tvPreviewTmdbId() == original.tvPreviewTmdbId())) }.forEach(::cacheTvBrowsePreviewEnrichedItem)
         var current = withCachedTvBrowsePreviewEnrichment(original)
@@ -241,6 +263,7 @@ internal fun RememberFocusedTvPreviewDetails(item: MediaItem?, screen: String) {
                     if ((current.imdbId ?: current.id.extractImdbIdOrNull()).isNullOrBlank()) {
                         current = current.withSavedTvPreviewIdentity(org.koin.mp.KoinPlatform.getKoin().get<WatchlistRepository>().getAll())
                     }
+                    if (current != original) publish(current)
                     if (state.tmdbCatalogueEnabled || state.tmdbEnrichmentEnabled) {
                         try {
                             withTimeoutOrNull(3_500) { loadTvPreviewDetails(current, RepositoryTvPreviewLookup(metadata)) }?.let {
@@ -262,10 +285,13 @@ internal fun RememberFocusedTvPreviewDetails(item: MediaItem?, screen: String) {
             cacheTvBrowsePreviewEnrichedItem(result)
             val saved = (retained + result).associateBy { "${it.type}:${it.id}" }.values.toList().takeLast(100)
                 .map { it.copy(cast = it.cast.take(6), seasons = emptyList(), overview = it.overview?.take(1200)) }
-            withContext(Dispatchers.IO) {
+            if (saved != retained) disk.timestamp = withContext(Dispatchers.IO) {
+                val now = System.currentTimeMillis()
                 prefs.edit().putString(storageKey, visibleMetadataJson.encodeToString(ListSerializer(MediaItem.serializer()), saved))
-                    .putLong("$storageKey:time", System.currentTimeMillis()).apply()
+                    .putLong("$storageKey:time", now).apply()
+                now
             }
+            disk.items = saved
         }
         android.util.Log.i("TvPreview", "complete screen=$screen type=${original.type} id=${original.id} synopsis=${!result?.overview.isNullOrBlank()} logo=${!result?.logoUrl.isNullOrBlank()} cast=${result?.cast?.size ?: 0}")
         checked[key] = System.currentTimeMillis()

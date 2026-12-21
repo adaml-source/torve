@@ -76,6 +76,11 @@ fun TvPairingSignInScreen(
     deviceGovernanceViewModel: DeviceGovernanceViewModel = koinInject(),
 ) {
     val state by viewModel.state.collectAsState()
+    val auth: com.torve.data.auth.AuthClient = koinInject()
+    val providers by androidx.compose.runtime.produceState(initialValue = emptyList<String>(), auth) {
+        value = auth.signInProviders()
+    }
+    val method = remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val cancelRequester = remember { FocusRequester() }
@@ -108,7 +113,7 @@ fun TvPairingSignInScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Obsidian)
-            .padding(48.dp),
+            .padding(horizontal = 44.dp, vertical = 24.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -134,12 +139,24 @@ fun TvPairingSignInScreen(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = stringResource(R.string.tv_pairing_sign_in_desc),
+            text = if (method.value == null) stringResource(R.string.tv_pairing_sign_in_desc)
+                else "Scan with your phone camera. Confirm the code matches this TV.",
             style = MaterialTheme.typography.bodyLarge,
             color = Torve.colors.textSecondary,
         )
 
-        Spacer(Modifier.height(32.dp))
+        if (providers.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                providers.forEach { provider ->
+                    OutlinedButton(onClick = { method.value = provider }) {
+                        Text(if (provider == "apple") "Continue with Apple" else "Continue with Google",
+                            color = if (method.value == provider) Amber else Snow)
+                    }
+                }
+                OutlinedButton(onClick = { method.value = null }) { Text("Use Torve app", color = if (method.value == null) Amber else Snow) }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
 
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -155,8 +172,9 @@ fun TvPairingSignInScreen(
                     }
                 }
                 is TvPairingSignInViewModel.State.Active -> {
-                    val qr = remember(s.qrPayload) {
-                        runCatching { AndroidTransferQrRenderer.render(s.qrPayload) }.getOrNull()
+                    val payload = method.value?.let(viewModel::browserAddress) ?: s.qrPayload
+                    val qr = remember(payload) {
+                        runCatching { AndroidTransferQrRenderer.render(payload) }.getOrNull()
                     }
                     ActiveContent(qr = qr, code = s.code)
                 }
@@ -225,14 +243,14 @@ fun TvPairingSignInScreen(
 
 @Composable
 private fun ActiveContent(qr: ImageBitmap?, code: String) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(24.dp),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(32.dp),
     ) {
         if (qr != null) {
             Box(
                 modifier = Modifier
-                    .size(360.dp)
+                    .size(244.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color.White)
                     .padding(16.dp),
@@ -247,7 +265,7 @@ private fun ActiveContent(qr: ImageBitmap?, code: String) {
         } else {
             Box(
                 modifier = Modifier
-                    .size(360.dp)
+                    .size(244.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(Charcoal),
                 contentAlignment = Alignment.Center,
@@ -256,24 +274,29 @@ private fun ActiveContent(qr: ImageBitmap?, code: String) {
             }
         }
 
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(Charcoal)
-                .padding(horizontal = 24.dp, vertical = 12.dp),
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Charcoal)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+            ) {
+                Text(
+                    text = code,
+                    style = MaterialTheme.typography.displaySmall,
+                    color = Amber,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
             Text(
-                text = code,
-                style = MaterialTheme.typography.displaySmall,
-                color = Amber,
-                fontWeight = FontWeight.Bold,
+                text = stringResource(R.string.tv_pairing_waiting_phone),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Torve.colors.textTertiary,
             )
         }
-
-        Text(
-            text = stringResource(R.string.tv_pairing_waiting_phone),
-            style = MaterialTheme.typography.bodyMedium,
-            color = Torve.colors.textTertiary,
-        )
     }
 }

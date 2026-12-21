@@ -1,6 +1,7 @@
 package com.torve.presentation.home
 
 import com.torve.domain.model.*
+import com.torve.presentation.watchlist.WatchlistUiState
 
 /** A renderable row, with the same saved keys used by the Android Home editor. */
 data class AppleHomeLayoutRow(
@@ -42,6 +43,22 @@ object AppleHomeLayoutPolicy {
         configs: List<HomeSectionConfig>,
         customSections: List<CustomSection>,
         layoutOrder: List<String>,
+    ): List<AppleHomeLayoutRow> = layout(state, configs, customSections, layoutOrder, null)
+
+    fun rowsWithWatchlist(
+        state: HomeUiState,
+        configs: List<HomeSectionConfig>,
+        customSections: List<CustomSection>,
+        layoutOrder: List<String>,
+        watchlist: WatchlistUiState,
+    ): List<AppleHomeLayoutRow> = layout(state, configs, customSections, layoutOrder, watchlist)
+
+    private fun layout(
+        state: HomeUiState,
+        configs: List<HomeSectionConfig>,
+        customSections: List<CustomSection>,
+        layoutOrder: List<String>,
+        live: WatchlistUiState?,
     ): List<AppleHomeLayoutRow> {
         val orderIndex = layoutOrder.withIndex().associate { it.value to it.index }
         data class OrderedRow(val row: AppleHomeLayoutRow, val order: Int, val insertion: Int)
@@ -55,10 +72,14 @@ object AppleHomeLayoutPolicy {
             val key = "section:${section.name}"
             val title = config.customTitle?.takeIf { it.isNotBlank() } ?: section.defaultTitle
             val catalog = section.shelfId?.let { id -> state.shelves.firstOrNull { it.id == id } }
-            val items = when (section) {
-                HomeSection.WATCHLIST -> watchlist
-                HomeSection.WATCHLIST_MOVIES -> watchlist.filter { it.type == MediaType.MOVIE }
-                HomeSection.WATCHLIST_TV -> watchlist.filter { it.type == MediaType.SERIES }
+            val saved = WatchlistSection.forSection(section)
+            val items = if (saved != null) {
+                // Filter first so newer films cannot crowd shows out of the preview.
+                // An empty live list must clear stale cards from the Home snapshot.
+                val cards = live?.let { saved.cards(it.items) }
+                    ?: watchlist.asSequence().filter { saved.type == null || it.type == saved.type }
+                cards.take(20).toList()
+            } else when (section) {
                 HomeSection.RECOMMENDED -> state.recommendedItems.map { it.item }
                 HomeSection.UPCOMING_SCHEDULE -> state.upcomingSchedule
                 HomeSection.RECENTLY_WATCHED -> state.recentlyWatched
@@ -89,7 +110,7 @@ object AppleHomeLayoutPolicy {
                 }
             } else {
                 add(AppleHomeLayoutRow(key, title, section, items, people, config.presetId,
-                    if (catalog != null) section.name else "shelf:$key"), config.order)
+                    personalSeeAllRoute(section) ?: if (catalog != null) section.name else "shelf:$key"), config.order)
             }
         }
         customSections.distinctBy { it.id }.filter { it.enabled }.forEach { section ->

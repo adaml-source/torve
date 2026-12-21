@@ -2,8 +2,16 @@ package com.torve.data.addon
 
 import com.torve.domain.model.CandidateProvenanceKind
 import com.torve.domain.model.StartupConfidenceReasonCode
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
+import kotlinx.serialization.json.contentOrNull
 
 // ── Stream Models ──
 
@@ -183,8 +191,7 @@ fun String?.containsKnownTorrentProviderMarker(): Boolean {
         "real-debrid",
         "realdebrid",
         "alldebrid",
-        "premiumize",
-        "torbox",
+        *com.torve.domain.model.additionalProviders.map { it.name.lowercase() }.toTypedArray(),
     ).any { marker -> value.contains(marker, ignoreCase = true) }
 }
 
@@ -293,7 +300,9 @@ data class StremioMetaResponse(
     val meta: StremioMeta? = null,
 )
 
-@Serializable
+@OptIn(ExperimentalSerializationApi::class)
+@KeepGeneratedSerializer
+@Serializable(with = StremioMetaSerializer::class)
 data class StremioMeta(
     val id: String,
     val type: String = "",
@@ -318,7 +327,48 @@ data class StremioMeta(
     @SerialName("app_extras") val appExtras: StremioAppExtras? = null,
     @SerialName("torve_ratings") val nativeRatings: com.torve.domain.model.MediaRatings? = null,
     @SerialName("torve_presentation_pending") val presentationPending: Boolean = false,
+    @SerialName("tmdb_id") val tmdbId: Int? = null,
 )
+
+/** Normalize optional wire fields before the generated decoder sees them. A
+ * malformed hint must not make a whole page of otherwise valid titles fail. */
+@OptIn(ExperimentalSerializationApi::class)
+private object StremioMetaSerializer : JsonTransformingSerializer<StremioMeta>(StremioMeta.generatedSerializer()) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        val source = element as? JsonObject ?: return element
+        fun scalar(key: String) = (source[key] as? JsonPrimitive)?.contentOrNull
+        val fields = source.toMutableMap()
+        val id = source["id"] as? JsonPrimitive
+        if (id != null && !id.isString && id.content.tmdbNumberOrNull() != null) {
+            fields["id"] = JsonPrimitive(id.content)
+        }
+        source["imdbRating"]?.let {
+            fields.remove("imdbRating")
+            scalar("imdbRating")?.let { value -> fields["imdbRating"] = JsonPrimitive(value) }
+        }
+        val tmdb = listOfNotNull(scalar("tmdb_id")?.tmdbNumberOrNull(), scalar("tmdbId")?.tmdbNumberOrNull()).distinct()
+        val imdb = listOfNotNull(scalar("imdb_id")?.imdbTitleOrNull(), scalar("imdbId")?.imdbTitleOrNull()).distinct()
+        fields.remove("tmdbId")
+        fields.remove("tmdb_id")
+        fields.remove("imdbId")
+        fields.remove("imdb_id")
+        if (tmdb.size > 1 || imdb.size > 1) {
+            // Conflicting aliases must not link the provider's ID to another title.
+            fields.remove("links")
+        } else {
+            tmdb.singleOrNull()?.let { fields["tmdb_id"] = JsonPrimitive(it) }
+            imdb.singleOrNull()?.let { fields["imdb_id"] = JsonPrimitive(it) }
+            source["links"]?.let { value ->
+                val links = (value as? JsonArray).orEmpty().mapNotNull { entry ->
+                    val link = entry as? JsonObject ?: return@mapNotNull null
+                    JsonObject(link.filterValues { it is JsonPrimitive && it.isString })
+                }
+                fields["links"] = JsonArray(links)
+            }
+        }
+        return JsonObject(fields)
+    }
+}
 
 @Serializable
 data class StremioAppExtras(val cast: List<StremioAppCast> = emptyList())

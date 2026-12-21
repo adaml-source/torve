@@ -685,6 +685,14 @@ class ExoPlayerEngine(
         play(url)
     }
 
+    /** Change only the media item. Keep the existing surface, playback session and pause state. */
+    internal fun playPlexVersion(url: String, headers: Map<String, String>, positionMs: Long,
+        startPlaying: Boolean, subtitles: List<ExternalSubtitle>) {
+        setNextRequestHeaders(headers + ("Torve-Internal-Origin-Scope" to url))
+        pendingExternalSubtitles = subtitles
+        play(url, positionMs.coerceAtLeast(0L), startPlaying)
+    }
+
     internal fun reloadWithSubtitles(url: String, externalSubtitles: List<ExternalSubtitle>) {
         val player = exoPlayer ?: return
         val positionMs = player.currentPosition.takeIf { player.isCurrentMediaItemSeekable }

@@ -110,7 +110,8 @@ class SearchCollectionsViewModel(private val lists: SearchListsRepository, priva
         val pair = sourceRows[source]
         if (query.trim().length < 2 || pair == null) { _state.update { it.copy(items = emptyList()) }; return@run }
         val raw = client.fetchCatalog(pair.first.manifestUrl.removeSuffix("/manifest.json").trimEnd('/'), pair.second.type, pair.second.id, search = query.trim())
-        val items = raw.metas.map { it.copy(type = it.type.ifBlank { pair.second.type }).toMediaItem().copy(familySourceKey = "extension:${pair.first.manifest.id}") }
+        val items = raw.metas.map { it.copy(type = it.type.ifBlank { pair.second.type }).toCatalogueMediaItem(pair.first.manifest.id)
+            .copy(familySourceKey = "extension:${pair.first.manifest.id}", metadataSourceKey = com.torve.domain.player.MediaIdentityFactory.stableHash(pair.first.manifestUrl)) }
         val safe = filter.filterItems(policy.state.value, ContentAccessContext.DIRECT_SEARCH, items, ContentSourceType.ADDON).items.filterNot { it.isContentPlaceholder || it.isStubDetail }
         _state.update { it.copy(items = safe.dedupeByStableKey()) }
     }

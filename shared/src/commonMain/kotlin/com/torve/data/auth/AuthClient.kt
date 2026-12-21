@@ -200,6 +200,15 @@ class AuthClient(
 
     private fun baseUrl() = baseUrlProvider().trimEnd('/')
 
+    /** The server advertises only usable identity providers. Never embed a provider secret in a client. */
+    @Throws(Exception::class)
+    suspend fun signInProviders(): List<String> = try {
+        val response = httpClient.get("${baseUrl()}/auth/providers")
+        if (response.status.isSuccess()) response.body<List<String>>().filter { it in setOf("apple", "google") }.distinct()
+        else emptyList()
+    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+    catch (_: Exception) { emptyList() }
+
     suspend fun isLoggedIn(): Boolean {
         if (secureStorage.getString(KEY_AUTH_ACCESS_TOKEN)?.isNotBlank() == true) return true
         authStateMutex.withLock {

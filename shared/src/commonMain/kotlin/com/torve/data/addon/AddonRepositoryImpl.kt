@@ -208,9 +208,7 @@ class AddonRepositoryImpl(
                     type = cat.type,
                     id = cat.id,
                     name = cat.name.ifEmpty { null },
-                    extra = cat.extra.map { e ->
-                        AddonExtra(name = e.name, isRequired = e.isRequired, options = e.options)
-                    },
+                    extra = cat.catalogueExtras(),
                     genres = cat.genres,
                 )
             },
@@ -254,4 +252,11 @@ class AddonRepositoryImpl(
 
     private fun permittedOnDevice(addon: InstalledAddon): Boolean =
         permitsLocalExtension(addon.manifest.id, addon.manifestUrl, addon.installedFrom)
+}
+
+/** Some extensions still declare pagination and search using the original manifest fields. */
+internal fun StremioCatalog.catalogueExtras(): List<AddonExtra> {
+    val declared = extra.map { AddonExtra(it.name, it.isRequired || it.name in extraRequired, it.options) }
+    val missing = (extraSupported + extraRequired).distinct().filter { name -> declared.none { it.name == name } }
+    return declared + missing.map { AddonExtra(it, isRequired = it in extraRequired) }
 }

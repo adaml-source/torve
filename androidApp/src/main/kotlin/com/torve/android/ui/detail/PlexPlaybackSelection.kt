@@ -21,6 +21,7 @@ import com.torve.android.ui.watchlist.ServerLibraryDetailInfo
 import com.torve.data.integrations.PlexMediaPlayback
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaType
+import com.torve.domain.model.WatchNowQuality
 
 internal data class PlexPlaybackTarget(val itemId: String, val season: Int?, val episode: Int?)
 
@@ -33,7 +34,10 @@ internal fun MediaItem.plexPlaybackTarget(season: Int?, episode: Int?): PlexPlay
 internal data class PlexPlaybackChoice(val source: PlexMediaPlayback, val audioId: String?, val subtitleId: String?)
 
 @Stable
-internal class PlexPlaybackSelection(private val target: PlexPlaybackTarget?) {
+internal class PlexPlaybackSelection(
+    private val target: PlexPlaybackTarget?,
+    private val quality: WatchNowQuality = WatchNowQuality(),
+) {
     var sources by mutableStateOf<List<PlexMediaPlayback>>(emptyList())
         private set
     private var chosenUrl by mutableStateOf<String?>(null)
@@ -54,7 +58,10 @@ internal class PlexPlaybackSelection(private val target: PlexPlaybackTarget?) {
     fun matches(candidate: PlexPlaybackTarget?): Boolean = target != null && target == candidate
 
     fun updateSources(candidate: PlexPlaybackTarget?, routes: List<PlexMediaPlayback>) {
-        if (matches(candidate) && sources.isEmpty()) sources = routes
+        if (matches(candidate) && sources.isEmpty()) {
+            // Mirror Watch Now's stable ranking without turning the suggestion into a manual choice.
+            sources = if (quality.preferred == 0) routes else routes.sortedBy { quality.rank(it.sourceLabel) }
+        }
     }
 
     fun choiceFor(candidate: PlexPlaybackTarget?): PlexPlaybackChoice? {
@@ -65,8 +72,8 @@ internal class PlexPlaybackSelection(private val target: PlexPlaybackTarget?) {
 
 @Composable
 internal fun rememberPlexPlaybackSelection(connection: Any?, target: PlexPlaybackTarget?,
-    available: Boolean, load: suspend () -> List<PlexMediaPlayback>): PlexPlaybackSelection {
-    val state = remember(connection, target) { PlexPlaybackSelection(target) }
+    available: Boolean, quality: WatchNowQuality, load: suspend () -> List<PlexMediaPlayback>): PlexPlaybackSelection {
+    val state = remember(connection, target, quality.preferred) { PlexPlaybackSelection(target, quality) }
     LaunchedEffect(state, available) {
         if (target != null && available && state.sources.isEmpty()) state.updateSources(target, load())
     }

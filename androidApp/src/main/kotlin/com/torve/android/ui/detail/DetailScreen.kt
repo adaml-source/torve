@@ -149,7 +149,7 @@ import com.torve.domain.repository.MediaFavoritesRepository
 import com.torve.platform.NetworkMonitor
 import com.torve.platform.NetworkType
 import com.torve.presentation.detail.DetailViewModel
-import com.torve.presentation.detail.StreamFilterUiText
+import com.torve.presentation.detail.SourceLookupPresentation
 import com.torve.presentation.download.DownloadViewModel
 import com.torve.presentation.lanlibrary.LanLibraryConsumer
 import com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff
@@ -187,6 +187,8 @@ fun DetailScreen(
     onOpenTraktLists: (() -> Unit)? = null,
     initialSeason: Int? = null,
     initialEpisode: Int? = null,
+    playFromHome: Boolean = false,
+    onHomePlayConsumed: () -> Unit = {},
     viewModel: DetailViewModel = koinInject(),
     settingsViewModel: SettingsViewModel = koinInject(),
     downloadViewModel: DownloadViewModel = koinInject(),
@@ -221,7 +223,7 @@ fun DetailScreen(
     val plexDetail = rememberPhonePlexDetail(plex, state.mediaItem, state.selectedSeason, state.seasonDetail)
     val plexPrimary = state.primaryPlaybackTarget
     val plexTarget = state.mediaItem?.plexPlaybackTarget(plexPrimary.season, plexPrimary.episode)
-    val plexPlayback = rememberPlexPlaybackSelection(plex, plexTarget, plexDetail.match != null) {
+    val plexPlayback = rememberPlexPlaybackSelection(plex, plexTarget, plexDetail.match != null, settingsState.watchNowQuality) {
         state.mediaItem?.let { plex?.playbackOptions(it, plexDetail.match, plexTarget?.season, plexTarget?.episode) }.orEmpty()
     }
     val family: com.torve.data.profile.FamilyControls = koinInject()
@@ -340,7 +342,12 @@ fun DetailScreen(
     )
 
     fun launchPlayback(url: String, fallback: String, season: Int?, episode: Int?, imdbId: String?, autoSource: Boolean) {
-        com.torve.android.ui.player.PlaybackMetadataStore.stage(org.koin.java.KoinJavaComponent.getKoin().get<com.torve.data.auth.UserIdProvider>().currentDataUserId(), viewModel.state.value)
+        val selected = viewModel.state.value
+        val artwork = selected.mediaItem?.let { it.copy(logoUrl = it.logoUrl ?: cinematicLogoUrl) }
+        com.torve.android.ui.player.PlaybackMetadataStore.stage(
+            org.koin.java.KoinJavaComponent.getKoin().get<com.torve.data.auth.UserIdProvider>().currentDataUserId(),
+            selected.copy(mediaItem = artwork)
+        )
         viewModel.onPlaybackLaunched(season, episode)
         showActionSheet = false
         resolvedUrl = ""
@@ -387,6 +394,7 @@ fun DetailScreen(
         return true
     }
 
+    val versionLibrary: com.torve.data.integrations.ServerLibrary = koinInject()
     fun openSourcePickerOrProvider(season: Int? = null, episode: Int? = null, preferPlex: Boolean = true) {
         val item = state.mediaItem ?: return
         if (openingSources) return
@@ -409,6 +417,15 @@ fun DetailScreen(
                     }
                     return@launch
                 }
+                val order = com.torve.android.ui.settings.WatchOrder.read(context, owner)
+                val quality = settingsState.watchNowQuality
+                val automatic = preferPlex && order.mode != "Ask every time"
+                val useOrder = automatic && order.mode == "My order"
+                val manual = !preferPlex || order.mode == "Ask every time"
+                if (useOrder && order.sources.first() == "Streaming extensions" && canPlayStreams) {
+                    viewModel.fetchStreams(season = season, episode = episode)
+                    return@launch
+                }
                 val knownPlexStatus = if (item.type == MediaType.SERIES && season == state.selectedSeason) {
                     plexDetail.episodes[episode] ?: plexDetail.title?.takeUnless { it.available }
                 } else if (item.type == MediaType.MOVIE) plexDetail.title else null
@@ -417,11 +434,12 @@ fun DetailScreen(
                     item.catalogueNotice == null && (item.type != MediaType.SERIES || (season != null && episode != null))) {
                     plex?.playbackOptions(item, plexDetail.match, season, episode).orEmpty()
                 } else emptyList()
-                val plexRoute = plexRoutes.singleOrNull()
+                val plexRoute = if (quality.preferred != 0) plexRoutes.minByOrNull { quality.rank(it.sourceLabel) }
+                    else plexRoutes.singleOrNull()
                 if (users.currentDataUserId() != owner || viewModel.state.value.mediaItem?.id != item.id) return@launch
                 if (plex?.isCurrent() == true) plexPlayback.updateSources(playbackTarget, plexRoutes)
-                if (preferPlex && plexRoute != null && playPlex(plexRoute, item, season, episode)) return@launch
-                val serverRoutes = if (!preferPlex && libraryAccess) users.withPersonalDataScope {
+                if (automatic && !useOrder && plexRoute != null && playPlex(plexRoute, item, season, episode)) return@launch
+                val serverRoutes = if ((manual || useOrder || quality.preferred != 0) && libraryAccess) users.withPersonalDataScope {
                     jellyfinLibrary.serverPlaybackOptions(item, season, episode) +
                         embyLibrary.serverPlaybackOptions(item, season, episode)
                 } else emptyList()
@@ -434,10 +452,60 @@ fun DetailScreen(
                     lanLibraryConsumer = lanLibraryConsumer,
                     networkMonitor = networkMonitor,
                     wifiOnlyForLan = settingsState.lanPlaybackWifiOnly,
-                    includeJellyfin = preferPlex && libraryAccess && settingsState.jellyfinConfigured,
+                    includeJellyfin = !manual && libraryAccess && settingsState.jellyfinConfigured,
                 )
                 if (users.currentDataUserId() != owner || viewModel.state.value.mediaItem?.id != item.id) return@launch
                 val currentPlexRoutes = plexRoutes.takeIf { plex?.isCurrent() == true }.orEmpty()
+                if (automatic && (useOrder || quality.preferred > 0) && settingsViewModel.state.value.personalDataUserId == owner) {
+                    val options = picker.options.map { it.route }
+                    val copies = buildSet {
+                        if (options.any { it is PlaybackRoute.LocalFile }) add("Downloads")
+                        if (options.any { it is PlaybackRoute.LanDesktopStream }) add("Local network")
+                        if (currentPlexRoutes.isNotEmpty()) add("Plex")
+                        if (options.any { it is PlaybackRoute.JellyfinStream }) add("Jellyfin")
+                        serverRoutes.forEach { if (it.provider.equals("emby", true)) add("Emby") else if (it.provider.equals("jellyfin", true)) add("Jellyfin") }
+                        if (canPlayStreams) add("Streaming extensions")
+                    }
+                    val source = if (useOrder) order.choose(copies) else listOf("Plex", "Jellyfin", "Emby").firstOrNull { it in copies }
+                    fun launchChosen(url: String, local: Boolean) {
+                        viewModel.cancelSourceLookup()
+                        launchPlayback(url, "", season, episode, item.imdbId, local)
+                    }
+                    when (source) {
+                        "Downloads" -> options.filterIsInstance<PlaybackRoute.LocalFile>().firstOrNull()?.let {
+                            launchChosen("file://" + it.absolutePath, true); return@launch
+                        }
+                        "Local network" -> options.filterIsInstance<PlaybackRoute.LanDesktopStream>().firstOrNull()?.let {
+                            PendingLanPlaybackHandoff.stage(it); launchChosen(it.url, true); return@launch
+                        }
+                        "Plex" -> currentPlexRoutes.minByOrNull { quality.rank(it.sourceLabel) }?.let {
+                            if (playPlex(it, item, season, episode)) return@launch
+                        }
+                        "Jellyfin", "Emby" -> {
+                            val preferred = try {
+                                versionLibrary.preferredPlayback(item, season, episode, source, quality, false)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (_: Exception) { null }
+                            val now = settingsViewModel.state.value
+                            if (users.currentDataUserId() != owner || now.personalDataUserId != owner ||
+                                viewModel.state.value.mediaItem?.id != item.id || !embyLibrary.allowed() ||
+                                now.jellyfinServerRevision != settingsState.jellyfinServerRevision ||
+                                now.embyConnectionRevision != settingsState.embyConnectionRevision) return@launch
+                            if (preferred != null) {
+                                PendingAuthenticatedPlayback.stage(preferred.url, owner, preferred.requestHeadersForPlayer(), quality = preferred.qualityPlan,
+                                    tracks = com.torve.android.files.ServerInitialTracks(preferred.initialAudioIndex,
+                                        preferred.initialSubtitleIndex, preferred.subtitlesEnabled))
+                                launchChosen(preferred.url, false); return@launch
+                            }
+                            serverRoutes.firstOrNull { it.provider.equals(source, true) }?.let {
+                                PendingAuthenticatedPlayback.stage(it.url, owner, it.headers)
+                                launchChosen(it.url, false); return@launch
+                            }
+                        }
+                        "Streaming extensions" -> { viewModel.fetchStreams(season = season, episode = episode); return@launch }
+                        else -> Unit
+                    }
+                }
                 val hasDirectSource = currentPlexRoutes.isNotEmpty() || serverRoutes.isNotEmpty() || picker.options.any { opt ->
                     opt.route is PlaybackRoute.LocalFile ||
                         opt.route is PlaybackRoute.JellyfinStream ||
@@ -446,7 +514,7 @@ fun DetailScreen(
                 if (!hasDirectSource) {
                     val embyAvailable = if (item.type == MediaType.SERIES) "s${season}e$episode" in emby?.episodeKeys.orEmpty()
                         else emby?.titleAvailable == true
-                    if (preferPlex && embyAvailable && playEmby(item, season, episode)) return@launch
+                    if (automatic && embyAvailable && playEmby(item, season, episode)) return@launch
                     if (canPlayStreams) {
                         viewModel.fetchStreams(season = season, episode = episode)
                     } else {
@@ -496,6 +564,19 @@ fun DetailScreen(
             viewModel.selectEpisodeForPlayback(initialSeason, initialEpisode, pinPlaybackTarget = true)
             viewModel.loadSeasonDetail(id, initialSeason)
         }
+    }
+
+    // Home uses the same access check, offline lookup and provider routing as the Play button.
+    LaunchedEffect(playFromHome, state.mediaItem?.id, state.isLoading, episodeEntryApplied, streamPlaybackLocked) {
+        if (!playFromHome || state.isLoading) return@LaunchedEffect
+        val item = state.mediaItem ?: return@LaunchedEffect
+        if (item.isStubDetail || item.isContentPlaceholder || item.id.isBlank()) return@LaunchedEffect
+        if (extensionSeedJson == null && item.tmdbId != id) return@LaunchedEffect
+        if (initialSeason != null && initialEpisode != null && extensionSeedJson == null && !episodeEntryApplied) return@LaunchedEffect
+        onHomePlayConsumed()
+        if (streamPlaybackLocked) onLockedFeatureClick(PremiumFeature.STREAM_PLAYBACK)
+        else if (item.type == MediaType.SERIES && (initialSeason == null || initialEpisode == null)) viewModel.playNextEpisode()
+        else openSourcePickerOrProvider(initialSeason, initialEpisode)
     }
 
     // Refresh watch state when returning from the player (lifecycle ON_RESUME).
@@ -1027,32 +1108,25 @@ fun DetailScreen(
                             if (!streamPlaybackLocked) PlexPlaybackControls(plexPlayback, tv = false, modifier = Modifier.padding(top = 16.dp))
                             com.torve.android.ui.home.ContinueWatchingManagementButton(item)
 
-                            // Errors
-                            StreamFilterUiText.visibleErrorMessage(
-                                error = if (state.streams.isEmpty()) state.streamsError else null,
-                                premiumFeedbackEnabled = runtimeFilterFeedbackEnabled,
-                            )?.let { visibleError ->
-                                ErrorMessage(visibleError, Modifier.padding(top = 8.dp))
-                            }
-                            StreamFilterUiText.visibleHint(
-                                hint = if (state.streams.isEmpty()) state.streamsErrorHint else null,
-                                premiumFeedbackEnabled = runtimeFilterFeedbackEnabled,
-                            )?.let { hint ->
-                                val visibleHint = if (
-                                    isTvDevice &&
-                                    state.streamsError == StreamFilterUiText.ALL_HIDDEN_MESSAGE &&
-                                    hint == StreamFilterUiText.ADJUST_REGEX_HINT
-                                ) {
-                                    StreamFilterUiText.MANAGE_FILTERS_ON_MOBILE_OR_DESKTOP_HINT
-                                } else {
-                                    hint
+                            if (state.streamsError != null && state.resolveError == null && !downloadSourcePicker) {
+                                SourceLookupPresentation.notice(state.streams.size, state.streams.size,
+                                    state.isLoadingStreams || state.isLoadingMoreSources || state.isResolving,
+                                    state.streamFilterHiddenCount, state.streamsError, state.sourceStatistics, false
+                                )?.let { notice ->
+                                    val setup = onSettingsClick?.takeIf { notice.target != "retry" }
+                                    Text(localizedUiText(notice.title), style = MaterialTheme.typography.titleMedium,
+                                        color = Snow, modifier = Modifier.padding(top = 16.dp))
+                                    Text(localizedUiText(notice.detail), color = Silver,
+                                        modifier = Modifier.padding(vertical = 8.dp))
+                                    Button(onClick = setup ?: {
+                                        viewModel.refreshStreams(state.streamContextSeason, state.streamContextEpisode)
+                                    }, colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian)) {
+                                        Text(if (setup == null) stringResource(R.string.common_retry) else localizedUiText(notice.action))
+                                    }
+                                    if (state.sourceStatistics.isNotEmpty()) {
+                                        com.torve.android.ui.community.SourceStatisticsButton(state.sourceStatistics)
+                                    }
                                 }
-                                Text(
-                                    text = visibleHint,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Silver,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
                             }
                             // Timeout branch from the preparing loop falls
                             // through to this resolveError row with the
@@ -1060,7 +1134,7 @@ fun DetailScreen(
                             state.resolveError?.let { error ->
                                 ErrorMessage(error, Modifier.padding(top = 8.dp))
                             }
-                            if (((state.streamsError != null).and(state.streams.isEmpty())).or(state.resolveError != null)) {
+                            if (state.resolveError != null) {
                                 Row(
                                     modifier = Modifier.padding(top = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1163,7 +1237,8 @@ fun DetailScreen(
                                 jellyfinCopies = jellyfinCopies,
                                 embyCopies = emby,
                                 plexAvailability = plexDetail.episodes,
-                                seriesRatings = item.ratings.withFallbackTmdbScore(item.rating),
+                                loadEpisodeRatings = rememberEpisodeRatingsLoader(
+                                    item, state.selectedSeason, settingsState.personalDataUserId, settingsState.ratingPrefs),
                                 onSeasonSelected = { seasonNum ->
                                     if (extensionSeedJson != null) viewModel.selectExtensionSeason(seasonNum)
                                     else item.tmdbId?.let { viewModel.loadSeasonDetail(it, seasonNum) }
@@ -1192,7 +1267,7 @@ fun DetailScreen(
                             )
                         }
 
-                        if (state.sourceStatistics.isNotEmpty() || state.isLoadingStreams) {
+                        if (state.sourceStatistics.isNotEmpty() && (state.streams.isNotEmpty() || state.streamsError == null || state.resolveError != null)) {
                             com.torve.android.ui.community.SourceStatisticsButton(state.sourceStatistics, state.isLoadingStreams || state.isLoadingMoreSources)
                         }
                         // ── Cast ──

@@ -36,6 +36,12 @@ fun FilesBrowserScreen(onBack: () -> Unit, onPlay: (WebDavEntry) -> Unit, isTv: 
     DisposableEffect(controller) { onDispose { controller.close() } }
     val state by controller.state.collectAsState()
     var setup by remember { mutableStateOf(false) }
+    var provider by remember { mutableStateOf("WebDAV") }
+    var otherStorage by remember { mutableStateOf(false) }
+    if (otherStorage && !state.restricted) {
+        DocumentFolders(ids, profiles, onPlay) { otherStorage = false }
+        return
+    }
     val back = remember { FocusRequester() }
     BackHandler { if (!controller.parent()) onBack() }
     LaunchedEffect(isTv) { if (isTv) { withFrameNanos { }; runCatching { back.requestFocus() } } }
@@ -47,12 +53,32 @@ fun FilesBrowserScreen(onBack: () -> Unit, onPlay: (WebDavEntry) -> Unit, isTv: 
                 Text(stringResource(R.string.gap_files_title), style = MaterialTheme.typography.headlineSmall)
                 Text(stringResource(R.string.gap_files_description), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton({ setup = true }, enabled = !state.restricted, modifier = Modifier.heightIn(min = 48.dp).testTag("files_connection")) {
+            TextButton({ provider = "WebDAV"; setup = true }, enabled = !state.restricted && !state.loading, modifier = Modifier.heightIn(min = 48.dp).testTag("files_connection")) {
                 Text(stringResource(if (state.configured) R.string.gap_files_connection else R.string.gap_files_connect))
             }
         }
         if (state.restricted) Text(stringResource(R.string.gap_files_restricted), Modifier.padding(top = 24.dp))
         else {
+            if (!state.loading && !state.configured) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    listOf("Nextcloud" to R.drawable.torve_drive_nextcloud, "ownCloud" to R.drawable.torve_drive_owncloud).forEach { (name, art) ->
+                        TextButton({ provider = name; setup = true }, Modifier.weight(1f).heightIn(min = 48.dp)) {
+                            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(art), null, Modifier.size(28.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(name)
+                        }
+                    }
+                }
+            }
+            if (!isTv && !state.loading) {
+                TextButton({ otherStorage = true }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                    listOf(R.drawable.torve_drive_google, R.drawable.torve_drive_onedrive, R.drawable.torve_drive_dropbox).forEach {
+                        androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(it), null, Modifier.size(24.dp))
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text("Open cloud folders")
+                }
+            }
             if (state.configured) Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(java.net.URI(state.folder).path, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 TextButton(controller::refresh, enabled = !state.loading, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.gap_refresh)) }
@@ -92,20 +118,21 @@ fun FilesBrowserScreen(onBack: () -> Unit, onPlay: (WebDavEntry) -> Unit, isTv: 
             }
         }
     } }
-    if (setup) FilesConnectionDialog(state.configured, onDismiss = { setup = false; if (isTv) runCatching { back.requestFocus() } },
+    if (setup) FilesConnectionDialog(state.configured, provider, onDismiss = { setup = false; if (isTv) runCatching { back.requestFocus() } },
         onConnect = { url, user, pass -> controller.connect(url, user, pass); setup = false },
         onDisconnect = { controller.disconnect(); setup = false })
 }
 
 @Composable
-private fun FilesConnectionDialog(configured: Boolean, onDismiss: () -> Unit,
+private fun FilesConnectionDialog(configured: Boolean, provider: String, onDismiss: () -> Unit,
     onConnect: (String, String, String) -> Unit, onDisconnect: () -> Unit) {
     var url by remember { mutableStateOf("") }; var user by remember { mutableStateOf("") }; var pass by remember { mutableStateOf("") }
     val first = remember { FocusRequester() }
     androidx.compose.ui.window.Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.widthIn(max = 520.dp).padding(20.dp), shape = MaterialTheme.shapes.large) {
             Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.gap_files_connect), style = MaterialTheme.typography.titleLarge)
+                Text(provider, style = MaterialTheme.typography.titleLarge)
+                if (provider != "WebDAV") Text("Use the WebDAV address from Files settings and your app password.")
                 Text(stringResource(R.string.gap_files_device_scope), style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth().focusRequester(first), label = { Text(stringResource(R.string.gap_files_address)) }, singleLine = true)
                 OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.gap_files_username)) }, singleLine = true)

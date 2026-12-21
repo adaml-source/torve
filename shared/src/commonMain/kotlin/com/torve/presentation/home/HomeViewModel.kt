@@ -52,6 +52,7 @@ import com.torve.domain.repository.WatchProgressRepository
 import com.torve.domain.repository.WatchlistRepository
 import com.torve.data.addon.streamingCatalogueSources
 import com.torve.data.addon.homeCatalogPlan
+import com.torve.data.addon.forBrowsing
 import com.torve.data.addon.CatalogAggregator
 import com.torve.data.addon.catalogueShelfId
 import com.torve.data.addon.legacyAddonShelfId
@@ -2606,8 +2607,9 @@ class HomeViewModel(
     private suspend fun addonShelfPolicyFlags(addons: List<InstalledAddon>): Map<String, AddonPolicyFlags?> {
         return addons.flatMap { addon ->
             val flags = addon.policyFlags ?: addonPolicyRepository?.getFlags(addon.manifestUrl)
-            addon.manifest.catalogs.map { catalog ->
-                addon.catalogueShelfId(catalog) to flags
+            val source = addon.forBrowsing()
+            source.manifest.catalogs.map { catalog ->
+                source.catalogueShelfId(catalog) to flags
             }
         }.toMap()
     }

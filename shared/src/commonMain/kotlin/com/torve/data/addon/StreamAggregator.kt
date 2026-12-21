@@ -1,9 +1,11 @@
 package com.torve.data.addon
 
+import com.torve.domain.model.providerId
 import com.torve.data.debrid.DebridClient
 import com.torve.domain.model.DebridServiceType
 import com.torve.domain.model.InstalledAddon
 import com.torve.domain.model.canResolveStreams
+import com.torve.domain.model.SourceLookupFailure
 import com.torve.domain.model.MediaType
 import com.torve.domain.model.StreamFetchPolicy
 import com.torve.domain.model.StreamPreferences
@@ -91,6 +93,7 @@ class StreamAggregator(
             async {
                 val started = kotlin.time.TimeSource.Monotonic.markNow()
                 var successful = false
+                var failure: SourceLookupFailure? = null
                 // Provider deadlines cover receiving its response. Filtering,
                 // debrid verification and UI publication run separately; they
                 // must not make a responsive provider appear to have timed out.
@@ -107,7 +110,7 @@ class StreamAggregator(
                     season = season,
                     episode = episode,
                     fetchPolicy = fetchPolicy,
-                    onOutcome = { if (it) successful = true },
+                    onOutcome = { if (it == null) successful = true else failure = it },
                     onStreams = { if (publisher != null) updates.trySend(it) },
                 ).also {
                     updates.close()
@@ -119,7 +122,9 @@ class StreamAggregator(
                 val provider = addons.firstOrNull { url.startsWith(it.manifestUrl.removeSuffix("/manifest.json").trimEnd('/')) }?.manifest?.name
                     ?: runCatching { Url(url).host }.getOrDefault("Provider")
                 streams to com.torve.domain.model.ProviderSourceStat(provider, streams.size,
-                    streams.count { it.isCached }, started.elapsedNow().inWholeMilliseconds, failed = !successful)
+                    streams.count { it.isCached }, started.elapsedNow().inWholeMilliseconds, failed = !successful, failure = failure.takeUnless { successful },
+                    requiresService = ExtensionRuntimePolicy.userManagedOnly && debridAccounts.isEmpty() &&
+                        streams.isNotEmpty() && streams.all { it.requiresDebridVerification() })
             }
         }.awaitAll()
         onStatistics(batches.map { it.second })
@@ -227,7 +232,7 @@ class StreamAggregator(
         season: Int?,
         episode: Int?,
         fetchPolicy: StreamFetchPolicy,
-        onOutcome: (Boolean) -> Unit,
+        onOutcome: (SourceLookupFailure?) -> Unit,
         onStreams: suspend (List<ParsedStream>) -> Unit = {},
     ): List<ParsedStream> {
         val primary = fetchFromAddonUrl(
@@ -344,7 +349,7 @@ class StreamAggregator(
         season: Int?,
         episode: Int?,
         fetchPolicy: StreamFetchPolicy,
-        onOutcome: (Boolean) -> Unit,
+        onOutcome: (SourceLookupFailure?) -> Unit,
         onStreams: suspend (List<ParsedStream>) -> Unit = {},
     ): List<ParsedStream> {
         var lastError: Exception? = null
@@ -360,7 +365,7 @@ class StreamAggregator(
                 }
                 streamDebugLog { "TORVE_STREAMS: addon=${safeAddonHealthKey(url)} streams=${streams.size}" }
                 addonFailures.remove(safeAddonHealthKey(url))
-                onOutcome(true)
+                onOutcome(null)
                 return streams
             } catch (e: Exception) {
                 coroutineContext.ensureActive()
@@ -372,7 +377,7 @@ class StreamAggregator(
         }
 
         streamDebugLog { "TORVE_STREAMS: provider_failed=${safeAddonHealthKey(url)} type=${lastError?.let { it::class.simpleName }} reason=${DiagnosticsRedactor.redact(lastError?.message.orEmpty())}" }
-        onOutcome(false)
+        onOutcome(sourceLookupFailure(lastError))
         addonFailures[safeAddonHealthKey(url)] = DiagnosticsRedactor.redact(lastError?.message ?: "Unknown error")
         return partial
     }
@@ -466,12 +471,7 @@ private fun torrentioDebridBaseUrls(
 ): List<String> {
     return debridAccounts.mapNotNull { (provider, apiKey) ->
         val key = apiKey.trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
-        val providerKey = when (provider) {
-            DebridServiceType.REAL_DEBRID -> "realdebrid"
-            DebridServiceType.ALL_DEBRID -> "alldebrid"
-            DebridServiceType.PREMIUMIZE -> "premiumize"
-            DebridServiceType.TORBOX -> "torbox"
-        }
+        val providerKey = provider.providerId
         val config = "debridoptions=nodownloadlinks|$providerKey=$key"
         "https://torrentio.strem.fun/${config.encodeURLPathPart()}"
     }
@@ -495,17 +495,28 @@ private fun safeAddonHealthKey(url: String): String {
     val host = url.substringAfter("://", url).substringBefore("/")
     return when {
         host.equals("torrentio.strem.fun", ignoreCase = true) -> {
-            val configured = url.contains("realdebrid%3D", ignoreCase = true) ||
-                url.contains("alldebrid%3D", ignoreCase = true) ||
-                url.contains("premiumize%3D", ignoreCase = true) ||
-                url.contains("torbox%3D", ignoreCase = true) ||
-                url.contains("realdebrid=", ignoreCase = true) ||
-                url.contains("alldebrid=", ignoreCase = true) ||
-                url.contains("premiumize=", ignoreCase = true) ||
-                url.contains("torbox=", ignoreCase = true)
+            val configured = com.torve.domain.model.nativeProviders.keys.any {
+                url.contains("$it%3D", ignoreCase = true) || url.contains("$it=", ignoreCase = true)
+            }
             if (configured) "torrentio.strem.fun(debrid)" else "torrentio.strem.fun(plain)"
         }
         host.isNotBlank() -> host
         else -> "unknown-addon"
     }
+}
+
+internal class StreamLookupHttpFailure(val status: Int) : IllegalStateException("Provider returned HTTP $status")
+
+internal fun sourceLookupFailure(error: Throwable?): SourceLookupFailure = when (error) {
+    is kotlinx.coroutines.TimeoutCancellationException, is io.ktor.client.plugins.HttpRequestTimeoutException,
+    is io.ktor.client.network.sockets.ConnectTimeoutException, is io.ktor.client.network.sockets.SocketTimeoutException ->
+        SourceLookupFailure.TIMEOUT
+    is StreamLookupHttpFailure -> when (error.status) {
+        401 -> SourceLookupFailure.ACCESS
+        408, 504 -> SourceLookupFailure.TIMEOUT
+        429, in 500..599 -> SourceLookupFailure.UNAVAILABLE
+        else -> SourceLookupFailure.OTHER
+    }
+    is io.ktor.utils.io.errors.IOException -> SourceLookupFailure.NETWORK
+    else -> SourceLookupFailure.OTHER
 }

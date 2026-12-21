@@ -42,21 +42,22 @@ import java.util.Locale
 
 @Composable
 fun TvWatchingHubScreen(onBack: () -> Unit, onEpisode: (WatchingEpisode) -> Unit,
-    onContentFocused: (FocusRequester) -> Unit, viewModel: WatchingHubViewModel = koinInject()) {
+    onContentFocused: (FocusRequester) -> Unit, viewModel: WatchingHubViewModel = koinInject(), initialCalendar: Boolean = false) {
     val state by viewModel.state.collectAsState()
     LaunchedEffect(Unit) { viewModel.refresh() }
     TvWorkflowSurface("watching_hub") {
         TvWatchingHubContent(state, onBack, onEpisode, onContentFocused,
             onRefresh = { viewModel.refresh(force = true) }, onMarkWatched = viewModel::markWatched,
-            onHideSpoilers = viewModel::setHideSpoilers)
+            onHideSpoilers = viewModel::setHideSpoilers, initialCalendar = initialCalendar)
     }
 }
 
 @Composable
 internal fun TvWatchingHubContent(state: WatchingHubState, onBack: () -> Unit,
     onEpisode: (WatchingEpisode) -> Unit, onContentFocused: (FocusRequester) -> Unit,
-    onRefresh: () -> Unit, onMarkWatched: (WatchingEpisode) -> Unit, onHideSpoilers: (Boolean) -> Unit = {}) {
-    var calendar by rememberSaveable { mutableStateOf(false) }
+    onRefresh: () -> Unit, onMarkWatched: (WatchingEpisode) -> Unit, onHideSpoilers: (Boolean) -> Unit = {},
+    initialCalendar: Boolean = false) {
+    var calendar by rememberSaveable { mutableStateOf(initialCalendar) }
     var dateWindow by rememberSaveable { mutableStateOf(14) }
     val entry = remember { FocusRequester() }
     val optionsRequester = remember { FocusRequester() }
@@ -154,6 +155,10 @@ private fun WatchingEpisodeRow(next: WatchingEpisode, calendar: Boolean, today: 
                         Text(code, color = AmberLight, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp), fontWeight = FontWeight.SemiBold)
                         Text(episode.name, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .88f), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    }
+                    if (episode.overview.isNotBlank()) {
+                        Text(episode.overview.trim(), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .8f),
+                            style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     if (next.resume && fraction != null) LinearProgressIndicator(
                         progress = { fraction.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(3.dp), color = AmberLight)

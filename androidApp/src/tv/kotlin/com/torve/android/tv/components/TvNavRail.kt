@@ -3,25 +3,26 @@ package com.torve.android.tv.components
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Color
+import com.torve.android.ui.theme.Obsidian
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.FocusDirection
@@ -47,33 +47,21 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import com.torve.android.BuildConfig
 import com.torve.android.R
-import com.torve.android.tv.TV_NAV_RAIL_WIDTH
 import com.torve.android.tv.nav.TvRoutes
 import com.torve.android.tv.nav.TvTopDestination
 import com.torve.android.tv.settings.rememberTvReduceMotionPreference
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.Snow
 import kotlinx.coroutines.delay
-
-private val RAIL_ITEM_WIDTH = 38.dp
-private val RAIL_EXPANDED_ITEM_WIDTH = TV_NAV_RAIL_WIDTH
-private val RAIL_ICON_CENTER = 22.dp
-private val RAIL_ITEM_HEIGHT = 36.dp
-private val RAIL_FOCUSED_EXTRA_HEIGHT = 20.dp
-private val RAIL_VERSION_SPACE = 24.dp
-private val RAIL_LABEL_HORIZONTAL_PADDING = 5.dp
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -117,8 +105,6 @@ fun TvNavRail(
     val currentPreferredEntryRoute by rememberUpdatedState(preferredEntryRoute)
     val currentEnabledRoutes by rememberUpdatedState(enabledRoutes)
     var railHasFocus by remember { mutableStateOf(false) }
-    // Reserve label space only at the last focused destination, including during
-    // content handoff, so the compact group does not jump when focus leaves it.
     var lastFocusedRoute by remember { mutableStateOf(preferredEntryRoute ?: activeRoute) }
     val labelSlotRoute = (if (railHasFocus) lastFocusedRoute else selectedRoute).takeIf { it in enabledRoutes }
         ?: selectedRoute.takeIf { it in enabledRoutes }
@@ -129,33 +115,15 @@ fun TvNavRail(
         animationSpec = tween(if (reduceMotion || !isFocusEnabled) 0 else 160),
         label = "mainMenuAlpha",
     )
-    val menuOffset by animateDpAsState(
-        targetValue = if (isVisible) 0.dp else -TV_NAV_RAIL_WIDTH,
-        animationSpec = tween(if (reduceMotion || !isFocusEnabled) 0 else 160),
-        label = "mainMenuOffset",
-    )
-
-    BoxWithConstraints(
-        modifier = modifier
-            .offset(x = menuOffset)
-            .alpha(menuAlpha)
-            // Every bubble fits inside the existing inset, including while focused.
-            .width(RAIL_EXPANDED_ITEM_WIDTH)
-            .fillMaxHeight()
-            .padding(top = 14.dp, bottom = 14.dp)
-            .zIndex(4f),
-        contentAlignment = Alignment.CenterStart,
+    Row(
+        modifier = modifier.fillMaxWidth().height(52.dp).alpha(menuAlpha)
+            .padding(horizontal = 28.dp).zIndex(4f),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Explicit bounds let the menu wrap and center when fewer destinations are enabled.
-        // Weighted children make a Column fill the screen even with fill=false.
-        val rowHeight = if (visibleDestinations.isEmpty()) RAIL_ITEM_HEIGHT else
-            ((maxHeight - RAIL_VERSION_SPACE - 16.dp - RAIL_FOCUSED_EXTRA_HEIGHT -
-                4.dp * (visibleDestinations.size - 1)) / visibleDestinations.size)
-                .coerceIn(1.dp, RAIL_ITEM_HEIGHT)
-        Column(
-            modifier = Modifier
-                .padding(bottom = RAIL_VERSION_SPACE)
-                .width(RAIL_EXPANDED_ITEM_WIDTH)
+        Image(painterResource(R.drawable.torve_wordmark), "Torve", Modifier.width(90.dp).height(28.dp))
+        Row(
+            modifier = Modifier.weight(1f)
                 .testTag("tv_nav_rail_panel")
                 .focusRequester(railFocusRequester)
                 .onFocusChanged {
@@ -164,12 +132,7 @@ fun TvNavRail(
                 }
                 .focusProperties {
                     enter = enter@{ direction ->
-                        // Left or explicit Back restoration enters the icons.
-                        // A spatial Up/Down search must stay inside page content.
-                        if (!isFocusEnabled || (!railHasFocus &&
-                                direction != FocusDirection.Left && direction != FocusDirection.Enter)) {
-                            return@enter FocusRequester.Cancel
-                        }
+                        if (!isFocusEnabled || !isVisible || direction == FocusDirection.Down) return@enter FocusRequester.Cancel
                         currentPreferredEntryRoute
                             ?.takeIf { it in currentEnabledRoutes }
                             ?.let(itemRequesters::get)
@@ -178,41 +141,37 @@ fun TvNavRail(
                             ?: FocusRequester.Default
                     }
                 }
-                .focusGroup()
-                .padding(vertical = 8.dp),
-            horizontalAlignment = Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             visibleDestinations.forEach { destination ->
                 key(destination.route) {
                     val enabled = destination.route in enabledRoutes
                     val currentRequester = itemRequesters.getValue(destination.route)
-                    val upRequester = neighborRoute(destination.route, -1)
+                    val previousRequester = neighborRoute(destination.route, -1)
                         ?.let { itemRequesters[it] }
                         ?: currentRequester
-                    val downRequester = neighborRoute(destination.route, 1)
+                    val nextRequester = neighborRoute(destination.route, 1)
                         ?.let { itemRequesters[it] }
                         ?: currentRequester
-                    // Keep the focused label local while the displayed page stays mounted.
                     val isCurrentRoute = labelSlotRoute == destination.route
-                    // Apply D-pad focus in one layout pass, even during key repeats.
-                    val itemHeight = rowHeight + if (isCurrentRoute) RAIL_FOCUSED_EXTRA_HEIGHT else 0.dp
                     TvNavRailItem(
                         destination = destination,
                         selected = isCurrentRoute,
                         enabled = enabled,
                         needsAttention = settingsNeedAttention && destination.route == TvRoutes.SETTINGS,
                         modifier = Modifier
-                            .height(itemHeight)
+                            .height(38.dp)
                             .focusRequester(currentRequester)
                             .alpha(if (enabled) 1f else 0f)
                             .focusProperties {
-                                canFocus = enabled && isFocusEnabled
-                                up = upRequester
-                                down = downRequester
-                                left = currentRequester
+                                canFocus = enabled && isFocusEnabled && isVisible
+                                left = previousRequester
+                                right = nextRequester
+                                up = FocusRequester.Cancel
                             },
-                        onMoveRight = { onMoveToContent(destination.route) },
+                        onMoveDown = { onMoveToContent(destination.route) },
                         onClick = { onMoveToContent(destination.route) },
                         onItemFocused = {
                             if (!enabled) return@TvNavRailItem
@@ -234,19 +193,13 @@ fun TvNavRail(
                 }
             }
         }
-        Text(
-            text = "v${BuildConfig.VERSION_NAME}",
-            color = Snow.copy(alpha = .5f),
-            fontSize = 9.sp,
-            lineHeight = 12.sp,
-            fontWeight = FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .width(RAIL_EXPANDED_ITEM_WIDTH)
-                .padding(start = 12.dp)
-                .testTag("tv_nav_version"),
+        androidx.compose.ui.viewinterop.AndroidView(
+            factory = { context -> android.widget.TextClock(context).apply {
+                format24Hour = "HH:mm"
+                format12Hour = "h:mm a"
+                textSize = 12f
+                setTextColor(android.graphics.Color.WHITE)
+            } },
         )
     }
 
@@ -274,11 +227,17 @@ fun TvNavRail(
         val route = preferredEntryRoute ?: return@LaunchedEffect
         if (route !in enabledRoutes) return@LaunchedEffect
         val requester = itemRequesters[route] ?: return@LaunchedEffect
-        runCatching { requester.requestFocus() }
-        delay(16)
-        runCatching { requester.requestFocus() }
-        delay(48)
-        runCatching { requester.requestFocus() }
+        // The root may already have moved focus synchronously before this
+        // request was composed. A focused tab won't fire onFocusChanged again.
+        repeat(3) {
+            if (currentPreferredEntryRoute != route) return@LaunchedEffect
+            if (railHasFocus && lastFocusedRoute == route) {
+                onPreferredEntryRouteConsumed()
+                return@LaunchedEffect
+            }
+            runCatching { requester.requestFocus() }
+            androidx.compose.runtime.withFrameNanos { }
+        }
     }
 }
 
@@ -288,46 +247,19 @@ private fun TvNavRailItem(
     selected: Boolean,
     enabled: Boolean,
     needsAttention: Boolean = false,
-    onMoveRight: () -> Unit,
+    onMoveDown: () -> Unit,
     onClick: () -> Unit,
     onItemFocused: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     var keyDownReceivedHere by remember { mutableStateOf(false) }
-    val expanded = focused || selected
-    val tint = when {
-        focused -> Snow
-        selected -> Amber.copy(alpha = 0.92f)
-        else -> Snow.copy(alpha = 0.74f)
-    }
-    val labelColor = when {
-        focused -> Snow
-        selected -> Snow.copy(alpha = 0.86f)
-        else -> Snow.copy(alpha = 0.66f)
-    }
     val label = shortNavLabel(destination)
-    val accessibleLabel = if (destination.route == TvRoutes.HOME) "Home" else stringResource(destination.labelResId)
-    val labelStyle = MaterialTheme.typography.labelLarge.copy(
-        fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium,
-    )
-    val textMeasurer = rememberTextMeasurer()
-    val labelWidthPx = with(LocalDensity.current) {
-        (RAIL_EXPANDED_ITEM_WIDTH - RAIL_LABEL_HORIZONTAL_PADDING * 2).roundToPx()
-    }
-    val labelFontSize = remember(label, labelStyle, textMeasurer, labelWidthPx) {
-        listOf(10.sp, 9.5.sp, 9.sp, 8.5.sp, 8.sp).firstOrNull { size ->
-            textMeasurer.measure(label, labelStyle.copy(fontSize = size), softWrap = false, maxLines = 1)
-                .size.width <= labelWidthPx
-        } ?: 8.sp
-    }
-    val itemWidth = if (expanded) RAIL_EXPANDED_ITEM_WIDTH else RAIL_ITEM_WIDTH
-    val bubbleHeight = if (expanded) 52.dp else 32.dp
-    val iconSize = if (expanded) 24.dp else 14.dp
-
+    val color = if (focused) Obsidian else if (selected) Snow else Snow.copy(alpha = .8f)
+    val accessibleLabel = stringResource(destination.labelResId)
     Box(
         modifier = modifier
-            .width(RAIL_EXPANDED_ITEM_WIDTH)
+            .width(if (destination.route == TvRoutes.SETTINGS) 40.dp else 82.dp)
             .zIndex(if (focused) 2f else 0f)
             .testTag("tv_nav_item_${destination.route}")
             .semantics { contentDescription = accessibleLabel }
@@ -340,11 +272,11 @@ private fun TvNavRailItem(
             .onPreviewKeyEvent { event ->
                 if (!enabled) return@onPreviewKeyEvent false
                 when {
-                    event.key == Key.DirectionRight && event.type == KeyEventType.KeyDown -> {
-                        onMoveRight()
+                    event.key == Key.DirectionDown && event.type == KeyEventType.KeyDown -> {
+                        onMoveDown()
                         true
                     }
-                    event.key == Key.DirectionRight && event.type == KeyEventType.KeyUp -> true
+                    event.key == Key.DirectionDown && event.type == KeyEventType.KeyUp -> true
                     (event.key == Key.Enter || event.key == Key.DirectionCenter) &&
                         event.type == KeyEventType.KeyDown -> {
                         keyDownReceivedHere = true
@@ -354,7 +286,7 @@ private fun TvNavRailItem(
                         event.type == KeyEventType.KeyUp -> {
                         if (keyDownReceivedHere) {
                             keyDownReceivedHere = false
-                            onMoveRight()
+                            onMoveDown()
                         }
                         true
                     }
@@ -367,51 +299,29 @@ private fun TvNavRailItem(
                 interactionSource = remember { MutableInteractionSource() },
                 onClick = onClick,
             ),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier.width(itemWidth).height(bubbleHeight)
-                .clipToBounds().testTag("tv_nav_bubble_${destination.route}"),
-        ) {
-            // Crop the left curve at the screen edge; the exposed end stays round.
-            val radius = 16.dp
-            Box(Modifier.offset(x = -radius).wrapContentWidth(Alignment.Start, unbounded = true)
-                .width(itemWidth + radius).fillMaxHeight()
-                .tvLiquidGlass(focused, selected, enabled, cornerRadius = radius, focusScale = 1f,
-                    quiet = true, reduceMotion = true))
-            if (expanded) Box(
-                Modifier.align(Alignment.BottomCenter).offset(y = (-6).dp)
-                    .width((itemWidth - RAIL_LABEL_HORIZONTAL_PADDING * 2).coerceAtLeast(0.dp)).height(14.dp)
-                    .clipToBounds(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = localizedUiText(label),
-                    style = labelStyle,
-                    fontSize = labelFontSize,
-                    color = labelColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("tv_nav_label_${destination.route}"),
-                )
+        Box(Modifier.fillMaxSize().testTag("tv_nav_bubble_${destination.route}")
+            .background(if (focused) Amber else Color.Transparent, CircleShape),
+            contentAlignment = Alignment.Center) {
+            if (destination.route == TvRoutes.SETTINGS) {
+                Icon(destination.icon, null, tint = color, modifier = Modifier.size(21.dp))
+                if (needsAttention) Box(Modifier.align(Alignment.TopEnd).size(7.dp).background(Color.Red, CircleShape))
+            } else {
+                Text(label, color = color, fontSize = 14.sp, lineHeight = 18.sp,
+                    fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            // Grow in place horizontally; the label uses the space underneath.
-            Icon(destination.icon, contentDescription = null, tint = tint,
-                modifier = Modifier.offset(x = RAIL_ICON_CENTER - iconSize / 2,
-                    y = (bubbleHeight - iconSize) / 2 - (if (expanded) 8.dp else 0.dp))
-                    .size(iconSize).testTag("tv_nav_icon_${destination.route}"))
-        }
-        if (needsAttention) {
-            TvAttentionDot(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 9.dp))
+            if (selected && !focused) Box(Modifier.align(Alignment.BottomCenter).width(28.dp).height(2.dp).background(Amber, CircleShape))
         }
     }
 }
 
 @Composable
 private fun shortNavLabel(destination: TvTopDestination): String = when (destination.route) {
-    TvRoutes.HOME -> "Home"
+    TvRoutes.HOME -> stringResource(R.string.nav_home)
     TvRoutes.SHOWS -> stringResource(R.string.tv_nav_shows_compact)
-    TvRoutes.IPTV -> stringResource(R.string.tv_nav_channels_compact)
+    TvRoutes.IPTV -> stringResource(R.string.nav_live_tv)
     TvRoutes.LIBRARY -> stringResource(R.string.tv_nav_library_compact)
     TvRoutes.SETTINGS -> stringResource(R.string.tv_nav_settings_compact)
     else -> stringResource(destination.labelResId)

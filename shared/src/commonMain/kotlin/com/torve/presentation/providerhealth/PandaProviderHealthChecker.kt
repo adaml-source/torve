@@ -132,7 +132,7 @@ class PandaUsenetProviderProviderHealthChecker(
         val client = state.downloadClient.lowercase()
         // Keep this list narrow — only clients that resolve NZBs in the
         // cloud belong here. SABnzbd/NZBGet need direct NNTP creds.
-        val isDebridNzbClient = client == "torbox"
+        val isDebridNzbClient = client.equals(com.torve.domain.model.sharedDownloadService?.name, ignoreCase = true)
         if (!isDebridNzbClient) return false
         val clientCredsOk = (state.downloadClientApiKey.isNotBlank() && !isRedacted(state.downloadClientApiKey)) ||
             (state.downloadClientPassword.isNotBlank() && !isRedacted(state.downloadClientPassword))

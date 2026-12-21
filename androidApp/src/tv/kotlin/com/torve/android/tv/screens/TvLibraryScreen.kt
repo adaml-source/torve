@@ -217,6 +217,7 @@ internal fun TvLibraryScreen(
     favoriteMediaItems: List<MediaItem> = emptyList(),
     registerFocusHandle: ((TvScreenFocusHandle?) -> Unit)? = null,
     onOpenWatchingHub: (() -> Unit)? = null,
+    onOpenCalendar: (() -> Unit)? = null,
     onOpenFiles: (() -> Unit)? = null,
     onOpenLibraryTool: (String) -> Unit = {},
     onOpenEpisode: (MediaItem, Int?, Int?) -> Unit = { item, _, _ -> onMediaClick(item) },
@@ -312,6 +313,7 @@ internal fun TvLibraryScreen(
                 runCatching { tabRequesters[index].requestFocus() }
                 onContentFocused(tabRequesters[index])
             }, onFocused = onContentFocused, modifier = modifier, onFirstRequester = onFirstContentRequester,
+            onCalendar = onOpenCalendar,
             yourShowsRequester = yourShowsRequester.takeIf { onOpenWatchingHub != null },
             onYourShows = { yourShowsSelected = true; pendingClickedTabFocusIndex = null; onContentFocused(yourShowsRequester) },
             filesRequester = filesRequester.takeIf { onOpenFiles != null }, onFiles = onOpenFiles,

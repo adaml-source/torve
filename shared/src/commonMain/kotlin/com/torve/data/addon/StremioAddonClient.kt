@@ -2,6 +2,12 @@ package com.torve.data.addon
 
 import com.torve.domain.model.MediaType
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.expectSuccess
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlin.time.TimeSource
 import io.ktor.client.request.prepareGet
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -11,6 +17,27 @@ import io.ktor.http.encodeURLPathPart
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/** Safe to display. Never put response text, request URLs or Ktor exception messages in diagnostics. */
+internal class ManifestCheckFailure(val httpStatus: Int? = null, val incomplete: Boolean = false) :
+    IllegalArgumentException(when (httpStatus) {
+        401 -> "The extension rejected authentication (401). Check its configuration."
+        403 -> "The extension denied access (403). Check its access settings."
+        404, 410 -> "Extension details were not found ($httpStatus). Check the manifest URL."
+        408, 504 -> "The extension timed out ($httpStatus). Try again later."
+        429 -> "The extension is limiting requests (429). Try again later."
+        null -> if (incomplete) "The extension returned incomplete details. Try again later."
+            else "The extension did not return a valid manifest. Check its URL or try again later."
+        else -> if (httpStatus in 500..599) "The extension service is unavailable ($httpStatus). Try again later."
+            else "Could not load extension details (HTTP $httpStatus)."
+    })
+
+internal fun addonManifestEndpoint(address: String): String {
+    val clean = address.trim().substringBefore('#')
+    val path = clean.substringBefore('?').trimEnd('/').removeSuffix("/manifest.json")
+    val query = clean.substringAfter('?', "")
+    return "$path/manifest.json" + if (query.isBlank()) "" else "?$query"
+}
 
 private const val ADDON_MANIFEST_MAX_BYTES = 256 * 1024
 private const val ADDON_STREAM_MAX_BYTES = 2 * 1024 * 1024
@@ -31,32 +58,54 @@ class StremioAddonClient(
     private val nativeCatalogueLanguage: () -> String = { "en" },
 ) {
     private val manifestNames = mutableMapOf<String, String>()
-    /**
-     * Fetch the addon manifest from a base URL.
-     */
-    suspend fun getManifest(baseUrl: String): StremioManifest {
-        val url = baseUrl.trimEnd('/') + "/manifest.json"
-        val response = httpClient.get(url) {
+    // In-memory only. A successful lookup is evidence about this configuration
+    // and profile alone. Never save the address to the diagnostics repository.
+    private class RecentResult(val session: String?, val base: String) {
+        val time = TimeSource.Monotonic.markNow()
+    }
+    private val recentResults = MutableStateFlow<List<RecentResult>>(emptyList())
+
+    internal fun recentlyReturnedSources(baseUrl: String): Boolean {
+        val current = family?.sessionKey()
+        return recentResults.value.any { it.session == current && it.base == baseUrl.trimEnd('/') &&
+            it.time.elapsedNow().inWholeMinutes < 10 }
+    }
+
+    /** Installation remains strict. Only a diagnostic may retry an empty-shaped 2xx reply. */
+    suspend fun getManifest(baseUrl: String): StremioManifest = fetchManifest(baseUrl, revalidate = false)
+
+    internal suspend fun checkManifest(baseUrl: String): StremioManifest = try {
+        getManifest(baseUrl)
+    } catch (failure: ManifestCheckFailure) {
+        if (!failure.incomplete) throw failure
+        fetchManifest(baseUrl, revalidate = true)
+    }
+
+    private suspend fun fetchManifest(baseUrl: String, revalidate: Boolean): StremioManifest {
+        val response = httpClient.get(addonManifestEndpoint(baseUrl)) {
+            expectSuccess = false
+            if (revalidate) header("Cache-Control", "no-cache")
             header("User-Agent", "Mozilla/5.0 (Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
             header("Accept", "application/json,text/plain;q=0.9,*/*;q=0.8")
             header("Accept-Language", "en-US,en;q=0.9")
         }
+        if (response.status.value !in 200..299) throw ManifestCheckFailure(response.status.value)
         val body = response.safeAddonBodyAsText(maxBytes = ADDON_MANIFEST_MAX_BYTES)
-        val trimmed = body.trimStart()
-        if (!trimmed.startsWith("{")) {
-            throw IllegalStateException(
-                "Addon manifest did not return JSON. " +
-                    "Got HTML or non-JSON response. Check the addon URL or try again later."
-            )
+        val manifest = try {
+            val obj = json.parseToJsonElement(body.trimStart().removePrefix("\uFEFF")) as? JsonObject
+                ?: throw ManifestCheckFailure()
+            if ("id" !in obj && "name" !in obj && "version" !in obj) {
+                // A provider error object is never a successful manifest, even on HTTP 200.
+                if ("error" in obj || "errors" in obj || "message" in obj) throw ManifestCheckFailure()
+                throw ManifestCheckFailure(incomplete = true)
+            }
+            json.decodeFromJsonElement<StremioManifest>(obj)
+        } catch (error: ManifestCheckFailure) {
+            throw error
+        } catch (_: IllegalArgumentException) {
+            throw ManifestCheckFailure()
         }
-        val manifest = json.decodeFromString<StremioManifest>(body)
-        val report = StremioManifestCompatibility.validate(manifest)
-        if (!report.isCompatible) {
-            val reason = report.issues
-                .filter { it.severity == ManifestCompatibilitySeverity.ERROR }
-                .joinToString("; ") { "${it.field}: ${it.message}" }
-            throw IllegalArgumentException("Addon manifest is incompatible: $reason")
-        }
+        if (!StremioManifestCompatibility.validate(manifest).isCompatible) throw ManifestCheckFailure()
         manifestNames[baseUrl.trimEnd('/')] = manifest.name
         return manifest
     }
@@ -72,6 +121,7 @@ class StremioAddonClient(
         episode: Int? = null,
         onStreams: suspend (List<ParsedStream>) -> Unit = {},
     ): List<ParsedStream> {
+        val sourceSession = family?.sessionKey()
         val stremioType = when (type) {
             MediaType.MOVIE -> "movie"
             MediaType.SERIES -> "series"
@@ -97,7 +147,7 @@ class StremioAddonClient(
             header("Accept-Language", "en-US,en;q=0.9")
         }
         .execute { response ->
-            if (response.status.value !in 200..299) error("Provider returned HTTP ${response.status.value}")
+            if (response.status.value !in 200..299) throw StreamLookupHttpFailure(response.status.value)
             val addonName = manifestNames[baseUrl.trimEnd('/')]
                 ?: baseUrl.substringAfter("://").substringBefore("/")
             val origin = addonOriginForStream(baseUrl)
@@ -106,7 +156,15 @@ class StremioAddonClient(
                 parsed.takeIf { it.resolvableKind() != ResolvableStreamKind.INVALID &&
                     it.directUrl?.let(::isProviderMessageVideo) != true }
             }
-            parse(response.readAddonStreams(json, ADDON_STREAM_MAX_BYTES) { onStreams(parse(it)) })
+            parse(response.readAddonStreams(json, ADDON_STREAM_MAX_BYTES) { onStreams(parse(it)) }).also { results ->
+                if (results.isNotEmpty() && sourceSession == family?.sessionKey()) {
+                    val record = RecentResult(sourceSession, baseUrl.trimEnd('/'))
+                    recentResults.update { history ->
+                        listOf(record) + history.filter { it.session == sourceSession && it.base != record.base &&
+                            it.time.elapsedNow().inWholeMinutes < 10 }.take(31)
+                    }
+                }
+            }
         }
     }
 

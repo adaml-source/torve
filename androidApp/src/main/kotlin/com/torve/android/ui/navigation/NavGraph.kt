@@ -43,6 +43,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.filled.Home
@@ -320,11 +322,10 @@ private fun PersistentMobileTabPane(
 
 private val navTabDefs = listOf(
     NavTab("home", R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home),
-    NavTab("live_tv", R.string.nav_channels, Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
+    NavTab("movies", R.string.nav_browse, Icons.Filled.GridView, Icons.Outlined.GridView),
     NavTab("search", R.string.nav_search, Icons.Filled.Search, Icons.Outlined.Search),
-    NavTab("calendar_tab", R.string.nav_calendar, Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth),
+    NavTab("live_tv", R.string.nav_live_tv, Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
     NavTab("watchlist_tab", R.string.nav_library, Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder),
-    NavTab("profile_tab", R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings),
 )
 
 private const val MOBILE_ROOT_ROUTE = "mobile_root"
@@ -907,7 +908,7 @@ fun TorveNavGraph(
     // so its total rendered height = row content + system nav inset.
     // Content must clear: 56dp (row) + nav inset. The 12dp scrim overlaps content intentionally.
     val navBarInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val contentBottomPadding = if (showBottomBar) 84.dp + navBarInsetBottom else navBarInsetBottom
+    val contentBottomPadding = if (showBottomBar) 68.dp + navBarInsetBottom else navBarInsetBottom
 
     Box(modifier = Modifier.fillMaxSize()) {
         com.torve.android.ui.community.CatalogueNoticeHost { navController.navigate("addon_catalog") }
@@ -1150,7 +1151,17 @@ fun TorveNavGraph(
                             onWebReplaysClick = { navController.navigate("web_replays") },
                             onWebReplaySettingsClick = { navController.navigate("web_replay_settings") },
                             onWebReplayClick = { navController.navigate("web_replay/${Uri.encode(it)}") },
-                            showHeader = false,
+                            showHeader = true,
+                            onResumeEntry = { entry ->
+                                if (isLocked(PremiumFeature.STREAM_PLAYBACK)) {
+                                    requestLifetimeUnlock(PremiumFeature.STREAM_PLAYBACK)
+                                } else {
+                                    val origin = navController.currentBackStackEntry
+                                    navController.navigateToDetail(entry.item, entry.season, entry.episode)
+                                    val destination = navController.currentBackStackEntry
+                                    if (destination != null && destination != origin) destination.savedStateHandle["playFromHome"] = true
+                                }
+                            },
                             onYourShowsClick = { navController.navigate("your_shows") },
                             onEpisodeClick = { episode -> navController.navigateToDetail(episode.show,
                                 season = episode.season, episode = episode.episode.episodeNumber) },
@@ -1235,6 +1246,7 @@ fun TorveNavGraph(
                             )
                         } else {
                             WatchlistScreen(
+                            onCalendarClick = { mobileSelectedTab = "calendar_tab" },
                                 onJellyfinSetup = { navController.navigate("integrations?service=jellyfin") },
                                 onServerLibrarySetup = { provider -> navController.navigate("integrations?service=$provider") },
                                 onLibraryCollection = { navController.navigate("library_collection/$it") },
@@ -1719,12 +1731,14 @@ fun TorveNavGraph(
                     metadataRepo = metadataRepo,
                     onResolved = { resolvedType, resolvedId ->
                         val selection = backStackEntry.detailSelection()
+                        val playFromHome = backStackEntry.savedStateHandle.get<Boolean>("playFromHome") == true
                         navController.navigate("detail/$resolvedType/$resolvedId?season=${backStackEntry.arguments?.getInt("season") ?: -1}&episode=${backStackEntry.arguments?.getInt("episode") ?: -1}") {
                             popUpTo(backStackEntry.destination.route ?: "detail_imdb/{type}/{imdbId}") {
                                 inclusive = true
                             }
                         }
                         selection?.let { navController.saveDetailSelection(it.copy(tmdbId = resolvedId)) }
+                        if (playFromHome) navController.currentBackStackEntry?.savedStateHandle?.set("playFromHome", true)
                     },
                     onBack = { navController.popBackStack() },
                 )
@@ -1752,6 +1766,8 @@ fun TorveNavGraph(
                     id = detailId,
                     extensionSeedJson = navController.extensionDetailSeed(backStackEntry),
                     detailSelection = backStackEntry.detailSelection(),
+                    playFromHome = backStackEntry.savedStateHandle.get<Boolean>("playFromHome") == true,
+                    onHomePlayConsumed = { backStackEntry.savedStateHandle.remove<Boolean>("playFromHome") },
                     initialSeason = backStackEntry.arguments?.getInt("season")?.takeIf { it > 0 },
                     initialEpisode = backStackEntry.arguments?.getInt("episode")?.takeIf { it > 0 },
                     onOpenTraktLists = { navController.navigate("trakt_lists?type=$detailType&titleId=$detailId") },
@@ -2372,7 +2388,7 @@ fun TorveNavGraph(
                         lockedFeature = PremiumFeature.DIAGNOSTICS,
                     )
                 } else {
-                    DiagnosticsScreen(onBack = { navController.popBackStack() })
+                    DiagnosticsScreen(onBack = { navController.popBackStack() }, onCloudStorage = { navController.navigate("files") })
                 }
             }
 
@@ -2515,17 +2531,17 @@ fun TorveNavGraph(
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
         ) {
-            Column(Modifier.navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Column(Modifier.background(MaterialTheme.colorScheme.background).navigationBarsPadding().padding(vertical = 6.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .mobileGlassSurface(RoundedCornerShape(34.dp))
-                        .padding(6.dp),
+                        .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     navTabDefs.forEach { tab ->
-                        val selected = mobileSelectedTab == tab.route || (tab.route == MOBILE_HOME_ROUTE && mobileSelectedTab in setOf("movies", "tv_shows"))
+                        val selected = mobileSelectedTab == tab.route || (tab.route == "movies" && mobileSelectedTab == "tv_shows") ||
+                            (tab.route == "watchlist_tab" && mobileSelectedTab == "calendar_tab")
                         NavBarItem(
                             modifier = Modifier.weight(1f),
                             tab = tab,

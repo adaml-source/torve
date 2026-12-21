@@ -1,6 +1,8 @@
 package com.torve.android.tv.components
 
 import android.util.Log
+import com.torve.android.tv.withResolvedTvTitle
+import com.torve.android.tv.withFullTvSynopsis
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -158,13 +160,15 @@ private fun withFocusedTvImdb(item: MediaItem): MediaItem {
 
 private fun MediaItem.mergeWithRicherPreviewItem(other: MediaItem): MediaItem =
     copy(
+        title = title.withResolvedTvTitle(other.title),
         tmdbId = tmdbId ?: other.tmdbId,
         imdbId = imdbId ?: other.imdbId,
-        overview = overview?.takeIf { it.isNotBlank() } ?: other.overview,
+        overview = overview.withFullTvSynopsis(other.overview),
         genres = genres.ifEmpty { other.genres },
         year = year ?: other.year,
         runtime = runtime ?: other.runtime,
         ratings = ratings.preferRichRatings(other.ratings),
+        trailerKey = other.trailerKey?.takeIf { it.isNotBlank() } ?: trailerKey,
         logoUrl = logoUrl?.takeIf { it.isNotBlank() } ?: other.logoUrl,
         titlelessBackdropUrl = titlelessBackdropUrl?.takeIf { it.isNotBlank() } ?: other.titlelessBackdropUrl,
         posterUrl = com.torve.android.ui.community.preferUsableArtwork(posterUrl, other.posterUrl),

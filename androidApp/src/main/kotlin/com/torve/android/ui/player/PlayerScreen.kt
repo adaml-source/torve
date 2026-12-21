@@ -295,6 +295,8 @@ fun PlayerScreen(
 
     val scope = rememberCoroutineScope()
     val syncState by syncCoordinator.state.collectAsState()
+    var playedVideo by remember { mutableStateOf(false) }
+    var waitingForOutput by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(false) }
     var currentPosition by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
@@ -670,6 +672,71 @@ fun PlayerScreen(
     fun attachReplayHeaders(target: String) {
         if (target == url) replayRequestHeaders?.let { engine.setNextRequestHeaders(it) }
     }
+    // Keep the logical URL stable so the title, progress and subtitle sidecars stay with this item.
+    var plexQuality by remember(engine) { mutableStateOf<PlexQualitySession?>(null) }
+    fun activatePlex(input: PlexInput, position: Long, playing: Boolean) {
+        if (engine !is ExoPlayerEngine) return
+        activeViewingSession.discontinuity()
+        errorMessage = null
+        pendingAutoFallbackResumePositionMs = -1L
+        pendingStartPositionMs = 0L
+        audioTracks = emptyList()
+        subtitleTracks = emptyList()
+        serverInitialTracks = input.tracks
+        serverAudioApplied = false
+        serverSubtitleApplied = externalSubtitles.isNotEmpty()
+        playedVideo = false
+        waitingForOutput = true
+        resetPlaybackHealthWindow()
+        engine.playPlexVersion(input.url, input.headers, position, playing, externalSubtitles)
+    }
+
+    fun restorePlex(): Boolean {
+        val session = plexQuality ?: return false
+        if (engine !is ExoPlayerEngine || playerExitInFlight || session.owner != replayIds.currentDataUserId() ||
+            session.original.url != currentUrl) return false
+        val (input, position) = session.rollback() ?: return false
+        val playing = engine.getExoPlayer()?.playWhenReady == true
+        scope.launch {
+            kotlinx.coroutines.yield()
+            if (plexQuality === session && !playerExitInFlight && session.owner == replayIds.currentDataUserId() &&
+                session.original.url == currentUrl) activatePlex(input, position, playing)
+        }
+        return true
+    }
+
+    fun choosePlex(height: Int, locked: Boolean, stalled: Boolean) {
+        val session = plexQuality ?: return
+        val player = (engine as? ExoPlayerEngine)?.getExoPlayer() ?: return
+        val season = currentSeasonNumber
+        val episode = currentEpisodeNumber
+        val seekMark = seekSuppressionUntilMs
+        fun valid() = !playerExitInFlight && !isSeeking && !showResumePrompt && plexQuality === session &&
+            currentSeasonNumber == season && currentEpisodeNumber == episode && currentUrl == session.original.url &&
+            replayIds.currentDataUserId() == session.owner && seekMark == seekSuppressionUntilMs &&
+            playbackAuthentication.qualityFor(currentUrl, session.owner) === session.plan &&
+            (!stalled || (session.autoReduce && player.playWhenReady && !isSeekSuppressionActive() &&
+                session.stalled && !session.policy.manual))
+        if (!valid()) return
+        session.capture(audioTracks, subtitleTracks)
+        scope.launch {
+            val input = session.prepare(height, locked, stalled, ::valid) ?: return@launch
+            val point = if (stalled) session.lastVideoPosition ?: player.currentPosition else player.currentPosition
+            val target = maxOf(0L, point, pendingStartPositionMs)
+            session.startedAt(target)
+            activatePlex(input, target, player.playWhenReady)
+        }
+    }
+
+    plexQuality?.let { session ->
+        if (engine is ExoPlayerEngine) {
+            MonitorPlexQuality(session, engine, allowed = {
+                !playerExitInFlight && !isSeeking && !showResumePrompt && !isSeekSuppressionActive() &&
+                    errorMessage == null && replayIds.currentDataUserId() == session.owner &&
+                    currentUrl == session.original.url
+            }, reduce = { choosePlex(it, false, true) }, restore = { restorePlex() })
+        }
+    }
     fun requestPlayback(url: String, reloadingSubtitles: Boolean = false) {
         if (url.isBlank()) return
         activeViewingSession.discontinuity()
@@ -692,6 +759,8 @@ fun PlayerScreen(
                 ),
             )
         }
+        playedVideo = false
+        waitingForOutput = true
         currentUrl = url
         // Reset synchronously before play(). A LaunchedEffect(currentUrl)
         // reset can run after the engine already reported its first frame and
@@ -704,6 +773,29 @@ fun PlayerScreen(
         serverInitialUrl = url
         if (!reloadingSubtitles) serverAudioApplied = false
         serverSubtitleApplied = externalSubtitles.isNotEmpty()
+        val plan = playbackAuthentication.qualityFor(url, owner)
+        if (plan == null || authenticatedHeaders == null || owner.isBlank() || isLiveChannelPlayback || isReplayPlayback) {
+            plexQuality = null
+        } else if (plexQuality?.plan !== plan || plexQuality?.owner != owner || plexQuality?.original?.url != url) {
+            plexQuality = PlexQualitySession(plan, owner,
+                PlexInput(url, authenticatedHeaders, serverInitialTracks, plan.initialHeight, false),
+                PlexAutoReduction.read(context, owner))
+        }
+        // A retry or sidecar reload must stay on the selected version of this item.
+        plexQuality?.let { session ->
+            if (session.active !== session.original && engine is ExoPlayerEngine) {
+                val input = session.active
+                serverInitialTracks = input.tracks
+                if (reloadingSubtitles) {
+                    engine.setNextRequestHeaders(input.headers + ("Torve-Internal-Origin-Scope" to input.url))
+                    engine.reloadWithSubtitles(input.url, externalSubtitles)
+                } else {
+                    engine.playPlexVersion(input.url, input.headers, pendingAutoFallbackResumePositionMs.coerceAtLeast(0L),
+                        true, externalSubtitles)
+                }
+                return
+            }
+        }
         val lanHeaders = com.torve.presentation.lanlibrary.PendingLanPlaybackHandoff.consumeFor(url)
         when {
             authenticatedHeaders != null -> engine.setNextRequestHeaders(authenticatedHeaders + ("Torve-Internal-Origin-Scope" to url))
@@ -1253,6 +1345,7 @@ fun PlayerScreen(
     ))
 
     fun recoverFromPlaybackFailure(reason: String, errorCode: Int) {
+        if (restorePlex()) return
         if (codecFallbackInProgress || playerExitInFlight) return
         android.util.Log.w(
             "Player",
@@ -1566,6 +1659,8 @@ fun PlayerScreen(
     DisposableEffect(engine) {
         val listener = object : PlayerListener {
             override fun onStateChanged(state: PlayerState) {
+                waitingForOutput = state.isBuffering || state.isIdle
+                if ((state.isPlaying || plexQuality != null) && !waitingForOutput && state.isVideoReady) playedVideo = true
                 isPlaying = state.isPlaying
                 ActivePlaybackState.isPlaying = state.isPlaying
                 duration = state.durationMs
@@ -1671,7 +1766,7 @@ fun PlayerScreen(
                     }
                 }
 
-                if ((autoSourceSelection || continuationAutoplayActive) && !earlyFallbackTriggered && !autoFallbackInProgress) {
+                if (plexQuality == null && (autoSourceSelection || continuationAutoplayActive) && !earlyFallbackTriggered && !autoFallbackInProgress) {
                     val elapsedMs = nowMs - healthWindowStartedAtMs
                     val seekSuppressed = isSeekSuppressionActive(nowMs)
                     if (elapsedMs <= earlyHealthWindowMs && !seekSuppressed) {
@@ -1783,6 +1878,7 @@ fun PlayerScreen(
                     return
                 }
                 android.util.Log.e("Player", "Playback error for URL: $safeUrl - $safeMessage")
+                if (restorePlex()) return
                 val seekSuppressed = isSeekSuppressionActive()
                 if (!seekSuppressed) {
                     currentStreamHostKey?.let { StreamRuntimeTelemetry.recordFatalError(it) }
@@ -2040,8 +2136,8 @@ fun PlayerScreen(
     // Auto-hide controls after inactivity: 4s on TV, 5s on mobile.
     var controlsInteractionTick by remember { mutableLongStateOf(0L) }
     val accessibilityManager = LocalAccessibilityManager.current
-    LaunchedEffect(showControls, controlsInteractionTick, isTv, isPlaying, showTrackDialog, showAudioDelayDialog, showPictureFormatPicker, showEqualizerSheet, showDevicePicker, showResumePrompt, mobileActiveSheet, showSubtitleSearch, tvPlaybackOptions) {
-        if (!showControls || !isPlaying) return@LaunchedEffect
+    LaunchedEffect(plexQuality?.visible, showControls, controlsInteractionTick, isTv, isPlaying, showTrackDialog, showAudioDelayDialog, showPictureFormatPicker, showEqualizerSheet, showDevicePicker, showResumePrompt, mobileActiveSheet, showSubtitleSearch, tvPlaybackOptions) {
+        if (!showControls || !isPlaying || plexQuality?.visible == true) return@LaunchedEffect
         if (showTrackDialog || showAudioDelayDialog || showPictureFormatPicker || showEqualizerSheet || showDevicePicker || showResumePrompt || mobileActiveSheet != null || showSubtitleSearch || tvPlaybackOptions != null) return@LaunchedEffect
         val timeout = if (isTv) 4000L else 5000L
         delay(accessibilityManager?.calculateRecommendedTimeoutMillis(timeout, containsIcons = true, containsText = true, containsControls = true) ?: timeout)
@@ -3034,6 +3130,22 @@ fun PlayerScreen(
             )
         }
 
+        plexQuality?.let { session ->
+            if (session.visible) {
+                PlexQualityDialog(session, isTv, sameOwner = { session.owner == replayIds.currentDataUserId() },
+                    choose = { height, lock -> choosePlex(height, lock, false) },
+                    dismiss = {
+                        session.visible = false
+                        showControls = true
+                        controlsInteractionTick++
+                    })
+            }
+            LaunchedEffect(session.notice) {
+                if (!session.visible) session.notice?.let {
+                    android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         val tvModalOverlayOpen = isTv && (
             showSynopsis || showTrackDialog || tvPlaybackOptions != null ||
                 showAudioDelayDialog ||
@@ -3054,6 +3166,21 @@ fun PlayerScreen(
             )
         }
 
+        val pausedStory = showControls && playedVideo && !isPlaying && !waitingForOutput &&
+            !isLiveChannelPlayback && !isReplayPlayback && !isSeeking && !showNextEpisodeOverlay &&
+            !tvModalOverlayOpen && !showResumePrompt && mobileActiveSheet == null && !showSynopsis &&
+            !showTrackDialog && !showSubtitleSearch && !isInPip && errorMessage == null && !playerExitInFlight &&
+            replayOwner == replayIds.currentDataUserId()
+        if (pausedStory) {
+            var showOverview by remember(replayOwner, mediaId, currentSeasonNumber, currentEpisodeNumber) { mutableStateOf(false) }
+            LaunchedEffect(replayOwner, mediaId, currentSeasonNumber, currentEpisodeNumber) {
+                showOverview = prefsRepo.getString(com.torve.presentation.watching.KEY_HIDE_UNWATCHED_SPOILERS) != "true"
+            }
+            PausedVideoDetails(playbackMetadata?.mediaItem, currentTitle, currentSeasonNumber, currentEpisodeNumber,
+                if (showOverview) PlaybackMetadataStore.synopsis(replayOwner, mediaId, parsedMediaType,
+                    currentSeasonNumber, currentEpisodeNumber)?.overview else null,
+                currentPosition, duration, playbackSpeed, isTv)
+        }
         if (isTv) {
             val speedOptions = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
             val timerOptions = listOf(0, 15, 30, 60)
@@ -3108,6 +3235,11 @@ fun PlayerScreen(
                         trackDialogSubtitlesOnly = true
                         showTrackDialog = true
                     })
+                    plexQuality?.let { session ->
+                        add(TvStreamingAction("quality", "Quality", session.current.display, Icons.Default.Tune) {
+                            session.visible = true
+                        })
+                    }
                     add(TvStreamingAction("aspect", localizedUiText("Aspect"), pictureFormat.shortLabel, Icons.Default.AspectRatio) {
                         showPictureFormatPicker = true
                     })
@@ -3332,6 +3464,7 @@ fun PlayerScreen(
 
         if (!isTv && mobileActiveSheet != null) {
             MobilePlaybackSheetHost(
+                plexQuality = plexQuality,
                 activeSheet = mobileActiveSheet,
                 canNavigateBack = mobileSheetStack.size > 1,
                 sheetLoading = mobileSheetLoading,

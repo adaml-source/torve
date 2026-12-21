@@ -80,6 +80,22 @@ fun LoginScreen(
     var successMessage by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
 
+    var form by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (!form) {
+        AccountEntry(authClient, onEmail = { isRegisterMode = it; form = true }, onSkip = onSkip, onConnected = {
+            val bootstrap = accountSessionCoordinator.bootstrapAfterSignIn()
+            deviceGovernanceViewModel.fetchAccessState()
+            PostSignInRefresh.enqueueAfterAccountRestore(context, accountSessionCoordinator)
+            syncCoordinator.refreshDevices()
+            if (bootstrap.deviceLimitReached) onDeviceLimitReached() else onLoginSuccess(false)
+        })
+        return
+    }
+    androidx.activity.compose.BackHandler(enabled = !isLoading) {
+        password = ""; error = null; successMessage = null
+        isForgotPasswordMode = false; form = false
+    }
+
     val peekTransformation = com.torve.android.ui.components.rememberPeekPasswordTransformation(password)
     var passwordRevealed by remember { mutableStateOf(false) }
 
@@ -227,6 +243,7 @@ fun LoginScreen(
                             authClient.login(email, password)
                         }
                         if (result.success) {
+                            context.getSharedPreferences("entry", 0).edit().putString("method", "email").apply()
                             if (isRegisterMode) {
                                 successMessage = accountCreatedText
                                 delay(2000)
@@ -273,7 +290,7 @@ fun LoginScreen(
 
             Spacer(Modifier.height(8.dp))
 
-            TextButton(onClick = { isRegisterMode = !isRegisterMode; error = null }) {
+            TextButton(onClick = { isRegisterMode = !isRegisterMode; error = null; password = ""; passwordRevealed = false }) {
                 Text(
                     stringResource(if (isRegisterMode) R.string.login_switch_to_signin else R.string.login_switch_to_register),
                 )

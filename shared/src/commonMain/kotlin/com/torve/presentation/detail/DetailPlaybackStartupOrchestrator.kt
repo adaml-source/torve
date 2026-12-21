@@ -38,17 +38,6 @@ enum class ResolvedStreamDispatch {
 }
 
 object DetailPlaybackStartupOrchestrator {
-    /** A native provider client may recover an already-prepared, exact file.
-     * Keep its original source identity and run the usual readiness/continuation
-     * path. Never accept the credential-bearing TorBox requestdl API URL here.
-     */
-    fun preparedTorBoxStream(stream: ParsedStream, url: String, fileName: String, fileSize: Long): ResolvedStream? {
-        if (!stream.isAddonHostedUrl() || fileName.isBlank() || fileSize <= 0) return null
-        val address = runCatching { Url(url) }.getOrNull() ?: return null
-        if (address.protocol.name != "https" || !address.host.lowercase().endsWith(".tb-cdn.st") ||
-            address.port != 443 || address.user != null || address.password != null) return null
-        return ResolvedStream(url = url, service = DebridServiceType.TORBOX, fileName = fileName, fileSize = fileSize)
-    }
     /**
      * One source of truth for every normal, progressive, manual, and codec
      * fallback path. A resolver result is never playable merely because the

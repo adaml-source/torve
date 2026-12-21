@@ -33,6 +33,7 @@ class ExtensionMetadataRepository(
     private val owner: () -> String,
     private val language: () -> String,
     private val personalTmdbImdbId: (suspend (MediaItem) -> String?)? = null,
+    private val personalImdbRating: (suspend (String, MediaType) -> MediaRatings?)? = null,
 ) : MetadataRepository, ProgressivePersonCredits {
     private data class Entry(val item: MediaItem, val at: Long)
     private val cache = linkedMapOf<String, Entry>()
@@ -53,17 +54,13 @@ class ExtensionMetadataRepository(
         val catalog: AddonCatalog, val genre: String)
     private suspend fun genreSources(type: String): List<GenreSource> {
         val wanted = if (type == "tv" || type == "series") "series" else "movie"
-        return context(language()).second.flatMap { addon ->
-            // One genre-capable catalogue per provider prevents duplicate genre rails.
-            val catalog = addon.manifest.catalogs.firstOrNull { it.type == wanted &&
-                !it.id.contains("search", ignoreCase = true) &&
-                (it.genres.isNotEmpty() || it.extra.any { e -> e.name == "genre" && e.options.isNotEmpty() }) }
-                ?: return@flatMap emptyList()
-            (catalog.genres + catalog.extra.filter { it.name == "genre" }.flatMap { it.options })
-                .map { it.trim() }.filter { it.isNotEmpty() && !it.equals("all", true) }.distinct().map { genre ->
+        return context(language()).second.filter { it.policyFlags?.shelfEligible != false }.flatMap { addon ->
+            AppleCataloguePolicy.browsing(addon).manifest.catalogs.filter { it.type == wanted }.flatMap { catalog ->
+                AppleCataloguePolicy.genres(catalog).map { genre ->
                     GenreSource(ExtensionGenreCatalogue(MediaIdentityFactory.stableHash("${addon.manifestUrl}:${catalog.id}:$genre"), genre), addon, catalog, genre)
                 }
-        }.distinctBy { it.descriptor.name.lowercase() }.take(32)
+            }
+        }.sortedBy { AppleCataloguePolicy.rank(it.catalog) }.distinctBy { it.descriptor.name.lowercase() }
     }
     suspend fun genreCatalogues(type: String): List<ExtensionGenreCatalogue> = genreSources(type).map { it.descriptor }
     suspend fun genreItems(type: String, key: String): List<MediaItem> = genrePage(type, key, 0).items
@@ -96,20 +93,45 @@ class ExtensionMetadataRepository(
 
     private suspend fun ratingValues(item: MediaItem, scope: String, installed: List<InstalledAddon>): MediaRatings? {
         val id = listOfNotNull(item.imdbId, item.id).firstOrNull { it.matches(Regex("tt[0-9]+")) } ?: return null
-        if (installed.none { it.isEnabled && ExtensionStreamRatings.supports(it.manifest) }) return null
+        val hasStreamRatings = installed.any { it.isEnabled && ExtensionStreamRatings.supports(it.manifest) }
+        val personal = personalImdbRating?.takeIf { ExtensionRuntimePolicy.userMetadataOnly && installed.isNotEmpty() }
+        // A separately installed Cinemeta can supply an exact IMDb ID even if the
+        // selected TMDB extension mixes rating systems in its own response.
+        val kind = if (item.type == MediaType.SERIES) "series" else "movie"
+        val alternate = installed.firstOrNull { it.manifest.id == "com.linvo.cinemeta" &&
+            "meta" in it.manifest.resources && (it.manifest.types.isEmpty() || kind in it.manifest.types) &&
+            (it.manifest.idPrefixes.isEmpty() || it.manifest.idPrefixes.any(id::startsWith)) &&
+            item.metadataSourceKey != MediaIdentityFactory.stableHash(it.manifestUrl) &&
+            item.ratings?.imdbScore == null && ExtensionRuntimePolicy.userMetadataOnly }
+        if (!hasStreamRatings && personal == null && alternate == null) return null
         val key = "$scope\nratings:${item.type}:$id"
         val requestContext = currentCoroutineContext().minusKey(Job)
         val pending = lock.withLock {
             ratingCache[key]?.takeIf { Clock.System.now().toEpochMilliseconds() - it.at <
-                (if (it.ratings == null) 60_000 else 3_600_000) }?.let {
+                (if (it.ratings == null) 60_000 else 300_000) }?.let {
                 return@withLock CompletableDeferred(it.ratings)
             }
             ratingRequests.getOrPut(key) {
                 requests.async(context = requestContext) {
                     try {
-                        val result = ExtensionStreamRatings.enrich(item.copy(ratings = null), installed) { addon, type, imdb ->
+                        val extension = ExtensionStreamRatings.enrich(item.copy(ratings = null), installed) { addon, type, imdb ->
                             client.fetchRatingStreams(addon.manifestUrl.removeSuffix("/manifest.json").trimEnd('/'), type, imdb)
                         }.ratings
+                        val configured = extension ?: withTimeoutOrNull(3_000) {
+                            try { personal?.invoke(id, item.type) }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { null }
+                        }?.takeIf { it.hasValueFor(RatingSource.IMDB) && (it.imdbVotes ?: 0) > 0 }
+                        val result = configured ?: alternate?.let { provider ->
+                            withTimeoutOrNull(3_000) {
+                                try {
+                                    client.fetchMeta(provider.manifestUrl.removeSuffix("/manifest.json").trimEnd('/'), kind, id)
+                                        .meta?.takeIf { it.id == id && (it.imdbId == null || it.imdbId == id) && it.type == kind }
+                                        ?.toMediaItem()?.ratings?.takeIf { it.hasValueFor(RatingSource.IMDB) }
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (_: Exception) { null }
+                            }
+                        }
                         lock.withLock {
                             ratingCache[key] = RatingEntry(result, Clock.System.now().toEpochMilliseconds())
                             while (ratingCache.size > 256) ratingCache.remove(ratingCache.keys.first())
@@ -183,7 +205,7 @@ class ExtensionMetadataRepository(
         val requestContext = currentCoroutineContext().minusKey(Job)
         val pending = lock.withLock {
             val now = Clock.System.now().toEpochMilliseconds()
-            cache[key]?.takeIf { now - it.at < 15 * 60_000 }?.let {
+            cache[key]?.takeIf { now - it.at < (if (includeRatings) 5 else 15) * 60_000 }?.let {
                 return@withLock CompletableDeferred<MediaItem?>(it.item.copy(id = seed.id))
             }
             inFlight.getOrPut(key) {
@@ -212,8 +234,13 @@ class ExtensionMetadataRepository(
         }
         val item = pending.await()
         // Revalidate even a cache hit: a profile/configuration may change while a caller waits.
+        val source = item?.metadataSourceKey ?: seed.metadataSourceKey
+        val legacyScore = seed.ratings?.imdbScore != null && seed.ratings.imdbVotes == null && installed.any {
+            it.manifest.id == "tmdb-addon" && MediaIdentityFactory.stableHash(it.manifestUrl) == source
+        }
+        val fallback = if (legacyScore) seed.copy(ratings = seed.ratings?.copy(imdbScore = null)) else seed
         val resolved = if (context(locale).first == scope && item != null)
-            AppleCatalogueDetail.fillMissing(item, seed).copy(id = seed.id) else seed
+            AppleCatalogueDetail.fillMissing(item, fallback).copy(id = seed.id) else fallback
         if (context(locale).first == scope) {
             lock.withLock {
                 resolved.cast.forEach { people[it.id] = PersonEntry(it, resolved.metadataSourceKey, scope) }

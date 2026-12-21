@@ -15,7 +15,7 @@ enum class SetupIntent(
     val healthCategories: List<ProviderHealthCategory>,
 ) {
     DEBRID(
-        title = "Real-Debrid / AllDebrid / Premiumize / TorBox",
+        title = "Connect a playback service",
         tagline = "I have a debrid account.",
         healthCategories = listOf(ProviderHealthCategory.DEBRID),
     ),

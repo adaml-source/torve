@@ -1,6 +1,7 @@
 package com.torve.presentation.lanlibrary
 
 import com.torve.data.integrations.PlexPlaybackFallback
+import com.torve.data.integrations.PlexPlaybackQuality
 import com.torve.domain.lanlibrary.PlaybackRoute
 
 /**
@@ -43,8 +44,9 @@ object PendingLanPlaybackHandoff {
         staged = StagedHeaders(route.url, LanPlaybackSource(route.headers))
     }
 
-    internal fun stageExact(url: String, headers: Map<String, String>, nativeFallback: PlexPlaybackFallback? = null) {
-        staged = StagedHeaders(url, LanPlaybackSource(headers, nativeFallback), exactUrl = true)
+    internal fun stageExact(url: String, headers: Map<String, String>, nativeFallback: PlexPlaybackFallback? = null,
+        isPlexUhd: Boolean = false, qualityPlan: PlexPlaybackQuality? = null) {
+        staged = StagedHeaders(url, LanPlaybackSource(headers, nativeFallback, isPlexUhd, qualityPlan), exactUrl = true)
     }
 
     /**
@@ -74,4 +76,10 @@ object PendingLanPlaybackHandoff {
     internal fun peekForTest(): Pair<String, Map<String, String>>? = staged?.let { it.url to it.source.headers }
 }
 
-class LanPlaybackSource internal constructor(val headers: Map<String, String>, val nativeFallback: PlexPlaybackFallback? = null)
+class LanPlaybackSource internal constructor(
+    val headers: Map<String, String>,
+    val nativeFallback: PlexPlaybackFallback? = null,
+    // Resolution belongs to this exact selected part, independently of HDR and remux support.
+    val isPlexUhd: Boolean = false,
+    val qualityPlan: PlexPlaybackQuality? = null,
+)

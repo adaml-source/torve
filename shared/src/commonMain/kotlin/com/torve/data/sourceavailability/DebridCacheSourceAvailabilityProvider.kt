@@ -3,6 +3,7 @@ package com.torve.data.sourceavailability
 import com.torve.domain.integrations.IntegrationSecretKey
 import com.torve.domain.integrations.IntegrationSecretStore
 import com.torve.domain.model.DebridServiceType
+import com.torve.domain.model.credentialKey
 import com.torve.domain.model.CandidateProvenanceKind
 import com.torve.domain.model.MediaType
 import com.torve.domain.model.ReadinessState
@@ -70,11 +71,6 @@ class DebridCacheSourceAvailabilityProvider(
     }
 
     companion object {
-        private val DEBRID_KEYS = listOf(
-            DebridServiceType.REAL_DEBRID to IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID,
-            DebridServiceType.ALL_DEBRID to IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID,
-            DebridServiceType.PREMIUMIZE to IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE,
-            DebridServiceType.TORBOX to IntegrationSecretKey.DEBRID_API_KEY_TORBOX,
-        )
+        private val DEBRID_KEYS = DebridServiceType.entries.map { it to it.credentialKey }
     }
 }

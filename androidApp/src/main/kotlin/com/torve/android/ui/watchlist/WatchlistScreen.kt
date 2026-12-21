@@ -120,6 +120,7 @@ fun WatchlistScreen(
     onToolsClick: () -> Unit = {},
     onCollectionsClick: () -> Unit = onToolsClick,
     onYourShowsClick: () -> Unit = {},
+    onCalendarClick: (() -> Unit)? = null,
     onFilesClick: () -> Unit = {},
     onJellyfinSetup: () -> Unit = onToolsClick,
     onServerLibrarySetup: (String) -> Unit = { onToolsClick() },
@@ -210,6 +211,14 @@ fun WatchlistScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
+        if (onCalendarClick != null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.nav_library), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                androidx.compose.material3.TextButton(onClick = onCalendarClick, modifier = Modifier.testTag("library_calendar")) {
+                    Text(stringResource(R.string.nav_calendar))
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.foundation.lazy.LazyRow(Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {

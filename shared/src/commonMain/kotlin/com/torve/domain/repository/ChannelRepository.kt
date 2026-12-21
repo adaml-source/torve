@@ -127,6 +127,12 @@ interface ChannelRepository {
     suspend fun refreshPlaylistCatalog(playlistId: String) {
         refreshPlaylist(playlistId)
     }
+    /** Update only live stations, without requiring an EPG or loading the VOD catalogue. */
+    suspend fun refreshLiveChannelsIfDue(playlistId: String, expectedOwner: String): Boolean = false
+
+    /** Returns true only when this job published a new guide for the expected profile. */
+    suspend fun refreshEpgIfDue(playlistId: String, expectedOwner: String): Boolean = false
+
     suspend fun refreshEpg(playlistId: String, hiddenChannelIds: Set<String> = emptySet())
     suspend fun refreshEpg(
         playlistId: String,

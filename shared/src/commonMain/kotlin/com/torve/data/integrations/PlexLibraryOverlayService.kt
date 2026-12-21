@@ -9,6 +9,7 @@ import com.torve.domain.model.MediaType
 import com.torve.domain.model.MediaRatings
 import com.torve.domain.model.Genre
 import com.torve.domain.player.MediaIdentityFactory
+import com.torve.domain.player.PlaybackTrackSelection
 import com.torve.domain.model.WatchProgress
 import com.torve.domain.repository.PreferencesRepository
 import io.ktor.client.HttpClient
@@ -586,7 +587,8 @@ class PlexLibraryOverlayService(
     private suspend fun playbackVersion(connection: LibraryServerCredentials, item: PlexMetadataItem,
         version: IndexedValue<PlexMediaVersion>, clientId: String, audioId: String? = null, subtitleId: String? = null,
         preferNativeHdr10: Boolean = false): PlexMediaPlayback? {
-        val nativeHdr10 = preferNativeHdr10 && version.value.quality() == "4K" && version.value.dynamicRange() == "HDR10"
+        val isUhd = version.value.quality() == "4K"
+        val nativeHdr10 = preferNativeHdr10 && isUhd && version.value.dynamicRange() == "HDR10"
         val label = listOfNotNull(version.value.sourceDescription(),
             item.editionTitle.takeIf { it.isNotBlank() }, connection.name).joinToString(" · ")
         val audioDescription = version.value.trackDescriptions(2)
@@ -623,31 +625,73 @@ class PlexLibraryOverlayService(
         if (onlineExtra != null) return withTimeoutOrNull(12_000) {
             resolveOnlineTrailer(connection, item, onlineExtra.key, headers, audioLanguages)
         }
-        fun playlist(sessionId: String, directStream: Boolean, profile: String? = null) =
+        fun playlist(sessionId: String, directStream: Boolean, profile: String? = null,
+            height: Int = 1080, audioStream: String? = null, subtitleStream: String? = subtitleId) =
             URLBuilder(connection.url + "/video/:/transcode/universal/start.m3u8").apply {
                 parameters.append("path", "/library/metadata/${item.ratingKey}")
                 parameters.append("protocol", "hls")
                 parameters.append("directPlay", "0")
                 parameters.append("directStream", if (directStream) "1" else "0")
                 if (!directStream) {
-                    parameters.append("videoResolution", "1920x1080")
-                    parameters.append("maxVideoBitrate", "12000")
+                    parameters.append("videoResolution", if (height == 720) "1280x720" else "1920x1080")
+                    parameters.append("maxVideoBitrate", if (height == 720) "4000" else "12000")
                 }
                 profile?.let { parameters.append("X-Plex-Client-Profile-Extra", it) }
                 parameters.append("mediaIndex", version.index.toString())
                 parameters.append("partIndex", if (version.value.parts.size == 1) "0" else "-1")
                 parameters.append("session", sessionId)
-                if (subtitleId != null) parameters.append("subtitles", if (subtitleId == "0") "none" else "burn")
+                audioStream?.let { parameters.append("audioStreamID", it) }
+                if (subtitleStream != null) {
+                    if (subtitleStream != "0") parameters.append("subtitleStreamID", subtitleStream)
+                    parameters.append("subtitles", if (subtitleStream == "0") "none" else "burn")
+                }
             }.buildString()
 
+        // VLC can open the original part even when the Apple route needs Plex to remux
+        // HEVC into HLS. Never mix versions, skip burned subtitles or drop later parts.
+        val direct = version.value.parts.singleOrNull()?.takeUnless { IVA_PART_PATH.matches(it.key) }
+        val original = direct?.takeIf { subtitle == null || subtitle.playbackIndex != null }
+        val hlsProfile = "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac)"
+        // Keep choices local to the authenticated movie or episode. Do not mix
+        // other rating keys, editions, compound files or incompatible runtimes.
+        // Android direct play also needs alternatives, independently of Apple HDR remuxing.
+        val qualityPlan = if (original != null && item.type in setOf("movie", "episode")) {
+            val current = version.value
+            val height = current.playbackHeight()
+            val runtime = current.duration ?: original.duration ?: item.duration
+            val copies = item.playableVersions().map { it.value }.filter { candidate ->
+                val single = candidate.parts.singleOrNull() ?: return@filter false
+                val length = candidate.duration ?: single.duration ?: item.duration
+                candidate.playbackHeight() > 0 && (runtime == null || length == null || kotlin.math.abs(runtime - length) <= 2000L)
+            }
+            val choices = (listOf(current) + copies).distinctBy { it.playbackHeight() }.map { media ->
+                val file = media.parts.single()
+                PlexQualityOption(media.playbackHeight(), false, media.bitrate ?: 0,
+                    file.tracks(2), file.tracks(3)) { _, _ ->
+                    PlexQualityRequest(connection.url + file.key, headers)
+                }
+            }.toMutableList()
+            // Only request a transcode on selection. A Plex server may reject it.
+            for (target in listOf(1080, 720)) {
+                if (target >= height || choices.any { it.height == target }) continue
+                choices += PlexQualityOption(target, true, if (target == 720) 4000 else 12000,
+                    audioOptions, subtitleOptions) { audioStream, subtitleStream ->
+                    val id = Uuid.random().toString()
+                    PlexQualityRequest(playlist(id, false, hlsProfile, target, audioStream, subtitleStream),
+                        headers + ("X-Plex-Session-Identifier" to id))
+                }
+            }
+            if (height > 0 && choices.size > 1) PlexPlaybackQuality(height, choices.sortedByDescending { it.height }) else null
+        } else null
         val nativeFallback = if (nativeHdr10) {
             val fallbackSession = Uuid.random().toString()
             PlexPlaybackFallback(playlist(fallbackSession, directStream = false,
-                profile = "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac)"),
+                profile = hlsProfile),
                 headers + ("X-Plex-Session-Identifier" to fallbackSession), if (audio != null) 0 else null,
-                if (subtitleId != null) false else null)
+                if (subtitleId != null) false else null,
+                original?.let { connection.url + it.key }, audio?.playbackIndex,
+                subtitle?.playbackIndex, subtitleId?.let { it != "0" })
         } else null
-        val direct = version.value.parts.singleOrNull()?.takeUnless { IVA_PART_PATH.matches(it.key) }
         if (direct != null && (!nativeHdr10 || version.value.containerName() in setOf("mp4", "m4v", "mov")) &&
             !(subtitle != null && subtitle.playbackIndex == null)) {
             val url = connection.url + direct.key
@@ -660,7 +704,7 @@ class PlexLibraryOverlayService(
             }
             if (status.isSuccess()) return PlexMediaPlayback(url, item.title, headers, audioLanguages, PlexServer(connection.url, connection.name),
                 audio?.playbackIndex, subtitle?.playbackIndex, subtitleId?.let { it != "0" }, label,
-                audioDescription, subtitleDescription, nativeFallback, audioOptions, subtitleOptions, versionRef)
+                audioDescription, subtitleDescription, nativeFallback, audioOptions, subtitleOptions, versionRef, isUhd, qualityPlan)
             if (status == HttpStatusCode.NotFound) return null
             check(status.value in setOf(503, 509)) { "Plex playback returned HTTP ${status.value}." }
         }
@@ -670,7 +714,7 @@ class PlexLibraryOverlayService(
         val url = playlist(session, directStream = true, profile = profile.takeIf { nativeHdr10 })
         return PlexMediaPlayback(url, item.title, headers, audioLanguages, PlexServer(connection.url, connection.name),
             if (audio != null) 0 else null, null, if (subtitleId != null) false else null, label,
-            audioDescription, subtitleDescription, nativeFallback, audioOptions, subtitleOptions, versionRef)
+            audioDescription, subtitleDescription, nativeFallback, audioOptions, subtitleOptions, versionRef, isUhd, qualityPlan)
     }
 
     /** Resolve Plex's indirect extra before playback; saved headers never leave the server. */
@@ -889,18 +933,40 @@ class PlexMediaPlayback internal constructor(
     val nativeFallback: PlexPlaybackFallback? = null,
     val audioOptions: List<ServerLibraryTrack> = emptyList(), val subtitleOptions: List<ServerLibraryTrack> = emptyList(),
     internal val versionRef: PlexVersionRef? = null,
+    internal val isUhd: Boolean = false,
+    val qualityPlan: PlexPlaybackQuality? = null,
 ) {
     internal fun withLabel(label: String) = PlexMediaPlayback(url, title, headers, audioLanguages, server,
         initialAudioIndex, initialSubtitleIndex, subtitlesEnabled, label, audioDescription, subtitleDescription, nativeFallback,
-        audioOptions, subtitleOptions, versionRef)
+        audioOptions, subtitleOptions, versionRef, isUhd, qualityPlan)
     /** The player must attach these headers only on the origin of [url]. */
     fun requestHeadersForPlayer(): Map<String, String> = headers.toMap()
+}
+
+/** Session-only. Neither the authenticated headers nor playable URLs belong in navigation or preferences. */
+class PlexPlaybackQuality internal constructor(val initialHeight: Int, val options: List<PlexQualityOption>)
+
+class PlexQualityRequest internal constructor(val url: String, val headers: Map<String, String>)
+
+class PlexQualityOption internal constructor(
+    val height: Int, val transcoded: Boolean, val bitrateKbps: Int,
+    val audio: List<ServerLibraryTrack>, val subtitles: List<ServerLibraryTrack>,
+    private val resolve: (String?, String?) -> PlexQualityRequest,
+) {
+    fun request(audioLanguage: String?, subtitleLanguage: String?, subtitlesOff: Boolean): PlexQualityRequest {
+        fun match(tracks: List<ServerLibraryTrack>, language: String?) = language?.takeIf { it.isNotBlank() }?.let { tag ->
+            tracks.firstOrNull { PlaybackTrackSelection.languageMatches(it.language, tag) }?.id
+        }
+        return resolve(match(audio, audioLanguage), if (subtitlesOff) "0" else match(subtitles, subtitleLanguage))
+    }
 }
 
 internal data class PlexVersionRef(val ratingKey: String, val partKeys: List<String>)
 
 class PlexPlaybackFallback internal constructor(val url: String, val headers: Map<String, String>,
-    val audioIndex: Int?, val subtitlesEnabled: Boolean?)
+    val audioIndex: Int?, val subtitlesEnabled: Boolean?,
+    val originalUrl: String? = null, val originalAudioIndex: Int? = null,
+    val originalSubtitleIndex: Int? = null, val originalSubtitlesEnabled: Boolean? = null)
 
 private fun String.isRatingKey() = isNotEmpty() && all { it in '0'..'9' }
 
@@ -993,6 +1059,7 @@ private data class PlexMetadataItem(
 
 @Serializable
 private data class PlexMediaVersion(
+    val duration: Long? = null,
     val videoResolution: String = "",
     val width: Int? = null,
     val height: Int? = null,
@@ -1004,8 +1071,16 @@ private data class PlexMediaVersion(
 ) {
     fun versionId(): String = com.torve.domain.player.MediaIdentityFactory.stableHash(parts.joinToString("\n") { it.key })
 
+    fun playbackHeight(): Int = when (quality()) {
+        "4K" -> 2160
+        "1080p" -> 1080
+        "720p" -> 720
+        "SD" -> 480
+        else -> 0
+    }
+
     fun quality(): String? = when (videoResolution.lowercase()) {
-        "4k", "2160" -> "4K"
+        "4k", "uhd", "2160", "2160p" -> "4K"
         "1080", "1080p", "1080i" -> "1080p"
         "720", "720p" -> "720p"
         "sd", "480", "576" -> "SD"
@@ -1050,6 +1125,7 @@ private data class PlexMediaVersion(
 
 @Serializable
 private data class PlexMediaPart(
+    val duration: Long? = null,
     val id: Int? = null,
     val key: String = "",
     val exists: Boolean? = null,

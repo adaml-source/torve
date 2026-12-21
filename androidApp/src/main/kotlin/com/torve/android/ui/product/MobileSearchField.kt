@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -23,7 +24,11 @@ import androidx.compose.ui.window.PopupProperties
 @Composable
 internal fun MobileSearchField(query: String, onQuery: (String) -> Unit, onClear: () -> Unit, onSearch: () -> Unit,
     recent: List<String>, onForgetRecent: () -> Unit, modifier: Modifier = Modifier,
-    placeholder: String = "Search movies and shows") {
+    placeholder: String = "Search movies and shows", focusOnOpen: Boolean = false) {
+    val requester = remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.runtime.LaunchedEffect(focusOnOpen) {
+        if (focusOnOpen) requester.requestFocus()
+    }
     var focused by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -34,7 +39,7 @@ internal fun MobileSearchField(query: String, onQuery: (String) -> Unit, onClear
             keyboardActions = KeyboardActions(onSearch = { onSearch(); focusManager.clearFocus(); keyboard?.hide() }),
             leadingIcon = { Icon(Icons.Rounded.Search, null) }, trailingIcon = {
                 if (query.isNotEmpty()) IconButton(onClick = onClear, modifier = Modifier.size(48.dp)) { Icon(Icons.Rounded.Close, localizedUiText("Clear search")) }
-            }, modifier = Modifier.fillMaxWidth().testTag("mobile_search_input").onFocusChanged {
+            }, modifier = Modifier.fillMaxWidth().focusRequester(requester).testTag("mobile_search_input").onFocusChanged {
                 if (!focused && it.isFocused) dismissed = false
                 focused = it.isFocused
             })

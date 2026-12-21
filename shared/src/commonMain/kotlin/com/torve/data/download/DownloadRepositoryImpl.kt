@@ -16,7 +16,7 @@ class DownloadRepositoryImpl(
     private val userIdProvider: UserIdProvider,
     private val family: com.torve.data.profile.FamilyControls? = null,
 ) : DownloadRepository {
-    private val serverEnqueue = Mutex()
+    private val referenceEnqueue = Mutex()
 
     private fun visible(download: Download): Boolean {
         val item = com.torve.domain.model.MediaItem(id = download.mediaId, title = download.title, type = download.mediaType, familySourceKey = "downloads")
@@ -29,8 +29,9 @@ class DownloadRepositoryImpl(
     }
 
     override suspend fun enqueueDownload(download: Download): Download {
-        if (!com.torve.data.integrations.ServerDownloads.isReference(download.streamUrl)) return insertDownload(download)
-        return serverEnqueue.withLock {
+        if (!com.torve.data.integrations.ServerDownloads.isReference(download.streamUrl) &&
+            !com.torve.data.replays.ReplayDownloads.isReplay(download)) return insertDownload(download)
+        return referenceEnqueue.withLock {
             val existing = getDownload(download.id)
             if (existing != null && existing.status != DownloadStatus.FAILED) existing else insertDownload(download)
         }

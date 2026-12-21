@@ -80,6 +80,9 @@ class TraktAuthorizedApi(
     suspend fun hasConnection(): Boolean =
         tokenStore.read()?.accessToken?.isNotBlank() == true
 
+    internal suspend fun titleFacts(imdbId: String, series: Boolean) =
+        executeWithRefresh { token -> traktClient.titleFacts(imdbId, series, token) }
+
     suspend fun getContentComments(imdbId: String, series: Boolean, page: Int): com.torve.presentation.detail.ContentCommentPage =
         executeWithRefresh { token -> traktClient.getContentComments(imdbId, series, page, token) }
 

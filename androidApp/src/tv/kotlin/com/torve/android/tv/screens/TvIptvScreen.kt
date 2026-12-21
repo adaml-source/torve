@@ -49,6 +49,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key as compositionKey
@@ -117,6 +118,7 @@ import com.torve.domain.model.ChannelContentType
 import com.torve.domain.model.EnrichedChannel
 import com.torve.domain.model.EpgProgramme
 import com.torve.domain.model.canonicalEpgChannelKey
+import com.torve.android.epg.EpgWarmupWorker
 import com.torve.domain.model.epgChannelLookupKeys
 import com.torve.domain.model.programmesForEpgChannel
 import com.torve.domain.model.stableChannelId
@@ -146,17 +148,27 @@ import java.util.Date
 import java.util.Locale
 
 private val IPTV_CATEGORY_PANEL_WIDTH = 208.dp
-private const val MAX_FORWARD_HOURS = 72
 private const val PAGE_DURATION_MS = IPTV_EPG_WINDOW_HOURS * 60L * 60L * 1000L
 private const val IPTV_SCREEN_CACHE_KEY = "tv_iptv_screen_state"
 private const val IPTV_STARTUP_LOG_TAG = "TvStartupRecovery"
 private const val TV_STAGED_SHELF_WARMUP_DELAY_MS = 1_200L
-private const val IPTV_VISIBLE_EPG_CHANNEL_LIMIT = 260
+private const val IPTV_GUIDE_BATCH = 64
+
+/** Half-hour-aligned window origins. Include Now even if today's listing is incomplete. */
+internal fun tvGuideBounds(now: Long, first: Long?, last: Long?): LongRange {
+    val tick = 30 * 60_000L
+    val horizon = 7 * 24 * 60 * 60_000L
+    val start = (first ?: now).coerceIn(now - horizon, now)
+    val end = (last ?: now).coerceIn(now, now + horizon)
+    return alignedHalfHour(start)..maxOf(now, alignedHalfHour(end + tick - 1) - PAGE_DURATION_MS)
+}
 
 private class IptvGuideProjection(
     val channels: List<EnrichedChannel>,
     val programmes: Map<String, List<EpgProgramme>>,
     val coverageCount: Int,
+    val earliest: Long?,
+    val latest: Long?,
 )
 private val iptvHeaderTimeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 private val iptvHeaderDateFormat = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
@@ -392,7 +404,9 @@ fun TvIptvScreen(
     var pendingSearchFocus by remember { mutableStateOf(false) }
     var openSearchEditor by remember { mutableStateOf(false) }
     val iptvKeyboardController = LocalSoftwareKeyboardController.current
-    val liveShelfSessionCacheKey = remember(state.selectedPlaylistId, state.xxxEnabled) {
+    val liveUpdates by EpgWarmupWorker.liveUpdates.collectAsState()
+    val liveRevision = liveUpdates[state.selectedPlaylistId] ?: 0L
+    val liveShelfSessionCacheKey = remember(state.selectedPlaylistId, state.xxxEnabled, liveRevision) {
         liveShelvesCacheKey(state.selectedPlaylistId, state.xxxEnabled)
     }
     var loadedShelvesByCategory by remember(liveShelfSessionCacheKey) {
@@ -805,7 +819,7 @@ fun TvIptvScreen(
 
     SideEffect { onFirstContentRequester(leftEntryRequester()) }
 
-    LaunchedEffect(state.selectedPlaylistId) {
+    LaunchedEffect(state.selectedPlaylistId, liveRevision) {
         if (!state.selectedPlaylistId.isNullOrBlank()) {
             viewModel.hydrateCachedEpgOnly()
         }
@@ -864,8 +878,6 @@ fun TvIptvScreen(
     }
     val currentWindowAnchorMs = remember(nowMs) { alignedHalfHour(nowMs) }
     val windowAnchorMs = guideAnchorMs ?: currentWindowAnchorMs
-    val windowStartMs = windowAnchorMs + (windowPageOffset * PAGE_DURATION_MS)
-    val windowEndMs = windowStartMs + PAGE_DURATION_MS
     val activePlaylistId = state.selectedPlaylistId.orEmpty()
     val shelfProgrammes = focusedCategory?.let { loadedShelvesByCategory[it.name]?.programmes }.orEmpty()
     val guideProjection by compositionKey(activePlaylistId) {
@@ -877,18 +889,29 @@ fun TvIptvScreen(
                     primary = mergeEpgProgrammeMaps(cachedProgrammes, shelfProgrammes),
                     secondary = directProgrammes,
                 )
+                var first = Long.MAX_VALUE
+                var last = Long.MIN_VALUE
                 val coverage = if (programmes.isEmpty()) 0 else channelsInGroup.count { enriched ->
                     ensureActive()
                     val channel = enriched.channel
-                    epgChannelLookupKeys(channel.playlistId.ifBlank { activePlaylistId }, channel)
-                        .any { key -> !programmes[key].isNullOrEmpty() }
+                    val schedule = programmesForEpgChannel(programmes, channel.playlistId.ifBlank { activePlaylistId }, channel)
+                    for (entry in schedule) {
+                        if (entry.endTime <= entry.startTime) continue
+                        first = minOf(first, entry.startTime)
+                        last = maxOf(last, entry.endTime)
+                    }
+                    schedule.isNotEmpty()
                 }
-                IptvGuideProjection(channelsInGroup, programmes, coverage)
+                IptvGuideProjection(channelsInGroup, programmes, coverage,
+                    first.takeIf { it < last }, last.takeIf { it > first })
             }
         }
     }
     val effectiveProgrammes = guideProjection?.programmes.orEmpty()
     val currentGuideProjection = guideProjection?.takeIf { it.channels === channelsInGroup }
+    val bounds = tvGuideBounds(currentWindowAnchorMs, currentGuideProjection?.earliest, currentGuideProjection?.latest)
+    val windowStartMs = (windowAnchorMs + windowPageOffset * PAGE_DURATION_MS).coerceIn(bounds)
+    val windowEndMs = windowStartMs + PAGE_DURATION_MS
     val guideCoverageCount = currentGuideProjection?.coverageCount ?: 0
     val isGuideLoading = state.epgState is EpgState.Loading ||
         (state.epgState != EpgState.NotConfigured && currentGuideProjection == null)
@@ -901,24 +924,19 @@ fun TvIptvScreen(
             .filter { it.length in 2..3 && it.all(Char::isLetter) }.map(::tvNormalizeCountry).distinct().sorted()
     }
 
-    LaunchedEffect(activePlaylistId, channelsInGroup, state.epgState) {
+    LaunchedEffect(activePlaylistId, channelsInGroup, state.epgState, liveRevision) {
         visibleDirectProgrammes = emptyMap()
         if (activePlaylistId.isBlank() || channelsInGroup.isEmpty()) return@LaunchedEffect
         if (state.epgState is EpgState.NotConfigured) return@LaunchedEffect
-        val queryChannels = channelsInGroup.take(IPTV_VISIBLE_EPG_CHANNEL_LIMIT)
-        val programmes = runCatching {
-            viewModel.getProgrammesForChannelsDirect(
-                playlistId = activePlaylistId,
-                channels = queryChannels,
-            )
-        }.getOrDefault(emptyMap())
-        ensureActive()
-        visibleDirectProgrammes = programmes
-        Log.i(
-            "ChannelsEPG",
-            "visible_direct_load category=${focusedCategory?.name.orEmpty()} channels=${channelsInGroup.size} " +
-                "queried=${queryChannels.size} keys=${programmes.size} state=${state.epgState::class.simpleName}",
-        )
+        // Load the visible batch first. Large lists follow focus so a visit to
+        // All Channels never starts a database scan for every station.
+        snapshotFlow { lastGridRowIndex / IPTV_GUIDE_BATCH }.collectLatest { batch ->
+            val start = ((batch - 1) * IPTV_GUIDE_BATCH).coerceIn(0, channelsInGroup.size)
+            val end = ((batch + 2) * IPTV_GUIDE_BATCH).coerceIn(start, channelsInGroup.size)
+            val programmes = viewModel.getProgrammesForChannelsDirect(activePlaylistId, channelsInGroup.subList(start, end))
+            ensureActive()
+            visibleDirectProgrammes = programmes
+        }
     }
 
     fun focusOffscreenGroup(targetIndex: Int, direction: Int) {
@@ -1130,9 +1148,9 @@ fun TvIptvScreen(
         }
     }
 
-    LaunchedEffect(isActive, state.selectedPlaylistId, state.xxxEnabled, displayCategories) {
+    LaunchedEffect(isActive, state.selectedPlaylistId, state.xxxEnabled, displayCategories, liveRevision) {
         if (!isActive) return@LaunchedEffect
-        delay(TV_STAGED_SHELF_WARMUP_DELAY_MS)
+        if (liveRevision == 0L) delay(TV_STAGED_SHELF_WARMUP_DELAY_MS)
         val initialCategory = focusedCategory
             ?.takeIf { it.name != allChannelsLabel && it.channels.isEmpty() && it.channelCount > 0 }
             ?: preloadableCategories.firstOrNull()
@@ -1223,18 +1241,28 @@ fun TvIptvScreen(
         }
     }
 
+    fun guideCells(row: Int, start: Long): List<EpgWindowCell> {
+        val station = channelsInGroup.getOrNull(row)?.channel ?: return emptyList()
+        return buildWindowCells(programmesForEpgChannel(effectiveProgrammes,
+            station.playlistId.ifBlank { activePlaylistId }, station), start, start + PAGE_DURATION_MS)
+    }
+
     fun jumpGuide(startMs: Long?) {
-        guideAnchorMs = startMs
+        guideAnchorMs = startMs?.coerceIn(bounds)
         windowPageOffset = 0
         lastGridColIndex = -1
         if (focusedZone == FocusZone.EPG_GRID) gridFocusRequestToken += 1
     }
 
-    fun pageGuide(delta: Int) {
-        val next = windowStartMs + delta * PAGE_DURATION_MS
-        val now = System.currentTimeMillis()
-        if (next < now - 7 * 24 * 60 * 60_000L || next > now + MAX_FORWARD_HOURS * 60 * 60_000L) return
+    fun pageGuide(delta: Int, fromGrid: Boolean = false) {
+        // Keep one hour of context on remote movement. The toolbar skips a whole window.
+        val step = if (fromGrid) PAGE_DURATION_MS / 2 else PAGE_DURATION_MS
+        val next = (windowStartMs + delta * step).coerceIn(bounds)
+        if (next == windowStartMs) return
+        val row = lastGridRowIndex
+        val target = if (delta > 0) windowEndMs else windowStartMs - 1
         jumpGuide(next)
+        if (fromGrid) lastGridColIndex = guideCells(row, next).indexOfFirst { target in it.startMs until it.endMs }
     }
 
     LaunchedEffect(channelsInGroup, isBrowseProjectionReady, modalOpen) {
@@ -1320,15 +1348,14 @@ fun TvIptvScreen(
         focusedChannel = nextFocused
     }
 
-    LaunchedEffect(windowStartMs, windowEndMs, focusedChannel, guideProjection, activePlaylistId) {
-        val ch = focusedChannel ?: return@LaunchedEffect
-        val programmes = programmesForEpgChannel(
-            programmesByChannelKey = effectiveProgrammes,
-            playlistId = ch.channel.playlistId.ifBlank { activePlaylistId },
-            channel = ch.channel,
-        )
-        focusedProgramme = programmes.firstOrNull { it.endTime > windowStartMs && it.startTime < windowEndMs }
-            ?: ch.currentProgramme
+    LaunchedEffect(windowStartMs, focusedChannel, guideProjection, lastGridColIndex, lastGridRowIndex, showGuide) {
+        if (!showGuide) {
+            focusedProgramme = focusedChannel?.currentProgramme
+        } else {
+            val cells = guideCells(lastGridRowIndex, windowStartMs)
+            focusedProgramme = (cells.getOrNull(lastGridColIndex) ?: cells.firstOrNull { it.isCurrentAt(nowMs) }
+                ?: cells.firstOrNull())?.programme
+        }
     }
 
     LaunchedEffect(isActive) {
@@ -1592,6 +1619,7 @@ fun TvIptvScreen(
                     if (isActive && !modalOpen && event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft &&
                         focusedZone == FocusZone.EPG_GRID) {
                         if (lastGridColIndex > 0 && showGuide) { lastGridColIndex -= 1; gridFocusRequestToken += 1 }
+                        else if (showGuide && windowStartMs > bounds.first) pageGuide(-1, fromGrid = true)
                         else focusListZone()
                         true
                     } else false
@@ -1600,7 +1628,7 @@ fun TvIptvScreen(
                         channels = channelsInGroup, guideProgrammes = effectiveProgrammes,
                         isGuideLoading = isGuideLoading, playlistId = activePlaylistId,
                         windowStartMs = windowStartMs, windowEndMs = windowEndMs,
-                        canPageBackward = true, canPageForward = windowStartMs < nowMs + MAX_FORWARD_HOURS * 60 * 60_000L,
+                        canPageForward = windowStartMs < bounds.last,
                         focusRowIndex = lastGridRowIndex, focusColIndex = lastGridColIndex,
                         focusRequestToken = gridFocusRequestToken,
                         isFocusEnabled = focusedZone == FocusZone.EPG_GRID && isActive && !isSubRouteActive,
@@ -1623,12 +1651,20 @@ fun TvIptvScreen(
                                 scope.launch { delay(50); runCatching { guideToolbarFocusRequester.requestFocus() } }
                             } else {
                                 val target = (lastGridRowIndex + delta).coerceIn(0, channelsInGroup.lastIndex.coerceAtLeast(0))
-                                if (target != lastGridRowIndex) { lastGridRowIndex = target; gridFocusRequestToken += 1 }
+                                if (target != lastGridRowIndex) {
+                                    if (showGuide) {
+                                        val slot = guideCells(lastGridRowIndex, windowStartMs).getOrNull(lastGridColIndex)
+                                        val time = if (slot == null || slot.isCurrentAt(nowMs)) nowMs else slot.startMs
+                                        lastGridColIndex = guideCells(target, windowStartMs).indexOfFirst { time in it.startMs until it.endMs }
+                                    }
+                                    lastGridRowIndex = target
+                                    gridFocusRequestToken += 1
+                                }
                             }
                         },
                         onChannelPlay = { channel -> viewModel.recordChannelViewed(channel); onChannelPlay(channel) },
                         onProgrammeActions = { channel, programme -> openProgrammeActions(channel, programme) },
-                        onTimeForward = { pageGuide(1) }, modifier = Modifier.fillMaxSize(), channelColumnWidth = 178.dp,
+                        onTimeForward = { pageGuide(1, fromGrid = true) }, modifier = Modifier.fillMaxSize(), channelColumnWidth = 178.dp,
                     )
                     if (channelsInGroup.isEmpty()) {
                         val categoryName = focusedCategory?.name.orEmpty()
@@ -1724,7 +1760,8 @@ internal data class LiveShelfLoad(
 
 /** Cache key used by both [TvIptvScreen] and the in-player overlay to share loaded shelves. */
 internal fun liveShelvesCacheKey(playlistId: String?, xxxEnabled: Boolean): String =
-    "tv_iptv_live_shelves:${playlistId.orEmpty()}:$xxxEnabled"
+    "tv_iptv_live_shelves:${playlistId.orEmpty()}:$xxxEnabled:" +
+        (EpgWarmupWorker.liveUpdates.value[playlistId] ?: 0L)
 
 internal suspend fun readLiveBootstrapShelf(
     localSettingsRepo: DeviceLocalSettingsRepository,
@@ -1735,7 +1772,9 @@ internal suspend fun readLiveBootstrapShelf(
     val cached = localSettingsRepo.getString(liveDisplayShelfBootstrapKey(userId, playlistId, categoryName))
         ?: return null
     return runCatching {
-        LiveBootstrapJson.decodeFromString<LiveBootstrapShelf>(cached).toLiveShelfLoad(playlistId)
+        val changedAt = localSettingsRepo.getString(EpgWarmupWorker.snapshotKey(playlistId))?.toLongOrNull() ?: 0L
+        LiveBootstrapJson.decodeFromString<LiveBootstrapShelf>(cached)
+            .takeIf { it.storedAtMs >= changedAt }?.toLiveShelfLoad(playlistId)
     }.getOrNull()
 }
 
@@ -1747,6 +1786,7 @@ private suspend fun writeLiveBootstrapShelf(
     shelf: LiveShelfLoad,
 ) {
     val payload = LiveBootstrapShelf(
+        storedAtMs = System.currentTimeMillis(),
         entries = shelf.channels.map { enriched ->
             LiveBootstrapShelfEntry(
                 channel = enriched.channel,

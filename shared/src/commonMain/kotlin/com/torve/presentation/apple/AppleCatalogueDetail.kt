@@ -3,6 +3,7 @@ package com.torve.presentation.apple
 import com.torve.data.addon.StremioMeta
 import com.torve.data.addon.toMediaItem
 import com.torve.data.addon.toCatalogueMediaItem
+import com.torve.data.addon.toExtensionDetail
 import com.torve.domain.model.*
 import com.torve.domain.player.MediaIdentityFactory
 import kotlinx.coroutines.CancellationException
@@ -17,6 +18,10 @@ object AppleCatalogueDetail {
     fun decodeCached(value: String): MediaItem? = runCatching { decode(value) }.getOrNull()
     fun withSelectedRating(item: MediaItem, rating: MediaRatings?): MediaItem =
         item.withSelectedImdbRating(item.copy(ratings = rating))
+    /** The verified rating response can fill a missing cross-ID for comments, never reroute playback. */
+    fun forCommunity(item: MediaItem, imdb: String): MediaItem =
+        if (item.imdbId.isNullOrBlank() && imdb.matches(Regex("tt[0-9]{5,12}")) &&
+            (!item.id.startsWith("tt") || item.id == imdb)) item.copy(imdbId = imdb) else item
     fun withSelectedItemRating(item: MediaItem, selection: MediaItem?): MediaItem =
         item.withSelectedImdbRating(selection)
     /** The selected manifest supplies the complete Stremio record, including ratings and videos. */
@@ -90,8 +95,15 @@ object AppleCatalogueDetail {
             val tmdbToImdb = extensionAuthoritative && tmdbId != null && identity == "tmdb:$tmdbId" &&
                 meta.id.matches(Regex("tt[0-9]+")) && meta.imdbId == meta.id
             if ((!sameIdentity && !tmdbToImdb) || (meta.type.isNotBlank() && meta.type !in acceptedTypes)) continue
-            item = if (extensionAuthoritative) fillMissing(meta.copy(type = type).toMediaItem(), seed.copy(tmdbId = tmdbId)).copy(id = seed.id, metadataSourceKey = MediaIdentityFactory.stableHash(addon.manifestUrl))
-                else fillMissing(seed, meta.copy(type = type).toMediaItem())
+            val knownImdb = seed.imdbId ?: seed.id.takeIf { it.matches(Regex("tt[0-9]+")) }
+            val declaredImdb = meta.imdbId ?: meta.id.takeIf { it.matches(Regex("tt[0-9]+")) }
+            if (knownImdb != null && declaredImdb != null && knownImdb != declaredImdb) continue
+            val detail = meta.copy(type = type).toExtensionDetail(addon.manifest.id)
+            // A card retained from a previous build can itself carry the legacy fallback.
+            val selected = if (addon.manifest.id == "tmdb-addon" && seed.ratings?.imdbVotes == null)
+                seed.copy(ratings = seed.ratings?.copy(imdbScore = null)) else seed
+            item = if (extensionAuthoritative) fillMissing(detail, selected.copy(tmdbId = tmdbId)).copy(id = seed.id, metadataSourceKey = MediaIdentityFactory.stableHash(addon.manifestUrl))
+                else fillMissing(selected, detail)
             if (extensionAuthoritative) return item
             break
           }
@@ -103,6 +115,10 @@ object AppleCatalogueDetail {
     private suspend fun <T> optional(block: suspend () -> T): T? = try { block() }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
+
+    private fun MediaRatings.validatedImdb(): MediaRatings =
+        if ((imdbScore == null && imdbVotes == null) || hasValueFor(RatingSource.IMDB)) this
+        else copy(imdbScore = null, imdbVotes = null)
 
     internal fun fillMissing(item: MediaItem, detail: MediaItem): MediaItem = item.copy(
         // Catalogue IDs are also playback IDs; enrichment only adds the resolved TMDB ID.
@@ -118,18 +134,21 @@ object AppleCatalogueDetail {
         rating = item.rating ?: detail.rating,
         // The detailed response can add IMDb while the selected catalogue has
         // a separate TMDB score. Keep each provider's score in its own field.
-        ratings = item.ratings?.let { r -> r.copy(
-            imdbScore = r.imdbScore ?: detail.ratings?.imdbScore,
-            imdbVotes = r.imdbVotes ?: detail.ratings?.imdbVotes,
-            tmdbScore = r.tmdbScore ?: detail.ratings?.tmdbScore,
-            rottenTomatoesScore = r.rottenTomatoesScore ?: detail.ratings?.rottenTomatoesScore,
-            rtAudienceScore = r.rtAudienceScore ?: detail.ratings?.rtAudienceScore,
-            metacriticScore = r.metacriticScore ?: detail.ratings?.metacriticScore,
-            letterboxdScore = r.letterboxdScore ?: detail.ratings?.letterboxdScore,
-            traktScore = r.traktScore ?: detail.ratings?.traktScore,
-            mdblistScore = r.mdblistScore ?: detail.ratings?.mdblistScore,
-            malScore = r.malScore ?: detail.ratings?.malScore,
-        ) } ?: detail.ratings,
+        ratings = item.ratings?.let { r ->
+            val imdb = if (r.hasValueFor(RatingSource.IMDB)) r else detail.ratings?.validatedImdb()
+            r.copy(
+                imdbScore = imdb?.imdbScore,
+                imdbVotes = imdb?.imdbVotes,
+                tmdbScore = r.tmdbScore ?: detail.ratings?.tmdbScore,
+                rottenTomatoesScore = r.rottenTomatoesScore ?: detail.ratings?.rottenTomatoesScore,
+                rtAudienceScore = r.rtAudienceScore ?: detail.ratings?.rtAudienceScore,
+                metacriticScore = r.metacriticScore ?: detail.ratings?.metacriticScore,
+                letterboxdScore = r.letterboxdScore ?: detail.ratings?.letterboxdScore,
+                traktScore = r.traktScore ?: detail.ratings?.traktScore,
+                mdblistScore = r.mdblistScore ?: detail.ratings?.mdblistScore,
+                malScore = r.malScore ?: detail.ratings?.malScore,
+            )
+        } ?: detail.ratings?.validatedImdb(),
         runtime = item.runtime ?: detail.runtime,
         genres = item.genres.ifEmpty { detail.genres },
         cast = item.cast.ifEmpty { detail.cast },

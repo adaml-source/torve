@@ -1,5 +1,6 @@
 package com.torve.presentation.apple
 
+import com.torve.domain.model.credentialKey
 import com.torve.data.addon.StremioAddonClient
 import com.torve.data.debrid.DebridClient
 import com.torve.data.panda.readPandaDebridActivationSnapshot
@@ -67,12 +68,7 @@ class AppleProviderHealthInit(private val koin: Koin) {
         val traktClient = koin.get<com.torve.data.trakt.TraktClient>()
         val simklClient = koin.get<com.torve.data.simkl.SimklClient>()
         repository.load()
-        val pandaDebridProviderMap = mapOf(
-            "realdebrid" to DebridServiceType.REAL_DEBRID,
-            "alldebrid" to DebridServiceType.ALL_DEBRID,
-            "premiumize" to DebridServiceType.PREMIUMIZE,
-            "torbox" to DebridServiceType.TORBOX,
-        )
+        val pandaDebridProviderMap = com.torve.domain.model.nativeProviders
         DebridServiceType.entries.forEach { provider ->
             val providerId = pandaDebridProviderMap.entries.first { it.value == provider }.key
             val checker = DebridProviderHealthChecker(
@@ -205,20 +201,16 @@ class AppleProviderHealthInit(private val koin: Koin) {
                     val prefIndexerSubkeys = runCatching { prefs.getString("panda_indexer_subkeys") }.getOrNull() ?: ""
 
                     val knownClients = buildList {
-                        if (!prefClient.isNullOrBlank() && prefClient != "none") add(prefClient)
-                        addAll(listOf("torbox", "sabnzbd", "nzbget", "nzbvortex"))
+                        if (!prefClient.isNullOrBlank() && prefClient != "none" && com.torve.domain.model.supportsDownloadClient(prefClient)) add(prefClient)
+                        addAll(listOf("sabnzbd", "nzbget", "nzbvortex"))
                     }.distinct()
-                    val torboxDebridKey = secretStore.get(IntegrationSecretKey.DEBRID_API_KEY_TORBOX)
-                        ?.takeIf { it.isNotBlank() && !it.contains("redact", ignoreCase = true) }
-                        .orEmpty()
                     val downloadClient = knownClients.firstOrNull { c ->
                         secretStore.get(IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_API_KEY, subKey = c)?.isNotBlank() == true ||
-                            secretStore.get(IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_PASSWORD, subKey = c)?.isNotBlank() == true ||
-                            (c == "torbox" && torboxDebridKey.isNotBlank())
+                            secretStore.get(IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_PASSWORD, subKey = c)?.isNotBlank() == true
                     } ?: "none"
                     val downloadClientApiKey = if (downloadClient != "none")
                         secretStore.get(IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_API_KEY, subKey = downloadClient)
-                            ?: if (downloadClient == "torbox") torboxDebridKey else ""
+                            ?: ""
                     else ""
                     val downloadClientPassword = if (downloadClient != "none")
                         secretStore.get(IntegrationSecretKey.PANDA_DOWNLOAD_CLIENT_PASSWORD, subKey = downloadClient) ?: ""
@@ -292,10 +284,5 @@ class AppleProviderHealthInit(private val koin: Koin) {
         }
         started = true
     }
-    private fun secretKey(provider: DebridServiceType) = when (provider) {
-        DebridServiceType.REAL_DEBRID -> IntegrationSecretKey.DEBRID_API_KEY_REAL_DEBRID
-        DebridServiceType.ALL_DEBRID -> IntegrationSecretKey.DEBRID_API_KEY_ALL_DEBRID
-        DebridServiceType.PREMIUMIZE -> IntegrationSecretKey.DEBRID_API_KEY_PREMIUMIZE
-        DebridServiceType.TORBOX -> IntegrationSecretKey.DEBRID_API_KEY_TORBOX
-    }
+    private fun secretKey(provider: DebridServiceType) = provider.credentialKey
 }

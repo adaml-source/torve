@@ -48,19 +48,29 @@ class ApplePlaybackSessions(private val ids: UserIdProvider, private val progres
     suspend fun beginReplay(event: ReplayEvent, stream: ResolvedReplay): String? = ids.withPersonalDataScope {
         require(event.id.startsWith("web-replay:") && WebReplayUrls.normalize(stream.url) != null)
         if (family?.allows(event.mediaItem(), "web-replays") == false) return@withPersonalDataScope null
-        val saved = replayProgress(event.id)
-        val start = ReplayProgressPolicy.start(saved)
-        val token = Random.nextLong().toString(16) + Clock.System.now().toEpochMilliseconds().toString(16)
-        sessions[token] = Session(PersonalDataScope(ids.currentUserId(), ids.currentProfileId()),
-            WatchProgress(event.id, MediaType.MOVIE, event.title, event.artwork, event.artwork), start,
-            ApplePlaybackIdentity(event.id, event.title, null, MediaType.MOVIE, null, null), replay = true)
+        val token = replaySession(event.id, event.title, event.artwork)
         PendingReplayHeaders.value.stage(ids.currentDataUserId(), stream)
         token
+    }
+
+    private suspend fun replaySession(id: String, title: String, artwork: String?): String {
+        val start = ReplayProgressPolicy.start(replayProgress(id))
+        val token = Random.nextLong().toString(16) + Clock.System.now().toEpochMilliseconds().toString(16)
+        sessions[token] = Session(PersonalDataScope(ids.currentUserId(), ids.currentProfileId()),
+            WatchProgress(id, MediaType.MOVIE, title, artwork, artwork), start,
+            ApplePlaybackIdentity(id, title, null, MediaType.MOVIE, null, null), replay = true)
+        while (sessions.size > 4) sessions.remove(sessions.keys.first())
+        return token
     }
     @Throws(Exception::class)
     suspend fun beginOffline(download: Download): String? = ids.withPersonalDataScope {
         if (family?.allows(MediaItem(id = download.mediaId, type = download.mediaType, title = download.title, familySourceKey = "downloads"), "downloads") == false) return@withPersonalDataScope null
         if (download.status != DownloadStatus.COMPLETED || download.filePath.isNullOrBlank()) return@withPersonalDataScope null
+        if (ReplayDownloads.isReplay(download)) {
+            val item = MediaItem(id = download.mediaId, type = download.mediaType, title = download.title, familySourceKey = "web-replays")
+            if (family?.allows(item, "web-replays") == false) return@withPersonalDataScope null
+            return@withPersonalDataScope replaySession(download.mediaId, download.title, download.posterUrl)
+        }
         val saved = progress.getProgress(download.mediaId)?.takeIf {
             it.mediaType == download.mediaType && it.seasonNumber == download.seasonNumber && it.episodeNumber == download.episodeNumber
         }

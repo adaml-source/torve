@@ -548,7 +548,7 @@ FROM iptv_channel
 WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId AND stable_id = :stableId;
 
 getEpgChannelMappingRowsForPlaylist:
-SELECT stable_id, name, tvg_id, tvg_name
+SELECT stable_id, name, tvg_id, tvg_name, tvg_country, group_title
 FROM iptv_channel
 WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId
   AND content_type != 'VOD_MOVIE' AND content_type != 'VOD_SERIES'
@@ -585,6 +585,54 @@ INSERT OR REPLACE INTO iptv_channel (
 
 clearChannelsForPlaylistGeneration:
 DELETE FROM iptv_channel WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId;
+
+liveLineupDiffers:
+SELECT CASE WHEN
+  (SELECT COUNT(*) FROM iptv_channel
+   WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :active
+     AND content_type IN ('LIVE','UNKNOWN')) !=
+  (SELECT COUNT(*) FROM iptv_channel
+   WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :stage)
+  OR EXISTS (
+    SELECT 1 FROM iptv_channel b LEFT JOIN iptv_channel a
+      ON a.user_id = b.user_id AND a.playlist_id = b.playlist_id
+     AND a.generation_id = :active AND a.stable_id = b.stable_id
+    WHERE b.user_id = :userId AND b.playlist_id = :playlistId AND b.generation_id = :stage
+    AND (a.stable_id IS NULL OR
+      a.sort_index IS NOT b.sort_index OR
+      a.name IS NOT b.name OR
+      a.stream_url IS NOT b.stream_url OR
+      a.tvg_id IS NOT b.tvg_id OR
+      a.tvg_name IS NOT b.tvg_name OR
+      a.logo_url IS NOT b.logo_url OR
+      a.group_title IS NOT b.group_title OR
+      a.tvg_language IS NOT b.tvg_language OR
+      a.tvg_country IS NOT b.tvg_country OR
+      a.tvg_shift IS NOT b.tvg_shift OR
+      a.channel_number IS NOT b.channel_number OR
+      a.duration IS NOT b.duration OR
+      a.catchup_type IS NOT b.catchup_type OR
+      a.catchup_days IS NOT b.catchup_days OR
+      a.catchup_source IS NOT b.catchup_source OR
+      a.user_agent IS NOT b.user_agent OR
+      a.vlc_options IS NOT b.vlc_options OR
+      a.kodi_props IS NOT b.kodi_props OR
+      a.content_type IS NOT b.content_type)
+  ) THEN 1 ELSE 0 END;
+
+deleteLiveLineup:
+DELETE FROM iptv_channel
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :active
+  AND content_type IN ('LIVE','UNKNOWN');
+
+publishLiveLineup:
+UPDATE iptv_channel SET generation_id = :active
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :stage;
+
+recordLiveLineup:
+UPDATE iptv_playlist
+SET channel_count = :channelCount, last_updated = :updatedAt, epg_url = COALESCE(NULLIF(epg_url, ''), :guideUrl)
+WHERE user_id = :userId AND id = :playlistId;
 
 deleteStaleChannelsForPlaylistGeneration:
 DELETE FROM iptv_channel

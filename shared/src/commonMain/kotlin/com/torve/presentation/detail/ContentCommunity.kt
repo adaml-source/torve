@@ -4,6 +4,9 @@ import com.torve.data.metadata.*
 import com.torve.data.trakt.TraktClient
 import com.torve.domain.model.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -23,10 +26,30 @@ data class ContentCommentPage(val items: List<ContentComment>, val page: Int, va
 
 /** Read-only community data; extension-only hosts require the user's connected Trakt account. */
 class ContentCommunity(private val tmdb: TmdbApiClient, private val trakt: TraktClient,
-    private val authorized: com.torve.data.trakt.api.TraktAuthorizedApi? = null) {
+    private val authorized: com.torve.data.trakt.api.TraktAuthorizedApi? = null,
+    private val omdb: com.torve.data.ratings.OmdbClient? = null) {
+    private suspend fun <T> optional(block: suspend () -> T?): T? = try {
+        withTimeoutOrNull(5_000) { block() }
+    } catch (cancelled: CancellationException) { throw cancelled }
+    catch (_: Exception) { null }
+
+    // Only the connected account and the profile's own OMDb key can supplement an installed catalogue.
+    private suspend fun connectedFacts(item: MediaItem): List<ContentFact> = coroutineScope {
+        val imdb = (item.imdbId ?: item.id.removePrefix("imdb:")).takeIf { it.matches(Regex("tt[0-9]+")) }
+            ?: return@coroutineScope baseFacts(item)
+        val series = item.type == MediaType.SERIES
+        val summary = async { optional {
+            if (authorized?.hasConnection() == true) authorized.titleFacts(imdb, series)?.takeIf {
+                item.tmdbId == null || it.ids.tmdb == null || item.tmdbId == it.ids.tmdb
+            } else null
+        } }
+        val boxOffice = if (series) null else optional { omdb?.movieBoxOfficeUsd(imdb) }
+        return@coroutineScope baseFacts(item, summary.await(), boxOffice)
+    }
+
     @Throws(Exception::class)
     suspend fun facts(item: MediaItem): List<ContentFact> {
-        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return baseFacts(item)
+        if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) return connectedFacts(item)
         val id = item.tmdbId ?: return baseFacts(item)
         return if (item.type == MediaType.SERIES) tvFacts(tmdb.getTvDetail(id)) else movieFacts(tmdb.getMovieDetail(id))
     }
@@ -50,10 +73,27 @@ class ContentCommunity(private val tmdb: TmdbApiClient, private val trakt: Trakt
     }
 }
 
-internal fun baseFacts(item: MediaItem): List<ContentFact> = buildList {
-    fact("Tagline", item.tagline); fact("Status", item.status)
-    fact(if (item.type == MediaType.SERIES) "First aired" else "Release date", item.releaseDate)
+internal fun baseFacts(item: MediaItem, summary: com.torve.data.trakt.TraktTitleFacts? = null,
+    boxOffice: Long? = null): List<ContentFact> = buildList {
+    val series = item.type == MediaType.SERIES
+    val date = (if (series) summary?.firstAired else summary?.released)?.take(10)
+        ?: item.releaseDate?.takeIf { it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}.*")) }?.take(10)
+    if (date != null) fact(if (series) "First aired" else "Release date", date)
+    else fact("Year", item.year?.toString())
+    fact("Status", item.status ?: summary?.status?.replaceFirstChar { it.uppercase() })
+    (item.runtime ?: summary?.runtime)?.takeIf { it > 0 }?.let {
+        fact(if (series) "Episode duration" else "Runtime", "$it min")
+    }
+    fact("Original language", summary?.language?.uppercase())
+    fact("Origin country", summary?.country?.uppercase())
     fact("Studios", item.studios.joinToString(", ") { it.name })
+    if (series) {
+        fact("Network", summary?.network)
+    } else {
+        summary?.budget?.takeIf { it > 0 }?.let { fact("Budget (USD)", it.toString()) }
+        summary?.revenue?.takeIf { it > 0 }?.let { fact("Revenue (USD)", it.toString()) }
+        boxOffice?.takeIf { it > 0 }?.let { fact("Box office (USD)", it.toString()) }
+    }
 }
 private fun MutableList<ContentFact>.fact(label: String, value: String?) {
     value?.trim()?.takeIf { it.isNotEmpty() }?.let { add(ContentFact(label, it)) }

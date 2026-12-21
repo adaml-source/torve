@@ -2,6 +2,7 @@ package com.torve.presentation.apple
 
 import com.torve.domain.model.*
 import com.torve.presentation.home.AppleHomeLayoutRow
+import com.torve.presentation.home.personalSeeAllRoute
 import com.torve.presentation.home.FeaturedDiscovery
 import com.torve.presentation.home.HomeUiState
 
@@ -11,6 +12,9 @@ data class AppleTvSeeAllDestination(val sectionId: String, val seedKey: String, 
 object AppleTvHomeLayout {
     /** Like Fire TV, retain the actual row before navigating to its source. */
     fun seeAll(row: AppleHomeLayoutRow, catalogueEnabled: Boolean): AppleTvSeeAllDestination {
+        personalSeeAllRoute(row.section)?.let { route ->
+            return AppleTvSeeAllDestination(route, route, row.title, emptyList())
+        }
         val route = when {
             row.seeAllSection?.startsWith("addon:") == true -> row.seeAllSection
             catalogueEnabled && row.section?.shelfId != null -> row.section.name
@@ -39,13 +43,17 @@ object AppleTvHomeLayout {
         HomeSection.BECAUSE_YOU_WATCHED_TV, HomeSection.NEW_RELEASES)
 
     fun shelves(rows: List<AppleHomeLayoutRow>, specialItems: Map<HomeSection, List<AppleTvRow>>,
-                catalogueEnabled: Boolean = true, mediaRow: (MediaItem) -> AppleTvRow): List<AppleTvShelf> = rows
+                catalogueEnabled: Boolean = true, mediaRow: (MediaItem) -> AppleTvRow): List<AppleTvShelf> =
+        shelvesByPreset(rows, specialItems, catalogueEnabled) { item, _ -> mediaRow(item) }
+
+    internal fun shelvesByPreset(rows: List<AppleHomeLayoutRow>, specialItems: Map<HomeSection, List<AppleTvRow>>,
+                                catalogueEnabled: Boolean, mediaRow: (MediaItem, String?) -> AppleTvRow): List<AppleTvShelf> = rows
         .filter { row -> catalogueEnabled || row.section !in catalogueSections ||
             (row.section == HomeSection.HERO && !specialItems[HomeSection.HERO].isNullOrEmpty()) }.map { row ->
         val items = specialItems[row.section] ?: if (row.people.isNotEmpty()) row.people.map { person ->
             AppleTvRow("person:${person.id}", person.name, artwork = person.profileUrl,
                 mediaType = "person", targetId = person.id.toString())
-        } else row.items.map(mediaRow)
+        } else row.items.map { mediaRow(it, row.presetId) }
         val message = when (row.section) {
             HomeSection.ON_NOW -> "Your favorite and recently watched channels will appear here."
             HomeSection.UP_NEXT -> "Your next episodes will appear here as you watch shows."

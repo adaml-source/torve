@@ -15,7 +15,8 @@ fun homeCatalogPlan(
 ): List<HomeCatalogRequest> {
     if (!(config?.enabled ?: (HomeSection.ADDON_SHELVES.defaultEnabled || ExtensionRuntimePolicy.userMetadataOnly))) return emptyList()
     val queues = addons.filter { it.isEnabled && it.policyFlags?.shelfEligible != false }
-        .sortedBy { it.priority }.flatMap { addon ->
+        .sortedBy { it.priority }.flatMap { installed ->
+            val addon = installed.forBrowsing()
             listOf("movie", "series").map { type ->
                 addon.manifest.catalogs.filter { catalog ->
                     val id = addon.catalogueShelfId(catalog)
@@ -23,7 +24,8 @@ fun homeCatalogPlan(
                     val legacy = id.legacyAddonShelfId()
                     catalog.type == type &&
                         !AiRecommendationCatalogPolicy.isRemoved(catalog.id, catalog.name.orEmpty()) &&
-                        catalog.extra.none { it.isRequired && (ExtensionRuntimePolicy.userMetadataOnly || it.name == "search") } &&
+                        (if (ExtensionRuntimePolicy.userMetadataOnly) AppleCataloguePolicy.canPreview(catalog)
+                            else catalog.extra.none { it.isRequired && it.name == "search" }) &&
                         (config?.catalogueRows?.get(id)?.enabled ?: config?.catalogueRows?.get(previous)?.enabled
                             ?: config?.catalogueRows?.get(legacy)?.enabled
                             ?: visibility[id] ?: visibility[previous] ?: visibility[legacy] ?: true)

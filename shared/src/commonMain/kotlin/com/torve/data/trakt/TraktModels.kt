@@ -96,6 +96,20 @@ data class TraktIds(
 )
 
 @Serializable
+internal data class TraktTitleFacts(
+    val ids: TraktIds,
+    val released: String? = null,
+    @kotlinx.serialization.SerialName("first_aired") val firstAired: String? = null,
+    val status: String? = null,
+    val runtime: Int? = null,
+    val network: String? = null,
+    val country: String? = null,
+    val language: String? = null,
+    val budget: Long? = null,
+    val revenue: Long? = null,
+)
+
+@Serializable
 data class TraktHistoryMovie(
     val ids: TraktIds,
 )
@@ -340,7 +354,23 @@ data class TraktPublicRating(
 )
 
 @Serializable
-internal data class TraktExternalRatings(val imdb: TraktPublicRating? = null)
+internal data class TraktExternalRatings(
+    val imdb: ExternalScore? = null,
+    @SerialName("rotten_tomatoes") val tomatoes: ExternalScore? = null,
+) {
+    @Serializable
+    data class ExternalScore(val rating: Float? = null, val votes: Int? = null)
+
+    fun scores(): com.torve.domain.model.MediaRatings? {
+        val votes = imdb?.votes?.takeIf { it > 0 }
+        val score = imdb?.rating?.takeIf { votes != null && it.isFinite() && it > 0f && it <= 10f }
+        // Only the critic rating is the Tomatometer. Audience and Trakt scores are separate.
+        val critics = tomatoes?.rating?.takeIf { it in 1f..100f && it % 1f == 0f }?.toInt()
+        if (score == null && critics == null) return null
+        return com.torve.domain.model.MediaRatings(imdbScore = score, imdbVotes = votes.takeIf { score != null },
+            rottenTomatoesScore = critics)
+    }
+}
 
 // Calendar
 @Serializable

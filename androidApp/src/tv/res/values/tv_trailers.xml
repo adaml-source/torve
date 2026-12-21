@@ -1,0 +1,14 @@
+<resources>
+    <string name="tv_menu_play_trailer">Play trailer</string>
+    <string name="tv_preview_trailers">Play trailers in Focus Preview</string>
+    <string name="tv_preview_trailers_hint">Press Play/Pause during a preview for full screen. Press Back to return to the card.</string>
+    <string name="tv_preview_trailers_on">Enable preview trailers</string>
+    <string name="tv_preview_trailers_off">Disable preview trailers</string>
+    <string name="tv_preview_sound">Preview trailer sound</string>
+    <string name="tv_preview_sound_on">Unmute preview trailers</string>
+    <string name="tv_preview_sound_off">Mute preview trailers</string>
+    <string name="tv_preview_delay">Trailer delay</string>
+    <string name="tv_preview_now">Immediately</string>
+    <string name="tv_preview_youtube">Allow YouTube fallback</string>
+    <string name="tv_preview_source_hint">Torve plays trailers from your media servers first. With YouTube off, the poster stays visible if no server trailer is available. You can still choose Play trailer from the menu.</string>
+</resources>

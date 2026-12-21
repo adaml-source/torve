@@ -48,6 +48,14 @@ class TvPairingSignInViewModel(
 
     private var pollJob: Job? = null
 
+    /** Short codes are visible to the user on both devices. Session tokens never enter a URL. */
+    fun browserAddress(provider: String): String? {
+        if (provider !in setOf("google", "apple")) return null
+        val code = (_state.value as? State.Active)?.code ?: return null
+        if (!code.matches(Regex("[A-Z0-9]{6,10}"))) return null
+        return "https://www.torve.app/signin.html#connect=$provider.$code"
+    }
+
     suspend fun start() {
         if (_state.value is State.Active) return
         _state.value = State.Generating

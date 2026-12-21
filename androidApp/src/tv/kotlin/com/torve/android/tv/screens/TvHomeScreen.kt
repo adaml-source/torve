@@ -1,9 +1,16 @@
 package com.torve.android.tv.screens
 
 import androidx.compose.runtime.Composable
+import com.torve.presentation.watching.ContinueWatchingEntry
+import com.torve.presentation.watching.WatchingEpisode
+import com.torve.presentation.watching.forPresentation
+import com.torve.presentation.watching.homeViewingQueue
+import com.torve.presentation.watching.continueWatchingEntries
+import com.torve.android.ui.home.asWatchingEpisodeOrNull
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.focus.FocusRequester
@@ -38,6 +45,8 @@ import com.torve.domain.model.WatchlistItem
 import com.torve.domain.model.withEnrichedRatingsFrom
 import com.torve.platform.NetworkMonitor
 import com.torve.platform.NetworkType
+import com.torve.android.ui.home.homeSpotlight
+import com.torve.presentation.home.FeaturedDiscovery
 import com.torve.presentation.home.HomeUiState
 import com.torve.presentation.home.HomeViewModel
 import com.torve.presentation.lanlibrary.LanLibraryConsumer
@@ -51,6 +60,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.koin.compose.koinInject
+
+internal fun WatchingEpisode.tvEpisodeSynopsis(hideSpoilers: Boolean): String? {
+    val visible = episode.forPresentation(hideSpoilers, watched)
+    if (visible.overview.isBlank()) return null
+    val heading = listOf("S$season E${visible.episodeNumber}", visible.name.trim()).filter { it.isNotBlank() }
+    return heading.joinToString(" · ") + " — " + visible.overview.trim()
+}
 
 private data class TvHomeWatchingState(
     val personalDataUserId: String? = null,
@@ -82,6 +98,7 @@ private data class TvHomeRailsInputs(
 private data class TvHomeRailsSnapshot(
     val state: HomeUiState? = null,
     val rails: List<TvContentRail> = emptyList(),
+    val discovery: List<MediaItem> = emptyList(),
     val replayOwner: String? = null,
 )
 
@@ -142,7 +159,10 @@ internal fun TvHomeScreen(
      */
     onLiveChannelClick: ((EnrichedChannel) -> Unit)? = null,
     isActive: Boolean = true,
+    menuFocused: Boolean = false,
     onEpisodeClick: ((com.torve.presentation.watching.WatchingEpisode) -> Unit)? = null,
+    onResumeEntry: ((ContinueWatchingEntry) -> Unit)? = null,
+    onBackdrop: (String?) -> Unit = {},
     onWebReplayClick: (String) -> Unit = {},
     onWebReplaySettingsClick: () -> Unit = {},
     onWebReplaysClick: () -> Unit = {},
@@ -215,8 +235,16 @@ internal fun TvHomeScreen(
         downloadsOnDesktopTitle,
         recentlyAddedTitle,
     )
+    val queue = remember(state.continueWatching, watchingState, sectionConfigs) {
+        if (sectionConfigs.none { it.section == HomeSection.CONTINUE_WATCHING && it.enabled }) emptyList()
+        else homeViewingQueue(
+            continueWatchingEntries(state.continueWatching, watchingState.upNext, watchingState.hiddenContinueWatchingKeys),
+            watchingState.upNext.takeIf { sectionConfigs.any { it.section == HomeSection.UP_NEXT && it.enabled } }.orEmpty(),
+            watchingState.hiddenContinueWatchingKeys,
+        )
+    }
     val railSnapshot by androidx.compose.runtime.produceState(TvHomeRailsSnapshot(), railInputs) {
-        val preparedRails = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        val (preparedRails, discovery) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             // Read one immutable input snapshot, never Compose state from the worker.
             with(railInputs) {
                 val outcomeRails = buildOutcomeRails(
@@ -235,22 +263,39 @@ internal fun TvHomeScreen(
                     enabledStreamingServiceIds = enabledStreamingServiceIds,
                     providerLogos = providerLogos,
                     catalogGroups = groupDefinitions,
+                    queue = queue,
                     upNext = watchingState.upNext,
                     hiddenContinueWatchingKeys = watchingState.hiddenContinueWatchingKeys,
                     hideSpoilers = watchingState.hideSpoilers,
                     showRemainingEpisodes = showRemainingEpisodes,
                     replayItems = replayItems,
                 )
-                mergeTvHomePlaybackRails(configuredRails, outcomeRails)
+                val picks = if ((sectionConfigs.firstOrNull { it.section == HomeSection.HERO }?.enabled
+                    ?: HomeSection.HERO.defaultEnabled)) {
+                    homeSpotlight(FeaturedDiscovery.home(state, tmdbCatalogueEnabled, null), queue)
+                } else emptyList()
+                mergeTvHomePlaybackRails(configuredRails, outcomeRails) to picks
             }
         }
-        value = TvHomeRailsSnapshot(railInputs.state, preparedRails, railInputs.replayOwner)
+        value = TvHomeRailsSnapshot(railInputs.state, preparedRails, discovery, railInputs.replayOwner)
         if (com.torve.android.BuildConfig.STARTUP_METRICS) {
             com.torve.android.debug.StartupMetrics.record("STARTUP home_rails_ready rows=${preparedRails.size} cards=${preparedRails.sumOf { it.items.size }}")
         }
     }
-    val rails = if (showSportsReplays && railSnapshot.replayOwner == replayState.owner) railSnapshot.rails
+    val prepared = if (showSportsReplays && railSnapshot.replayOwner == replayState.owner) railSnapshot.rails
         else railSnapshot.rails.filterNot { it.key == "web_replays" }
+    val heroEnabled = sectionConfigs.firstOrNull { it.section == HomeSection.HERO }?.enabled ?: HomeSection.HERO.defaultEnabled
+    val lead = queue.firstOrNull()?.takeIf { entry ->
+        heroEnabled &&
+        onResumeEntry != null && !entry.item.isContentPlaceholder && !entry.item.isStubDetail &&
+            prepared.any { it.key == "continue_watching" && it.items.firstOrNull()?.id == entry.item.id }
+    }
+    val rails = remember(prepared, lead) {
+        if (lead == null) prepared else prepared.mapNotNull { rail ->
+            if (rail.key != "continue_watching") rail
+            else rail.copy(items = rail.items.drop(1)).takeIf { it.items.isNotEmpty() }
+        }
+    }
     val startupSnapshotReady = railSnapshot.state === state && !state.isLoading && sectionConfigs.isNotEmpty()
     val activity = androidx.compose.ui.platform.LocalContext.current as? com.torve.android.TvMainActivity
     val application = androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.torve.android.TorveApp
@@ -264,7 +309,7 @@ internal fun TvHomeScreen(
         }
     }
 
-    if (!showSportsReplays && !settingsState.tmdbCatalogueEnabled && rails.isEmpty() && !state.isLoading &&
+    if (lead == null && !showSportsReplays && !settingsState.tmdbCatalogueEnabled && rails.isEmpty() && !state.isLoading &&
         sectionConfigs.isNotEmpty() && state.addonShelves.isEmpty() &&
         state.continueWatching.isEmpty() && watchlist.items.isEmpty()) {
         val entry = remember { FocusRequester() }
@@ -380,6 +425,48 @@ internal fun TvHomeScreen(
         }
     }
 
+    val resumeRequester = remember { FocusRequester() }
+    val bannerFocus = remember { androidx.compose.runtime.mutableStateOf(false) }
+    // Returning to the top menu must undo the previous poster's vertical pivot,
+    // including when Home's leading item has been recycled out of the list.
+    val keepBannerAtTop = remember(isActive, menuFocused, bannerFocus) {
+        derivedStateOf { isActive && (menuFocused || bannerFocus.value) }
+    }
+    val pageCount = railSnapshot.discovery.size + if (lead == null) 0 else 1
+    val rotation = rememberHomeHeroRotation(
+        settingsState.personalDataUserId, settingsState.appLanguage.code,
+        isActive && heroEnabled && onResumeEntry != null, keepBannerAtTop, pageCount,
+    )
+    val resumeHeader: (@Composable () -> Unit)? = if (heroEnabled && pageCount > 0 && onResumeEntry != null) {
+        @Composable {
+            androidx.compose.foundation.layout.Column {
+            TvHomeResumeHero(lead, resumeRequester, railFocusRequester, onContentFocused,
+                discovery = railSnapshot.discovery,
+                bannerFocus = bannerFocus, rotation = rotation,
+                owner = settingsState.personalDataUserId, language = settingsState.appLanguage.code,
+                active = isActive, ratingPrefs = settingsState.ratingPrefs, onBackdrop = onBackdrop,
+                onPlay = onResumeEntry,
+                onDetails = { selection -> selection.asWatchingEpisodeOrNull()?.let { episode ->
+                    onEpisodeClick?.invoke(episode) ?: onMediaClick(selection.item)
+                } ?: onMediaClick(selection.item) })
+            if (settingsState.optionalAppFeatures.channels && outcomeState.onNow.isNotEmpty() &&
+                onLiveChannelClick != null && sectionConfigs.any { it.section == HomeSection.ON_NOW && it.enabled }) {
+                TvOnNowRail(title = onNowTitle, channels = outcomeState.onNow, onChannelClick = onLiveChannelClick,
+                    firstTileFocusRequester = onNowFocusRequester, railFocusRequester = railFocusRequester,
+                    onContentFocused = onContentFocused)
+            }
+            }
+        }
+    } else null
+    if (resumeHeader != null && rails.isEmpty()) {
+        LaunchedEffect(resumeRequester, shouldAutoFocus) {
+            onFirstContentRequester(resumeRequester)
+            if (shouldAutoFocus) runCatching { resumeRequester.requestFocus() }
+        }
+        resumeHeader()
+        return
+    }
+
     TvMediaRails(
         rails = rails,
         railFocusRequester = railFocusRequester,
@@ -397,9 +484,13 @@ internal fun TvHomeScreen(
             }
         },
         onRailMediaClick = { railKey, item ->
-            if ((railKey == "up_next" || railKey == "continue_watching") && onEpisodeClick != null &&
-                watchingState.upNext.any { it.show.id == item.id }) {
-                watchingState.upNext.first { it.show.id == item.id }.let(onEpisodeClick)
+            val target = when (railKey) {
+                "continue_watching" -> queue.firstOrNull { it.item.id == item.id && it.item.type == item.type }?.asWatchingEpisodeOrNull()
+                "up_next" -> watchingState.upNext.firstOrNull { it.show.id == item.id }
+                else -> null
+            }
+            if (target != null && onEpisodeClick != null) {
+                onEpisodeClick(target)
                 true
             } else {
             val watchedSourceRail = state.becauseYouWatched.firstOrNull { shelf ->
@@ -422,11 +513,14 @@ internal fun TvHomeScreen(
             }
         },
         onSeeAll = { key, title -> if (key == "web_replays") onWebReplaysClick() else onSeeAll?.invoke(key, title) },
-        heroOverlay = composedHeroOverlay,
-        presentationMode = TvRailsPresentationMode.CatalogHero,
+        heroOverlay = composedHeroOverlay.takeIf { resumeHeader == null },
+        leadingContent = resumeHeader,
+        homeBannerFocus = keepBannerAtTop.takeIf { resumeHeader != null },
+        leadingContentFocusRequester = resumeRequester.takeIf { resumeHeader != null },
+        presentationMode = if (resumeHeader == null) TvRailsPresentationMode.CatalogHero else TvRailsPresentationMode.Plain,
         focusExclusive = true,
         heroOverlayFocusRequester = onNowFocusRequester.takeIf {
-            settingsState.optionalAppFeatures.channels && outcomeState.onNow.isNotEmpty() &&
+            resumeHeader == null && settingsState.optionalAppFeatures.channels && outcomeState.onNow.isNotEmpty() &&
                 onLiveChannelClick != null &&
                 (
                     sectionConfigs.firstOrNull { config -> config.section == HomeSection.ON_NOW }?.enabled
@@ -502,6 +596,7 @@ internal fun buildTvHomeRails(
     hiddenContinueWatchingKeys: Set<String> = emptySet(),
     replayItems: List<MediaItem> = emptyList(),
     watchlistItems: List<WatchlistItem>? = null,
+    queue: List<ContinueWatchingEntry>? = null,
 ): List<TvContentRail> {
     val orderIndex = homeLayoutOrder.withIndex().associate { it.value to it.index }
     val addonShelfVisibility = state.addonShelfVisibility
@@ -536,7 +631,10 @@ internal fun buildTvHomeRails(
     )
 
     val rails = mutableListOf<TvContentRail>()
-    val continuing = com.torve.presentation.watching.continueWatchingEntries(state.continueWatching, upNext, hiddenContinueWatchingKeys)
+    val continuing = queue ?: continueWatchingEntries(state.continueWatching, upNext, hiddenContinueWatchingKeys)
+    // An empty merged queue can mean every title was hidden. Only a separate
+    // Up Next shelf may read the original schedule.
+    val merged = queue != null && sectionConfigs.any { it.section == HomeSection.CONTINUE_WATCHING && it.enabled }
     val sources = com.torve.presentation.home.catalogGroupSources(state, customSections)
     val groupRails = catalogGroups.filter { it.pinned }.mapNotNull { group ->
         val items = com.torve.domain.model.mergeCatalogGroup(group, sources)
@@ -550,20 +648,27 @@ internal fun buildTvHomeRails(
                 if (item.config.section == HomeSection.CONTINUE_WATCHING) {
                     val visible = continuing.take(20)
                     if (visible.isNotEmpty()) rails += TvContentRail("continue_watching",
-                        item.config.customTitle ?: item.config.section.defaultTitle,
+                        item.config.customTitle ?: if (queue != null) "Up Next" else item.config.section.defaultTitle,
                         visible.map { entry -> entry.item.copy(overview = entry.season?.let { season ->
                             "S$season E${entry.episode} · ${entry.item.overview.orEmpty()}"
                         } ?: entry.item.overview) }.withEnrichedRatingsFrom(state.continueWatchingRatings),
                         cardStyle = TvCardStyle.BACKDROP, allowCrossRailDuplicates = true,
+                        episodeSynopsisByMediaId = visible.mapNotNull { entry ->
+                            val next = upNext.firstOrNull { it.show.id == entry.item.id && it.show.type == entry.item.type &&
+                                it.season == entry.season && it.episode.episodeNumber == entry.episode }
+                            next?.tvEpisodeSynopsis(hideSpoilers)?.let { entry.item.id to it }
+                        }.toMap(),
                         // Zero belongs to the next episode; never borrow the last episode's completed bar.
                         progressByMediaId = visible.associate { entry -> entry.item.id to (entry.progressPercent ?: 0f) },
                         remainingEpisodesByMediaId = if (showRemainingEpisodes) visible.filter { it.remainingAired > 0 }
                             .associate { it.item.id to it.remainingAired } else emptyMap())
                 } else if (item.config.section == HomeSection.UP_NEXT) {
-                    if (upNext.isNotEmpty()) rails += TvContentRail("up_next", "Up Next", upNext.map { next ->
-                        next.show.copy(title = "S${next.season} E${next.episode.episodeNumber} · ${next.show.title}",
-                            overview = "${if (hideSpoilers && !next.watched) "Episode ${next.episode.episodeNumber}" else next.episode.name} · ${next.remainingAired} aired episodes left. ${next.show.overview.orEmpty()}")
+                    if (!merged && upNext.isNotEmpty()) rails += TvContentRail("up_next", "Up Next", upNext.map { next ->
+                        next.show.copy(title = "S${next.season} E${next.episode.episodeNumber} · ${next.show.title}")
                     }, cardStyle = TvCardStyle.BACKDROP, allowCrossRailDuplicates = true,
+                        episodeSynopsisByMediaId = upNext.mapNotNull { next ->
+                            next.tvEpisodeSynopsis(hideSpoilers)?.let { next.show.id to it }
+                        }.toMap(),
                         remainingEpisodesByMediaId = if (showRemainingEpisodes) upNext.filter { it.remainingAired > 0 }
                             .associate { it.show.id to it.remainingAired } else emptyMap())
                 } else {

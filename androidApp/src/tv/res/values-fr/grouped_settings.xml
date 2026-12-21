@@ -39,4 +39,6 @@
     <string name="tv_grouped_menu_home_cards">Home et cartes</string>
     <string name="tv_grouped_menu_browsing_style">Affichage</string>
     <string name="tv_grouped_menu_episode_badges">Badges d’épisode</string>
+    <string name="tv_auto_rotate_home_banners">Faire défiler les bannières d’accueil automatiquement</string>
+    <string name="tv_auto_scroll_synopses">Faire défiler les résumés automatiquement</string>
 </resources>

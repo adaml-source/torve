@@ -24,6 +24,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.LiveRegionMode
+import com.torve.android.epg.EpgWarmupWorker
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -96,6 +102,9 @@ import com.torve.android.update.AvailableAppUpdate
 import com.torve.android.update.usesVpsReleaseUpdates
 import com.torve.android.tv.components.TvBrowseLayout
 import com.torve.android.tv.components.tvPreviewTmdbId
+import com.torve.android.tv.components.canRequestTvTrailer
+import com.torve.android.tv.components.resolveTvTrailer
+import com.torve.android.tv.components.RepositoryTvPreviewLookup
 import com.torve.android.tv.components.cacheTvBrowsePreviewEnrichedItem
 import com.torve.android.tv.components.TvHeroBackground
 import com.torve.android.tv.components.TvHeroOverlay
@@ -149,7 +158,7 @@ import com.torve.domain.model.CatalogShelf
 import com.torve.presentation.home.FeaturedDiscovery
 import com.torve.domain.model.ratingEnrichmentLookupKeys
 import com.torve.domain.model.withEnrichedRatingsFrom
-import com.torve.domain.model.hasRichExternalRating
+import com.torve.domain.model.hasExternalRatingLookupIdentity
 import com.torve.android.ui.community.openExtensionDetailIfNeeded
 import com.torve.android.ui.community.saveDetailSelection
 import com.torve.domain.model.withSelectedImdbRating
@@ -235,6 +244,8 @@ private fun NavHostController.navigateToTvDetails(
     item: MediaItem,
     autoPlay: Boolean = false,
     focusEpisodes: Boolean = false,
+    season: Int? = null,
+    episode: Int? = null,
 ) {
     if (com.torve.android.ui.community.CommunityNotices.handle(item)) return
     com.torve.android.ui.components.ContentLaunchArtworkStore.show(item)
@@ -251,10 +262,10 @@ private fun NavHostController.navigateToTvDetails(
         }
         return
     }
-    if (openExtensionDetailIfNeeded(item, tv = true, autoPlay = autoPlay)) return
+    if (openExtensionDetailIfNeeded(item, tv = true, autoPlay = autoPlay, season = season, episode = episode)) return
     val id = item.tmdbId ?: item.id.toIntOrNull() ?: item.id.extractTmdbIdOrNull() ?: return
     val type = if (item.type == MediaType.SERIES) "tv" else "movie"
-    navigate(TvRoutes.details(type = type, id = id, autoPlay = autoPlay, focusEpisodes = focusEpisodes))
+    navigate(TvRoutes.details(type = type, id = id, autoPlay = autoPlay, focusEpisodes = focusEpisodes, season = season ?: -1, episode = episode ?: -1))
     saveDetailSelection(item)
 }
 
@@ -723,7 +734,9 @@ fun TvRoot(
     // Keep misses briefly, so missing artwork can use a text fallback without
     // treating an unfinished lookup (including IMDb-only titles) as a miss.
     val heroLogoCheckedAt = remember { mutableStateMapOf<String, Long>() }
-    val heroDetailCache = remember { mutableStateMapOf<String, MediaItem?>() }
+    val heroDetailCache = remember(settingsState.personalDataUserId, settingsState.appLanguage) {
+        mutableStateMapOf<String, MediaItem?>()
+    }
     var lastBrowseFocusKey by remember { mutableStateOf<String?>(null) }
 
     val onBrowseMediaFocused: (MediaItem) -> Unit = remember(logoCache, logoLoadingByKey) {
@@ -1338,16 +1351,9 @@ fun TvRoot(
                     firstContentFocusRequester = firstContentFocusByRoute[TvRoutes.SETTINGS],
                 )
             } else {
-                if (
-                    activeRoute == TvRoutes.MOVIES ||
-                    activeRoute == TvRoutes.SHOWS ||
-                    activeRoute == TvRoutes.HOME ||
-                    activeRoute == TvRoutes.SEARCH
-                ) {
-                    listOfNotNull(
-                        lastFocusedContentByRoute[activeRoute],
-                        firstContentFocusByRoute[activeRoute],
-                    )
+                if (activeRoute == TvRoutes.HOME && isRailFocused && pendingContentEntryRoute == TvRoutes.HOME) {
+                    // Enter Home at the banner. Returning from details still restores its origin.
+                    listOfNotNull(firstContentFocusByRoute[activeRoute], lastFocusedContentByRoute[activeRoute])
                 } else {
                     listOfNotNull(
                         lastFocusedContentByRoute[activeRoute],
@@ -1688,25 +1694,32 @@ fun TvRoot(
         }
     }
 
-    /* Back first returns content focus to the main menu, including on Home. */
-    BackHandler(
-        enabled = pendingUnlockFeature == null &&
-            !suppressBackToHome &&
-            !isSubRouteActive &&
-            selectedTopRoute != TvRoutes.IPTV &&
-            selectedTopRoute != TvRoutes.SETTINGS &&
-            !isRailFocused,
-    ) {
-        Log.w("TvNavDebug", "BACK HANDLER: content on $selectedTopRoute -> main menu")
-        moveFocusToRailForRoute(selectedTopRoute)
+    // Use one handler so queued key events see the current focus owner even
+    // before Compose has committed the next set of enabled callbacks.
+    var menuReadyAt by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(isRailFocused, railInteractionEpoch, isSubRouteActive, pendingContentEntryRoute) {
+        menuReadyAt = null
+        if (isRailFocused && !isSubRouteActive && pendingContentEntryRoute == null) {
+            withFrameNanos { }
+            menuReadyAt = android.os.SystemClock.uptimeMillis()
+        }
     }
-
     BackHandler(
-        enabled = pendingUnlockFeature == null && !isSubRouteActive && isRailFocused &&
-            (onRequestExit != null || (!suppressBackToHome && selectedTopRoute != TvRoutes.HOME &&
-                selectedTopRoute != TvRoutes.IPTV && selectedTopRoute != TvRoutes.SETTINGS)),
+        enabled = pendingUnlockFeature == null && !isSubRouteActive &&
+            ((isRailFocused && onRequestExit != null) || (!suppressBackToHome &&
+                selectedTopRoute != TvRoutes.IPTV && selectedTopRoute != TvRoutes.SETTINGS &&
+                (!isRailFocused || selectedTopRoute != TvRoutes.HOME))),
     ) {
-        if (onRequestExit != null) onRequestExit() else moveFocusToRailForRoute(TvRoutes.HOME)
+        if (!isRailFocused || focusedContentRoute != null || pendingContentEntryRoute != null) {
+            pendingFocusBackRestore = null
+            menuReadyAt = null
+            moveFocusToRailForRoute(selectedTopRoute)
+        } else {
+            val ready = menuReadyAt ?: return@BackHandler
+            val pressed = tvActivity?.remoteBackDownTime ?: android.os.SystemClock.uptimeMillis()
+            if (pressed < ready || pendingRailEntryRoute != null) return@BackHandler
+            if (onRequestExit != null) onRequestExit() else moveFocusToRailForRoute(TvRoutes.HOME)
+        }
     }
 
     LaunchedEffect(syncState.isAuthenticated) {
@@ -1986,6 +1999,7 @@ fun TvRoot(
     }
 
     /* ── Featured hero item ────────────────────────────────────────────────────────────── */
+    var homeBackdrop by remember(signedInUserId, activeProfileId) { mutableStateOf<String?>(null) }
     val heroRoute = heroPreviewRoute
     val heroContentReady = firstContentFocusByRoute.containsKey(heroRoute)
     var heroArtworkReadyRoute by remember { mutableStateOf<String?>(null) }
@@ -1998,7 +2012,10 @@ fun TvRoot(
         delay(if (heroRoute == TvRoutes.HOME) 320L else 180L)
         heroArtworkReadyRoute = heroRoute
     }
-    val heroArtworkReady = showHero && heroArtworkReadyRoute == heroRoute
+    // The full-bleed Home carousel has its own discovery, details and clock.
+    // The generic tab backdrop only needs to run when it can be seen.
+    val homeHasBanner = heroRoute == TvRoutes.HOME && homeBackdrop != null
+    val heroArtworkReady = showHero && heroArtworkReadyRoute == heroRoute && !homeHasBanner
     // Capture one immutable snapshot for ranking, including while Home is refreshing.
     val recommendationHome = recommendationState
     val allowBuiltInDiscovery = settingsState.tmdbCatalogueEnabled
@@ -2059,14 +2076,14 @@ fun TvRoot(
         value = usable.ifEmpty { listOfNotNull(TvScreenCache.get(featuredCacheKey)) }
     }
     var featuredItemIndex by remember(heroRoute) { mutableIntStateOf(0) }
-    LaunchedEffect(heroRoute, featuredItems, isSubRouteActive) {
+    val rotateFeatured = heroArtworkReady && (isRailFocused || focusedMediaItem == null)
+    LaunchedEffect(heroRoute, featuredItems, rotateFeatured) {
+        if (!rotateFeatured) return@LaunchedEffect
         featuredItemIndex = 0
         if (featuredItems.size <= 1) return@LaunchedEffect
         while (true) {
             delay(6_500L)
-            if (!isSubRouteActive) {
-                featuredItemIndex = (featuredItemIndex + 1) % featuredItems.size
-            }
+            featuredItemIndex = (featuredItemIndex + 1) % featuredItems.size
         }
     }
     val featuredItem = featuredItems.getOrNull(
@@ -2096,38 +2113,39 @@ fun TvRoot(
 
     LaunchedEffect(
         heroArtworkReady,
+        settingsState.personalDataUserId,
+        settingsState.appLanguage,
         displayedFeaturedItem?.type,
         displayedFeaturedItem?.id,
         displayedFeaturedItem?.tmdbId,
+        displayedFeaturedItem?.imdbId,
     ) {
         if (!heroArtworkReady) return@LaunchedEffect
         val item = displayedFeaturedItem ?: return@LaunchedEffect
-        val tmdbId = item.tmdbId ?: item.id.extractTmdbIdOrNull() ?: return@LaunchedEffect
-        val cacheKey = "${item.type}:$tmdbId"
-        val cachedDetail = heroDetailCache[cacheKey]
-        if (cachedDetail != null && cachedDetail.ratings.hasRichExternalRating() &&
-            !cachedDetail.overview.isNullOrBlank() && !cachedDetail.logoUrl.isNullOrBlank() && cachedDetail.cast.isNotEmpty()) return@LaunchedEffect
-
-        val needsDetail = item.overview.isNullOrBlank() ||
-            item.logoUrl.isNullOrBlank() ||
-            item.cast.isEmpty() ||
-            !item.ratings.hasRichExternalRating() ||
-            item.runtime == null ||
-            item.genres.isEmpty()
-        if (!needsDetail) {
-            heroDetailCache[cacheKey] = item
-            return@LaunchedEffect
-        }
-
-        delay(120)
+        if (item.type != MediaType.MOVIE && item.type != MediaType.SERIES) return@LaunchedEffect
+        val tmdbId = item.tvPreviewTmdbId()
+        val cacheKey = "${item.type}:${tmdbId ?: item.id}"
+        delay(160)
         val type = if (item.type == MediaType.MOVIE) "movie" else "tv"
-        val metadataDetail = withContext(Dispatchers.IO) {
+        val cached = heroDetailCache[cacheKey]
+        val needsMetadata = item.overview.isNullOrBlank() || item.logoUrl.isNullOrBlank() ||
+            item.cast.isEmpty() || item.runtime == null || item.genres.isEmpty()
+        val metadataDetail = if (tmdbId != null && needsMetadata &&
+            (cached == null || cached.overview.isNullOrBlank() || cached.isStubDetail)
+        ) withContext(Dispatchers.IO) {
             try { metadataRepo.getDetail(type, tmdbId) }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { item }
-        }
+        } else cached ?: item
         heroDetailCache[cacheKey] = metadataDetail
         cacheTvBrowsePreviewEnrichedItem(metadataDetail)
+        // A poster can have an IMDb score before the critics' score arrives. Use
+        // the title lookup only after focus settles, also for IMDb-only catalogues.
+        delay(300)
+        val preview = withCachedTvBrowsePreviewEnrichment(metadataDetail)
+        if (!preview.hasExternalRatingLookupIdentity() ||
+            (preview.ratings?.imdbScore != null && preview.ratings?.rottenTomatoesScore != null)
+        ) return@LaunchedEffect
         val detail = withContext(Dispatchers.IO) {
             val apiKey = runCatching {
                 integrationSecretStore.get(
@@ -2135,12 +2153,13 @@ fun TvRoot(
                 ) ?: preferencesRepository.getString(SettingsViewModel.KEY_MDBLIST_API_KEY)
                     ?: com.torve.data.mdblist.MdbListApi.DEFAULT_API_KEY
             }.getOrDefault(com.torve.data.mdblist.MdbListApi.DEFAULT_API_KEY)
-            runCatching { ratingsEnricher.enrichSingle(metadataDetail, apiKey) }
-                .getOrDefault(metadataDetail)
+            try { ratingsEnricher.enrichDetail(preview, apiKey, selection = preview) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { preview }
         }
         heroDetailCache[cacheKey] = detail
         cacheTvBrowsePreviewEnrichedItem(detail)
-        detail?.logoUrl?.takeIf { it.isNotBlank() }?.let { logoUrl ->
+        detail.logoUrl?.takeIf { it.isNotBlank() }?.let { logoUrl ->
             logoCache[cacheKey] = logoUrl
             logoLoadingByKey.remove(cacheKey)
         }
@@ -2400,12 +2419,38 @@ fun TvRoot(
     val markUnwatchedLabel = stringResource(R.string.tv_action_mark_unwatched)
     val moreLikeThisLabel = stringResource(R.string.tv_detail_more_like_this)
     val viewDetailsLabel = stringResource(R.string.tv_action_view_details)
-    val trailerLabel = stringResource(R.string.tv_action_trailer)
+    val trailerLabel = stringResource(R.string.tv_menu_play_trailer)
     val chooseSourceLabel = stringResource(R.string.tv_action_choose_source)
     val unlockPremiumLabel = stringResource(TvPremiumAccess.UNLOCK_WITH_LIFETIME_LABEL_RES)
     val dismissRecommendationLabel = stringResource(R.string.gap_recommendation_hide)
     val removeContinueLabel = stringResource(R.string.tv_action_remove_continue)
     val restoreContinueLabel = stringResource(R.string.tv_action_restore_continue)
+
+    var requestedTrailer by remember(settingsState.personalDataUserId, selectedTopRoute, currentSubRoute) {
+        mutableStateOf<MediaItem?>(null)
+    }
+    var menuVideo by remember(settingsState.personalDataUserId, selectedTopRoute, currentSubRoute) {
+        mutableStateOf<String?>(null)
+    }
+    LaunchedEffect(requestedTrailer) {
+        val title = requestedTrailer ?: return@LaunchedEffect
+        val key = withContext(Dispatchers.IO) { resolveTvTrailer(title, RepositoryTvPreviewLookup(metadataRepo), preferLocalized = true) }
+        requestedTrailer = null
+        if (lifecycleOwner.lifecycle.currentState != Lifecycle.State.RESUMED) return@LaunchedEffect
+        if (key == null) {
+            TvNotificationQueue.post(context.getString(R.string.tv_notification_trailer_unavailable), NotificationType.ERROR)
+        } else if (!launchTvTrailer(context, key, singleVideoOnly = true)) {
+            menuVideo = key
+        }
+    }
+    menuVideo?.let { videoId ->
+        TvMenuTrailer(videoId, onClose = { menuVideo = null }, onUnavailable = {
+            menuVideo = null
+            if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.RESUMED && !launchTvTrailer(context, videoId)) {
+                TvNotificationQueue.post(context.getString(R.string.tv_notification_trailer_unavailable), NotificationType.ERROR)
+            }
+        })
+    }
 
     val contextMenuActionsForItem: (MediaItem, Float?) -> List<TvMediaContextMenuAction> = { item, railProgress ->
         val progress = resolvedProgress(item, railProgress)
@@ -2441,6 +2486,9 @@ fun TvRoot(
                     isLocked = isFeatureLocked(TvEntitledFeature.STREAM_PLAYBACK),
                 ),
             )
+            if (withCachedTvBrowsePreviewEnrichment(item).canRequestTvTrailer()) {
+                add(TvMediaContextMenuAction(id = TV_CONTEXT_ACTION_TRAILER, label = trailerLabel))
+            }
             add(
                 TvMediaContextMenuAction(
                     id = TV_CONTEXT_ACTION_RESUME_OR_START_OVER,
@@ -2491,15 +2539,6 @@ fun TvRoot(
                     isSecondary = true,
                 ),
             )
-            if (!item.trailerKey.isNullOrBlank()) {
-                add(
-                    TvMediaContextMenuAction(
-                        id = TV_CONTEXT_ACTION_TRAILER,
-                        label = trailerLabel,
-                        isSecondary = true,
-                    ),
-                )
-            }
             if (!item.imdbId.isNullOrBlank()) {
                 add(
                     TvMediaContextMenuAction(
@@ -2626,15 +2665,7 @@ fun TvRoot(
                         }
                     }
 
-                    TV_CONTEXT_ACTION_TRAILER -> {
-                        val trailerKey = item.trailerKey
-                        if (trailerKey.isNullOrBlank() || !launchTvTrailer(context, trailerKey)) {
-                            TvNotificationQueue.post(
-                                context.getString(R.string.tv_notification_trailer_unavailable),
-                                NotificationType.ERROR,
-                            )
-                        }
-                    }
+                    TV_CONTEXT_ACTION_TRAILER -> requestedTrailer = withCachedTvBrowsePreviewEnrichment(item)
                 }
             }
         }
@@ -2688,6 +2719,7 @@ fun TvRoot(
                     // Focus previews a page without requiring confirmation.
                     navigateOnFocus = true,
                     onRailFocusChanged = { hasFocus ->
+                        menuReadyAt = null
                         isRailFocused = hasFocus
                         if (hasFocus) {
                             focusedContentRoute = null
@@ -2777,6 +2809,8 @@ fun TvRoot(
         },
         pageBackground = {
             when {
+                contentTopRoute == TvRoutes.HOME && !isSubRouteActive ->
+                    homeBackdrop?.let { com.torve.android.tv.screens.TvHomeBackdrop(it) }
                 contentTopRoute == TvRoutes.IPTV -> Box(Modifier.fillMaxSize().background(tvIptvBackgroundBrush))
                 contentTopRoute == TvRoutes.SEARCH &&
                     (!settingsState.tmdbExtensionsLoaded || settingsState.tmdbCatalogueEnabled) -> {
@@ -2786,7 +2820,7 @@ fun TvRoot(
             }
         },
         background = {
-            if (!com.torve.android.ui.community.LocalPersonalAppearance.current.active && showHero && heroArtworkReady && settledHeroArtworkItem != null) {
+            if ((contentTopRoute != TvRoutes.HOME || homeBackdrop == null) && !com.torve.android.ui.community.LocalPersonalAppearance.current.active && showHero && heroArtworkReady && settledHeroArtworkItem != null) {
                 TvHeroBackground(featuredItem = settledHeroArtworkItem)
             }
         },
@@ -2867,9 +2901,8 @@ fun TvRoot(
                         topPadding = when (contentTopRoute) {
                             TvRoutes.JELLYFIN -> 12.dp
                             TvRoutes.LIBRARY -> 12.dp
-                            else -> 56.dp
+                            else -> 24.dp
                         },
-                        overviewMaxLines = 2,
                         compact = contentTopRoute == TvRoutes.LIBRARY,
                     )
                 }
@@ -2913,6 +2946,21 @@ fun TvRoot(
                             onWebReplayClick = { navController.navigate("web_replay/${android.net.Uri.encode(it)}") },
                             onWebReplaySettingsClick = { navController.navigate("web_replay_settings") },
                             onWebReplaysClick = { navController.navigate("web_replays") },
+                            onResumeEntry = { entry ->
+                                if (TvPremiumAccess.isPremiumLocked(TvEntitledFeature.STREAM_PLAYBACK, accessTier)) {
+                                    requestLifetimeUnlock(TvEntitledFeature.STREAM_PLAYBACK)
+                                } else rootScope.launch {
+                                    val item = withContext(Dispatchers.IO) { entry.item.resolveForTvDetails(metadataRepo) }
+                                    if (item == null) {
+                                        TvNotificationQueue.post("Could not open details for ${entry.item.title}.",
+                                            NotificationType.ERROR)
+                                    } else {
+                                        pushFocusReturnEntry(TvRoutes.HOME)
+                                        navController.navigateToTvDetails(item, autoPlay = true,
+                                            season = entry.season, episode = entry.episode)
+                                    }
+                                }
+                            },
                             onEpisodeClick = { next ->
                                 pushFocusReturnEntry(TvRoutes.HOME)
                                 if (!navController.openExtensionDetailIfNeeded(next.show, tv = true,
@@ -3015,6 +3063,8 @@ fun TvRoot(
                                 }
                             },
                             isActive = isHomeVisible,
+                            menuFocused = isRailFocused,
+                            onBackdrop = { homeBackdrop = it },
                             onFirstContentRequester = { registerFirstContentFocus(TvRoutes.HOME, it) },
                             onContentFocused = { markContentFocused(TvRoutes.HOME, it) },
                             registerFocusHandle = { handle -> registerTopLevelFocusHandle(TvRoutes.HOME, handle) },
@@ -3297,6 +3347,10 @@ fun TvRoot(
                                             }
                                         },
                                         onOpenFiles = { pushFocusReturnEntry(TvRoutes.LIBRARY); navController.navigate(TvRoutes.FILES) },
+                                        onOpenCalendar = {
+                                            pushFocusReturnEntry(TvRoutes.LIBRARY)
+                                            navController.navigate(TvRoutes.WATCHING_HUB + "?calendar=true")
+                                        },
                                         onOpenWatchingHub = { pushFocusReturnEntry(TvRoutes.LIBRARY); navController.navigate(TvRoutes.WATCHING_HUB) },
                                         onOpenCatalogGroups = { pushFocusReturnEntry(TvRoutes.LIBRARY); navController.navigate(TvRoutes.CATALOG_GROUPS) },
                                         onOpenTraktLists = { pushFocusReturnEntry(TvRoutes.LIBRARY); navController.navigate(TvRoutes.traktLists()) },
@@ -3835,7 +3889,13 @@ fun TvRoot(
         }
     }
 
-    TvBackgroundWorkOverlay(backgroundWorkStatus)
+    if (showRail && !isPlayerRoute) {
+        TvBackgroundWorkOverlay(
+            status = backgroundWorkStatus,
+            loadingHome = selectedTopRoute == TvRoutes.HOME && recommendationState.isLoading,
+            loadingAccount = syncState.isAuthenticated && syncState.isLoading,
+        )
+    }
 
     if (showCredentialTransferNudge) {
         TvCredentialTransferNudge(
@@ -4030,64 +4090,58 @@ private fun rememberTvBackgroundWorkStatus(
         (context.applicationContext as? com.torve.android.TorveApp)?.tvUiReady?.await()
         delay(1_000L)
         val manager = withContext(Dispatchers.IO) { androidx.work.WorkManager.getInstance(context.applicationContext) }
-        while (true) {
-            val infos = withContext(Dispatchers.IO) {
-                runCatching {
-                    manager.getWorkInfosByTag(BackgroundWork.TAG_HEAVY_PRELOAD).get()
-                }.getOrDefault(emptyList())
-            }
-            val activeInfos = infos.filter { info ->
-                info.state == androidx.work.WorkInfo.State.RUNNING ||
-                    info.state == androidx.work.WorkInfo.State.ENQUEUED ||
-                    info.state == androidx.work.WorkInfo.State.BLOCKED
-            }
-            val runningInfo = activeInfos.firstOrNull { it.state == androidx.work.WorkInfo.State.RUNNING }
-                ?: activeInfos.firstOrNull()
+        manager.getWorkInfosByTagFlow(BackgroundWork.TAG_HEAVY_PRELOAD).collect { infos ->
+            val runningInfo = infos.firstOrNull { it.state == androidx.work.WorkInfo.State.RUNNING }
             value = if (runningInfo == null) {
                 TvBackgroundWorkStatus()
             } else {
-                val isRunning = runningInfo.state == androidx.work.WorkInfo.State.RUNNING
                 TvBackgroundWorkStatus(
-                    visible = isRunning,
+                    visible = true,
                     label = runningInfo.progress.getString(BackgroundWork.KEY_LABEL)
                         ?: "Preparing cached content",
                 )
             }
-            delay(1_000L)
         }
     }
 }
 
 @Composable
-private fun TvBackgroundWorkOverlay(status: TvBackgroundWorkStatus) {
-    if (!status.visible) return
-
+private fun TvBackgroundWorkOverlay(status: TvBackgroundWorkStatus, loadingHome: Boolean, loadingAccount: Boolean) {
+    val live by EpgWarmupWorker.liveRefreshes.collectAsState()
+    // Keep silent maintenance separate from the import completion handler:
+    // observing a guide update must not itself trigger another reload.
+    val label = when {
+        status.visible -> localizedUiText(status.label)
+        EpgWarmupWorker.LiveStage.CHANNELS in live.values -> localizedUiText("Refreshing channel groups...")
+        EpgWarmupWorker.LiveStage.GUIDE in live.values -> stringResource(R.string.tv_settings_refresh_epg_loading)
+        loadingAccount -> stringResource(R.string.tv_settings_account_syncing)
+        loadingHome -> localizedUiText("Loading catalogue…")
+        else -> return
+    }
+    // The timer survives a change of phase, but is cancelled when work ends.
+    var show by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(1_500); show = true }
+    if (!show) return
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(250f),
+        modifier = Modifier.fillMaxSize().zIndex(250f).padding(top = 52.dp, end = 28.dp),
         contentAlignment = Alignment.TopEnd,
     ) {
-        androidx.compose.foundation.layout.Column(
+        Row(
             modifier = Modifier
-                .width(280.dp)
-                .padding(top = 18.dp, end = 20.dp)
-                .background(Charcoal.copy(alpha = 0.90f), RoundedCornerShape(12.dp))
-                .border(1.dp, AmberSubtle, RoundedCornerShape(12.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                .widthIn(max = 260.dp)
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                .background(Charcoal.copy(alpha = 0.94f), RoundedCornerShape(16.dp))
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = localizedUiText(status.label),
-                color = Snow,
-                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-            )
-            androidx.compose.material3.LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth(),
+            androidx.compose.material3.CircularProgressIndicator(
+                modifier = Modifier.size(14.dp).clearAndSetSemantics {},
+                strokeWidth = 2.dp,
                 color = com.torve.android.ui.theme.Amber,
-                trackColor = com.torve.android.ui.theme.Steel.copy(alpha = 0.45f),
             )
+            Text(label, color = Snow, style = MaterialTheme.typography.labelMedium,
+                maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
     }
 }

@@ -90,7 +90,7 @@ android {
     val baseVersionCode = providers.gradleProperty("torveUpdaterFixtureBaseVersionCode")
         .orNull
         ?.toIntOrNull()
-        ?: 257
+        ?: 260
 
     defaultConfig {
         applicationId = "com.torve.app"
@@ -146,16 +146,16 @@ android {
         }
         create("mobile") {
             dimension = "formFactor"
-            versionName = "1.8.12"
+            versionName = "1.8.18"
             versionCode = 10000 + baseVersionCode
             buildConfigField("Boolean", "HAS_BILLING", "false")
             buildConfigField("Boolean", "SUPPORTS_TV_BILLING", "false")
         }
         create("tv") {
             dimension = "formFactor"
-            versionName = "1.8.16"
+            versionName = "1.8.28"
             val tvBaseVersionCode = providers.gradleProperty("torveUpdaterFixtureBaseVersionCode")
-                .orNull?.toIntOrNull() ?: 287
+                .orNull?.toIntOrNull() ?: 299
             versionCode = 20000 + tvBaseVersionCode
             proguardFile("proguard-tv-rules.pro")
         }

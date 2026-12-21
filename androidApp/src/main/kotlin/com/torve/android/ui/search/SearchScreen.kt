@@ -79,6 +79,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.animation.animateContentSize
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
@@ -208,8 +209,20 @@ fun SearchScreen(
                 .background(MaterialTheme.colorScheme.background)
                 .statusBarsPadding(),
         ) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        var editing by rememberSaveable(recentOwner) { mutableStateOf(false) }
+        val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+        fun closeEditor() {
+            focusManager.clearFocus()
+            editing = false
+        }
+        androidx.activity.compose.BackHandler(isActive && editing && !state.showFilterSheet) { closeEditor() }
+        Column(Modifier.fillMaxWidth().animateContentSize()) {
+        if (editing) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton({ closeEditor() }, Modifier.testTag("search.collapse")) {
+                Icon(Icons.Rounded.ArrowBack, localizedUiText("Back"))
+            }
             com.torve.android.ui.product.MobileSearchField(
+                focusOnOpen = isActive,
                 query = state.query, onQuery = viewModel::updateQuery, onClear = viewModel::clearSearch,
                 onSearch = { rememberQuery(); viewModel.submitSearch() }, recent = recentQueries,
                 placeholder = localizedUiText(if (state.aiSearchEnabled) stringResource(R.string.search_ai_placeholder) else "Search movies and shows"),
@@ -227,13 +240,14 @@ fun SearchScreen(
         }
         SearchBrowseToolbar(
             category = state.category,
+            onOpenSearch = if (editing) null else ({ editing = true }),
             onCategory = viewModel::selectCategory,
             pageGrid = pageGrid,
             activeFilterCount = advancedFilter.activeCount,
             onFilters = viewModel::toggleFilterSheet,
             authenticated = syncState.isAuthenticated,
             summary = localizedUiText(if (state.hasActiveSearch && state.displayItems.isNotEmpty())
-                stringResource(R.string.search_results_count, state.displayItems.size) else "Discover"),
+                stringResource(R.string.search_results_count, state.displayItems.size) else ""),
             onSendToTv = {
                     if (!syncState.isAuthenticated) {
                         Toast.makeText(context, context.getString(R.string.search_create_profile_first), Toast.LENGTH_SHORT).show()
@@ -245,6 +259,7 @@ fun SearchScreen(
         )
 
 
+        }
         when (voiceInputState.phase) {
             VoiceInputPhase.Listening -> {
                 Text(
@@ -296,7 +311,7 @@ fun SearchScreen(
                 androidx.compose.material3.TextButton(onClick = { settingsViewModel.setHideWatched(false) }) { Text(localizedUiText("Show watched")) }
             }
         }
-        if (state.query.length >= 2 && !state.aiSearchEnabled && !isLoading && displayItems.isNotEmpty()) {
+        if (editing && state.query.length >= 2 && !state.aiSearchEnabled && !isLoading && displayItems.isNotEmpty()) {
             androidx.compose.foundation.lazy.LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -478,16 +493,23 @@ internal fun SearchBrowseToolbar(
     summary: String,
     onSendToTv: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSearch: (() -> Unit)? = null,
 ) {
     val categories = listOf(Triple("movie", "Movies", Icons.Rounded.Movie),
         Triple("tv", "TV shows", Icons.Rounded.Tv), Triple("people", "People", Icons.Rounded.People))
     var moreExpanded by remember { mutableStateOf(false) }
     var gridOptions by remember { mutableStateOf(false) }
-    BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        val showSummary = maxWidth >= 340.dp && LocalDensity.current.fontScale <= 1.3f
+    BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = if (onOpenSearch == null) 10.dp else 4.dp, vertical = 4.dp)) {
+        val gap = if (onOpenSearch != null && maxWidth < 324.dp) ((maxWidth - 288.dp) / 6).coerceIn(0.dp, 6.dp) else 6.dp
+        val showSummary = maxWidth >= (if (onOpenSearch == null) 340.dp else 402.dp) && LocalDensity.current.fontScale <= 1.3f
         Row(Modifier.fillMaxWidth().testTag("search.toolbar"),
-            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
+            if (onOpenSearch != null) {
+                IconButton(onOpenSearch, Modifier.size(48.dp).testTag("search.expand")) {
+                    Icon(Icons.Rounded.Search, stringResource(R.string.common_search), tint = Amber)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 categories.forEach { (key, label, icon) ->
                     val selected = category == key
                     androidx.compose.material3.FilledIconToggleButton(
@@ -507,7 +529,7 @@ internal fun SearchBrowseToolbar(
             if (showSummary) Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
                 color = Torve.colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             else Spacer(Modifier.weight(1f))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 BadgedBox(badge = {
                     if (activeFilterCount > 0) Badge(containerColor = Amber, contentColor = Obsidian) { Text("$activeFilterCount") }
                 }) {

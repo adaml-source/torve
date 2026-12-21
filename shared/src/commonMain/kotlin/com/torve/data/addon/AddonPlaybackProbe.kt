@@ -104,7 +104,24 @@ internal class AddonPlaybackProbe(httpClient: HttpClient) {
         } else null
         if (staticError == "error_addon_download_pending") return StreamReadiness.Preparing
         if (staticError != null) return StreamReadiness.Failed(staticError)
-        if (isProviderMessageVideo(target.toString())) return StreamReadiness.Failed("error_addon_download_failed")
+        if (isProviderMessageVideo(target.toString())) {
+            // These are status redirects, even when the listing said "cached".
+            // Keep the original resolver for pending jobs. Never play or log the clip.
+            if (target.host.equals("torrentio.strem.fun", true)) {
+                val name = target.encodedPath.lowercase().removePrefix("/videos/")
+                    .replace(Regex("""(?:_v[0-9]+)?\.mp4$"""), "")
+                when (name) {
+                    "downloading" -> return StreamReadiness.Preparing
+                    "failed_access", "blocked_access" -> return StreamReadiness.Failed("error_addon_access_denied")
+                    "limits_exceeded" -> return StreamReadiness.Failed("error_addon_limit")
+                    "failed_too_big" -> return StreamReadiness.Failed("error_addon_file_too_large")
+                    "failed_rar" -> return StreamReadiness.Failed("error_addon_archive")
+                    "failed_opening", "failed_unavailable", "failed_infringement" ->
+                        return StreamReadiness.Failed("error_addon_unavailable")
+                }
+            }
+            return StreamReadiness.Failed("error_addon_download_failed")
+        }
         if (target.host.equals("slate.elfhosted.com", true)) {
             val reason = when (target.parameters["title"]?.lowercase()) {
                 "too many requests" -> "error_rate_limited"
@@ -148,6 +165,14 @@ internal object AddonPlaybackFilePolicy {
 
 /** Cached resolver links can be inspected; raw downloads and uncached jobs cannot. */
 object AddonTrackInspectionPolicy {
+    // A cached result is still a resolver. Opening it can create a job and use
+    // an account slot. Leave that request to playback or an explicit track check.
+    fun canInspectAutomatically(stream: ParsedStream): Boolean {
+        if (!canInspect(stream)) return false
+        val host = stream.directUrl?.let { runCatching { Url(it).host }.getOrNull() }
+        return !host.equals("torrentio.strem.fun", ignoreCase = true)
+    }
+
     fun canInspect(stream: ParsedStream): Boolean {
         val url = stream.directUrl?.let { runCatching { Url(it) }.getOrNull() } ?: return false
         if (url.protocol.name !in listOf("http", "https") || url.host.isBlank()) return false

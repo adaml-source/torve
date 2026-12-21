@@ -7,6 +7,7 @@ import com.torve.presentation.catalog.RuntimeFilter
 import com.torve.presentation.catalog.SortOption
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaType
+import com.torve.domain.model.HomeSection
 import com.torve.domain.model.CustomSection
 import com.torve.domain.model.ContentAccessContext
 import com.torve.domain.model.ContentPolicyState
@@ -33,6 +34,9 @@ import com.torve.domain.integrations.IntegrationSecretKey
 import com.torve.domain.integrations.IntegrationSecretStore
 import com.torve.presentation.contentpolicy.ContentPolicyFilter
 import com.torve.presentation.settings.SettingsViewModel
+import com.torve.presentation.home.WatchlistSection
+import com.torve.presentation.home.fullPersonalSections
+import com.torve.presentation.watchlist.WatchlistViewModel
 import com.torve.presentation.util.hydrateUpcomingScheduleArtwork
 import com.torve.util.ioDispatcher
 import com.torve.util.mainDispatcher
@@ -44,6 +48,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,11 +77,14 @@ data class SeeAllUiState(
     val filterGenreIds: Set<Int> = emptySet(),
     val filterStudioIds: Set<Int> = emptySet(),
     val preserveSourceOrder: Boolean = false,
+    val genreFilteredBySource: Boolean = false,
 ) {
     /** Items after applying the user's sort + filter selections. */
     val displayedItems: List<MediaItem>
         get() {
-            val filtered = applySortAndFilter(items, sortMode, filterYearFrom, filterYearTo, filterGenreIds, filterStudioIds)
+            // Extension genre pages can omit tags or supply them in the provider's language.
+            val localGenres = if (genreFilteredBySource) emptySet() else filterGenreIds
+            val filtered = applySortAndFilter(items, sortMode, filterYearFrom, filterYearTo, localGenres, filterStudioIds)
                 .filter { filterMinImdb == null || (it.ratings?.imdbScore ?: -1f) >= filterMinImdb }
                 .filter { item -> filterRuntime?.let { range ->
                     item.runtime?.let { minutes ->
@@ -159,6 +168,7 @@ private data class SeeAllFetchPage(
     val nextPage: Int? = null,
     val runtimeFilteredBySource: Boolean = false,
     val preserveSourceOrder: Boolean = false,
+    val genreFilteredBySource: Boolean = false,
 )
 
 internal data class MoreLikeSource(
@@ -268,8 +278,11 @@ class SeeAllViewModel(
     private val integrationSecretStore: IntegrationSecretStore? = null,
     private val traktApi: TraktAuthorizedApi? = null,
     private val searchLists: com.torve.data.trakt.SearchListsRepository? = null,
-    private val addonCatalogPage: (suspend (String, Int) -> com.torve.data.addon.AddonShelfPage)? = null,
+    private val addonCatalogPage: (suspend (String, Int, Int?) -> com.torve.data.addon.AddonShelfPage)? = null,
+    private val queryAddonGenres: Boolean = com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly,
     private val extensionGenrePage: (suspend (String, String, Int) -> com.torve.data.addon.AddonShelfPage)? = null,
+    private val watchlistProvider: (() -> WatchlistViewModel)? = null,
+    private val loadPersonalSection: (suspend (HomeSection) -> List<MediaItem>)? = null,
 ) {
     companion object {
         private const val TMDB_PAGE_SIZE = 20
@@ -308,7 +321,7 @@ class SeeAllViewModel(
     /** One atomic Apply shared with the Movies/Shows filter sheet. */
     fun applyCatalogFilters(filter: CatalogFilter, genreId: Int?) {
         val section = _state.value.sectionId
-        val discovery = discoveryType(section) != null
+        val discovery = discoveryType(section) != null || addonGenreChanged(setOfNotNull(genreId))
         val sort = when (filter.sortBy) {
             SortOption.VOTE_AVERAGE_DESC -> SeeAllSortMode.TMDB_DESC
             SortOption.RELEASE_DATE_DESC -> SeeAllSortMode.YEAR_DESC
@@ -319,7 +332,8 @@ class SeeAllViewModel(
         _state.update { it.copy(filterMinImdb = filter.minRating?.coerceIn(0f, 10f),
             filterYearFrom = filter.year, filterYearTo = filter.yearTo, filterRuntime = filter.runtimeFilter,
             filterGenreIds = setOfNotNull(genreId), sortMode = sort, catalogSort = filter.sortBy,
-            runtimeFilteredBySource = false, items = if (discovery) emptyList() else it.items) }
+            runtimeFilteredBySource = false, genreFilteredBySource = !discovery && it.genreFilteredBySource,
+            items = if (discovery) emptyList() else it.items) }
         if (discovery) loadSection(section, force = true)
         else { hydrateTvMetadataAsync(_state.value.items); requestFilterBackfill() }
     }
@@ -357,17 +371,28 @@ class SeeAllViewModel(
         requestFilterBackfill()
     }
 
-    fun toggleGenre(genreId: Int) {
-        _state.update {
-            val next = if (genreId in it.filterGenreIds) it.filterGenreIds - genreId
-            else it.filterGenreIds + genreId
-            it.copy(filterGenreIds = next)
-        }
-        requestFilterBackfill()
+    private fun addonGenreChanged(next: Set<Int>): Boolean {
+        val state = _state.value
+        return queryAddonGenres && addonCatalogPage != null && state.sectionId.startsWith("addon:") &&
+            state.filterGenreIds.singleOrNull() != next.singleOrNull()
     }
 
-    fun clearGenres() {
-        _state.update { it.copy(filterGenreIds = emptySet()) }
+    fun toggleGenre(genreId: Int) {
+        val current = _state.value.filterGenreIds
+        changeGenres(if (genreId in current) current - genreId else current + genreId)
+    }
+
+    fun clearGenres() = changeGenres(emptySet())
+
+    fun selectGenre(genreId: Int?) = changeGenres(setOfNotNull(genreId))
+
+    private fun changeGenres(next: Set<Int>) {
+        if (next == _state.value.filterGenreIds) return
+        val reload = addonGenreChanged(next)
+        _state.update { it.copy(filterGenreIds = next, genreFilteredBySource = false,
+            items = if (reload) emptyList() else it.items) }
+        if (reload) loadSection(_state.value.sectionId, force = true)
+        else if (next.isNotEmpty()) requestFilterBackfill()
     }
 
     fun toggleStudio(studioId: Int) {
@@ -385,6 +410,7 @@ class SeeAllViewModel(
 
     fun clearFilters() {
         val previous = _state.value
+        val reload = discoveryType(previous.sectionId) != null || addonGenreChanged(emptySet())
         _state.update {
             it.copy(
                 filterYearFrom = null,
@@ -395,10 +421,11 @@ class SeeAllViewModel(
                 filterRuntime = null, catalogSort = null,
                 sortMode = if (it.preserveSourceOrder) SeeAllSortMode.DEFAULT else SeeAllSortMode.IMDB_DESC,
                 runtimeFilteredBySource = false,
-                items = if (discoveryType(it.sectionId) != null) emptyList() else it.items,
+                genreFilteredBySource = false,
+                items = if (reload) emptyList() else it.items,
             )
         }
-        if (discoveryType(previous.sectionId) != null) loadSection(previous.sectionId, force = true)
+        if (reload) loadSection(previous.sectionId, force = true)
     }
 
     private var discoveryRail = false
@@ -423,15 +450,39 @@ class SeeAllViewModel(
         }
         sectionJob = scope.launch {
             try {
-                val page = 1
-                val result = fetchSection(sectionId, page)
-                val filteredItems = applyContentPolicy(sectionId, result.items)
+                val saved = WatchlistSection.forRoute(sectionId)
+                if (saved != null && watchlistProvider != null) {
+                    // Library already scopes the list to the active profile and applies its
+                    // content policy. Keep observing while the local-first Trakt import finishes.
+                    val library = watchlistProvider.invoke()
+                    library.refreshIfIdle()
+                    library.state.map { it.items to it.isLoading }.distinctUntilChanged().collect { (items, loading) ->
+                        if (generation != sectionGeneration) return@collect
+                        val cards = saved.cards(items).toList()
+                        _state.update { current ->
+                            current.copy(
+                                title = saved.section.defaultTitle, items = cards, totalResults = cards.size,
+                                isLoading = loading, hasMore = false, preserveSourceOrder = true,
+                                sortMode = if (current.preserveSourceOrder) current.sortMode else SeeAllSortMode.DEFAULT,
+                            )
+                        }
+                    }
+                    return@launch
+                }
+                val personal = fullPersonalSections[sectionId]
+                val result = if (personal != null && loadPersonalSection != null) {
+                    val items = loadPersonalSection.invoke(personal)
+                    SeeAllFetchPage(personal.defaultTitle, items, false, items.size, preserveSourceOrder = true)
+                } else fetchSection(sectionId, 1)
+                // Home already applies the relevant history or recommendation policy and profile boundary.
+                val filteredItems = if (personal != null) result.items else applyContentPolicy(sectionId, result.items)
                 if (generation != sectionGeneration) return@launch
                 _state.update {
                     it.copy(
                         title = result.title,
                         items = filteredItems,
                         runtimeFilteredBySource = result.runtimeFilteredBySource,
+                        genreFilteredBySource = result.genreFilteredBySource,
                         preserveSourceOrder = result.preserveSourceOrder,
                         sortMode = if (result.preserveSourceOrder && !it.preserveSourceOrder) SeeAllSortMode.DEFAULT else it.sortMode,
                         isLoading = false,
@@ -497,7 +548,7 @@ class SeeAllViewModel(
         val targets = items
             .filter { it.tmdbId != null && ((it.type == MediaType.SERIES && (it.genres.isEmpty() || (needsLegacyStudios && it.studios.isEmpty()))) ||
                 (_state.value.filterRuntime != null && !_state.value.runtimeFilteredBySource && it.runtime == null) ||
-                (_state.value.filterGenreIds.isNotEmpty() && it.genres.isEmpty() && it.genreIds.isEmpty()) ||
+                (_state.value.filterGenreIds.isNotEmpty() && !_state.value.genreFilteredBySource && it.genres.isEmpty() && it.genreIds.isEmpty()) ||
                 ((_state.value.filterYearFrom != null || _state.value.filterYearTo != null) && it.year == null)) }
             .distinctBy { it.tmdbId }
         if (targets.isEmpty()) return
@@ -582,6 +633,7 @@ class SeeAllViewModel(
                 it.copy(
                     items = it.items + newItems,
                     runtimeFilteredBySource = result.runtimeFilteredBySource,
+                    genreFilteredBySource = result.genreFilteredBySource,
                     isLoading = false,
                     page = result.nextPage ?: (it.page + 1),
                     hasMore = result.hasMore,
@@ -657,20 +709,27 @@ class SeeAllViewModel(
         if (sectionId.startsWith("addon:")) {
             val title = pendingItems[sectionId]?.first.orEmpty()
             val seed = pendingItems[sectionId]?.second.orEmpty()
-            if (page == 1 && seed.isNotEmpty()) {
+            val genre = selection.filterGenreIds.singleOrNull()?.takeIf { queryAddonGenres }
+            if (page == 1 && seed.isNotEmpty() && genre == null) {
                 // Home can trim or de-duplicate its preview. Its visible count
                 // is not an upstream cursor. Read the source's first full page
                 // once, merge by identity, then continue using raw source counts.
                 return SeeAllFetchPage(title, seed, addonCatalogPage != null, 0, 2)
             }
-            val result = addonCatalogPage?.invoke(sectionId.removePrefix("addon:"), (page - 2).coerceAtLeast(0))
+            val result = addonCatalogPage?.invoke(sectionId.removePrefix("addon:"), (page - 2).coerceAtLeast(0), genre)
                 ?: return SeeAllFetchPage(title, emptyList(), false, 0)
             val existing = _state.value.items.map { "${it.type}:${it.id}" }.toSet()
             // Some extensions advertise skip but ignore it. Stop a repeated page
             // without dropping the buffered remainder of an unpaginated response.
             val advances = result.items.any { "${it.type}:${it.id}" !in existing }
             val initialSourcePage = page == 2 && result.nextOffset > 0
-            return SeeAllFetchPage(title, result.items, result.hasMore && (advances || initialSourcePage), 0, result.nextOffset + 2)
+            return SeeAllFetchPage(title, result.items, result.hasMore && (page == 1 || advances || initialSourcePage),
+                0, result.nextOffset + 2, genreFilteredBySource = result.genreFilteredBySource)
+        }
+
+        WatchlistSection.forRoute(sectionId)?.let { saved ->
+            val items = saved.cards(watchlistRepo.getAll()).toList()
+            return SeeAllFetchPage(saved.section.defaultTitle, items, false, items.size, preserveSourceOrder = true)
         }
 
         if (sectionId.startsWith("shelf:")) {
@@ -769,30 +828,14 @@ class SeeAllViewModel(
                 val items = enrichRatings(resolveImdbToTmdb(dedupePerShow(raw)))
                 SeeAllFetchPage("Continue Watching", items, false, items.size)
             }
-            "watchlist" -> {
-                val items = watchlistRepo.getAll().map { wl ->
-                    MediaItem(
-                        id = wl.mediaId,
-                        tmdbId = wl.tmdbId,
-                        title = wl.title,
-                        posterUrl = wl.posterUrl,
-                        backdropUrl = wl.backdropUrl,
-                        rating = wl.rating,
-                        year = wl.year,
-                        type = wl.mediaType,
-                    )
-                }
-                SeeAllFetchPage("My Watchlist", items, false, items.size)
-            }
             "recommended" -> {
                 // Recommendations don't paginate from TMDB directly; return what we have
                 SeeAllFetchPage("Recommended For You", emptyList(), false, 0)
             }
             "recently_watched" -> {
-                // Apply the card limit after excluding files/events and grouping
-                // episodes, so they cannot crowd legitimate watched titles out.
+                // Exclude files/events and group episodes without truncating the collection.
                 val raw = watchHistoryRepo.getAll().mapNotNull { it.toCatalogHistoryItemOrNull() }
-                val items = enrichRatings(resolveImdbToTmdb(dedupePerShow(raw).take(80)))
+                val items = enrichRatings(resolveImdbToTmdb(dedupePerShow(raw)))
                 SeeAllFetchPage("Recently Watched", items, false, items.size)
             }
             else -> SeeAllFetchPage(sectionId.replace("_", " "), emptyList(), false, 0)
@@ -989,14 +1032,15 @@ class SeeAllViewModel(
 
     private fun applyContentPolicy(sectionId: String, items: List<MediaItem>): List<MediaItem> {
         val policy = currentPolicy()
+        val saved = WatchlistSection.forRoute(sectionId) != null
         val context = when {
-            sectionId == "watchlist" -> ContentAccessContext.LIBRARY_OR_WATCHLIST
+            saved -> ContentAccessContext.LIBRARY_OR_WATCHLIST
             sectionId == "continue_watching" || sectionId == "recently_watched" || sectionId.startsWith("because_") ->
                 ContentAccessContext.HISTORY_DERIVED
             else -> ContentAccessContext.DEFAULT_DISCOVERY
         }
         val sourceType = when {
-            sectionId == "watchlist" || sectionId == "continue_watching" || sectionId == "recently_watched" ->
+            saved || sectionId == "continue_watching" || sectionId == "recently_watched" ->
                 ContentSourceType.LOCAL_LIBRARY
             else -> ContentSourceType.TMDB
         }

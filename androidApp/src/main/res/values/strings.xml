@@ -35,6 +35,9 @@
     <string name="widget_name">Continue Watching</string>
 
     <!-- Navigation -->
+    <string name="nav_browse">Browse</string>
+    <string name="nav_live_tv">Live TV</string>
+    <string name="home_minutes_left">%1$d min left</string>
     <string name="nav_home">Home</string>
     <string name="nav_search">Search</string>
     <string name="nav_more">More</string>

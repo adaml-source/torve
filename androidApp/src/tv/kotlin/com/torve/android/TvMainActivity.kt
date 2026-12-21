@@ -95,8 +95,10 @@ class TvMainActivity : AppCompatActivity() {
     private var usageStartJob: kotlinx.coroutines.Job? = null
     override fun onStart() {
         super.onStart()
+        com.torve.android.epg.EpgWarmupWorker.tvNavigation()
         usageStartJob = activityScope.launch {
             (application as TorveApp).tvUiReady.await()
+            com.torve.android.epg.EpgWarmupWorker.checkOnActivation(applicationContext)
             usageReporter.start()
         }
     }
@@ -128,6 +130,9 @@ class TvMainActivity : AppCompatActivity() {
     private var lastDirectionalRepeatAtMs = 0L
     private var appControlBackHeld = false
     private var appControlLongBackTriggered = false
+    // The dispatcher may run seconds after the physical press on a busy Fire TV.
+    internal var remoteBackDownTime: Long? = null
+        private set
     private enum class AppControlDialog { EXIT, CONTROLS }
     private var appControlDialog by mutableStateOf<AppControlDialog?>(null)
     private var inputFocusRecoveryNonce by mutableIntStateOf(0)
@@ -148,6 +153,7 @@ class TvMainActivity : AppCompatActivity() {
         if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
             revealStartup()
             com.torve.data.replays.BrowseInput.moved()
+            com.torve.android.epg.EpgWarmupWorker.tvNavigation()
         }
         if (shouldThrottleDirectionalRepeat(event)) return true
         return try {
@@ -208,14 +214,20 @@ class TvMainActivity : AppCompatActivity() {
 
             KeyEvent.ACTION_UP -> {
                 val dialogWasTriggered = appControlLongBackTriggered
+                val held = appControlBackHeld
                 cancelAppControlLongBack()
-                if (!dialogWasTriggered) {
+                if (held && !event.isCanceled && !dialogWasTriggered) {
                     if (appControlDialog != null) {
                         appControlDialog = null
                     } else {
                         // Preserve ordinary short-Back behavior while waiting long
                         // enough to distinguish the explicit app-control shortcut.
-                        onBackPressedDispatcher.onBackPressed()
+                        remoteBackDownTime = event.downTime
+                        try {
+                            onBackPressedDispatcher.onBackPressed()
+                        } finally {
+                            remoteBackDownTime = null
+                        }
                     }
                 }
                 true
@@ -250,22 +262,24 @@ class TvMainActivity : AppCompatActivity() {
     }
 
     private fun shouldThrottleDirectionalRepeat(event: KeyEvent): Boolean {
-        if (
-            event.action != KeyEvent.ACTION_DOWN ||
-            event.repeatCount <= DIRECTIONAL_REPEAT_THROTTLE_AFTER_COUNT
-        ) {
-            return false
-        }
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount == 0) return false
         val keyCode = event.keyCode
-        if (keyCode != KeyEvent.KEYCODE_DPAD_UP && keyCode != KeyEvent.KEYCODE_DPAD_DOWN) return false
-        val eventTime = event.eventTime
-        val elapsedMs = eventTime - lastDirectionalRepeatAtMs
+        if (keyCode !in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) return false
+        // Keep seek and player-specific horizontal repeat handling intact.
+        if (ActivePlaybackState.isFullScreenPlayerVisible &&
+            (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) return false
+        // The event timestamps of queued repeats remain far apart even when
+        // delivered in a single frame. Don't fast-forward through stale input.
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - event.eventTime > 250L) return true
+        if (event.repeatCount <= DIRECTIONAL_REPEAT_THROTTLE_AFTER_COUNT) return false
+        val elapsedMs = now - lastDirectionalRepeatAtMs
         val shouldThrottle = keyCode == lastDirectionalRepeatKeyCode &&
             elapsedMs >= 0 &&
             elapsedMs < DIRECTIONAL_REPEAT_THROTTLE_MS
         if (!shouldThrottle) {
             lastDirectionalRepeatKeyCode = keyCode
-            lastDirectionalRepeatAtMs = eventTime
+            lastDirectionalRepeatAtMs = now
         }
         return shouldThrottle
     }
