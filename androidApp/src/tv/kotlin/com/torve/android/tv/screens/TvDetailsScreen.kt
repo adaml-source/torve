@@ -1,9 +1,19 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package com.torve.android.tv.screens
 
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.KeyEventType
+import com.torve.presentation.apple.ApplePlaybackSynopsis
+import com.torve.presentation.apple.AppleNativeFeatures
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -35,13 +45,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -79,16 +87,12 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.torve.android.R
 import com.torve.android.files.PendingAuthenticatedPlayback
-import com.torve.android.ui.detail.PlexPlaybackControls
 import com.torve.android.ui.detail.initialTracks
 import com.torve.android.ui.detail.plexPlaybackTarget
 import com.torve.android.ui.detail.rememberPlexPlaybackSelection
 import com.torve.android.premium.rememberEffectivePremiumAccessTier
 import com.torve.android.ui.detail.DetailPlaybackReadinessCard
-import com.torve.android.ui.detail.DetailRatingsAttribution
-import com.torve.android.ui.detail.groupPlaybackOptionStreams
 import com.torve.android.ui.detail.streamUiKey
-import com.torve.android.ui.components.mediaItemLazyKey
 import com.torve.android.ui.theme.*
 import com.torve.android.player.DeviceCodecProbe
 import com.torve.android.tv.NotificationType
@@ -96,7 +100,6 @@ import com.torve.android.tv.TvNotificationQueue
 import com.torve.android.tv.launchTvTrailer
 import com.torve.android.tv.components.tvGlassControl
 import com.torve.android.tv.components.TvEpisodePicker
-import com.torve.android.tv.components.TvStreamResultRow
 import com.torve.android.tv.components.TvPlexBadge
 import com.torve.android.tv.components.readTvStreamSortMode
 import com.torve.android.tv.components.tvStreamPresentation
@@ -131,7 +134,6 @@ import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaType
 import com.torve.domain.model.favoriteMediaKey
 import com.torve.android.tv.components.TvSourcePickerSheet
-import com.torve.data.addon.isTorrentOrDebridStream
 import com.torve.data.addon.isUsenetStream
 import com.torve.domain.lanlibrary.NetworkMode
 import com.torve.domain.lanlibrary.PlaybackRoute
@@ -152,7 +154,6 @@ import com.torve.presentation.subscription.SubscriptionViewModel
 import com.torve.presentation.tvhome.DetailSourcePickerLookup
 import com.torve.presentation.tvhome.TvDetailsSourcePickerStateBuilder
 import com.torve.presentation.tvhome.TvSourcePicker
-import com.torve.presentation.tvhome.TvSourcePickerOption
 import com.torve.presentation.tvhome.TvSourcePickerState
 import com.torve.presentation.watchlist.WatchlistMutationState
 import com.torve.presentation.watchlist.WatchlistViewModel
@@ -417,17 +418,20 @@ fun TvDetailsScreen(
     val isSeries = state.mediaItem?.type == MediaType.SERIES
     val hasEpisodes = isSeries && !state.mediaItem?.seasons.isNullOrEmpty()
     val hasPlexControls = plexPlayback.source != null
-    val routeThroughPlexControls = hasEpisodes && plexPlayback.hasSelectableControls
+    val routeThroughPlexControls = hasPlexControls
     val contentRowKeys = tvDetailsContentRowKeys(
         isSeries = isSeries,
-        hasTagline = !state.mediaItem?.tagline.isNullOrBlank(),
-        hasGenres = !state.mediaItem?.genres.isNullOrEmpty(),
-        hasOverview = !state.mediaItem?.overview.isNullOrBlank(),
-        hasDirector = !state.mediaItem?.director.isNullOrBlank(),
+        hasTagline = false, hasGenres = false, hasOverview = false, hasDirector = false,
         hasCast = !state.mediaItem?.cast.isNullOrEmpty(),
         hasPlexControls = hasPlexControls,
         hasEpisodes = hasEpisodes,
     )
+    var episodeFocus by remember(type, id, state.selectedSeason, state.hideUnwatchedSpoilers) { mutableStateOf<DetailEpisodeFocus?>(null) }
+    var episodeOptions by remember(type, id) { mutableStateOf(false) }
+    var moreRequested by remember(type, id) { mutableStateOf(false) }
+    var readSynopsis by remember(type, id) { mutableStateOf(false) }
+    var trackFocus by remember(type, id) { mutableStateOf(false) }
+    var browsingCast by remember(type, id) { mutableStateOf(false) }
     val plexControlsRowIndex = contentRowKeys.indexOf("plex-playback-controls")
     val episodesRowIndex = contentRowKeys.indexOf("episodes")
     val selectedPlexSeason = state.selectedSeason
@@ -659,7 +663,15 @@ fun TvDetailsScreen(
 
     BackHandler(
         enabled = sourcePickerState == null && !showWatchlistPicker && !sourceOperationBlocksDetail,
-        onBack = onBack,
+        onBack = {
+            if (episodeFocus != null || browsingCast || listState.firstVisibleItemIndex > 0) {
+                coroutineScope.launch {
+                    listState.scrollToItem(0)
+                    withFrameNanos { }
+                    runCatching { playFocusRequester.requestFocus() }
+                }
+            } else onBack()
+        },
     )
     BackHandler(enabled = sourceOperationBlocksDetail && !showWatchlistPicker) {
         queueSourceOriginFocusRestore()
@@ -742,13 +754,22 @@ fun TvDetailsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val relatedReturn = rememberRelatedReturn("details:$type:$id")
+    val similarItems = remember(state.mediaItem, state.similar) {
+        state.mediaItem?.let { relatedByAffinity(it, state.similar).take(10) }.orEmpty()
+    }
+    val canRestoreRelated = detailIsResumed && state.mediaItem != null &&
+        sourcePickerState == null && !state.showStreamPicker
+    RestoreRelatedRow(relatedReturn, canRestoreRelated, listState, contentRowKeys.size,
+        similarItems, state.isLoadingSimilar, playFocusRequester)
+
     // Assign entry focus once per title. Background metadata, progress,
     // library-status, and rating updates must never re-focus Watch now.
     // Including modal visibility in the key cancels this one-shot request if
     // the user opens the source chooser in the same frame.
     TvDetailsPrimaryEntryFocus(
         contentId = state.mediaItem?.id,
-        episodeEntry = focusEpisodes || playbackFocusRestoreRequestId > 0L,
+        episodeEntry = relatedReturn.pending != null || focusEpisodes || playbackFocusRestoreRequestId > 0L,
         sourcePickerVisible = sourcePickerState != null || state.showStreamPicker,
         playRequester = playFocusRequester,
     )
@@ -1142,13 +1163,6 @@ fun TvDetailsScreen(
     val artworkUrl = (mediaItem ?: openingCard)?.takeUnless { it.isContentPlaceholder || it.isStubDetail }?.let {
         it.titlelessBackdropUrl ?: it.backdropUrl ?: it.posterUrl
     }
-    val useArtworkColors = !com.torve.android.ui.community.LocalPersonalAppearance.current.active
-    val showSeriesCompactHeader by remember(mediaItem?.id, mediaItem?.type, listState) {
-        derivedStateOf {
-            mediaItem?.type == MediaType.SERIES &&
-                (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 260)
-        }
-    }
     val isInWatchlist = mediaItem?.let { watchlistViewModel.isInWatchlist(it.id) } == true
     val isWatchlistUpdating = mediaItem?.let { watchlistState.isMutatingMedia(it.id) } == true
     val isFavorite = mediaItem?.favoriteMediaKey()?.let { it in mediaFavoritesState.favoriteKeys } == true
@@ -1170,10 +1184,22 @@ fun TvDetailsScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onFocusChanged { onContentFocusStateChanged(it.hasFocus) }
+            .onPreviewKeyEvent { key ->
+            if (key.key != Key.Menu || mediaItem == null || state.showStreamPicker || showWatchlistPicker ||
+                sourcePickerState != null || sourceOperationBlocksDetail) return@onPreviewKeyEvent false
+            if (key.type == KeyEventType.KeyDown && key.nativeKeyEvent.repeatCount == 0) {
+                if (episodeFocus != null || seasonControlsHaveFocus) episodeOptions = true
+                else {
+                    moreRequested = true
+                    if (listState.firstVisibleItemIndex > 0) coroutineScope.launch { listState.scrollToItem(0) }
+                }
+            }
+            true
+        }
+        .onFocusChanged { onContentFocusStateChanged(it.hasFocus) }
             .focusGroup(),
     ) {
-    TvDetailsArtworkLayer(artworkUrl, listState, useArtworkColors, Modifier.matchParentSize())
+    TvDetailBackdrop(artworkUrl, episodeFocus?.episode?.stillUrl, listState, reduceMotion)
     if (openingCard != null) {
         Text(
             text = openingCard.title.ifBlank { stringResource(R.string.common_loading) },
@@ -1187,9 +1213,9 @@ fun TvDetailsScreen(
     }
     TvDetailsScrollViewport(
         listState = listState,
-        contentPadding = PaddingValues(start = 16.dp, top = 20.dp, end = 16.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(start = 36.dp, end = 36.dp, bottom = 24.dp),
         reduceMotion = reduceMotion,
-        seasonControlsHaveFocus = { seasonControlsHaveFocus },
+        seasonControlsHaveFocus = { seasonControlsHaveFocus || trackFocus || episodeFocus != null },
     ) { headerFocus ->
         if (mediaItem != null) {
             val item = mediaItem
@@ -1205,34 +1231,32 @@ fun TvDetailsScreen(
                     plexTitleAudio != null -> plexAudio != null
                     else -> null
                 }
-                TvDetailsHeroLayout(
-                    isSeries = item.type == MediaType.SERIES,
-                    foreground = {
+                val findSource = !isSeries && currentPlexMatch == null && plexMatchResult != null &&
+                    !hasPlexControls && !state.isInLibrary && jellyfinCopies?.titleAvailable != true &&
+                    emby?.titleAvailable != true && !settingsState.canPlayStreams && !state.isLoading
+                Column(Modifier.fillMaxWidth()) {
+                    DetailMasthead(isSeries)
+                    Box(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().graphicsLayer { alpha = if (episodeFocus == null) 1f else 0f },
+                        verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         DetailLogoTitle(item = item)
-                        TvDetailsMetadataRow(item, settingsState.ratingPrefs)
-
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TvDetailsMetadataRow(item, settingsState.ratingPrefs, Modifier.weight(1f, fill = false))
                             com.torve.android.ui.components.LanAvailabilityBadge(title = item.title)
-                            if (item.type == MediaType.SERIES) {
-                                tvSeriesWatchedSummary(state.watchedEpisodes)?.let { label ->
-                                    TvDetailsStatusPill(label)
-                                }
-                            } else if (state.isMarkedWatched) {
-                                TvDetailsStatusPill(stringResource(R.string.tv_watched))
-                            }
+                            if (state.isMarkedWatched) TvDetailsStatusPill(stringResource(R.string.tv_watched))
                         }
-
+                        DetailStory(item.id, item.overview?.takeIf { it.isNotBlank() } ?: item.tagline)
                         FlowRow(
-                            modifier = if (hasEpisodes) {
+                            modifier = if (hasEpisodes || hasPlexControls) {
                                 headerFocus.tvDetailsRowEntry(
                                     listState, if (routeThroughPlexControls) plexControlsRowIndex else episodesRowIndex,
                                     coroutineScope, reduceMotion,
                                 ) { if (routeThroughPlexControls) firstPlexControlRequester else selectedSeasonFocusRequester }
                             } else headerFocus,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            // â"€â"€ Play button with debrid check + loading phases â"€â"€
+                                        // â"€â"€ Play button with debrid check + loading phases â"€â"€
                             val streamLocked = isLockedFeature(TvEntitledFeature.STREAM_PLAYBACK)
                             val contextEpisodeKey = state.streamContextSeason?.let { season ->
                                 state.streamContextEpisode?.let { episode -> episodeKey(season, episode) }
@@ -1250,19 +1274,23 @@ fun TvDetailsScreen(
                                     watchSeason,
                                     watchEpisode,
                                 )
-                                else -> if (state.primaryPlayLabel.equals("Play", ignoreCase = true)) {
-                                    "Watch now"
-                                } else {
-                                    "Watch now · ${state.primaryPlayLabel}"
-                                }
-                            }
-                            TvActionButton(
-                                text = playText,
-                                isPrimary = true,
-                                modifier = Modifier
+                                findSource -> stringResource(R.string.fire_more_source)
+                            state.primaryPlayLabel == "Play" -> stringResource(R.string.detail_watch_now)
+                            else -> localizedUiText(state.primaryPlayLabel)
+                        }
+                        val activeProgress = state.watchProgress?.takeIf {
+                            !it.isWatched() && it.progressPercent > .02f &&
+                                (!isSeries || (it.seasonNumber == watchSeason && it.episodeNumber == watchEpisode))
+                        }
+                        DetailAction(
+                            text = localizedUiText(playText),
+                            icon = if (findSource) Icons.Rounded.Search else Icons.Rounded.PlayArrow,
+                            progress = activeProgress?.progressPercent,
+                            isPrimary = true,
+                            modifier = Modifier
                                     .focusRequester(playFocusRequester)
                                     .onFocusChanged { playActionHasFocus = it.isFocused }
-                                    .focusProperties { left = railFocusRequester },
+                                    .focusProperties { left = FocusRequester.Cancel },
                                 enabled = !isBusy,
                                 onFocused = {
                                     onContentFocused(playFocusRequester)
@@ -1276,14 +1304,15 @@ fun TvDetailsScreen(
                                             if (watchSeason == null || watchEpisode == null) detailViewModel.playNextEpisode()
                                             else openLibrarySources(item, watchSeason, watchEpisode)
                                         } else {
-                                            openLibrarySources(item, null, null)
+                                            openLibrarySources(item, null, null, choose = findSource)
                                         }
                                     }
                                 },
                             )
 
                             if (!item.trailerKey.isNullOrBlank()) {
-                                TvActionButton(
+                                DetailAction(
+                                icon = Icons.Rounded.Movie,
                                     text = stringResource(R.string.tv_action_trailer),
                                     modifier = Modifier.focusRequester(trailerFocusRequester),
                                     onFocused = { onContentFocused(trailerFocusRequester) },
@@ -1299,23 +1328,18 @@ fun TvDetailsScreen(
                             }
 
                             val watchlistLocked = isLockedFeature(TvEntitledFeature.WATCHLIST_EDIT)
-                            TvActionButton(
-                                text = localizedUiText(if (isWatchlistUpdating) {
-                                    stringResource(R.string.common_loading)
-                                } else if (isInWatchlist) {
-                                    if (watchlistLocked) {
-                                        "${stringResource(R.string.tv_action_remove_watchlist)} (Locked)"
-                                    } else {
-                                        stringResource(R.string.tv_action_remove_watchlist)
-                                    }
-                                } else {
-                                    if (watchlistLocked) {
-                                        "${stringResource(R.string.tv_action_add_watchlist)} (Locked)"
-                                    } else {
-                                        stringResource(R.string.tv_action_add_watchlist)
-                                    }
-                                }),
-                                modifier = Modifier.focusRequester(registeredWatchlistFocusRequester),
+                            DetailAction(
+                            icon = when {
+                                watchlistLocked -> Icons.Rounded.Lock
+                                isInWatchlist -> Icons.Rounded.Bookmark
+                                else -> Icons.Rounded.BookmarkBorder
+                            },
+                            text = stringResource(when {
+                                isWatchlistUpdating -> R.string.common_loading
+                                isInWatchlist -> R.string.detail_in_watchlist
+                                else -> R.string.detail_watchlist
+                            }),
+                            modifier = Modifier.focusRequester(registeredWatchlistFocusRequester),
                                 enabled = !isWatchlistUpdating,
                                 onFocused = {
                                     watchlistModalRestoreController.markFocused(watchlistTarget)
@@ -1428,7 +1452,10 @@ fun TvDetailsScreen(
                                         }
                                     })
                                 }
-                                addAll(libraryMenu?.actions.orEmpty().filterNot {
+                                if (!item.overview.isNullOrBlank() || !item.tagline.isNullOrBlank()) {
+                                add(TvDetailsMenuAction("synopsis", context.getString(R.string.fire_synopsis)) { readSynopsis = true })
+                            }
+                            addAll(libraryMenu?.actions.orEmpty().filterNot {
                                     it.id == "library_setup" && seerrAllowed
                                 })
                             }
@@ -1440,13 +1467,15 @@ fun TvDetailsScreen(
                                     screenId = "details:$type:$id",
                                     title = item.title,
                                     actions = moreActions,
+                                requestOpen = moreRequested,
+                                onOpened = { moreRequested = false },
                                     listState = listState,
                                     onContentFocused = onContentFocused,
                                     libraryState = state.takeIf { settingsState.optionalAppFeatures.arrStack || state.isInLibrary },
                                     libraryStatusText = libraryMenu?.statusText,
                                     librarySupportingText = libraryMenu?.supportingText,
                                 )
-                                if (plexAvailable != null) {
+                                if (!hasPlexControls && !findSource && plexAvailable != null) {
                                     TvPlexBadge(available = plexAvailable, audioLanguages = plexAudio.orEmpty(), compact = true)
                                 }
                                 jellyfinCopies?.titleAvailable?.let {
@@ -1455,34 +1484,30 @@ fun TvDetailsScreen(
                                 emby?.titleStatus?.let { TvPlexBadge(it, compact = true, provider = "Emby") }
                             }
 
-                            // Download buttons removed â€" TV is stream-only
-                        }
-
-                    },
-                )
+                            }
+                        if (findSource) Text(stringResource(R.string.fire_not_plex), fontSize = 13.sp, color = DetailMuted)
+                    }
+                    episodeFocus?.let { focused ->
+                        FocusedEpisodeInfo(focused, settingsState.ratingPrefs) { DetailLogoTitle(item) }
+                    }
+                    }
+                }
             }
 
             if (hasPlexControls) {
                 item(key = "plex-playback-controls") {
-                    PlexPlaybackControls(
-                        plexPlayback, tv = true, modifier = Modifier.padding(vertical = 8.dp),
-                        firstActionModifier = if (routeThroughPlexControls) {
-                            Modifier.focusRequester(firstPlexControlRequester)
-                                .tvDetailsRowEntry(listState, 0, coroutineScope, reduceMotion, direction = Key.DirectionUp) {
-                                    playFocusRequester
-                                }
-                        } else Modifier,
-                        lastActionModifier = if (routeThroughPlexControls) {
-                            Modifier.focusRequester(lastPlexControlRequester)
-                                .onFocusChanged {
-                                    lastPlexControlHasFocus = it.isFocused
-                                }
-                                .tvDetailsRowEntry(listState, episodesRowIndex, coroutineScope, reduceMotion) {
-                                    selectedSeasonFocusRequester
-                                }
-                        } else Modifier,
-                        onActionFocused = onContentFocused,
-                    )
+                    DetailPlaybackRow(plexPlayback, item.title, firstPlexControlRequester, lastPlexControlRequester,
+                        onLastFocus = { lastPlexControlHasFocus = it }, onContentFocused = onContentFocused,
+                        chooseSource = {
+                            runPremiumAction(TvEntitledFeature.STREAM_PLAYBACK) {
+                                openLibrarySources(item, plexPrimary.season, plexPrimary.episode, choose = true)
+                            }
+                        },
+                        modifier = Modifier.padding(vertical = 3.dp)
+                            .graphicsLayer { alpha = if (episodeFocus == null) 1f else 0f }
+                            .onFocusChanged { trackFocus = it.hasFocus }
+                            .tvDetailsRowEntry(listState, 0, coroutineScope, reduceMotion, Key.DirectionUp) { playFocusRequester }
+                            .tvDetailsRowEntry(listState, episodesRowIndex, coroutineScope, reduceMotion) { selectedSeasonFocusRequester })
                 }
             }
 
@@ -1511,12 +1536,15 @@ fun TvDetailsScreen(
                             if (extensionSeedJson != null) detailViewModel.selectExtensionSeason(seasonNumber)
                             else item.tmdbId?.let { detailViewModel.loadSeasonDetail(it, seasonNumber) }
                         },
-                        onEpisodeSelected = { season, episode ->
+                        onPreview = { episodeFocus = it },
+                        menuRequested = episodeOptions,
+                        onMenuOpened = { episodeOptions = false },
+                        onEpisodeSelected = { season, episode, choose ->
                             if (openingLibrarySource) return@TvEpisodePicker
                             sourcePickerOriginEpisode = season to episode
                             detailViewModel.selectEpisodeForPlayback(season, episode)
                             resolvingEpisodeTarget = season to episode
-                            openLibrarySources(item, season, episode, choose = true)
+                            openLibrarySources(item, season, episode, choose = choose)
                         },
                         restoreFocusEpisode = pendingEpisodeFocusRestore,
                         isActive = detailIsResumed,
@@ -1560,158 +1588,44 @@ fun TvDetailsScreen(
                 }
             }
 
-            // â"€â"€ Tagline â"€â"€
-            if ("tagline" in contentRowKeys) {
-                item(key = "tagline") {
-                    Text(
-                        text = "\"${item.tagline}\"",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Amber.copy(alpha = 0.8f),
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(top = 20.dp, bottom = 10.dp),
-                    )
-                }
-            }
-
-            // â"€â"€ Genre pills â"€â"€
-            if ("genres" in contentRowKeys) {
-                item(key = "genres") {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(top = if (item.tagline.isNullOrBlank()) 20.dp else 0.dp, bottom = 12.dp),
-                    ) {
-                        item.genres.take(5).forEach { genre ->
-                            Text(
-                                text = genre.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Snow,
-                                modifier = Modifier
-                                    .background(Gunmetal, RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // â"€â"€ Multi-source ratings â"€â"€
-            // â"€â"€ Overview â"€â"€
-            if ("overview" in contentRowKeys) {
-                item(key = "overview") {
-                    com.torve.android.ui.community.FullSynopsis(item)
-                }
-            }
-
-            // â"€â"€ Director â"€â"€
-            if ("director" in contentRowKeys) {
-                item(key = "director") {
-                    val directorId = item.directorId
-                    val directorReq = directorRequester
-                    var directorFocused by remember { mutableStateOf(false) }
-                    val directorBorderColor by animateColorAsState(
-                        targetValue = if (directorFocused) Amber else Color.Transparent,
-                        label = "directorBorder",
-                    )
-                    val directorModifier = if (directorId != null) {
-                        Modifier
-                            .padding(bottom = 10.dp)
-                            .border(2.dp, directorBorderColor, RoundedCornerShape(10.dp))
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (directorFocused) Amber.copy(alpha = 0.16f) else Color.Transparent)
-                            .focusRequester(directorReq)
-                            .onFocusChanged {
-                                directorFocused = it.isFocused
-                                if (it.isFocused) onContentFocused(directorReq)
+            val director = item.director
+            if (item.cast.isNotEmpty() || !director.isNullOrBlank()) {
+                item(key = if (isSeries) "cast_secondary" else "cast") {
+                    Column(Modifier.fillMaxWidth().onFocusChanged { browsingCast = it.hasFocus }.focusGroup()) {
+                        Row(Modifier.padding(top = 5.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (item.cast.isNotEmpty()) Text(stringResource(R.string.tv_detail_cast), color = Snow,
+                                fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                            if (!director.isNullOrBlank()) {
+                                var directorFocus by remember { mutableStateOf(false) }
+                                val directorId = item.directorId
+                                Text(stringResource(R.string.tv_detail_director) + " · " + director,
+                                    modifier = Modifier.then(if (directorId != null) Modifier.focusRequester(directorRequester)
+                                        .onFocusChanged { directorFocus = it.isFocused }
+                                        .border(1.5.dp, if (directorFocus) DetailGold else Color.Transparent, RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            detailViewModel.leaveDetail()
+                                            onCastClick(directorId, director)
+                                        } else Modifier).padding(6.dp),
+                                    color = if (directorFocus) DetailGold else DetailMuted, fontSize = 13.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {
-                                detailViewModel.leaveDetail(); onCastClick(directorId, item.director.orEmpty())
+                        }
+                        LazyRow(state = castListState, horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            contentPadding = PaddingValues(vertical = 3.dp)) {
+                            itemsIndexed(item.cast, key = { index, member -> "${member.id}:$index" }) { index, member ->
+                                TvCastCard(
+                                    modifier = if (index == 0) Modifier.focusRequester(castEntryRequester)
+                                        .focusProperties { left = FocusRequester.Cancel } else Modifier,
+                                    name = member.name, character = member.character, profileUrl = member.profileUrl,
+                                    onClick = { if (member.id > 0) { detailViewModel.leaveDetail(); onCastClick(member.id, member.name) } },
+                                )
                             }
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                    } else {
-                        Modifier.padding(bottom = 10.dp)
-                    }
-                    Row(modifier = directorModifier) {
-                        Text(
-                            text = stringResource(R.string.tv_detail_director) + "  ",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Silver,
-                        )
-                        Text(
-                            text = item.director.orEmpty(),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = Snow,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-
-            // â"€â"€ Cast â"€â"€
-            if ("cast" in contentRowKeys) {
-                item(key = "cast") {
-                    Text(
-                        text = stringResource(R.string.tv_detail_cast),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Silver,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
-                    LazyRow(
-                        state = castListState,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        contentPadding = PaddingValues(start = 8.dp, end = 16.dp),
-                        modifier = Modifier.padding(bottom = 16.dp),
-                    ) {
-                        items(item.cast.take(12), key = { it.id }) { member ->
-                            TvCastCard(
-                                modifier = if (member.id == item.cast.first().id) Modifier.focusRequester(castEntryRequester) else Modifier,
-                                name = member.name,
-                                character = member.character,
-                                profileUrl = member.profileUrl,
-                                onClick = { if (member.id > 0) { detailViewModel.leaveDetail(); onCastClick(member.id, member.name) } },
-                            )
                         }
                     }
                 }
             }
 
-            // â"€â"€ Episode picker for series â"€â"€
-            if ("cast_secondary" in contentRowKeys) {
-                item(key = "cast_secondary") {
-                    Text(
-                        text = stringResource(R.string.tv_detail_cast),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Silver,
-                        modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
-                    )
-                    LazyRow(
-                        state = castListState,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(start = 8.dp, end = 16.dp),
-                        modifier = Modifier.padding(bottom = 16.dp),
-                    ) {
-                        items(item.cast.take(10), key = { it.id }) { member ->
-                            TvCastCard(
-                                modifier = if (member.id == item.cast.first().id) Modifier.focusRequester(castEntryRequester) else Modifier,
-                                name = member.name,
-                                character = member.character,
-                                profileUrl = member.profileUrl,
-                                onClick = { if (member.id > 0) { detailViewModel.leaveDetail(); onCastClick(member.id, member.name) } },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // â"€â"€ Similar titles â"€â"€
-            val similarItems = state.similar
-                .filterNot { similar ->
-                    similar.id == item.id ||
-                        (similar.tmdbId != null && item.tmdbId != null && similar.tmdbId == item.tmdbId)
-                }
-                .take(10)
             when {
                 similarItems.isNotEmpty() -> item(key = "similar") {
                     Text(
@@ -1720,11 +1634,10 @@ fun TvDetailsScreen(
                         color = Silver,
                         modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
                     )
-                    if (relatedPreview) com.torve.android.tv.components.TvFocusPreviewGrid(
-                        items = similarItems, screenId = "details:$type:$id", columns = 6,
-                        singleRow = true,
-                        railFocusRequester = railFocusRequester, entryRequester = remember { FocusRequester() },
-                        modifier = Modifier.fillMaxWidth().height(430.dp), onContentFocused = onContentFocused,
+                    TvDetailsRelatedRow(
+                        items = similarItems, screenId = "details:$type:$id", preview = relatedPreview,
+                        target = relatedReturn, active = canRestoreRelated,
+                        rail = railFocusRequester, onContentFocused = onContentFocused,
                         onExitUp = {
                             coroutineScope.launch {
                                 val rowKey = tvDetailsRelatedReturnRow(
@@ -1747,18 +1660,6 @@ fun TvDetailsScreen(
                             }
                         },
                         onClick = onMediaClick)
-                    else LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(start = 8.dp, end = 16.dp),
-                        modifier = Modifier.padding(bottom = 16.dp),
-                    ) {
-                        itemsIndexed(similarItems, key = { index, item -> mediaItemLazyKey(item, index) }) { _, similar ->
-                            TvSimilarCard(
-                                item = similar,
-                                onClick = { onMediaClick(similar) },
-                            )
-                        }
-                    }
                 }
                 state.isLoadingSimilar -> item(key = "similar_loading") {
                     Column(modifier = Modifier.padding(top = 20.dp, bottom = 16.dp)) {
@@ -2012,6 +1913,23 @@ fun TvDetailsScreen(
     // Download toast now rendered by TvNotificationQueue in TvRoot
 
     } // end LazyColumn
+
+    if (mediaItem != null) {
+        Box(Modifier.align(Alignment.BottomCenter)) {
+            DetailHints(episodeFocus != null, playActionHasFocus, episodeFocus != null || browsingCast || listState.firstVisibleItemIndex > 0)
+        }
+        if (readSynopsis) {
+            var story by remember(mediaItem.id, settingsState.personalDataUserId, settingsState.appLanguage) {
+                mutableStateOf(ApplePlaybackSynopsis(mediaItem.title, mediaItem.overview.orEmpty()))
+            }
+            LaunchedEffect(mediaItem.id, settingsState.personalDataUserId, settingsState.appLanguage) {
+                story = AppleNativeFeatures(org.koin.mp.KoinPlatform.getKoin())
+                    .fullSynopsis(mediaItem, null, null, mediaItem.overview.orEmpty())
+            }
+            com.torve.android.ui.community.SynopsisDialog(story, false, false) { readSynopsis = false }
+        }
+    }
+
 
     if (state.showStreamPicker && state.streams.isNotEmpty() && state.preparing == null &&
         !state.isResolving && !showCinematicSourceLoading) {
@@ -2347,8 +2265,9 @@ private suspend fun buildDetailPickerState(
 }
 
 @Composable
-private fun TvSimilarCard(
+internal fun TvSimilarCard(
     item: MediaItem,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -2358,7 +2277,7 @@ private fun TvSimilarCard(
         ?: item.backdropUrl?.takeIf { it.isNotBlank() }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(120.dp)
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
@@ -2670,8 +2589,7 @@ private fun DetailLogoTitle(item: MediaItem) {
                 }
             },
             modifier = Modifier
-                .fillMaxWidth(0.55f)
-                .heightIn(min = if (item.type == MediaType.SERIES) 44.dp else 62.dp, max = if (item.type == MediaType.SERIES) 70.dp else 104.dp),
+                .width(if (item.type == MediaType.SERIES) 229.dp else 278.dp).height(62.dp),
         )
         return
     }
@@ -2679,8 +2597,8 @@ private fun DetailLogoTitle(item: MediaItem) {
     Text(
         text = item.title,
         style = MaterialTheme.typography.headlineMedium.copy(
-            fontSize = 38.sp,
-            lineHeight = 42.sp,
+            fontSize = 30.sp,
+            lineHeight = 32.sp,
             letterSpacing = 0.6.sp,
         ),
         color = Snow,
@@ -2762,7 +2680,7 @@ private fun TvCastCard(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
-            .width(74.dp)
+            .width(120.dp)
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
             .onFocusChanged { focused = it.isFocused }
@@ -2775,7 +2693,7 @@ private fun TvCastCard(
     ) {
         Box(
             modifier = Modifier
-                .size(56.dp)
+                .size(74.dp)
                 .background(
                     if (focused) Amber.copy(alpha = 0.16f) else Color.Transparent,
                     CircleShape,
@@ -2809,7 +2727,7 @@ private fun TvCastCard(
         Spacer(Modifier.height(4.dp))
         Text(
             text = name,
-            style = MaterialTheme.typography.labelSmall,
+            fontSize = 12.sp, lineHeight = 14.sp,
             color = if (focused) Amber else Snow,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -2817,7 +2735,7 @@ private fun TvCastCard(
         character?.let {
             Text(
                 text = it,
-                style = MaterialTheme.typography.labelSmall,
+                fontSize = 12.sp, lineHeight = 14.sp,
                 color = Silver,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -2829,9 +2747,7 @@ private fun TvCastCard(
 @Composable
 internal fun TvRatingChip(label: String, value: String, iconRes: Int? = null) {
     Row(
-        modifier = Modifier
-            .tvGlassControl(focused = false, cornerRadius = 8.dp)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+        modifier = Modifier.padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

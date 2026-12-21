@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -98,6 +99,18 @@ fun TvHomeLayoutScreen(
     }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    // The settings browser restores this list's viewport. Its first button can
+    // be off screen (and disposed) after a reorder. Restore by identity, not index.
+    var lastControl by rememberSaveable { mutableStateOf("create_custom") }
+    val entryKey = remember(entryFocusRequester) {
+        lastControl.takeIf { key ->
+            key == "reset" || key == "hero_movie" || key == "hero_tv" || rows.any { it.key == key }
+        } ?: "create_custom"
+    }
+    fun focused(key: String, requester: FocusRequester) {
+        if (embedded) lastControl = key
+        onContentFocused(requester)
+    }
     var editor by remember { mutableStateOf<CustomSection?>(null) }
     var creatingSection by remember { mutableStateOf(false) }
     var editorOrigin by remember { mutableStateOf<FocusRequester?>(null) }
@@ -117,6 +130,15 @@ fun TvHomeLayoutScreen(
 
     LaunchedEffect(entryFocusRequester) {
         onFirstContentRequester(entryFocusRequester)
+        if (embedded) {
+            val index = when (entryKey) {
+                "create_custom" -> 1
+                "hero_movie", "hero_tv" -> HOME_LAYOUT_STATIC_ITEM_COUNT - 1
+                "reset" -> HOME_LAYOUT_STATIC_ITEM_COUNT + rows.size
+                else -> HOME_LAYOUT_STATIC_ITEM_COUNT + rows.indexOfFirst { it.key == entryKey }
+            }
+            if (listState.layoutInfo.visibleItemsInfo.none { it.index == index }) listState.scrollToItem(index)
+        }
     }
     DisposableEffect(Unit) {
         onEntryFocusReadyChanged(false)
@@ -148,13 +170,13 @@ fun TvHomeLayoutScreen(
         }
 
         item(key = "create_custom") {
-            val requester = if (embedded) entryFocusRequester else remember { FocusRequester() }
+            val requester = if (embedded && entryKey == "create_custom") entryFocusRequester else remember { FocusRequester() }
             TvSettingCard(
                 title = stringResource(R.string.tv_home_layout_create_custom),
                 subtitle = if (embedded) "+" else stringResource(R.string.tv_home_layout_create_custom_subtitle),
                 modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
                 focusRequester = requester,
-                onFocused = { onContentFocused(requester) },
+                onFocused = { focused("create_custom", requester) },
                 onClick = {
                     if (editor == null) {
                         creatingSection = true
@@ -182,16 +204,16 @@ fun TvHomeLayoutScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Movies" to "movie", "TV Shows" to "tv").forEach { (label, type) ->
                     val enabled = if (type == "movie") settingsState.moviesHeroEnabled else settingsState.showsHeroEnabled
-                    val requester = remember("hero_$type") { FocusRequester() }
+                    val requester = if (embedded && entryKey == "hero_$type") entryFocusRequester else remember(type) { FocusRequester() }
                     TvSettingCard(title = com.torve.android.tv.components.tvSettingsLabel("Show featured hero · $label"), subtitle = com.torve.android.tv.components.tvSettingsLabel(if (enabled) "On" else "Off"),
                         modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
-                        focusRequester = requester, onFocused = { onContentFocused(requester) },
+                        focusRequester = requester, onFocused = { focused("hero_$type", requester) },
                         onClick = { settingsViewModel.setCatalogueHeroEnabled(type, !enabled) })
                 }
             }
         }
         itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
-            val requester = remember(row.key) { FocusRequester() }
+            val requester = if (embedded && entryKey == row.key) entryFocusRequester else remember(row.key) { FocusRequester() }
             val builtIn = (row as? TvHomeLayoutEntry.BuiltIn)?.config
             val custom = (row as? TvHomeLayoutEntry.Custom)?.section
             fun move(direction: Int) {
@@ -216,7 +238,7 @@ fun TvHomeLayoutScreen(
                 isCustom = custom != null,
                 railFocusRequester = railFocusRequester,
                 focusRequester = requester,
-                onContentFocused = onContentFocused,
+                onContentFocused = { focused(row.key, it) },
                 isMoveMode = movingSectionKey == row.key,
                 onToggleMoveMode = { movingSectionKey = row.key },
                 onExitMoveMode = { movingSectionKey = null },
@@ -236,13 +258,13 @@ fun TvHomeLayoutScreen(
 
         // Reset to Defaults
         item(key = "reset") {
-            val requester = remember("hl_reset") { FocusRequester() }
+            val requester = if (embedded && entryKey == "reset") entryFocusRequester else remember { FocusRequester() }
             TvSettingCard(
                 title = stringResource(R.string.tv_home_layout_reset),
                 subtitle = stringResource(R.string.tv_home_layout_reset_subtitle),
                 modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
                 focusRequester = requester,
-                onFocused = { onContentFocused(requester) },
+                onFocused = { focused("reset", requester) },
                 onClick = { homeViewModel.resetSections() },
             )
         }

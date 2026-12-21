@@ -678,7 +678,13 @@ internal fun TvNavHost(
                 handoffEpisode = initialEpisode,
                 focusEpisodes = focusEpisodes,
                 railFocusRequester = latestRailFocusRequester,
-                onBack = latestOnBackToFocusOrigin,
+                onBack = {
+                    // A related title is nested inside this detail stack. Keep the
+                    // original Home, Search or See All origin for the final Back.
+                    if (navController.previousBackStackEntry?.destination?.route == TvRoutes.DETAILS) {
+                        navController.popBackStack()
+                    } else latestOnBackToFocusOrigin()
+                },
                 onFirstContentRequester = { latestOnFirstContentRequester(TvRoutes.DETAILS, it) },
                 onContentFocused = { latestOnContentFocused(TvRoutes.DETAILS, it) },
                 onContentFocusStateChanged = latestOnDetailsContentFocusStateChanged,
