@@ -109,7 +109,7 @@ private fun OnNowTile(
             .width(280.dp)
             .height(120.dp)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .then(if (railFocusRequester != null) Modifier.focusProperties { left = railFocusRequester } else Modifier)
+            .then(if (railFocusRequester != null) Modifier.focusProperties { left = FocusRequester.Cancel } else Modifier)
             .background(container, RoundedCornerShape(12.dp))
             .border(1.dp, borderColor, RoundedCornerShape(12.dp))
             .onFocusChanged {
