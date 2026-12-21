@@ -30,6 +30,12 @@ internal data class TvSettingsChoice(
 @Composable
 internal fun TvSettingsChoiceDialog(choice: TvSettingsChoice, dismiss: () -> Unit) {
     val selectedIndex = choice.options.indexOfFirst { it.first == choice.selected }.coerceAtLeast(0)
+    if (fireSettings) {
+        BrowsePanel(parityLabel(choice.title), parityLabel("Settings"), choice.options.map { (id, name) ->
+            BrowseItem(parityLabel(name), chosen = choice.selected == id) { choice.select(id); dismiss() }
+        }, root = false, initial = selectedIndex, onBack = dismiss)
+        return
+    }
     val requesters = remember(choice) { choice.options.map { FocusRequester() } }
     val cancel = remember { FocusRequester() }
     val scroll = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)

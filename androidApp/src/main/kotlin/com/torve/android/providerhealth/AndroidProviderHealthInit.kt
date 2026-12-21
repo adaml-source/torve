@@ -35,6 +35,7 @@ import com.torve.presentation.providerhealth.PandaDownloadClientProviderHealthCh
 import com.torve.presentation.providerhealth.PandaUsenetProviderHealthChecker
 import com.torve.presentation.providerhealth.PandaUsenetProviderProviderHealthChecker
 import com.torve.presentation.providerhealth.PlexJellyfinProviderHealthChecker
+import com.torve.presentation.providerhealth.LibraryProviderHealthChecker
 import com.torve.presentation.providerhealth.ProviderHealthCoordinator
 import com.torve.presentation.providerhealth.ProviderHealthRefreshOnSettings
 import com.torve.presentation.providerhealth.SimklProviderHealthChecker
@@ -182,7 +183,27 @@ class AndroidProviderHealthInit(
         }
 
         // ── Plex / Jellyfin (composite probe) ─────────────────────────
-        coordinator.register(
+        if (com.torve.android.BuildConfig.FLAVOR.equals("amazonTv", ignoreCase = true) &&
+            libraryService is com.torve.data.integrations.CompositeLibraryOverlayService) {
+            // Do not attribute a cached composite failure to the wrong service.
+            if (repository.entries.value.any { it.providerKey == "library:plex_jellyfin" }) {
+                repository.remove(com.torve.domain.providerhealth.ProviderHealthCategory.PLEX_JELLYFIN, "library:plex_jellyfin")
+            }
+            val plex = libraryService.plex
+            coordinator.register(LibraryProviderHealthChecker("library:plex", "Plex") {
+                plex.probeSavedServers() ?: run {
+                    val url = prefs.getString("plex_server_url")
+                    if (url.isNullOrBlank()) null else plex.probeConnection(
+                        url, secretStore.get(IntegrationSecretKey.PLEX_ACCESS_TOKEN).orEmpty())
+                }
+            })
+            coordinator.register(LibraryProviderHealthChecker("library:jellyfin", "Jellyfin") {
+                libraryService.jellyfin.probeSavedServers()
+            })
+            coordinator.register(LibraryProviderHealthChecker("library:emby", "Emby") {
+                org.koin.java.KoinJavaComponent.getKoin().get<com.torve.data.integrations.EmbyLibrary>().probeSavedServers()
+            })
+        } else coordinator.register(
             PlexJellyfinProviderHealthChecker(
                 serverUrlSource = {
                     val plex = runCatching { prefs.getString("plex_server_url") }.getOrNull()

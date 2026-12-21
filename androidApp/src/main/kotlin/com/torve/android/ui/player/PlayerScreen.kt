@@ -304,6 +304,7 @@ fun PlayerScreen(
     // isInPipMode is a Compose mutableStateOf — reads trigger recomposition automatically.
     val isInPip = ActivePlaybackState.isInPipMode
     var showControls by remember { mutableStateOf(true) }
+    val controlsReveal = remember { TvControlsReveal() }
     var orientationRotateFrom by remember { mutableStateOf<Int?>(null) }
     // Hide controls in PiP; restore when leaving PiP.
     LaunchedEffect(isInPip) {
@@ -397,6 +398,9 @@ fun PlayerScreen(
     var currentPosterUrl by remember { mutableStateOf(posterUrl) }
     var currentWatchSessionId by remember { mutableStateOf<String?>(null) }
     val mobileActiveSheet = mobileSheetStack.lastOrNull()
+    val inLiveBrowser = !isTv && (mobileActiveSheet == MobilePlaybackSheet.Guide || mobileActiveSheet == MobilePlaybackSheet.ChannelList)
+    val inGuide = mobileActiveSheet == MobilePlaybackSheet.Guide
+    var touchLocked by remember(currentUrl) { mutableStateOf(false) }
     var autoFallbackInProgress by remember { mutableStateOf(false) }
     var currentStreamHostKey by remember { mutableStateOf(StreamRuntimeTelemetry.keyForUrl(url)) }
     // These holders must remain stable for the lifetime of the engine listener.
@@ -1239,6 +1243,7 @@ fun PlayerScreen(
                 topMenuFocusTick++
                 true
             }
+            !isTv && touchLocked -> { touchLocked=false; showControls=true; true }
             !isTv && mobileActiveSheet != null -> {
                 when (val result = reduceMobilePlaybackBack(showControls, mobileSheetStack)) {
                     is MobilePlaybackBackResult.Update -> {
@@ -2214,9 +2219,32 @@ fun PlayerScreen(
         else -> (engine as? ExoPlayerEngine)?.getPlaybackRuntimeInfo()
     }
     val supportsLiveBufferControl = isLiveChannelPlayback && engine is ExoPlayerEngine
-    val displayedCurrentProgramme = activeReplayProgramme ?: livePlaybackContext.currentProgramme
+    val mobileStation = livePlaybackContext.currentChannel
+    val currentListings by androidx.compose.runtime.key(mobileStation,channelsState.selectedPlaylistId) { androidx.compose.runtime.produceState<List<com.torve.domain.model.EpgProgramme>>(
+        emptyList(), mobileStation, channelsState.selectedPlaylistId, channelsState.guideProgrammes, channelsState.epgState,
+    ) {
+        value = emptyList()
+        if (!isTv && mobileStation != null && isLiveChannelPlayback) {
+            val owner = mobileStation.playlistId.ifBlank { channelsState.selectedPlaylistId.orEmpty() }
+            if (owner.isBlank() || owner != channelsState.selectedPlaylistId) return@produceState
+            val cached = channelsViewModel.guideProgrammesForChannel(mobileStation)
+            value = cached
+            val direct = channelsViewModel.getProgrammesForChannelsDirect(owner,listOf(com.torve.domain.model.EnrichedChannel(mobileStation)))
+            value = (com.torve.domain.model.programmesForEpgChannel(direct,owner,mobileStation) + cached)
+                .distinctBy { it.startTime }.sortedBy { it.startTime }
+        }
+    }
+    }
+    val liveTime by androidx.compose.runtime.produceState(System.currentTimeMillis(), mobileStation, isLiveChannelPlayback) {
+        while(isLiveChannelPlayback) {
+            value=System.currentTimeMillis()
+            kotlinx.coroutines.delay(30_000L - value % 30_000L)
+        }
+    }
+    val displayedCurrentProgramme = activeReplayProgramme ?: currentListings.firstOrNull { liveTime in it.startTime until it.endTime }
+        ?: livePlaybackContext.currentProgramme?.takeIf { liveTime in it.startTime until it.endTime }
     val displayedNextProgramme = if (activeReplayProgramme == null) {
-        livePlaybackContext.nextProgramme
+        currentListings.firstOrNull { it.startTime > liveTime } ?: livePlaybackContext.nextProgramme?.takeIf { it.startTime > liveTime }
     } else {
         null
     }
@@ -2337,11 +2365,15 @@ fun PlayerScreen(
         requestPlayback(replayUrl)
     }
 
+    var browsedGroup by remember(currentUrl,channelsState.selectedPlaylistId) { mutableStateOf<String?>(null) }
+    val mobileGroup = browsedGroup ?: livePlaybackContext.currentCategoryName.orEmpty()
+    val mobileGroups = remember(channelsState.categories, channelsState.hiddenCategories) {
+        channelsState.categories.map { it.name }.filterNot { it in channelsState.hiddenCategories || it.startsWith("VOD:") }.distinct()
+    }
     LaunchedEffect(
-        mobileActiveSheet,
-        isLiveChannelPlayback,
-        channelsState.selectedPlaylistId,
-        livePlaybackContext.currentCategoryName,
+        inLiveBrowser, mobileActiveSheet == MobilePlaybackSheet.CurrentChannelGuide,
+        isLiveChannelPlayback, channelsState.selectedPlaylistId, mobileGroup, channelsState.epgState,
+        channelsState.isLoadingGuide, channelsState.xxxEnabled, channelsState.hiddenCategories,
     ) {
         if (isTv) return@LaunchedEffect
         val sheet = mobileActiveSheet
@@ -2362,8 +2394,8 @@ fun PlayerScreen(
             return@LaunchedEffect
         }
         val playlistId = channelsState.selectedPlaylistId
-        val categoryName = livePlaybackContext.currentCategoryName
-        if (playlistId.isNullOrBlank() || categoryName.isNullOrBlank()) {
+        val categoryName = mobileGroup
+        if (playlistId.isNullOrBlank()) {
             mobileCategoryChannels = emptyList()
             mobileGuideProgrammes = emptyMap()
             mobileSheetLoading = false
@@ -2373,16 +2405,43 @@ fun PlayerScreen(
         mobileSheetLoading = true
         mobileSheetError = null
         try {
-            val channels = channelsViewModel.getChannelsForCategoryDirect(playlistId, categoryName)
-            mobileCategoryChannels = channels
-            mobileGuideProgrammes = if (
-                sheet == MobilePlaybackSheet.Guide ||
-                sheet == MobilePlaybackSheet.CurrentChannelGuide
-            ) {
-                channelsViewModel.getProgrammesForChannelsDirect(playlistId, channels)
-            } else {
-                emptyMap()
+            val channels = withContext(Dispatchers.IO) {
+                val rows = if (categoryName.isBlank()) channelsViewModel.getDisplayChannels()
+                    else channelsViewModel.getCategoryBrowseChannels(playlistId, categoryName)
+                rows.filter { it.channel.playlistId.isBlank() || it.channel.playlistId == playlistId }
+                    .distinctBy { it.channel.url }
+            }.ifEmpty {
+                if (browsedGroup == null) listOfNotNull(livePlaybackContext.currentEnrichedChannel) else emptyList()
             }
+            mobileCategoryChannels = channels
+            val cached = channelsState.guideProgrammes
+            val direct = mutableMapOf<String,List<com.torve.domain.model.EpgProgramme>>()
+            val first = channels.filter { it.channel.url==currentUrl }.plus(channels.take(32)).distinct()
+            val remaining = channels - first.toSet()
+            for (batch in listOf(first, remaining)) {
+                if (batch.isEmpty()) continue
+                direct.putAll(channelsViewModel.getProgrammesForChannelsDirect(playlistId,batch))
+                val snapshot = withContext(Dispatchers.Default) {
+                    val now=System.currentTimeMillis()
+                    val map = cached.toMutableMap()
+                    for ((key, entries) in direct) {
+                        val previous = cached[key].orEmpty()
+                        map[key] = if (previous.isEmpty()) entries else (entries + previous)
+                            .distinctBy { it.startTime }.sortedBy { it.startTime }
+                    }
+                    val items = channels.map { item ->
+                        val entries = com.torve.domain.model.programmesForEpgChannel(map,playlistId,item.channel)
+                        item.copy(currentProgramme=entries.firstOrNull { now in it.startTime until it.endTime }
+                            ?: item.currentProgramme?.takeIf { now in it.startTime until it.endTime },
+                            nextProgramme=entries.firstOrNull { it.startTime > now } ?: item.nextProgramme?.takeIf { it.startTime > now })
+                    }
+                    items to map
+                }
+                mobileCategoryChannels=snapshot.first
+                mobileGuideProgrammes=snapshot.second
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             mobileCategoryChannels = emptyList()
             mobileGuideProgrammes = emptyMap()
@@ -2434,6 +2493,23 @@ fun PlayerScreen(
                         }
                     }
                     return@onPreviewKeyEvent true // consume both KeyDown and KeyUp
+                }
+
+                if (isTv && (keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)) {
+                    val native = keyEvent.nativeKeyEvent
+                    val canReveal = !showControls && !playerModalVisible &&
+                        !segmentActionOwnsActivationKey(isTv, focusCoordinator.currentRegion, keyEvent.key)
+                    if (controlsReveal.consume(
+                            keyCode = native.keyCode,
+                            down = keyEvent.type == KeyEventType.KeyDown,
+                            repeated = native.repeatCount > 0,
+                            canReveal = canReveal,
+                        ) {
+                            resetSeekAcceleration()
+                            showControls = true
+                            controlsInteractionTick++
+                        }
+                    ) return@onPreviewKeyEvent true
                 }
 
                 // Back key: on TV, KeyDown starts a long-press coroutine (800ms → exit).
@@ -2609,12 +2685,7 @@ fun PlayerScreen(
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         resetSeekAcceleration()
-                        if (isTv) {
-                            // First OK press shows controls; user then presses play/pause explicitly
-                            showControls = true
-                        } else {
-                            togglePlayback()
-                        }
+                        if (!isTv) togglePlayback()
                         true
                     }
                     Key.Spacebar, Key.MediaPlayPause -> {
@@ -2668,6 +2739,7 @@ fun PlayerScreen(
                 },
             ),
     ) {
+        MobileLiveViewport(inLiveBrowser, inGuide) {
         PlayerVideoSurface(
             useMpv = useMpv,
             engine = engine,
@@ -2693,7 +2765,8 @@ fun PlayerScreen(
                 if (exoPlayerView === view) exoPlayerView = null
             },
         )
-        if (shouldShowPlayerCinematicLoading(currentUrl, firstFrameAtMs, errorMessage)) {
+        }
+        if (shouldShowPlayerCinematicLoading(currentUrl, firstFrameAtMs, errorMessage) && !inLiveBrowser) {
             PlayerCinematicLoading(
                 title = currentTitle.ifBlank { title },
                 backdropUrl = backdropUrl,
@@ -3205,7 +3278,7 @@ fun PlayerScreen(
             PausedVideoDetails(playbackMetadata?.mediaItem, currentTitle, currentSeasonNumber, currentEpisodeNumber,
                 if (showOverview) PlaybackMetadataStore.synopsis(replayOwner, mediaId, parsedMediaType,
                     currentSeasonNumber, currentEpisodeNumber)?.overview else null,
-                currentPosition, duration, playbackSpeed, isTv)
+                currentPosition, duration, playbackSpeed, isTv, settingsState.ratingPrefs, replayOwner)
         }
         // Controls overlay
         if (showControls && !tvModalOverlayOpen && isTv) {
@@ -3838,14 +3911,20 @@ fun PlayerScreen(
             }
         }
 
-        if (showControls && !isTv) {
+        if (showControls && touchLocked && !isTv) {
+            androidx.compose.material3.Button(
+                onClick={touchLocked=false},
+                modifier=Modifier.align(Alignment.TopEnd).padding(24.dp)
+            ) { Text(com.torve.android.ui.community.parityLabel("Unlock")) }
+        }
+        if (showControls && !isTv && !touchLocked && mobileActiveSheet == null) {
             val seekPreviewPositionMs = if (isSeeking && duration > 0L) {
                 (sliderPosition * duration).toLong().coerceIn(0L, duration)
             } else {
                 currentPosition
             }
-            val showGuideAction = isLiveChannelPlayback && livePlaybackContext.currentChannel != null
-            val showChannelListAction = false
+            val showGuideAction = isLiveChannelPlayback
+            val showChannelListAction = isLiveChannelPlayback
             val showFavoriteAction = isLiveChannelPlayback && livePlaybackContext.currentChannel != null
             val showPlaybackTransport = !isLiveChannelPlayback ||
                 activeReplayProgramme != null ||
@@ -3866,6 +3945,10 @@ fun PlayerScreen(
 
             MobilePlayerControlsOverlay(
                 pausedStory = pausedStory,
+                onLock = { touchLocked=true;showControls=false },
+                currentShow = displayedCurrentProgramme,
+                nextShow = displayedNextProgramme,
+                guideClock = liveTime,
                 title = currentTitle,
                 badgeUrl = livePlaybackContext.currentChannel?.tvgLogo ?: currentPosterUrl.ifBlank { null },
                 subtitle = buildPlayerProgrammeLine(
@@ -3881,8 +3964,8 @@ fun PlayerScreen(
                 showChannelListAction = showChannelListAction,
                 castAvailable = castAvailable,
                 isCasting = castService.isCasting,
-                showSubtitleAction = subtitleTracks.isNotEmpty(),
-                showAudioAction = audioTracks.isNotEmpty(),
+                showSubtitleAction = isLiveChannelPlayback || subtitleTracks.isNotEmpty(),
+                showAudioAction = isLiveChannelPlayback || audioTracks.isNotEmpty(),
                 showFavoriteAction = showFavoriteAction,
                 showSettingsAction = availableMobileSettings.isNotEmpty(),
                 showPlaybackTransport = showPlaybackTransport,
@@ -3897,14 +3980,7 @@ fun PlayerScreen(
                 onBack = ::requestExitPlayer,
                 onOpenPictureFormat = { showMobileSheet(MobilePlaybackSheet.Picker(MobilePlaybackPicker.PICTURE_FORMAT)) },
                 onRotateOrientation = { rotatePlayerOrientation() },
-                onOpenGuide = {
-                    val targetSheet = if (livePlaybackContext.currentChannel != null) {
-                        MobilePlaybackSheet.CurrentChannelGuide
-                    } else {
-                        MobilePlaybackSheet.Guide
-                    }
-                    showMobileSheet(targetSheet)
-                },
+                onOpenGuide = { showMobileSheet(MobilePlaybackSheet.Guide) },
                 onOpenChannelList = { showMobileSheet(MobilePlaybackSheet.ChannelList) },
                 onOpenMenu = { showMobileSheet(MobilePlaybackSheet.QuickActions) },
                 onOpenSynopsis = { showSynopsis = true },
@@ -3944,7 +4020,39 @@ fun PlayerScreen(
             )
         }
 
-        if (!isTv && mobileActiveSheet != null) {
+        if (inLiveBrowser) {
+            MobileLiveBrowser(
+                grid=inGuide, groups=mobileGroups, group=mobileGroup, playlist=channelsState.selectedPlaylistId.orEmpty(),
+                selectGroup={ name ->
+                    if (name != mobileGroup) {
+                        mobileCategoryChannels=emptyList()
+                        mobileGuideProgrammes=emptyMap()
+                        browsedGroup=name
+                    }
+                },
+                station=mobileStation,current=displayedCurrentProgramme,next=displayedNextProgramme,time=liveTime,playing=isPlaying,
+                rows=mobileCategoryChannels,schedules=mobileGuideProgrammes,loading=mobileSheetLoading,error=mobileSheetError,
+                switch={ guide ->
+                    mobileSheetStack=mobileSheetStack.dropLast(1) + if(guide) MobilePlaybackSheet.Guide else MobilePlaybackSheet.ChannelList
+                },
+                close={ mobileSheetStack=emptyList();showControls=true },toggle=togglePlayback,
+                retry={ channelsViewModel.ensureEpgLoaded(forceRefresh=true) },
+                tune={ channel ->
+                    if (channel.url == currentUrl) { mobileSheetStack=emptyList();showControls=true }
+                    else {
+                        browsedGroup?.let {channelsViewModel.loadCategoryChannels(it)}
+                        switchToLiveChannel(channel)
+                    }
+                },
+                favorite={ station ->
+                    channelsViewModel.toggleFavorite(station)
+                    mobileCategoryChannels=mobileCategoryChannels.map {
+                        if(it.channel.url==station.url) it.copy(channel=it.channel.copy(isFavorite=!station.isFavorite)) else it
+                    }
+                },
+                canReplay=::canReplayProgramme, replay=::replayProgramme,
+            )
+        } else if (!isTv && mobileActiveSheet != null) {
             MobilePlaybackSheetHost(
                 plexQuality = plexQuality,
                 activeSheet = mobileActiveSheet,

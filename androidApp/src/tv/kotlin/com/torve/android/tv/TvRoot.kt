@@ -547,6 +547,7 @@ fun TvRoot(
     var pendingSettingsAppLinkItemId by remember { mutableStateOf<String?>(null) }
     var canonicalSettingsEntryAction by remember { mutableStateOf<String?>(null) }
     var canonicalSettingsEntryNonce by remember { mutableIntStateOf(0) }
+    var attentionShortcutNonce by remember { mutableIntStateOf(0) }
     var pendingUnlockFeature by remember { mutableStateOf<TvEntitledFeature?>(null) }
     var suppressBackToHome by remember { mutableStateOf(false) }
     val requestLifetimeUnlock: (TvEntitledFeature) -> Unit = remember {
@@ -632,7 +633,8 @@ fun TvRoot(
     // Use the same persisted feature policy for the menu and mounted content.
     val topLevelRoutes = remember(settingsState.optionalAppFeatures, settingsState.optionalAppFeaturesLoaded, serverLibrariesConfigured) {
         com.torve.android.tv.nav.enabledTvNavigationRoutes(tvTopDestinations.map { it.route },
-            settingsState.optionalAppFeatures, settingsState.optionalAppFeaturesLoaded, serverLibrariesConfigured).toSet()
+            settingsState.optionalAppFeatures, settingsState.optionalAppFeaturesLoaded, serverLibrariesConfigured,
+            respectLivePreference = com.torve.android.tv.screens.fireSettings).toSet()
     }
     val visibleTopDestinations = tvTopDestinations.filter { it.route in topLevelRoutes }
     LaunchedEffect(settingsState.optionalAppFeaturesLoaded, settingsState.optionalAppFeatures.channels) {
@@ -2774,6 +2776,12 @@ fun TvRoot(
                             pendingSettingsDestinationReturnItemId = null
                         }
                         selectedTopRoute = route
+                        if (route == TvRoutes.SETTINGS && providersNeedAttention && com.torve.android.tv.screens.fireSettings) {
+                            settingsDestination = TvSettingsDestination.MAIN
+                            canonicalSettingsEntryAction = "tests"
+                            canonicalSettingsEntryNonce++
+                            attentionShortcutNonce = canonicalSettingsEntryNonce
+                        }
                         // Move focus into the content area — same as onMoveToContent.
                         // Previously Enter/Center only selected the tab but left focus
                         // on the rail, so the user couldn't enter content pages.
@@ -3224,6 +3232,7 @@ fun TvRoot(
                                             focusRestoreTrigger++
                                         }
                                         TvIptvScreen(
+                                            previewAllowed = !TvPremiumAccess.isPremiumLocked(TvEntitledFeature.STREAM_PLAYBACK, accessTier),
                                             drawBackground = false,
                                             viewModel = channelsViewModel,
                                             railFocusRequester = railFocusRequester,
@@ -3324,6 +3333,13 @@ fun TvRoot(
                                     )
 
                                     TvRoutes.LIBRARY -> TvLibraryScreen(
+                                        onFindTitle = {
+                                            selectedTopRoute = TvRoutes.SEARCH
+                                            highlightedTopRoute = TvRoutes.SEARCH
+                                            confirmedTopRoute = TvRoutes.SEARCH
+                                            pendingContentEntryRoute = TvRoutes.SEARCH
+                                            focusRestoreTrigger++
+                                        },
                                         onOpenEpisode = { item, season, episode ->
                                             pushFocusReturnEntry(TvRoutes.LIBRARY)
                                             if (!navController.openExtensionDetailIfNeeded(item, tv = true, season = season, episode = episode)) {
@@ -3450,6 +3466,7 @@ fun TvRoot(
                                             settingsMainState.SaveableStateProvider("settings-main:$signedInUserId:$activeProfileId") {
                                             TvSettingsScreen(
                                                 entryAction = canonicalSettingsEntryAction,
+                                                providerAttentionEntryNonce = attentionShortcutNonce,
                                                 entryNonce = canonicalSettingsEntryNonce,
                                                 onEntryConsumed = { canonicalSettingsEntryAction = null },
                             onWebReplaySettingsClick = { navController.navigate("web_replay_settings") },
@@ -3462,6 +3479,12 @@ fun TvRoot(
                             },
                             onCloudBackupClick = { navController.navigate("tv_cloud_backup") },
                             onProfilesClick = { navController.navigate(TvRoutes.PROFILES) },
+                            onProfileChanged = {
+                                selectedTopRoute = TvRoutes.HOME
+                                highlightedTopRoute = TvRoutes.HOME
+                                confirmedTopRoute = TvRoutes.HOME
+                                pendingContentEntryRoute = TvRoutes.HOME
+                            },
                             onJellyfinClick = {
                                 selectedTopRoute = TvRoutes.JELLYFIN; highlightedTopRoute = TvRoutes.JELLYFIN; confirmedTopRoute = TvRoutes.JELLYFIN
                                 pendingContentEntryRoute = TvRoutes.JELLYFIN; focusRestoreTrigger++

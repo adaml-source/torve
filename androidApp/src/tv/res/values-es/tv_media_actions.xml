@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_settings_playlist_edit">Editar lista de reproducción</string>
+    <string name="tv_settings_playlist_saving">Guardando…</string>
+    <string name="tv_settings_playlist_saved">Lista actualizada</string>
+    <string name="tv_settings_playlist_new_password">Nueva contraseña</string>
+    <string name="tv_settings_playlist_keep_password">Déjalo en blanco para conservar la contraseña guardada.</string>
+    <string name="tv_menu_play_trailer">Ver tráiler</string>
+    <string name="tv_preview_trailers">Reproducir tráileres en la vista previa</string>
+    <string name="tv_preview_trailers_hint">Pulsa Reproducir/Pausa para ampliar la vista previa a pantalla completa. Pulsa Atrás para volver.</string>
+    <string name="tv_preview_trailers_on">Activar tráileres en la vista previa</string>
+    <string name="tv_preview_trailers_off">Desactivar tráileres en la vista previa</string>
+    <string name="tv_preview_sound">Sonido de tráileres en la vista previa</string>
+    <string name="tv_preview_sound_on">Activar sonido de los tráileres</string>
+    <string name="tv_preview_sound_off">Silenciar tráileres</string>
+    <string name="tv_preview_delay">Espera antes del tráiler</string>
+    <string name="tv_preview_now">De inmediato</string>
+    <string name="tv_preview_youtube">Usar YouTube como alternativa</string>
+    <string name="tv_preview_source_hint">Torve prefiere los tráileres de tus servidores. Si no hay ninguno y YouTube está desactivado, se mantiene el póster. Puedes elegir Ver tráiler en el menú.</string>
+</resources>

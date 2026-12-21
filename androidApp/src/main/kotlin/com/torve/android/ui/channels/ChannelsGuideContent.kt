@@ -44,7 +44,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.torve.android.ui.components.TorveSearchField
-import com.torve.android.ui.components.mobileGlassSurface
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,6 +84,7 @@ fun ChannelsGuideContent(
     canReplayProgramme: (Channel, EpgProgramme) -> Boolean = { _, _ -> false },
     onProgrammePlay: ((Channel, EpgProgramme) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    playingUrl: String? = null,
 ) {
     if (isLoading) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -186,7 +189,7 @@ fun ChannelsGuideContent(
                 modifier = Modifier
                     .width(CHANNEL_COL_WIDTH)
                     .height(TIME_HEADER_HEIGHT)
-                    .background(MaterialTheme.colorScheme.background),
+                    .background(if (playingUrl != null) Color(0xFF171B22) else MaterialTheme.colorScheme.background),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -204,7 +207,7 @@ fun ChannelsGuideContent(
                     .height(TIME_HEADER_HEIGHT)
                     .horizontalScroll(scrollState),
             ) {
-                TimeHeaderRow(baseTime, timelineWidthDp, now, visibleStart, minOf(range.end, visibleEnd))
+                TimeHeaderRow(baseTime, timelineWidthDp, now, visibleStart, minOf(range.end, visibleEnd), scrollState)
             }
         }
 
@@ -224,7 +227,11 @@ fun ChannelsGuideContent(
         }
 
         // Channel rows with timeline
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        val initialStation = remember(playingUrl, filteredChannels) {
+            filteredChannels.indexOfFirst { it.channel.url == playingUrl }.coerceAtLeast(0)
+        }
+        val vertical = androidx.compose.foundation.lazy.rememberLazyListState(initialStation)
+        LazyColumn(modifier = Modifier.fillMaxSize(), state = vertical) {
             items(filteredChannels, key = { "guide_${it.channel.playlistId}_${it.channel.url}" }) { enriched ->
                 val progs = remember(enriched.channel, guideProgrammes) {
                     programmesForEpgChannel(guideProgrammes, enriched.channel.playlistId, enriched.channel)
@@ -233,7 +240,8 @@ fun ChannelsGuideContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(ROW_HEIGHT),
+                        .height(ROW_HEIGHT)
+                        .background(if (enriched.channel.url == playingUrl) Amber.copy(alpha=.10f) else androidx.compose.ui.graphics.Color.Transparent),
                 ) {
                     // Fixed channel column
                     ChannelCell(
@@ -250,6 +258,7 @@ fun ChannelsGuideContent(
                     ) {
                         ProgrammeTimeline(
                             channel = enriched.channel,
+                            scroll = scrollState,
                             programmes = progs,
                             baseTime = baseTime,
                             endTime = range.end,
@@ -276,8 +285,9 @@ fun ChannelsGuideContent(
 }
 
 @Composable
-private fun TimeHeaderRow(baseTime: Long, totalWidth: Dp, now: Long, first: Long, last: Long) {
+private fun TimeHeaderRow(baseTime: Long, totalWidth: Dp, now: Long, first: Long, last: Long, scroll: ScrollState) {
     val nowLineColor = Amber
+    val nowOffset = ((now - baseTime) / 60000f * PIXELS_PER_MINUTE).dp
     Box(modifier = Modifier.width(totalWidth).height(TIME_HEADER_HEIGHT)) {
         for (hourTime in first until last step GUIDE_HALF_HOUR) {
             val offsetDp = ((hourTime - baseTime) / 60_000f * PIXELS_PER_MINUTE).dp
@@ -294,16 +304,46 @@ private fun TimeHeaderRow(baseTime: Long, totalWidth: Dp, now: Long, first: Long
                 color = if (isNowHour) Amber else Torve.colors.textTertiary,
                 modifier = Modifier
                     .offset(x = offsetDp + 4.dp)
+                    .layout { child, constraints ->
+                        val label = child.measure(constraints)
+                        layout(label.width, label.height) {
+                            val start = offsetDp.roundToPx()
+                            val marker = nowOffset.roundToPx()
+                            val badge = maxOf(scroll.value, marker - 24.dp.roundToPx())
+                            val clear = marker !in scroll.value..(scroll.value + scroll.viewportSize) ||
+                                start + label.width < badge || start > badge + 50.dp.roundToPx()
+                            if (start >= scroll.value - 4.dp.roundToPx() && clear) label.placeRelative(0,0)
+                        }
+                    }
                     .padding(top = 8.dp),
             )
         }
 
-        // NOW indicator line
-        val nowOffset = ((now - baseTime) / 60000f * PIXELS_PER_MINUTE).dp
+        // The label stays inside the viewport when the line is at the left edge.
+        Text(
+            text = remember(now / 60_000L) {
+                java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(now)
+            },
+            color = Color.Black,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            modifier = Modifier.layout { child, constraints ->
+                val label = child.measure(constraints)
+                layout(label.width, label.height) {
+                    val edge = scroll.value
+                    val marker = nowOffset.roundToPx()
+                    if (marker in edge..(edge + scroll.viewportSize)) {
+                        label.placeRelative((marker-label.width/2).coerceIn(edge,maxOf(edge,edge+scroll.viewportSize-label.width)), 2.dp.roundToPx())
+                    }
+                }
+            }.background(Amber, RoundedCornerShape(6.dp)).padding(horizontal=6.dp,vertical=2.dp)
+        )
         Box(
             modifier = Modifier
                 .offset(x = nowOffset)
                 .width(2.dp)
+                .padding(top = 22.dp)
                 .fillMaxHeight()
                 .background(nowLineColor),
         )
@@ -376,6 +416,7 @@ private fun ChannelCell(
 @Composable
 private fun ProgrammeTimeline(
     channel: Channel,
+    scroll: ScrollState,
     programmes: List<EpgProgramme>,
     baseTime: Long,
     endTime: Long,
@@ -402,6 +443,7 @@ private fun ProgrammeTimeline(
                     start = Offset(nowX, 0f),
                     end = Offset(nowX, size.height),
                     strokeWidth = 2f * density.density,
+                    alpha = 0.30f,
                 )
 
                 // Draw hour grid lines
@@ -428,7 +470,7 @@ private fun ProgrammeTimeline(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(vertical = 4.dp, horizontal = 2.dp)
-                    .mobileGlassSurface(RoundedCornerShape(10.dp), quiet = true)
+                    .background(Torve.colors.inputBackground.copy(alpha=.55f), RoundedCornerShape(8.dp))
                     .clickable(onClick = onPlay),
                 contentAlignment = Alignment.CenterStart,
             ) {
@@ -436,7 +478,7 @@ private fun ProgrammeTimeline(
                     text = stringResource(R.string.channels_no_programme),
                     style = MaterialTheme.typography.labelSmall,
                     color = Torve.colors.textHint,
-                    modifier = Modifier.offset(x = ((visibleStart - baseTime) / 60_000f * PIXELS_PER_MINUTE).dp)
+                    modifier = Modifier.offset { androidx.compose.ui.unit.IntOffset(scroll.value, 0) }
                         .padding(horizontal = 8.dp),
                 )
             }
@@ -454,7 +496,7 @@ private fun ProgrammeTimeline(
                     val canReplay = isPast && canReplayProgramme(channel, prog)
 
                     val bgColor = when {
-                        isCurrent -> Amber.copy(alpha = 0.2f)
+                        isCurrent -> Amber.copy(alpha = 0.15f)
                         isPast -> Torve.colors.inputBackground.copy(alpha = 0.3f)
                         else -> Torve.colors.inputBackground.copy(alpha = 0.7f)
                     }
@@ -466,8 +508,13 @@ private fun ProgrammeTimeline(
                             .testTag("guide_programme_${prog.startTime}")
                             .fillMaxHeight()
                             .padding(end = 3.dp)
-                            .mobileGlassSurface(RoundedCornerShape(10.dp), selected = isCurrent, quiet = true, tint = bgColor)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(bgColor)
                             .drawBehind {
+                                if (isCurrent) {
+                                    val progress = ((now-slot.startTime).toFloat()/(slot.endTime-slot.startTime).coerceAtLeast(1)).coerceIn(0f,1f)
+                                    drawLine(Amber, Offset(0f,size.height),Offset(progress*size.width,size.height),4.dp.toPx())
+                                }
                                 // Left border accent for current programme
                                 if (isCurrent) {
                                     drawRect(
@@ -488,7 +535,21 @@ private fun ProgrammeTimeline(
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        Column {
+                        // Keep the text inside the visible part of a programme. Reading scroll
+                        // during measurement avoids recomposing every visible row on each drag.
+                        Column(Modifier.layout { child, constraints ->
+                            val left = startOffset.roundToPx() - scroll.value
+                            val cut = (-left).coerceAtLeast(0)
+                            val marker = ((now - slot.startTime) / 60_000f * PIXELS_PER_MINUTE).dp.roundToPx()
+                            val inset = if (isCurrent && marker in cut..(cut + 18.dp.roundToPx())) marker else cut
+                            val boundedInset = inset.coerceAtMost(constraints.maxWidth)
+                            val visible = minOf(constraints.maxWidth - boundedInset,
+                                scroll.viewportSize - maxOf(0, left) - 12.dp.roundToPx()).coerceAtLeast(0)
+                            val label = child.measure(constraints.copy(minWidth = 0, maxWidth = visible))
+                            layout(constraints.maxWidth, label.height) {
+                                if (visible >= 26.dp.roundToPx()) label.placeRelative(boundedInset, 0)
+                            }
+                        }) {
                             if (canReplay) {
                                 Text(
                                     text = localizedUiText("Replay"),
@@ -521,7 +582,7 @@ private fun ProgrammeTimeline(
                             Text(
                                 text = timeText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Torve.colors.textTertiary,
+                                color = Torve.colors.textSecondary,
                                 maxLines = 1,
                             )
                         }

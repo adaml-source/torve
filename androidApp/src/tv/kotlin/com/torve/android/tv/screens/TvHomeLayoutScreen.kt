@@ -84,6 +84,7 @@ fun TvHomeLayoutScreen(
     homeViewModel: HomeViewModel = koinInject(),
     settingsViewModel: SettingsViewModel = koinInject(),
     keywordSearchService: KeywordSearchService = koinInject(),
+    embedded: Boolean = false,
 ) {
     BackHandler { onBack() }
     val configs by homeViewModel.sectionConfigs.collectAsState()
@@ -125,12 +126,12 @@ fun TvHomeLayoutScreen(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 40.dp, top = 20.dp, end = 40.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = if (embedded) PaddingValues(bottom = 14.dp) else PaddingValues(start = 40.dp, top = 20.dp, end = 40.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(if (embedded) 1.dp else 8.dp),
     ) {
         // Title
         item(key = "title") {
-            TvSettingCard(
+            if (!embedded) TvSettingCard(
                 title = stringResource(R.string.tv_home_layout_title),
                 subtitle = "",
                 modifier = Modifier
@@ -147,10 +148,10 @@ fun TvHomeLayoutScreen(
         }
 
         item(key = "create_custom") {
-            val requester = remember { FocusRequester() }
+            val requester = if (embedded) entryFocusRequester else remember { FocusRequester() }
             TvSettingCard(
                 title = stringResource(R.string.tv_home_layout_create_custom),
-                subtitle = stringResource(R.string.tv_home_layout_create_custom_subtitle),
+                subtitle = if (embedded) "+" else stringResource(R.string.tv_home_layout_create_custom_subtitle),
                 modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
                 focusRequester = requester,
                 onFocused = { onContentFocused(requester) },
@@ -169,7 +170,7 @@ fun TvHomeLayoutScreen(
         }
 
         item(key = "reorder_hint") {
-            Text(
+            if (!embedded) Text(
                 text = stringResource(R.string.tv_home_layout_instructions),
                 style = MaterialTheme.typography.bodySmall,
                 color = Ash,
@@ -561,14 +562,16 @@ private fun HomeSectionRow(
                 onClick = onToggle,
             )
             .zIndex(if (focused) 1f else 0f)
-            .scale(scale)
+            .scale(if (fireSettings) 1f else scale)
             .border(
                 width = 2.dp,
                 color = borderColor,
                 shape = RoundedCornerShape(16.dp),
             )
             .background(
-                color = if (focused) Graphite.copy(alpha = 0.5f) else Charcoal.copy(alpha = 0.5f),
+                color = if (fireSettings) {
+                    if (focused) Color(0xFF30291B) else Color.Transparent
+                } else if (focused) Graphite.copy(alpha = 0.5f) else Charcoal.copy(alpha = 0.5f),
                 shape = RoundedCornerShape(16.dp),
             )
             .padding(horizontal = 18.dp, vertical = 9.dp),
@@ -585,7 +588,7 @@ private fun HomeSectionRow(
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.SemiBold,
             )
-            Text(
+            if (!fireSettings || isMoveMode) Text(
                 text = com.torve.android.tv.components.tvSettingsLabel(if (isMoveMode) {
                     "UP/DOWN: reorder  •  LEFT or OK: finish"
                 } else if (isCustom) {

@@ -2,6 +2,7 @@ package com.torve.android.ui.watchlist
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -117,6 +118,7 @@ fun ServerLibraryScreen(provider: String = "", fixedServer: String? = null, pare
 }
 
 @Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 internal fun ServerLibraryBrowse(location: ServerLocation, controller: ServerLibraryViewModel, owner: String, tv: Boolean,
     showBack: Boolean, onBack: () -> Unit, onSetup: () -> Unit, onOpen: (ServerLibraryEntry, ServerLibraryConnection) -> Unit,
     rail: FocusRequester?, onFirst: (FocusRequester) -> Unit, onFocus: (FocusRequester) -> Unit, autoFocus: Boolean, modifier: Modifier, onSwitchServer: ((ServerLibraryConnection) -> Unit)? = null, focusPreview: Boolean = false,
@@ -161,6 +163,17 @@ internal fun ServerLibraryBrowse(location: ServerLocation, controller: ServerLib
             }
         }
     }
+    var inResults by remember { mutableStateOf(false) }
+    fun posterFocused(item: ServerLibraryEntry, requester: FocusRequester) {
+        lastFocused = item.id
+        inResults = true
+        onFocus(requester)
+        if (tv && state.nextOffset != null && !state.isLoading && state.error == null &&
+            state.entries.takeLast(columns * 2).any { it.id == item.id }) controller.loadMore()
+    }
+    BackHandler(enabled = tv && inResults && menu == null) {
+        runCatching { first.requestFocus() }
+    }
     fun options(item: ServerLibraryEntry) {
         lastFocused = item.id
         state.connection?.let { server -> onOptions(item, server) {
@@ -177,7 +190,8 @@ internal fun ServerLibraryBrowse(location: ServerLocation, controller: ServerLib
             snapshotFlow { window.isWindowFocused }.first { it }; withFrameNanos { }; runCatching { first.requestFocus() }
         }
     }
-    LaunchedEffect(location.id, state.entries.size) {
+    // Appending a page must not move remote focus back to a previously selected title.
+    LaunchedEffect(location.id, state.entries.isNotEmpty()) {
         val id = lastFocused ?: return@LaunchedEffect
         if (tv && state.entries.any { it.id == id }) {
             withFrameNanos { }
@@ -187,7 +201,8 @@ internal fun ServerLibraryBrowse(location: ServerLocation, controller: ServerLib
     }
     LaunchedEffect(search) { if (search && lastFocused == null) { withFrameNanos { }; runCatching { searchFocus.requestFocus() } } }
     Column(modifier.fillMaxSize().testTag("library.server.browser").background(MaterialTheme.colorScheme.background)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = if (tv) 20.dp else 12.dp, vertical = 4.dp)
+        Row(Modifier.fillMaxWidth().onFocusChanged { if (it.hasFocus) inResults = false }.focusGroup()
+            .padding(horizontal = if (tv) 30.dp else 12.dp, vertical = 4.dp)
             .onKeyEvent { event ->
                 if (tv && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown &&
                     !search && state.query.text.isBlank() && state.entries.isNotEmpty()) {
@@ -202,7 +217,7 @@ internal fun ServerLibraryBrowse(location: ServerLocation, controller: ServerLib
                 ServerLibraryAction(title, { if (state.sections.size > 1) menu = "section" }, tv,
                     modifier = (if (!showBack || tv) Modifier.focusRequester(first) else Modifier)
                         .focusProperties {
-                            if (rail != null) left = rail
+                            if (rail != null) left = FocusRequester.Cancel
                             if (tv && (search || state.query.text.isNotBlank())) down = searchFocus
                             else if (state.entries.isNotEmpty()) down = entryPoster
                         }.onFocusChanged { if (it.isFocused) onFocus(first) },
@@ -303,30 +318,38 @@ internal fun ServerLibraryBrowse(location: ServerLocation, controller: ServerLib
             else stringResource(R.string.server_library_imdb_progress, state.entries.size, state.imdbChecked),
             Modifier.padding(horizontal = 20.dp, vertical = 4.dp).testTag("library.server.filters.progress"),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (!imdbFiltering) state.totalCount?.let { Text(parityLabel(if (it == 1) "1 title" else "$it titles"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (tv) HorizontalDivider(Modifier.padding(horizontal = 30.dp), color = Color.White.copy(alpha = .12f))
+        if (tv && !focusPreview && !search && state.query.text.isEmpty() && location.parent == null && location.person == null) {
+            val current = state.entries.firstOrNull { it.id == lastFocused } ?: state.entries.firstOrNull()
+            if (current != null) {
+                val entry = state.connection?.let { posterPresentation(current, it) } ?: current
+                ServerLibraryBanner(entry, scope)
+            }
+        }
+        if (!tv && !imdbFiltering) state.totalCount?.let { Text(parityLabel(if (it == 1) "1 title" else "$it titles"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         key(state.connection?.key, state.section, state.query) {
         if (tv && focusPreview) ServerLibraryFocusPreviewGrid(state.entries, scope, columns, lastFocused,
             firstPoster, if (search || state.query.text.isNotBlank()) searchFocus else first, rail, requesters,
-            Modifier.weight(1f).testTag("library.server.grid"), onFocused = { item, requester -> lastFocused = item.id; onFocus(requester) },
+            Modifier.weight(1f).testTag("library.server.grid"), onFocused = ::posterFocused,
             onOpen = { item -> state.connection?.let { onOpen(item, it) } }, onOptions = ::options, registerEntry = registerPreviewEntry, presentation = { item -> state.connection?.let { posterPresentation(item, it) } ?: item }, footer = {
                 if (state.isLoading) Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 if (state.error != null) Column { Text(parityLabel(state.error.orEmpty())); ServerLibraryAction(parityLabel("Try again"), controller::reload, true) }
                 if (!state.isLoading && state.entries.isEmpty() && state.error == null) Text(if (imdbFiltering && state.nextOffset != null) stringResource(R.string.server_library_imdb_continue) else parityLabel("No matching titles. Try another search or filter."))
-                if (state.nextOffset != null) ServerLibraryAction(parityLabel("Load more"), controller::loadMore, true, enabled = !state.isLoading, tag = "library.server.more")
+                if (state.nextOffset != null && state.entries.isEmpty() && state.error == null && !state.isLoading) ServerLibraryAction(parityLabel("Load more"), controller::loadMore, true, enabled = !state.isLoading, tag = "library.server.more")
                 if (state.connection == null && !state.isLoading) ServerLibraryAction(parityLabel("Connection settings"), onSetup, true)
             })
         else LazyVerticalGrid(GridCells.Fixed(columns), state = grid, modifier = Modifier.weight(1f).testTag("library.server.grid"),
-            contentPadding = PaddingValues(horizontal = if (tv) 20.dp else 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            contentPadding = PaddingValues(horizontal = if (tv) 30.dp else 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (tv) 14.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             itemsIndexed(state.entries, key = { _, item -> item.id }) { index, item ->
                 val requester = remember(item.id) { requesters.getOrPut(item.id) { if (index == 0) firstPoster else FocusRequester() } }
                 val display = state.connection?.let { posterPresentation(item, it) } ?: item
                 ServerPosterTile(display, scope, tv, onOptions = if (tv) ({ options(display) }) else null, modifier = Modifier.focusRequester(requester)
                     .focusProperties {
-                        if (index % columns == 0 && rail != null) left = rail
+                        if (index % columns == 0 && tv) left = FocusRequester.Cancel
                         if (tv && index < columns && (search || state.query.text.isNotBlank())) up = searchFocus
                     }
-                    .onFocusChanged { if (it.isFocused) { lastFocused = item.id; onFocus(requester) } }) {
+                    .onFocusChanged { if (it.isFocused) posterFocused(item, requester) }) {
                     state.connection?.let { onOpen(display, it) }
                 }
             }
@@ -335,9 +358,19 @@ internal fun ServerLibraryBrowse(location: ServerLocation, controller: ServerLib
                 Column { Text(parityLabel(state.error.orEmpty())); ServerLibraryAction(parityLabel("Try again"), controller::reload, tv) }
             }
             if (!state.isLoading && state.entries.isEmpty() && state.error == null) item(span = { GridItemSpan(maxLineSpan) }) { Text(if (imdbFiltering && state.nextOffset != null) stringResource(R.string.server_library_imdb_continue) else parityLabel("No matching titles. Try another search or filter.")) }
-            if (state.nextOffset != null) item(span = { GridItemSpan(maxLineSpan) }) { ServerLibraryAction(parityLabel("Load more"), controller::loadMore, tv, enabled = !state.isLoading, tag = "library.server.more") }
+            if (state.nextOffset != null && (!tv || (state.entries.isEmpty() && state.error == null && !state.isLoading))) item(span = { GridItemSpan(maxLineSpan) }) { ServerLibraryAction(parityLabel("Load more"), controller::loadMore, tv, enabled = !state.isLoading, tag = "library.server.more") }
             if (state.connection == null && !state.isLoading) item(span = { GridItemSpan(maxLineSpan) }) { ServerLibraryAction(parityLabel("Connection settings"), onSetup, tv) }
         }
+        }
+        if (tv) Row(Modifier.fillMaxWidth().padding(horizontal = 30.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("OK", style = MaterialTheme.typography.labelMedium)
+            Text(parityLabel("Details"), style = MaterialTheme.typography.labelMedium)
+            Text(parityLabel("Menu") + "  " + parityLabel("Options"), style = MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.weight(1f))
+            if (!imdbFiltering) state.totalCount?.let { total ->
+                Text(parityLabel(if (total == 1) "1 title" else "$total titles"), style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
     if (menu == "filter") ServerLibraryFiltersDialog(state, tv, location.parent == null,

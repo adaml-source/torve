@@ -87,6 +87,7 @@ class MobilePlaybackOverlayStateTest {
         assertEquals(
             listOf(
                 MobilePlaybackSetting.AUDIO_DELAY,
+                MobilePlaybackSetting.SUBTITLE_DELAY,
                 MobilePlaybackSetting.PLAYBACK_SPEED,
                 MobilePlaybackSetting.PICTURE_FORMAT,
             ),
@@ -98,6 +99,7 @@ class MobilePlaybackOverlayStateTest {
         assertEquals(
             listOf(
                 MobilePlaybackSetting.AUDIO_DELAY,
+                MobilePlaybackSetting.SUBTITLE_DELAY,
                 MobilePlaybackSetting.PLAYBACK_SPEED,
                 MobilePlaybackSetting.PICTURE_FORMAT,
                 MobilePlaybackSetting.LIVE_AUDIO_MODE,
@@ -151,8 +153,26 @@ class MobilePlaybackOverlayStateTest {
         assertEquals(channel, resolved.currentChannel)
         assertEquals(currentProgramme, resolved.currentProgramme)
         assertEquals(nextProgramme, resolved.nextProgramme)
-        assertEquals("News", resolved.currentCategoryName)
+        assertEquals("United States News", resolved.currentCategoryName)
         assertTrue(resolved.isFavorite)
+    }
+
+    @Test
+    fun identicalUrlsCannotBorrowListingsOrFavoritesFromAnotherPlaylist() {
+        val station = Channel(name = "News", url = "https://example.com/news", playlistId = "current")
+        val other = station.copy(playlistId = "other")
+        val state = ChannelsUiState(
+            selectedPlaylistId = station.playlistId,
+            channels = listOf(
+                EnrichedChannel(other, currentProgramme = EpgProgramme("news", 1L, 123L, "Other listing")),
+                EnrichedChannel(station),
+            ),
+            favorites = listOf(other),
+        )
+        val resolved = resolveLivePlaybackContext(station.url, station.name, state)
+        assertEquals(station, resolved.currentChannel)
+        assertNull(resolved.currentProgramme)
+        assertFalse(resolved.isFavorite)
     }
 
     @Test

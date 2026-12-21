@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_browse">Entdecken</string>
+    <string name="nav_live_tv">Live TV</string>
+    <string name="home_minutes_left">Noch %1$d Min.</string>
+    <string name="tv_home_layout_ai_title_count">%1$d Titel zum Speichern bereit</string>
+    <string name="tv_home_layout_ai_ready">Ergebnisse zum Speichern bereit</string>
+    <string name="tv_home_layout_duplicate_custom">Eine eigene Reihe nutzt diese Ergebnisse bereits.</string>
+</resources>

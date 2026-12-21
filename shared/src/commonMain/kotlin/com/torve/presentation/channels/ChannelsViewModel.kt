@@ -1168,82 +1168,37 @@ class ChannelsViewModel(
         playlistId: String,
         epgData: EpgData,
     ): GuideBuildResult = withContext(backgroundDispatcher) {
-        // The playlist snapshot deliberately holds only a bounded set of schedules.
-        // A selected group may be outside that snapshot even though its programmes
-        // were imported successfully. Use the same indexed per-channel DB lookup
-        // as the Android TV guide instead of treating the snapshot as the whole EPG.
-        val missingChannels = guide.filter {
-            programmesForEpgChannel(epgData.programmesByChannelKey, playlistId, it.channel).isEmpty()
-        }
-        val additionalProgrammes = getProgrammesForChannelsDirect(playlistId, missingChannels)
-        val scopedEpg = if (additionalProgrammes.isEmpty()) epgData else epgData.copy(
-            programmesByChannelKey = epgData.programmesByChannelKey + additionalProgrammes,
-            programmes = epgData.programmes + additionalProgrammes.values.flatten(),
-        )
-        // Prompt 10C: apply persisted EPG correction (offset + tvg-id
-        // remap) so the rendered guide reflects the user's manual fix
-        // for a feed that's slightly off. The applier is a no-op when
-        // correction is empty, so legacy paths stay byte-equivalent.
-        val correction = epgCorrectionRepository?.let { repo ->
-            runCatching { repo.get(playlistId) }.getOrNull()
-        }
-        if (correction == null || correction.isEmpty) {
-            // Legacy path — direct lookup against the input map.
-            val programmesByKey = HashMap<String, List<EpgProgramme>>(guide.size)
-            var matchedChannels = 0
-            var unmatchedChannels = 0
-            guide.forEach { enriched ->
-                val key = canonicalEpgChannelKey(
-                    playlistId = playlistId,
-                    channel = enriched.channel,
-                )
-                if (key.isNullOrBlank()) {
-                    unmatchedChannels++
-                    return@forEach
-                }
-                val programmes = programmesForEpgChannel(
-                    programmesByChannelKey = scopedEpg.programmesByChannelKey,
-                    playlistId = playlistId,
-                    channel = enriched.channel,
-                )
-                programmesByKey[key] = programmes
-                if (programmes.isEmpty()) {
-                    unmatchedChannels++
-                } else {
-                    matchedChannels++
-                }
-            }
-            // Even with empty correction we still emit health when the
-            // VM is wired so the live page's stale banner stays
-            // data-driven.
-            epgCorrectionViewModel?.updateHealth(
-                matchedChannelCount = matchedChannels,
-                unmatchedChannelCount = unmatchedChannels,
-                programmes = scopedEpg.programmes,
-            )
-            return@withContext GuideBuildResult(
-                programmesByKey = programmesByKey,
-                matchedChannels = matchedChannels,
-                unmatchedChannels = unmatchedChannels,
-            )
-        }
-        val applied = com.torve.data.recording.EpgCorrectionApplier.apply(
-            playlistId = playlistId,
-            channels = guide,
-            epgData = scopedEpg,
-            correction = correction,
-        )
-        // Drive the stale-EPG banner from the corrected programme list.
+        val schedules = resolveSchedules(playlistId, guide, epgData.programmesByChannelKey)
+        val matched = guide.count { canonicalEpgChannelKey(playlistId, it.channel) in schedules }
+        val missing = guide.size - matched
         epgCorrectionViewModel?.updateHealth(
-            matchedChannelCount = applied.matchedChannels,
-            unmatchedChannelCount = applied.unmatchedChannels,
-            programmes = applied.correctedProgrammes,
+            matchedChannelCount = matched,
+            unmatchedChannelCount = missing,
+            programmes = schedules.values.flatten(),
         )
-        GuideBuildResult(
-            programmesByKey = applied.programmesByKey,
-            matchedChannels = applied.matchedChannels,
-            unmatchedChannels = applied.unmatchedChannels,
-        )
+        GuideBuildResult(schedules, matched, missing)
+    }
+
+    private suspend fun resolveSchedules(
+        playlistId: String,
+        channels: List<EnrichedChannel>,
+        snapshot: Map<String, List<EpgProgramme>> = emptyMap(),
+    ): Map<String, List<EpgProgramme>> {
+        val correction = try {
+            epgCorrectionRepository?.get(playlistId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { null }
+        return com.torve.data.recording.EpgCorrectionApplier.resolveSchedules(
+            playlistId, channels, correction,
+        ) { key ->
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            snapshot[key]?.takeIf { it.isNotEmpty() } ?: try {
+                channelRepo.getProgrammes(key)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { emptyList() }
+        }
     }
 
     fun retryGuideLoad() {
@@ -2536,12 +2491,17 @@ class ChannelsViewModel(
         return favoriteAware.map { channel -> EnrichedChannel(channel = channel) }
     }
 
-    suspend fun getAllLiveChannelsForBrowse(playlistId: String): List<EnrichedChannel> =
-        withContext(backgroundDispatcher) {
-            val types = listOf(ChannelContentType.LIVE, ChannelContentType.UNKNOWN)
-            types.flatMap { channelRepo.getChannelsByContentType(playlistId, it) }
-                .filter { isLiveBrowseChannel(it.channel) }
-        }
+    suspend fun getAllLiveChannelsForBrowse(
+        playlistId: String,
+        visibleGroups: List<String>,
+    ): List<EnrichedChannel> = withContext(backgroundDispatcher) {
+        if (rawLiveCategoryTitlesByPlaylist[playlistId] == null) liveCategoryCounts(playlistId)
+        val titles = rawLiveCategoryTitlesByPlaylist[playlistId].orEmpty()
+        val groups = visibleGroups.flatMap { titles[it.lowercase()] ?: listOf(it) }
+        channelRepo.getLiveChannelsForGroups(playlistId, groups)
+            .filter { ensureActive(); isLiveBrowseChannel(it) }
+            .map { EnrichedChannel(channel = it) }
+    }
 
     /**
      * Load EPG programmes from local DB for a set of channels.
@@ -2552,27 +2512,7 @@ class ChannelsViewModel(
         playlistId: String,
         channels: List<EnrichedChannel>,
     ): Map<String, List<EpgProgramme>> = withContext(backgroundDispatcher) {
-        val result = mutableMapOf<String, List<EpgProgramme>>()
-        for (enriched in channels) {
-            ensureActive()
-            val epgKey = canonicalEpgChannelKey(
-                playlistId = playlistId,
-                channel = enriched.channel,
-            ) ?: continue
-            try {
-                val programmes = LiveTvEpgResolver.lookupKeys(playlistId, enriched.channel)
-                    .firstNotNullOfOrNull { key ->
-                        channelRepo.getProgrammes(key).takeIf { it.isNotEmpty() }
-                    }
-                    .orEmpty()
-                if (programmes.isNotEmpty()) {
-                    result[epgKey] = programmes
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) { }
-        }
-        result
+        resolveSchedules(playlistId, channels)
     }
 
     private fun currentChannelSelection(): List<Channel> {

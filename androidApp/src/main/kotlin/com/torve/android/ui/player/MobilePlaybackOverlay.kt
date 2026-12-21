@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -120,6 +121,10 @@ internal fun MobilePlayerControlsOverlay(
     onSliderValueChangeFinished: () -> Unit,
     onOpenSynopsis: (() -> Unit)? = null,
     pausedStory: Boolean = false,
+    currentShow: EpgProgramme? = null,
+    nextShow: EpgProgramme? = null,
+    guideClock:Long = 0L,
+    onLock:(()->Unit)? = null,
 ) {
     BoxWithConstraints(
         modifier = Modifier
@@ -177,7 +182,7 @@ internal fun MobilePlayerControlsOverlay(
                         )
                     }
                 }
-                if (!subtitle.isNullOrBlank()) {
+                if (!isLivePlayback && !subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
@@ -211,7 +216,7 @@ internal fun MobilePlayerControlsOverlay(
                 }
                 if (showGuideAction) {
                     MobileChromeButton(onClick = onOpenGuide) {
-                        Icon(Icons.Default.Tv, contentDescription = null, tint = Color.White)
+                        Icon(Icons.Default.Tv, contentDescription = localizedUiText("Guide"), tint = Color.White)
                     }
                 } else if (showChannelListAction) {
                     MobileChromeButton(onClick = onOpenChannelList) {
@@ -336,20 +341,10 @@ internal fun MobilePlayerControlsOverlay(
                     Spacer(Modifier.weight(1f))
                     Text("−${formatTime((duration - currentPosition).coerceAtLeast(0L))}", color = Color.White, style = MaterialTheme.typography.labelSmall)
                 }
-            } else {
-                Spacer(Modifier.height(8.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        text = localizedUiText("Live playback stays active while menus are open"),
-                        color = Color.White.copy(alpha = 0.76f),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+            }
+            if (isLivePlayback) {
+                Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                    BroadcastSummary(null,currentShow,nextShow,guideClock,false)
                 }
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -359,6 +354,8 @@ internal fun MobilePlayerControlsOverlay(
                 MobileLabeledChrome(localizedUiText("Video"), Icons.Default.Tune, onOpenPictureFormat)
                 if (!isLivePlayback && onOpenSynopsis != null) MobileLabeledChrome(localizedUiText("Synopsis"), Icons.Default.Notes, onOpenSynopsis)
                 if (showSettingsAction) MobileLabeledChrome(localizedUiText("More"), Icons.Default.MoreHoriz, onOpenMenu)
+                if (showChannelListAction) MobileLabeledChrome(localizedUiText("Channels"), Icons.Default.List, onOpenChannelList)
+                if (onLock != null) MobileLabeledChrome(localizedUiText("Lock"), Icons.Default.Lock, onLock)
                 if (castAvailable) MobileLabeledChrome(localizedUiText("Cast"), if (isCasting) Icons.Default.CastConnected else Icons.Default.Cast, onOpenCast)
                 if (showFavoriteAction) MobileLabeledChrome(localizedUiText("Favorite"), if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, onToggleFavorite)
             }
@@ -773,7 +770,8 @@ internal fun MobilePlaybackSheetHost(
                     MobilePlaybackPicker.AUDIO_TRACK -> MobileSingleChoicePickerSheet(
                         title = localizedUiText("Audio track"),
                         onBack = if (canNavigateBack) onNavigateBack else null,
-                        subtitle = audioTracks.firstOrNull { it.isSelected }?.label,
+                        subtitle = if (audioTracks.isEmpty()) localizedUiText("No selectable audio tracks")
+                            else audioTracks.firstOrNull { it.isSelected }?.label,
                         options = audioTracks.map { track ->
                             MobilePickerOption(
                                 key = track.id.toString(),
@@ -787,7 +785,8 @@ internal fun MobilePlaybackSheetHost(
                     MobilePlaybackPicker.SUBTITLE_TRACK -> MobileSingleChoicePickerSheet(
                         title = localizedUiText("Subtitles"),
                         onBack = if (canNavigateBack) onNavigateBack else null,
-                        subtitle = localizedUiText(subtitleTracks.firstOrNull { it.isSelected }?.label ?: "Off"),
+                        subtitle = if (subtitleTracks.isEmpty()) localizedUiText("No subtitle tracks available")
+                            else localizedUiText(subtitleTracks.firstOrNull { it.isSelected }?.label ?: "Off"),
                         options = buildList {
                             add(
                                 MobilePickerOption(
@@ -1109,15 +1108,7 @@ private fun buildCurrentChannelProgrammeList(
     currentProgramme: EpgProgramme?,
     nextProgramme: EpgProgramme?,
 ): List<EpgProgramme> {
-    val key = canonicalEpgChannelKey(
-        playlistId = channel.playlistId,
-        channel = channel,
-    )
-    val directProgrammes = if (key.isNullOrBlank()) {
-        emptyList()
-    } else {
-        guideProgrammes[key].orEmpty()
-    }
+    val directProgrammes = com.torve.domain.model.programmesForEpgChannel(guideProgrammes,channel.playlistId,channel)
     if (directProgrammes.isNotEmpty()) {
         return directProgrammes
     }

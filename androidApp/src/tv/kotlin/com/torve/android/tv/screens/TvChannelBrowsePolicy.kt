@@ -33,6 +33,7 @@ internal data class TvChannelPresentation(
     val status: TvChannelEventStatus = TvChannelEventStatus.CHANNEL,
     val startMs: Long? = null,
     val quality: String? = null,
+    val format: String? = quality,
 )
 
 private val providerDate = Regex("\\b(\\d{4}-\\d{2}-\\d{2})\\b")
@@ -43,6 +44,32 @@ private val superscriptHd = Regex("[ᴴʰ][ᴰᵈ]")
 private val countryPrefix = Regex("^([A-Z]{2,3})\\s*[:|]\\s*")
 private val qualityAtStart = Regex("^(8K|4K|UHD|2160P|FHD|1080P|HD|720P|SD)(?=$|[\\s|:·\\[\\]()\\-])", RegexOption.IGNORE_CASE)
 private val qualityAtEnd = Regex("[\\s|:·\\[\\]()\\-](8K|4K|UHD|2160P|FHD|1080P|HD|720P|SD)[\\s|:·\\[\\]()\\-]*$", RegexOption.IGNORE_CASE)
+// Strip only a suffix, never a station identifier or a provider's programme name.
+private val formatTail = Regex("""(?i)[\s|:·\[\](\)-]+(LOW[ _-]?BIT(?:RATE)?|RAW|3840P|2160P|1080P|720P|480P|8K|4K|FHD|UHD|HD|SD|(?:25|30|50|60)\s*FPS)[\s|:·\[\]()\-]*$""")
+private val raised = mapOf('ᴿ' to 'R', 'ᴬ' to 'A', 'ᵂ' to 'W', 'ᵁ' to 'U', 'ᴴ' to 'H', 'ᴰ' to 'D', 'ᶠ' to 'F',
+    'ᴾ' to 'P', '⁰' to '0', '¹' to '1', '²' to '2', '³' to '3', '⁴' to '4', '⁵' to '5', '⁶' to '6', '⁷' to '7', '⁸' to '8', '⁹' to '9')
+private fun channelFormat(title: String): Pair<String, String?> {
+    var name = title
+    if (name.any { it in raised }) name = buildString {
+        var superscript = false
+        for (c in title) {
+            if (c in raised && !superscript) append(' ')
+            superscript = c in raised
+            append(raised[c] ?: c)
+        }
+    }
+    val formats = mutableListOf<String>()
+    while (true) {
+        val token = formatTail.find(name) ?: break
+        val base = name.take(token.range.first).trimEnd()
+        if (base.isBlank()) break
+        val label = token.groupValues[1].uppercase(Locale.ROOT)
+        formats += if (label.startsWith("LOW")) "Low bitrate" else label
+        name = base
+    }
+    return cleanChannelTitle(name) to formats.asReversed().distinct().joinToString(" · ").ifBlank { null }
+}
+
 private val countryCodes = Locale.getISOCountries().toSet() + setOf("UK", "XK")
 
 private fun canonicalChannelQuality(name: String): String? =
@@ -72,18 +99,23 @@ internal fun tvShouldShowChannelGuide(
     TvChannelGuideMode.AUTO -> guideCoverageCount > 0 && guideCoverageCount * 5 >= channelCount
 }
 
+private fun eventStatus(prefix: String?) = when (prefix?.lowercase(Locale.ROOT)) {
+    "live" -> TvChannelEventStatus.LIVE
+    "upcoming", "soon", "scheduled" -> TvChannelEventStatus.UPCOMING
+    "end", "ended", "finished" -> TvChannelEventStatus.FINISHED
+    else -> TvChannelEventStatus.CHANNEL
+}
+
 /** Display-only normalization: the provider name, URL and EPG identity stay intact. */
 internal fun tvChannelPresentation(channel: Channel): TvChannelPresentation {
     val name = DisplayTextDecoder.decode(channel.name).trim()
     val parts = name.split('|').map(String::trim).filter(String::isNotBlank)
-    val status = when (parts.firstOrNull()?.lowercase(Locale.ROOT)) {
-        "live" -> TvChannelEventStatus.LIVE
-        "upcoming", "soon", "scheduled" -> TvChannelEventStatus.UPCOMING
-        "end", "ended", "finished" -> TvChannelEventStatus.FINISHED
-        else -> TvChannelEventStatus.CHANNEL
-    }
+    val status = eventStatus(parts.firstOrNull())
     val quality = canonicalChannelQuality(name) ?: canonicalChannelQuality(channel.groupTitle.orEmpty())
-    if (status == TvChannelEventStatus.CHANNEL) return TvChannelPresentation(cleanChannelTitle(name), quality = quality)
+    if (status == TvChannelEventStatus.CHANNEL) {
+        val (title, format) = channelFormat(name)
+        return TvChannelPresentation(title, quality = canonicalChannelQuality(format.orEmpty()) ?: quality, format = format ?: quality)
+    }
 
     val content = parts.drop(1)
     val datePart = content.firstNotNullOfOrNull { providerDate.find(it)?.groupValues?.get(1) }
@@ -110,11 +142,14 @@ internal fun tvChannelPresentation(channel: Channel): TvChannelPresentation {
     return TvChannelPresentation(title, detail, status, start, quality)
 }
 
-internal fun isPlayableTvBrowseChannel(channel: Channel): Boolean {
+internal fun isPlayableTvBrowseChannel(channel: Channel): Boolean =
+    playableChannel(channel, DisplayTextDecoder.decode(channel.name))
+
+private fun playableChannel(channel: Channel, decoded: String): Boolean {
     val url = channel.url.trim()
     if (url.isBlank() || url == "#" || url.equals("about:blank", true)) return false
     if (channel.contentType == ChannelContentType.VOD_MOVIE || channel.contentType == ChannelContentType.VOD_SERIES) return false
-    val name = DisplayTextDecoder.decode(channel.name)
+    val name = decoded
         .filterNot { Character.getType(it) == Character.FORMAT.toInt() }
         .trim()
     if (name.isBlank() || name.none(Char::isLetterOrDigit)) return false
@@ -172,18 +207,23 @@ internal fun tvBrowseChannels(
     sort: TvChannelBrowseSort = TvChannelBrowseSort.RECOMMENDED,
     preserveOrder: Boolean = false,
 ): List<EnrichedChannel> {
-    val entries = channels.asSequence()
-        .filter { isPlayableTvBrowseChannel(it.channel) }
-        .filter { tvChannelMatchesQuality(it.channel, quality) }
-        .filter { country == null || tvChannelMatchesCountry(it.channel, country, categoryCountry) }
-        .map { it to tvChannelPresentation(it.channel) }
-        .filter { (_, display) ->
-            when (eventFilter) {
-                TvChannelEventFilter.ACTIVE -> display.status != TvChannelEventStatus.FINISHED
-                TvChannelEventFilter.FINISHED -> display.status == TvChannelEventStatus.FINISHED
-                TvChannelEventFilter.ALL -> true
-            }
-        }.distinctBy { (entry, _) -> tvChannelBrowseKey(entry.channel) }.toList()
+    // Default ordering only needs the provider's event prefix. Avoid parsing
+    // thousands of quality labels and building titles before the first paint.
+    val entries = channels.asSequence().mapNotNull { entry ->
+        val channel = entry.channel
+        val decoded = DisplayTextDecoder.decode(channel.name)
+        if (!playableChannel(channel, decoded) || !tvChannelMatchesQuality(channel, quality) ||
+            (country != null && !tvChannelMatchesCountry(channel, country, categoryCountry))) return@mapNotNull null
+        val prefix = decoded.trimStart { it.isWhitespace() || it == '|' }.substringBefore('|').trimEnd()
+        val status = eventStatus(prefix)
+        val finished = status == TvChannelEventStatus.FINISHED
+        if ((eventFilter == TvChannelEventFilter.ACTIVE && finished) ||
+            (eventFilter == TvChannelEventFilter.FINISHED && !finished)) return@mapNotNull null
+        val info = if (sort == TvChannelBrowseSort.NAME || (!preserveOrder && status == TvChannelEventStatus.UPCOMING))
+            tvChannelPresentation(channel)
+        else TvChannelPresentation(decoded, status = status)
+        entry to info
+    }.distinctBy { (entry, _) -> tvChannelBrowseKey(entry.channel) }.toList()
     val sorted = when {
         sort == TvChannelBrowseSort.NAME -> entries.sortedBy { it.second.title.lowercase(Locale.ROOT) }
         preserveOrder -> entries

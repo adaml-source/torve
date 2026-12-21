@@ -13,6 +13,7 @@ internal suspend fun loadTvSearchPreviewArtwork(
     item: MediaItem,
     presentation: suspend (String, Int) -> MediaItem,
     logo: suspend (String, Int) -> String?,
+    onLogoReady: suspend (String) -> Unit = {},
     findByImdb: suspend (String, String) -> MediaItem? = { _, _ -> null },
 ): MediaItem = coroutineScope {
     val type = if (item.type == MediaType.SERIES) "tv" else "movie"
@@ -20,9 +21,12 @@ internal suspend fun loadTvSearchPreviewArtwork(
     val imdb = item.imdbId ?: item.id.extractImdbIdOrNull()
     val id = directId ?: imdb?.let { findByImdb(it, type)?.tmdbId } ?: return@coroutineScope item
     val artwork = async {
-        item.logoUrl?.takeIf { it.isNotBlank() } ?: try { logo(type, id) }
+        val existing = item.logoUrl?.takeIf { it.isNotBlank() }
+        val url = existing ?: try { logo(type, id) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
+        if (existing == null && !url.isNullOrBlank()) onLogoReady(url)
+        url
     }
     val fresh = try { presentation(type, id) }
     catch (cancelled: CancellationException) { throw cancelled }

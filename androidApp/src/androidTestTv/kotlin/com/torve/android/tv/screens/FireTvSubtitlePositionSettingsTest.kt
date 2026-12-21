@@ -43,7 +43,7 @@ class FireTvSubtitlePositionSettingsTest {
                     TvAlignedSettingsPanel(
                         rail = remember { FocusRequester() }, entry = null, isActive = true, railFocused = false,
                         publish = {}, contentFocused = {}, moveToRail = {}, home = {}, ratings = {},
-                        profiles = {}, receive = {}, legacyForm = { _, _, _, _ -> },
+                        profiles = {}, receive = {}, legacyForm = { _, _, _, _, _ -> },
                     )
                 }
             }

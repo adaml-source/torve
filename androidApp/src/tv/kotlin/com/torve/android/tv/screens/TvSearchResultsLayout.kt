@@ -17,10 +17,10 @@ internal fun TvSearchResultsLayout(
     preview: @Composable (Modifier) -> Unit,
     content: @Composable RowScope.() -> Unit,
 ) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(if (fireSearch) 34.dp else 18.dp)) {
         content()
         if (showPreview) {
-            preview(Modifier.width(228.dp).testTag("search_selected_preview"))
+            preview(Modifier.width(if (fireSearch) 288.dp else 228.dp).testTag("search_selected_preview"))
         }
     }
 }

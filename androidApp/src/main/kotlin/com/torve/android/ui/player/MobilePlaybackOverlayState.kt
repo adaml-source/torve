@@ -111,8 +111,10 @@ internal fun resolveLivePlaybackContext(
         "${channel.playlistId}|${channel.url}|${channel.name}"
     }
 
-    val matched = candidates.firstOrNull { it.channel.url == url }
-        ?: candidates.firstOrNull { it.channel.name.equals(title, ignoreCase = true) }
+    val scoped = candidates.filter { it.channel.playlistId.isBlank() || channelsState.selectedPlaylistId == null ||
+        it.channel.playlistId == channelsState.selectedPlaylistId }
+    val matched = scoped.firstOrNull { it.channel.url == url }
+        ?: scoped.singleOrNull { it.channel.name.equals(title, ignoreCase = true) }
 
     val channel = matched?.channel
     val selectedChannel = channelsState.selectedChannel
@@ -157,6 +159,7 @@ private fun inferProgrammesFromSelection(programmes: List<EpgProgramme>): Pair<E
 }
 
 private fun sameChannel(left: Channel, right: Channel): Boolean {
+    if (left.playlistId.isNotBlank() && right.playlistId.isNotBlank() && left.playlistId != right.playlistId) return false
     val rightIds = channelIdentityCandidates(right)
     return channelIdentityCandidates(left).any(rightIds::contains)
 }

@@ -256,6 +256,24 @@ class TvSearchPolicyTest {
         assertTrue(request.hasEmptyYearRange)
     }
 
+    @Test
+    fun focusedPreviewNeverLosesLogoOrCriticsToALateImdbResponse() {
+        val current = item(id = "movie_123", ratings = MediaRatings(rottenTomatoesScore = 92)).copy(logoUrl = "logo")
+        val merged = mergeTvSearchEnrichment(current, current.copy(logoUrl = null, ratings = MediaRatings(imdbScore = 7.8f)))
+        assertEquals("logo", merged.logoUrl)
+        assertEquals(92, merged.ratings?.rottenTomatoesScore)
+        assertEquals(7.8f, merged.ratings?.imdbScore)
+        assertEquals(current.tvSearchStableKey(), merged.tvSearchStableKey())
+    }
+
+    @Test
+    fun prefetchIsLimitedToNeighboursAndDoesNotWrap() {
+        val rows = (1..5).map { item(id = "movie_$it") }
+        assertEquals(listOf(rows[3], rows[1]), tvSearchNeighbours(rows, rows[2].tvSearchStableKey()))
+        assertEquals(listOf(rows[1]), tvSearchNeighbours(rows, rows.first().tvSearchStableKey()))
+        assertEquals(emptyList<MediaItem>(), tvSearchNeighbours(rows, "missing"))
+    }
+
     private fun item(
         id: String = "tmdb:1",
         tmdbId: Int? = 1,

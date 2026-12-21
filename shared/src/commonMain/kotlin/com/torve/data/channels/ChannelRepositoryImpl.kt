@@ -1461,21 +1461,33 @@ class ChannelRepositoryImpl(
         return emptyList()
     }
 
+    // SQLite calls already in progress cannot be cancelled. Keep at most one
+    // group read in flight so stale D-pad requests can cancel while queued.
+    private val categoryReadMutex = Mutex()
+
     /**
      * Load channels for a single category only — avoids materializing the full playlist.
      */
     override suspend fun getChannelsForCategory(playlistId: String, categoryName: String): List<Channel> {
-        repairChannelCatalogIfNeeded(playlistId)
-        val generationId = getActiveChannelGeneration(playlistId) ?: return emptyList()
-        val rows = if (categoryName == "Ungrouped") {
-            database.torveQueries
-                .getChannelsForPlaylistCategoryNull(userId = uid(), playlistId = playlistId, generationId = generationId)
-                .executeAsList()
-        } else {
-            database.torveQueries
-                .getChannelsForPlaylistCategory(userId = uid(), playlistId = playlistId, generationId = generationId, groupTitle = categoryName)
-                .executeAsList()
+        val owner = uid()
+        val rows = withContext(ioDispatcher) {
+            categoryReadMutex.withLock {
+                if (owner != uid()) return@withLock emptyList()
+                repairChannelCatalogIfNeeded(playlistId)
+                val generationId = getActiveChannelGeneration(playlistId) ?: return@withLock emptyList()
+                if (owner != uid()) return@withLock emptyList()
+                if (categoryName == "Ungrouped") {
+                    database.torveQueries
+                        .getChannelsForPlaylistCategoryNull(userId = owner, playlistId = playlistId, generationId = generationId)
+                        .executeAsList()
+                } else {
+                    database.torveQueries
+                        .getChannelsForPlaylistCategory(userId = owner, playlistId = playlistId, generationId = generationId, groupTitle = categoryName)
+                        .executeAsList()
+                }
+            }
         }
+        if (owner != uid()) return emptyList()
         return rows.map { row ->
             Channel(
                 name = row.name,
@@ -1721,7 +1733,7 @@ class ChannelRepositoryImpl(
                     subTitle = row.sub_title,
                     description = row.description,
                     category = null,
-                    iconUrl = null,
+                    iconUrl = row.icon_url,
                 )
             }
             .take(EPG_MAX_PROGRAMMES_PER_CHANNEL_IN_MEMORY)
@@ -1813,6 +1825,22 @@ class ChannelRepositoryImpl(
         epgCache.clear()
         epgErrorCache.clear()
         epgProgressCache.clear()
+    }
+
+    override suspend fun getLiveChannelsForGroups(playlistId: String, groups: List<String>): List<Channel> {
+        if (groups.isEmpty()) return emptyList()
+        val user = uid()
+        repairChannelCatalogIfNeeded(playlistId)
+        val generation = getActiveChannelGeneration(playlistId) ?: return emptyList()
+        // Stay below the bind limit on older Fire OS versions. Never materialize
+        // an entire multi-country provider catalog to display a single country.
+        val rows = groups.distinct().chunked(800).flatMap { names ->
+            database.torveQueries.getVisibleLiveChannelsForGroups(
+                userId = user, playlistId = playlistId, generationId = generation, groups = names,
+            ).executeAsList()
+        }
+        if (uid() != user) return emptyList()
+        return (if (groups.size > 800) rows.sortedBy { it.sort_index } else rows).map { it.toDomainChannel() }
     }
 
     override suspend fun getChannelsByContentType(
@@ -3296,7 +3324,7 @@ class ChannelRepositoryImpl(
                 subTitle = row.sub_title,
                 description = row.description,
                 category = null,
-                iconUrl = null,
+                iconUrl = row.icon_url,
             )
             bucket += programme
         }
