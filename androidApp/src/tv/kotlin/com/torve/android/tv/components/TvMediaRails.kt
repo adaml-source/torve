@@ -1483,7 +1483,7 @@ internal fun TvMediaRails(
                                             canFocus = rowCanReceiveFocus
                                         }
                                         if (itemIndex == 0) {
-                                            left = FocusRequester.Cancel
+                                            left = tvPosterLeftBoundary
                                         }
                                         if (catalogHeroMode && itemIndex == row.items.lastIndex && !rowHasSeeAll) {
                                             right = FocusRequester.Cancel
@@ -2457,3 +2457,9 @@ private fun TvSeeAllButton(
         }
     }
 }
+
+// The navigation menu sits above the content. Only Back should take a
+// poster straight to it, even when focus search sees a diagonal candidate.
+@OptIn(ExperimentalComposeUiApi::class)
+internal val tvPosterLeftBoundary: FocusRequester
+    get() = FocusRequester.Cancel

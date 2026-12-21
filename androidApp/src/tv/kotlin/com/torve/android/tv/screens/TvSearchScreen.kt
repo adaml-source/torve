@@ -1,5 +1,7 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvPosterLeftBoundary
+
 import com.torve.android.ui.community.parityLabel
 
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
@@ -2097,7 +2099,7 @@ internal fun TvSearchScreen(
                                             )
                                             .focusProperties {
                                                 if (index == rowStart) {
-                                                    left = FocusRequester.Cancel
+                                                    left = tvPosterLeftBoundary
                                                 }
                                                 if (rowIndex == 0) {
                                                     up = lastVisibleFilterRequester ?: inputFocusRequester
@@ -2629,7 +2631,7 @@ internal fun TvSearchScreen(
                                 .aspectRatio(2f / 3f)
                                 .focusProperties {
                                     if (index % 6 == 0) {
-                                        left = FocusRequester.Cancel
+                                        left = tvPosterLeftBoundary
                                     }
                                     up = if (showFilters) firstFilterRequester else inputFocusRequester
                                 },

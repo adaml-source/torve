@@ -1,5 +1,7 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvPosterLeftBoundary
+
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 
 import com.torve.android.tv.components.tvGlassControl
@@ -1314,7 +1316,7 @@ private fun TvCatalogContextualSearchSurface(
                                     )
                                     .focusProperties {
                                         if (index % resultsView.columns == 0) {
-                                            left = FocusRequester.Cancel
+                                            left = tvPosterLeftBoundary
                                         }
                                         if (showFilters) {
                                             up = firstFilterRequester

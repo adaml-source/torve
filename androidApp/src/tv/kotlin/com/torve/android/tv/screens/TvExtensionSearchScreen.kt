@@ -1,5 +1,7 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvPosterLeftBoundary
+
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 
 import androidx.activity.compose.BackHandler
@@ -257,7 +259,7 @@ internal fun TvExtensionSearchContent(
                         requesterAt = { targetIndex -> results.getOrNull(targetIndex)?.let { target ->
                             requesters.getOrPut(target.tvSearchStableKey()) { FocusRequester() }
                         } }, header = toolbar[0])
-                    .focusProperties { if (index < columns) up = toolbar[0]; if (index % columns == 0) left = FocusRequester.Cancel },
+                    .focusProperties { if (index < columns) up = toolbar[0]; if (index % columns == 0) left = tvPosterLeftBoundary },
                     onFocused = { selectedKey = item.tvSearchStableKey(); focused(requester) }, onClick = { onMedia(item) },
                     onContextMenuRequested = onPosterMenuRequested?.let { open -> { bounds -> open(item, bounds, requester) } })
             }
