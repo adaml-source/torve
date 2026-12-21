@@ -16,7 +16,7 @@ struct StatsScreen: View {
                 statsContent
             }
         }
-        .navigationTitle("Stats")
+        .localizedNavigationTitle("Stats")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button(action: { wrapper.refresh() }) {
@@ -111,7 +111,7 @@ struct StatsScreen: View {
                 Text("Longest Streak")
                     .font(.caption)
                     .foregroundColor(SVColor.onSurfaceVariant)
-                Text("\(wrapper.state.longestStreak) day\(wrapper.state.longestStreak == 1 ? "" : "s")")
+                AppleUIText("\(wrapper.state.longestStreak) day\(wrapper.state.longestStreak == 1 ? "" : "s")")
                     .font(.title3)
                     .fontWeight(.bold)
             }
@@ -200,7 +200,7 @@ struct StatsScreen: View {
             Image(systemName: "exclamationmark.triangle")
                 .font(.system(size: 36))
                 .foregroundColor(SVColor.error)
-            Text(error)
+            AppleUIText(error)
                 .font(.subheadline)
                 .foregroundColor(SVColor.onSurfaceVariant)
                 .multilineTextAlignment(.center)
@@ -261,7 +261,7 @@ private struct WatchTimeCard: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
 
-            Text(label)
+            AppleUIText(label)
                 .font(.caption2)
                 .foregroundColor(SVColor.onSurfaceVariant)
         }

@@ -30,7 +30,7 @@ struct NextEpisodeOverlay: View {
                 Button(action: onPlay) {
                     HStack {
                         Image(systemName: "play.fill")
-                        Text("Play Now (\(countdown)s)")
+                        AppleUIText("Play Now (\(countdown)s)")
                     }
                     .padding(.horizontal, 24)
                     .padding(.vertical, 12)

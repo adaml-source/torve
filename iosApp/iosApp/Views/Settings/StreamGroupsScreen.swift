@@ -36,7 +36,7 @@ struct StreamGroupsScreen: View {
                                         .fontWeight(.medium)
                                         .opacity(group.enabled ? 1.0 : 0.5)
                                     Spacer()
-                                    Text("Priority \(group.priority)")
+                                    AppleUIText("Priority \(group.priority)")
                                         .font(.caption)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 2)
@@ -95,7 +95,7 @@ struct StreamGroupsScreen: View {
                 }
             }
         }
-        .navigationTitle("Stream Groups")
+        .localizedNavigationTitle("Stream Groups")
         .confirmationDialog("Reset stream groups to defaults?", isPresented: $showResetConfirmation, titleVisibility: .visible) {
             Button("Reset", role: .destructive) {
                 wrapper.viewModel.resetStreamGroups()
@@ -114,7 +114,7 @@ struct StreamGroupsScreen: View {
 
                     Stepper("Priority: \(newGroupPriority)", value: $newGroupPriority, in: 0...999)
                 }
-                .navigationTitle("New Group")
+                .localizedNavigationTitle("New Group")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

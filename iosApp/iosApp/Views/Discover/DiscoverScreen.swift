@@ -29,7 +29,7 @@ struct DiscoverScreen: View {
                 genreGrid
             }
         }
-        .navigationTitle("Discover")
+        .localizedNavigationTitle("Discover")
     }
 
     // MARK: - Genre Grid
@@ -38,7 +38,7 @@ struct DiscoverScreen: View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(genreList, id: \.id) { genre in
-                    NavigationLink(value: Route.catalog(mediaType: mediaTypeString)) {
+                    NavigationLink(value: Route.genreCatalog(mediaType: mediaTypeString, genreId: genre.id, genreName: genre.name)) {
                         GenreCard(genre: genre)
                     }
                 }

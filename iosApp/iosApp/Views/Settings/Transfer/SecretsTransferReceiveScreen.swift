@@ -19,25 +19,25 @@ struct SecretsTransferReceiveScreen: View {
     var body: some View {
         Form {
             switch wrapper.state {
-            case is ReceiverState.Idle:
+            case is ReceiverStateIdle:
                 Section {
                     Text("Preparing a one-time handshake…")
                         .foregroundColor(.secondary)
                 }
-            case let active as ReceiverState.Active:
+            case let active as ReceiverStateActive:
                 activeBlock(active)
-            case let imported as ReceiverState.Imported:
+            case let imported as ReceiverStateImported:
                 Section {
                     TransferBanner(.success, "Credentials imported",
                                    describeImport(imported.result))
                 }
-            case is ReceiverState.Expired:
+            case is ReceiverStateExpired:
                 expiredBlock
             default:
                 EmptyView()
             }
         }
-        .navigationTitle("Receive credentials")
+        .localizedNavigationTitle("Receive credentials")
         .navigationBarTitleDisplayMode(.inline)
         .task { await wrapper.start() }
         .onDisappear { wrapper.cancel() }
@@ -46,12 +46,12 @@ struct SecretsTransferReceiveScreen: View {
     // MARK: - Active
 
     @ViewBuilder
-    private func activeBlock(_ active: ReceiverState.Active) -> some View {
+    private func activeBlock(_ active: ReceiverStateActive) -> some View {
         let copy = TransferCopy.shared
         Section {
             // Phone receiver shows the desktop-style explainer (the
             // sender will be a desktop most of the time on iOS).
-            Text(copy.rECEIVE_PRIMARY_EXPLAINER_DESKTOP)
+            Text(copy.RECEIVE_PRIMARY_EXPLAINER_DESKTOP)
                 .font(.subheadline)
                 .foregroundColor(.secondary)
         }
@@ -70,7 +70,7 @@ struct SecretsTransferReceiveScreen: View {
 
         // Receiver code (formerly "Session string") — the short
         // human-typeable handle the sender pastes if they can't scan.
-        Section(header: Text(copy.rECEIVE_SHORT_CODE_LABEL)) {
+        Section(header: Text(copy.RECEIVE_SHORT_CODE_LABEL)) {
             Text(active.sessionString)
                 .font(.system(.caption, design: .monospaced))
                 .textSelection(.enabled)
@@ -82,10 +82,10 @@ struct SecretsTransferReceiveScreen: View {
 
         // Manual sealed-code paste fallback — Advanced disclosure.
         // Always reachable, never the primary mental model.
-        let relayRegistered = active.relayStatus is RelayStatus.Registered
+        let relayRegistered = active.relayStatus is RelayStatusRegistered
         Section {
             if relayRegistered {
-                Button(advancedOpen ? "Hide manual paste" : copy.rECEIVE_ADVANCED_HEADER) {
+                Button(advancedOpen ? "Hide manual paste" : copy.RECEIVE_ADVANCED_HEADER) {
                     advancedOpen.toggle()
                     if !advancedOpen { pasteInput = "" }
                 }
@@ -158,7 +158,7 @@ struct SecretsTransferReceiveScreen: View {
         let ss = max(0, remaining % 60)
         let label = String(format: "Expires in %d:%02d", mm, ss)
         let color: Color = remaining <= 30 ? .red : remaining <= 120 ? .orange : .accentColor
-        return Text(label)
+        return AppleUIText(label)
             .font(.callout.weight(.semibold))
             .foregroundColor(color)
             .padding(.horizontal, 12)
@@ -170,15 +170,15 @@ struct SecretsTransferReceiveScreen: View {
     @ViewBuilder
     private func relayBanner(_ status: RelayStatus) -> some View {
         switch status {
-        case is RelayStatus.NotConfigured:
+        case is RelayStatusNotConfigured:
             EmptyView()
-        case is RelayStatus.Registering:
+        case is RelayStatusRegistering:
             TransferBanner(.info, "Setting up auto-import…",
                            "Asking the Torve backend to forward a encrypted bundle to this device.")
-        case is RelayStatus.Registered:
+        case is RelayStatusRegistered:
             TransferBanner(.success, "Auto-import is on",
                            "When the sender posts the encrypted bundle, this device imports it automatically. Manual paste stays available below.")
-        case let unavailable as RelayStatus.Unavailable:
+        case let unavailable as RelayStatusUnavailable:
             TransferBanner(.warning, "Auto-import unavailable",
                            "\(unavailable.reason) Use the paste field below.")
         default:
@@ -189,20 +189,20 @@ struct SecretsTransferReceiveScreen: View {
     @ViewBuilder
     private func importBanner(_ result: TransferImportResult) -> some View {
         switch result {
-        case let success as TransferImportResult.Success:
+        case let success as TransferImportResultSuccess:
             TransferBanner(.success, "Credentials imported", describeImport(success))
-        case let malformed as TransferImportResult.MalformedEnvelope:
+        case let malformed as TransferImportResultMalformedEnvelope:
             TransferBanner(.error, "Invalid sealed code", malformed.reason)
-        case let decryptFailure as TransferImportResult.DecryptFailure:
+        case let decryptFailure as TransferImportResultDecryptFailure:
             TransferBanner(.error, decryptTitle(decryptFailure.result),
                            decryptDescription(decryptFailure.result))
-        case let applyFailure as TransferImportResult.ApplyFailure:
+        case let applyFailure as TransferImportResultApplyFailure:
             TransferBanner(.error, "Could not apply credentials",
                            applyDescription(applyFailure.result))
-        case is TransferImportResult.NoActiveSession:
+        case is TransferImportResultNoActiveSession:
             TransferBanner(.error, "No active receive session",
                            "Generate a new receive code first.")
-        case is TransferImportResult.MissingPrivateKey:
+        case is TransferImportResultMissingPrivateKey:
             TransferBanner(.error, "Receive session is no longer usable",
                            "Generate a new receive code and try again.")
         default:
@@ -223,7 +223,7 @@ struct SecretsTransferReceiveScreen: View {
 
     // MARK: - Description helpers
 
-    private func describeImport(_ result: TransferImportResult.Success) -> String {
+    private func describeImport(_ result: TransferImportResultSuccess) -> String {
         let applied = Int(result.applyResult.applied)
         let configCount = Int(result.applyResult.configApplied)
         var s = configCount > 0
@@ -255,29 +255,29 @@ struct SecretsTransferReceiveScreen: View {
 
     private func decryptTitle(_ result: TransferDecryptResult) -> String {
         switch result {
-        case is TransferDecryptResult.Expired: return "Sealed code expired"
-        case is TransferDecryptResult.AuthenticationFailure: return "Could not decrypt code"
-        case is TransferDecryptResult.UnsupportedVersion: return "Unsupported transfer version"
-        case is TransferDecryptResult.Replayed: return "Code already used"
-        case is TransferDecryptResult.EnvelopePayloadMismatch: return "Code failed integrity check"
-        case is TransferDecryptResult.Malformed: return "Malformed sealed code"
+        case is TransferDecryptResultExpired: return "Sealed code expired"
+        case is TransferDecryptResultAuthenticationFailure: return "Could not decrypt code"
+        case is TransferDecryptResultUnsupportedVersion: return "Unsupported transfer version"
+        case is TransferDecryptResultReplayed: return "Code already used"
+        case is TransferDecryptResultEnvelopePayloadMismatch: return "Code failed integrity check"
+        case is TransferDecryptResultMalformed: return "Malformed sealed code"
         default: return "Could not decrypt code"
         }
     }
 
     private func decryptDescription(_ result: TransferDecryptResult) -> String {
         switch result {
-        case is TransferDecryptResult.Expired:
+        case is TransferDecryptResultExpired:
             return "Ask the sender to generate a fresh sealed code."
-        case is TransferDecryptResult.AuthenticationFailure:
+        case is TransferDecryptResultAuthenticationFailure:
             return "This code was not sealed for this receive session, or it was changed."
-        case let v as TransferDecryptResult.UnsupportedVersion:
+        case let v as TransferDecryptResultUnsupportedVersion:
             return "This app cannot read transfer version \(v.seenVersion)."
-        case is TransferDecryptResult.Replayed:
+        case is TransferDecryptResultReplayed:
             return "This transfer nonce has already been consumed on this device."
-        case is TransferDecryptResult.EnvelopePayloadMismatch:
+        case is TransferDecryptResultEnvelopePayloadMismatch:
             return "The envelope and payload expiry values do not match."
-        case let m as TransferDecryptResult.Malformed:
+        case let m as TransferDecryptResultMalformed:
             return m.reason
         default:
             return ""
@@ -286,11 +286,11 @@ struct SecretsTransferReceiveScreen: View {
 
     private func applyDescription(_ result: TransferApplyResult) -> String {
         switch result {
-        case is TransferApplyResult.DuplicateNonce:
+        case is TransferApplyResultDuplicateNonce:
             return "This transfer nonce has already been consumed on this device."
-        case is TransferApplyResult.NothingApplied:
+        case is TransferApplyResultNothingApplied:
             return "No known credential keys were found in the payload."
-        case let store as TransferApplyResult.StoreFailure:
+        case let store as TransferApplyResultStoreFailure:
             var s = store.message
             if store.rollbackAttempted {
                 s += store.rollbackSucceeded
@@ -298,7 +298,7 @@ struct SecretsTransferReceiveScreen: View {
                     : " Rollback failed; verify credentials manually."
             }
             return s
-        case let success as TransferApplyResult.Success:
+        case let success as TransferApplyResultSuccess:
             return "Imported \(success.applied) credential record(s)."
         default:
             return ""

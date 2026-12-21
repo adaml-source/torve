@@ -2,27 +2,130 @@ import SwiftUI
 import shared
 
 struct SettingsScreen: View {
+    var group: SettingsGroup? = nil
     @StateObject private var wrapper = SettingsViewModelWrapper()
+    @StateObject private var profiles = ProfileViewModelWrapper()
+    @ObservedObject private var preferences = ApplePreferencesStore.shared
+    @ObservedObject private var accountSync = AppleAccountSyncStore.shared
+    @ObservedObject private var health = AppleHealthStore.shared
 
     @State private var showClearCacheConfirmation = false
+    @State private var aiKey = ""
+    @State private var personalTmdbKey = ""
+    @State private var personalTmdbConfigured = false
+    @State private var personalTmdbBusy = false
+    @State private var personalTmdbError: String?
 
     var body: some View {
-        List {
-            quickLinksSection
-            accountSection
-            contentSection
-            servicesSection
-            playbackSection
-            aiSection
-            appearanceSection
-            dataSection
-            storageSection
-            aboutSection
+        AppleFamilySettingsGuard {
+        Group {
+            if group == .playback { PlaybackSettingsScreen() }
+            else if let group { settingsPage(group) }
+            else { directory }
         }
-        .navigationTitle("Settings")
+        .applePersonalBackground()
+        }
+    }
+
+    private var directory: some View {
+        List {
+            Section {
+                NavigationLink(value: Route.profile) {
+                    HStack(spacing: 14) {
+                        Image(systemName: "face.smiling").font(.title2).foregroundStyle(.black)
+                            .frame(width: 42, height: 42).background(AppleAccessTheme.accent, in: Circle())
+                        VStack(alignment: .leading, spacing: 4) {
+                            Group {
+                                if let profile = profiles.state.activeProfile { Text(profile.name) }
+                                else { Text("Profile") }
+                            }.font(.headline)
+                            Text("Manage profiles").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 10)
+                }.listRowBackground(Color.clear).accessibilityIdentifier("settings.profile")
+            }
+            Section {
+                NavigationLink { AppleFamilyControlsScreen() } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "person.2").font(.title3).frame(width: 26).foregroundStyle(AppleAccessTheme.action)
+                        Text("Profiles & Family").font(.body.weight(.semibold))
+                    }.padding(.vertical, 12)
+                }.listRowBackground(Color.clear)
+                ForEach(SettingsGroup.allCases) { group in
+                    NavigationLink(value: Route.settingsGroup(group)) {
+                        HStack(alignment: .top, spacing: 14) {
+                            Image(systemName: group.icon).font(.title3).foregroundStyle(AppleAccessTheme.action)
+                                .frame(width: 26).padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(LocalizedStringKey(group.title)).font(.body.weight(.medium))
+                                Text(LocalizedStringKey(group.summary)).font(.subheadline).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }.padding(.vertical, 6)
+                    }.listRowBackground(Color.clear).accessibilityIdentifier("settings.group.\(group.rawValue)")
+                }
+            }
+        }
+        .listStyle(.plain).scrollContentBackground(.hidden)
+        .localizedNavigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
+        .onAppear { profiles.loadProfiles() }
+    }
+
+    private func settingsPage(_ group: SettingsGroup) -> some View {
+        List {
+            switch group {
+            case .account:
+                Section {
+                    NavigationLink { AppleFamilyControlsScreen() } label: { Label("Profiles & Family", systemImage: "person.2") }
+                    NavigationLink(value: Route.profile) { Label("Profiles", systemImage: "person.2") }
+                    NavigationLink(value: Route.profileTab) { Label("Profile & statistics", systemImage: "chart.bar") }
+                    NavigationLink { AppleSubscriptionView() } label: { Label("Subscription", systemImage: "checkmark.seal") }
+                }
+                accountSection
+            case .connections:
+                mediaServers
+                Section("Storage") {
+                    NavigationLink { AppleStorageView() } label: { Label("Cloud storage", systemImage: "externaldrive") }
+                }
+                Section("Catalogues & playback sources") {
+                    NavigationLink(value: Route.addonManager) {
+                        Label("Extensions", systemImage: "puzzlepiece.extension")
+                    }
+                    NavigationLink(value: Route.mdbListSettings) {
+                        Label("MDBList catalogues", systemImage: "list.star")
+                    }
+                    NavigationLink(value: Route.usenetSettings) {
+                        Label("Usenet indexers & playback", systemImage: "server.rack")
+                    }.accessibilityIdentifier("settings.usenet")
+                }
+                servicesSection
+            case .appearance:
+                appearanceSection
+                contentSection
+                Section {
+                    NavigationLink(value: Route.ratingSettings) { Label("Ratings", systemImage: "star.leadinghalf.filled") }
+                }
+            case .playback:
+                EmptyView() // Rendered by the canonical PlaybackSettingsScreen above.
+            case .downloads:
+                Section {
+                    DownloadFolderButton()
+                    NavigationLink(value: Route.downloads) { Label("Downloads", systemImage: "arrow.down.circle") }
+                    NavigationLink(value: Route.downloadCatalogue) { Label("Download catalogue", systemImage: "externaldrive") }
+                }
+                storageSection
+            case .advanced:
+                dataSection
+                aiSection
+                aboutSection
+            }
+        }
+        .localizedNavigationTitle(group.title)
+        .onAppear { if group == .connections { wrapper.viewModel.refreshSettings() } }
         .confirmationDialog("Clear Cache?", isPresented: $showClearCacheConfirmation) {
             Button("Clear", role: .destructive) {
                 wrapper.viewModel.clearCache()
+                Task { await ExtensionCatalogueCache.shared.clear(); await AppleArtworkCache.shared.clear() }
             }
         } message: {
             Text("This will clear all cached images and metadata. Your saved data will not be affected.")
@@ -31,59 +134,42 @@ struct SettingsScreen: View {
 
     // MARK: - Quick Links
 
-    private var quickLinksSection: some View {
-        Section {
-            HStack(spacing: 12) {
-                NavigationLink(value: Route.profileTab) {
-                    quickLinkCard(icon: "person.crop.circle", title: "Profile")
-                }
-                .buttonStyle(.plain)
-
-                NavigationLink(value: Route.legal) {
-                    quickLinkCard(icon: "checkmark.seal", title: "Free Software")
-                }
-                .buttonStyle(.plain)
-            }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
-            .listRowBackground(Color.clear)
-
-            HStack(spacing: 12) {
-                NavigationLink(value: Route.downloads) {
-                    quickLinkCard(icon: "arrow.down.circle", title: "Downloads")
-                }
-                .buttonStyle(.plain)
-
-                NavigationLink(value: Route.calendar) {
-                    quickLinkCard(icon: "calendar", title: "Calendar")
-                }
-                .buttonStyle(.plain)
-            }
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
-            .listRowBackground(Color.clear)
-        }
-    }
-
-    private func quickLinkCard(icon: String, title: String) -> some View {
+    private func connectionLabel(_ title: String, icon: String, route: Route, connected: Bool? = nil) -> some View {
         HStack {
-            Image(systemName: icon)
-                .foregroundColor(SVColor.amber)
-            Text(title)
-                .font(.subheadline)
-                .fontWeight(.medium)
+            VStack(alignment: .leading, spacing: 6) {
+                Label(LocalizedStringKey(title), systemImage: icon)
+                if let entry = health.attention(for: route).first {
+                    AppleUIText(entry.message ?? "Open settings to update this connection.")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            Spacer()
+            if !health.attention(for: route).isEmpty { AppleConnectionWarningBadge() }
+            else if let connected {
+                Text(LocalizedStringKey(connected ? "Connected" : "Not connected"))
+                    .font(.caption).foregroundStyle(connected ? SVColor.emerald : Color.secondary)
+            }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .background(Color(.tertiarySystemBackground))
-        .cornerRadius(10)
     }
+
 
     // MARK: - Account
 
     private var accountSection: some View {
         Section("Account") {
             NavigationLink(value: Route.account) {
-                Label("Account & Sync", systemImage: "person.crop.circle")
-            }
+                HStack {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Account & Sync", systemImage: "person.crop.circle")
+                        if accountSync.isRunning || accountSync.needsAttention {
+                            AppleUIText(accountSync.progress.message).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if accountSync.isRunning { ProgressView() }
+                    else if accountSync.needsAttention { AppleConnectionWarningBadge() }
+                }
+            }.accessibilityIdentifier("settings.account")
             NavigationLink(value: Route.devices) {
                 Label("Devices", systemImage: "laptopcomputer.and.iphone")
             }
@@ -111,72 +197,99 @@ struct SettingsScreen: View {
 
     private var contentSection: some View {
         Section("Content") {
-            NavigationLink(value: Route.addonManager) {
-                Label("Content Sources", systemImage: "puzzlepiece.extension")
-            }
             NavigationLink(value: Route.homeLayout) {
                 Label("Home Layout", systemImage: "square.grid.2x2")
-            }
+            }.accessibilityIdentifier("settings.homeLayout")
             NavigationLink(value: Route.streamingServices) {
                 Label("Streaming Services", systemImage: "play.tv")
             }
             NavigationLink(value: Route.customSectionEditor) {
                 Label("Custom Sections", systemImage: "rectangle.stack")
             }
-            NavigationLink(value: Route.cardStyleSettings) {
-                Label("Card Style", systemImage: "rectangle.portrait")
-            }
         }
     }
 
     // MARK: - Services
 
-    private var servicesSection: some View {
-        Section("Services") {
-            NavigationLink(value: Route.pandaSetup) {
-                Label("Panda (guided setup)", systemImage: "wand.and.stars")
+    private var mediaServers: some View {
+        Section {
+            serverLink("Plex", count: preferences.state.plexServers.count,
+                       connected: preferences.state.plexAccountConnected) { ApplePlexServerSettings() }
+            serverLink("Jellyfin", count: preferences.state.jellyfinServers.count,
+                       connected: wrapper.state.jellyfinSaved) { AppleJellyfinServerSettings() }
+            serverLink("Emby", count: preferences.state.embyServers.count) { AppleEmbyConnectionFields() }
+        } header: {
+            Text("Media servers")
+        } footer: {
+            Text("Connect a server to browse its movies and shows in Library. Extensions can add catalogues or playback sources separately.")
+        }
+    }
+
+    private func serverLink<Fields: View>(_ name: String, count: Int, connected: Bool = false,
+                                         @ViewBuilder fields: @escaping () -> Fields) -> some View {
+        NavigationLink {
+            AppleFamilySettingsGuard {
+                List {
+                    Section {
+                        fields().id(preferences.state.personalDataUserId)
+                    }
+                    if name == "Jellyfin" {
+                        NavigationLink(value: Route.integrations) {
+                            Label("Browsing & account settings", systemImage: "person.crop.circle")
+                        }
+                    }
+                    if count > 0 {
+                        Label("Open Library and select your server to browse.", systemImage: "books.vertical")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }.navigationTitle(name).navigationBarTitleDisplayMode(.inline)
             }
+        } label: {
+            HStack {
+                Label(name, systemImage: "externaldrive.connected.to.line.below")
+                Spacer()
+                Group {
+                    if count > 0 { Text("Saved · \(count)") }
+                    else if connected { Text("Account linked") }
+                    else { Text("Set up") }
+                }.font(.subheadline).foregroundStyle(.secondary)
+            }.frame(minHeight: 44)
+        }.accessibilityIdentifier("settings.server.\(name)")
+    }
+
+    @ViewBuilder private var servicesSection: some View {
+        Section {
             NavigationLink(value: Route.traktSettings) {
-                HStack {
-                    Label("Trakt.tv", systemImage: "list.bullet")
-                    Spacer()
-                    statusDot(wrapper.state.traktConnected)
-                }
+                connectionLabel("Trakt.tv", icon: "list.bullet", route: .traktSettings, connected: wrapper.state.traktConnected)
             }
             NavigationLink(value: Route.simklSettings) {
-                HStack {
-                    Label("SIMKL", systemImage: "chart.bar")
-                    Spacer()
-                    statusDot(wrapper.state.simklConnected)
-                }
+                connectionLabel("SIMKL", icon: "chart.bar", route: .simklSettings, connected: wrapper.state.simklConnected)
             }
+        } header: {
+            Text("Watch history & progress")
+        } footer: {
+            Text("Continue Watching uses this profile’s progress. Open a tracking account to check its sync settings.")
+        }
+        Section("Live TV & devices") {
+            NavigationLink(value: Route.channelsSettings) {
+                Label("Channels", systemImage: "antenna.radiowaves.left.and.right")
+            }.accessibilityIdentifier("settings.channels")
+            NavigationLink(value: Route.webReplaySettings) { Label("Sports Replays", systemImage: "sportscourt") }
+                .accessibilityIdentifier("settings.webReplays")
+            NavigationLink(value: Route.companion) { Label("TV companion", systemImage: "appletvremote.gen1") }
+                .accessibilityIdentifier("settings.tvCompanion")
+        }
+        Section("Advanced") {
             NavigationLink(value: Route.integrations) {
-                Label("Integrations", systemImage: "link")
+                connectionLabel("All integrations", icon: "link", route: .integrations)
             }
-            NavigationLink(value: Route.mdbListSettings) {
-                Label("MDBList", systemImage: "list.star")
-            }
+            NavigationLink(value: Route.automationConnections) {
+                connectionLabel("Media automation", icon: "externaldrive.badge.plus", route: .automationConnections)
+            }.accessibilityIdentifier("settings.automation")
         }
     }
 
     // MARK: - Playback
-
-    private var playbackSection: some View {
-        Section("Playback") {
-            NavigationLink(value: Route.playbackSettings) {
-                Label("Playback", systemImage: "play.circle")
-            }
-            NavigationLink(value: Route.streamGroups) {
-                Label("Stream Groups", systemImage: "folder")
-            }
-            NavigationLink(value: Route.regexPatterns) {
-                Label("Regex Patterns", systemImage: "textformat.abc")
-            }
-            NavigationLink(value: Route.ratingSettings) {
-                Label("Ratings", systemImage: "star.leadinghalf.filled")
-            }
-        }
-    }
 
     // MARK: - AI Features
 
@@ -184,7 +297,7 @@ struct SettingsScreen: View {
         Section {
             Picker("AI Provider", selection: Binding(
                 get: { wrapper.state.aiProvider.name },
-                set: { _ in }
+                set: { AppleViewModels.shared.nativeFeatures().setAiProvider(name: $0) }
             )) {
                 Text("Claude").tag("CLAUDE")
                 Text("ChatGPT").tag("CHATGPT")
@@ -206,38 +319,110 @@ struct SettingsScreen: View {
                         .foregroundColor(SVColor.emerald)
                 }
             }
+            SecureField("New API key", text: $aiKey).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Save API key") { wrapper.viewModel.setActiveAiApiKey(key: aiKey); aiKey = "" }.disabled(aiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            LabeledContent("Personal TMDB key") {
+                Text(personalTmdbConfigured ? "Configured" : "Not configured").foregroundStyle(.secondary)
+            }
+            SecureField("TMDB API key (v3)", text: $personalTmdbKey).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Save TMDB key") { changePersonalTmdbKey(remove: false) }
+                .disabled(personalTmdbBusy || personalTmdbKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if personalTmdbConfigured {
+                Button("Remove TMDB key", role: .destructive) { changePersonalTmdbKey(remove: true) }
+                    .disabled(personalTmdbBusy)
+            }
+            if let personalTmdbError { AppleUIText(personalTmdbError).foregroundStyle(.red) }
         } header: {
             Text("AI Features")
         } footer: {
-            Text("AI powers smart search, mood matcher, and custom section creation. Configure your API key in the relevant provider's settings.")
+            Text("The AI provider key powers suggestions. A personal TMDB key enables catalogue-backed AI Search.")
+        }
+        .task(id: wrapper.state.personalDataUserId) {
+            personalTmdbKey = ""
+            personalTmdbError = nil
+            personalTmdbConfigured = (try? await AppleViewModels.shared.nativeFeatures().hasPersonalTmdbKey()) == true
+        }
+    }
+
+    private func changePersonalTmdbKey(remove: Bool) {
+        personalTmdbBusy = true
+        personalTmdbError = nil
+        let value = personalTmdbKey
+        Task {
+            defer { personalTmdbBusy = false }
+            do {
+                let features = AppleViewModels.shared.nativeFeatures()
+                if remove { try await features.removePersonalTmdbKey() }
+                else { try await features.savePersonalTmdbKey(value: value) }
+                personalTmdbConfigured = !remove
+                personalTmdbKey = ""
+            } catch {
+                personalTmdbError = remove ? "Could not remove the TMDB key." : "Enter a valid 32-character TMDB v3 key."
+            }
         }
     }
 
     // MARK: - Appearance
 
-    private var appearanceSection: some View {
+    @ViewBuilder private var appearanceSection: some View {
         Section("Appearance") {
+            NavigationLink { AppleBackgroundSettings() } label: { Label("App background", systemImage: "paintpalette") }
+                .accessibilityIdentifier("settings.background")
+            NavigationLink(value: Route.cardStyleSettings) { Label("Card appearance", systemImage: "rectangle.portrait") }
+                .accessibilityIdentifier("settings.cardAppearance")
             Picker("Theme", selection: Binding(
-                get: { wrapper.state.themeMode },
-                set: { wrapper.viewModel.setThemeMode(mode: $0) }
+                get: { preferences.themeMode },
+                set: { preferences.setThemeMode($0) }
             )) {
                 Text("System").tag(ThemeMode.system)
                 Text("Light").tag(ThemeMode.light)
                 Text("Dark").tag(ThemeMode.dark)
             }
+            .pickerStyle(.menu).accessibilityIdentifier("settings.theme")
+            .accessibilityValue(preferences.themeLabel)
 
             Picker("Language", selection: Binding(
-                get: { wrapper.state.appLanguage },
-                set: { wrapper.viewModel.setAppLanguage(language: $0) }
+                get: { preferences.state.appLanguage },
+                set: { preferences.vm.setAppLanguage(language: $0) }
             )) {
-                Text("English").tag(AppLanguage.english)
-                Text("German").tag(AppLanguage.german)
-                Text("French").tag(AppLanguage.french)
-                Text("Spanish").tag(AppLanguage.spanish)
-                Text("Italian").tag(AppLanguage.italian)
-                Text("Portuguese").tag(AppLanguage.portuguese)
-                Text("Turkish").tag(AppLanguage.turkish)
+                Text(verbatim: "English").tag(AppLanguage.english)
+                Text(verbatim: "Deutsch").tag(AppLanguage.german)
+                Text(verbatim: "Français").tag(AppLanguage.french)
+                Text(verbatim: "Español").tag(AppLanguage.spanish)
+                Text(verbatim: "Italiano").tag(AppLanguage.italian)
+                Text(verbatim: "Português").tag(AppLanguage.portuguese)
+                Text(verbatim: "Türkçe").tag(AppLanguage.turkish)
             }
+            .accessibilityIdentifier("settings.language")
+        }
+        Section {
+            Toggle("Show remaining episodes", isOn: Binding(get: { preferences.state.showRemainingEpisodes },
+                set: { preferences.vm.setShowRemainingEpisodes(enabled: $0) }))
+                .accessibilityIdentifier("appearance.remainingEpisodes")
+            Text("Show the number of aired episodes left to watch on Up Next and started shows.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("Rail spacing")
+                Spacer()
+                Text(preferences.railSpacingLabel).foregroundStyle(.secondary).monospacedDigit()
+                    .accessibilityIdentifier("appearance.railSpacing.value")
+            }
+            Slider(value: Binding(
+                get: { Double(preferences.railSpacing) },
+                set: { preferences.vm.setRailSpacingDp(points: Int32($0)) }
+            ), in: 0...64, step: 4) {
+                Text("Rail spacing")
+            } minimumValueLabel: {
+                Image(systemName: "rectangle.compress.vertical").accessibilityLabel("Compact")
+            } maximumValueLabel: {
+                Image(systemName: "rectangle.expand.vertical").accessibilityLabel("Spacious")
+            }
+            .accessibilityIdentifier("appearance.railSpacing")
+            .accessibilityValue(preferences.railSpacingLabel)
+            Button("Use default spacing") { preferences.vm.resetRailSpacing() }
+                .accessibilityIdentifier("appearance.railSpacing.reset")
+                .disabled(preferences.state.railSpacingDp == nil)
+        } footer: {
+            Text("Adjust the vertical space between content rows on Home, Movies and TV Shows. Changes save automatically.")
         }
     }
 
@@ -291,17 +476,45 @@ struct SettingsScreen: View {
             HStack {
                 Text("Version")
                 Spacer()
-                Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
+                AppleUIText(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
                     .foregroundColor(.secondary)
             }
         }
     }
 
-    // MARK: - Helpers
+}
 
-    private func statusDot(_ connected: Bool) -> some View {
-        Circle()
-            .fill(connected ? SVColor.emerald : Color.secondary.opacity(0.3))
-            .frame(width: 8, height: 8)
+enum SettingsGroup: String, CaseIterable, Identifiable, Hashable {
+    case account, connections, appearance, playback, downloads, advanced
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .account: return "Account & profiles"
+        case .connections: return "Libraries & extensions"
+        case .appearance: return "Appearance & discovery"
+        case .playback: return "Playback"
+        case .downloads: return "Downloads & storage"
+        case .advanced: return "Advanced & support"
+        }
+    }
+    var summary: String {
+        switch self {
+        case .account: return "Account, subscription and devices"
+        case .connections: return "Sources, trackers and media servers"
+        case .appearance: return "Theme, language, Home and cards"
+        case .playback: return "Autoplay, languages and stream quality"
+        case .downloads: return "Offline viewing and cache"
+        case .advanced: return "Backup, AI, diagnostics and help"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .account: return "person.crop.circle"
+        case .connections: return "link"
+        case .appearance: return "paintpalette"
+        case .playback: return "play.circle"
+        case .downloads: return "arrow.down.circle"
+        case .advanced: return "slider.horizontal.3"
+        }
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import shared
 
 final class PandaSetupViewModelWrapper: ObservableObject {
@@ -8,18 +9,24 @@ final class PandaSetupViewModelWrapper: ObservableObject {
     private var collector: Closeable?
 
     init() {
-        self.viewModel = KoinViewModelFactory.pandaSetupViewModel()
+        self.viewModel = AppleViewModels.shared.resolve(name: "PandaSetupViewModel") as! PandaSetupViewModel
         self.state = viewModel.state.value as! PandaSetupUiState
         self.collector = nil
 
-        collector = FlowCollectorHelper.shared.collect(flow: viewModel.state) { [weak self] newState in
+        collector = FlowCollectorHelper.shared.collect(flow: viewModel.state) { [weak self] _ in
             DispatchQueue.main.async {
-                if let s = newState as? PandaSetupUiState { self?.state = s }
+                self?.refreshState()
             }
         }
     }
 
     deinit { collector?.close() }
+
+    private func refreshState() { state = viewModel.state.value as! PandaSetupUiState }
+    func indexer(at index: Int) -> NzbIndexerRow? {
+        let rows = (viewModel.state.value as! PandaSetupUiState).nzbIndexers
+        return rows.indices.contains(index) ? rows[index] : nil
+    }
 
     // MARK: - Navigation
 
@@ -55,22 +62,25 @@ final class PandaSetupViewModelWrapper: ObservableObject {
     func setNzbIndexer(_ indexer: String) { viewModel.setNzbIndexer(indexer: indexer) }
     func setNzbIndexerUrl(_ url: String) { viewModel.setNzbIndexerUrl(url: url) }
     func setNzbIndexerApiKey(_ key: String) { viewModel.setNzbIndexerApiKey(apiKey: key) }
-    func addIndexer() { viewModel.addIndexer() }
-    func removeIndexer(_ index: Int) { viewModel.removeIndexer(index: Int32(index)) }
+    func addIndexer() { viewModel.addIndexer(); refreshState() }
+    func removeIndexer(_ index: Int) { viewModel.removeIndexer(index: Int32(index)); refreshState() }
     func setIndexerType(_ index: Int, _ type: String) {
         viewModel.updateIndexer(index: Int32(index)) { row in
             NzbIndexerRow(type: type, url: row.url, apiKey: row.apiKey)
         }
+        refreshState()
     }
     func setIndexerUrl(_ index: Int, _ url: String) {
         viewModel.updateIndexer(index: Int32(index)) { row in
             NzbIndexerRow(type: row.type, url: url, apiKey: row.apiKey)
         }
+        refreshState()
     }
     func setIndexerApiKey(_ index: Int, _ apiKey: String) {
         viewModel.updateIndexer(index: Int32(index)) { row in
             NzbIndexerRow(type: row.type, url: row.url, apiKey: apiKey)
         }
+        refreshState()
     }
     func setBandwidthSaver(_ enabled: Bool) { viewModel.setBandwidthSaver(on: enabled) }
     func setDownloadClient(_ client: String) { viewModel.setDownloadClient(client: client) }

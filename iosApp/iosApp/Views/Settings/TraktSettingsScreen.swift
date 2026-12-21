@@ -15,7 +15,7 @@ struct TraktSettingsScreen: View {
                 connectSection
             }
         }
-        .navigationTitle("Trakt.tv")
+        .localizedNavigationTitle("Trakt.tv")
     }
 
     // MARK: - Connected
@@ -39,13 +39,13 @@ struct TraktSettingsScreen: View {
                 HStack {
                     Text("Movies Watched")
                     Spacer()
-                    Text("\(stats.movies.watched)")
+                    Text("\(stats.moviesWatched)")
                         .foregroundColor(.secondary)
                 }
                 HStack {
                     Text("Shows Watched")
                     Spacer()
-                    Text("\(stats.shows.watched)")
+                    Text("\(stats.showsWatched)")
                         .foregroundColor(.secondary)
                 }
             }
@@ -55,7 +55,7 @@ struct TraktSettingsScreen: View {
     private var syncSection: some View {
         Section("Sync") {
             Button {
-                wrapper.viewModel.syncTrakt()
+                wrapper.viewModel.syncTraktNow()
             } label: {
                 HStack {
                     Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
@@ -71,7 +71,7 @@ struct TraktSettingsScreen: View {
                 HStack {
                     Text("Last Synced")
                     Spacer()
-                    Text(formatTimestamp(lastSync))
+                    Text(formatTimestamp(lastSync.int64Value))
                         .foregroundColor(.secondary)
                 }
             }
@@ -87,7 +87,7 @@ struct TraktSettingsScreen: View {
         Section {
             Toggle("Scrobble to Trakt", isOn: Binding(
                 get: { wrapper.state.traktScrobbleEnabled },
-                set: { wrapper.viewModel.setTraktScrobble(enabled: $0) }
+                set: { wrapper.viewModel.setTraktScrobbleEnabled(enabled: $0) }
             ))
         } footer: {
             Text("Automatically mark movies and episodes as watched on Trakt when you finish watching.")
@@ -108,23 +108,8 @@ struct TraktSettingsScreen: View {
     private var connectSection: some View {
         Section {
             if let deviceCode = wrapper.state.traktDeviceCode {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Go to **trakt.tv/activate** and enter this code:")
-                        .font(.subheadline)
-                    Text(deviceCode.userCode)
-                        .font(.system(.title, design: .monospaced))
-                        .fontWeight(.bold)
-                        .foregroundColor(SVColor.amber)
-                    if wrapper.state.isPollingTrakt {
-                        HStack {
-                            ProgressView()
-                            Text("Waiting for authorization...")
-                                .foregroundColor(.secondary)
-                                .padding(.leading, 8)
-                        }
-                    }
-                }
-                .padding(.vertical, 4)
+                DeviceAuthorizationView(serviceName: "Trakt", userCode: deviceCode.userCode,
+                    verificationURL: deviceCode.verificationUrl, isPolling: wrapper.state.isPollingTrakt)
             } else {
                 Button {
                     wrapper.viewModel.startTraktDeviceAuth()
@@ -138,7 +123,7 @@ struct TraktSettingsScreen: View {
 
         if let error = wrapper.state.traktError {
             Section {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
+                AppleUILabel(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundColor(SVColor.error)
             }
         }

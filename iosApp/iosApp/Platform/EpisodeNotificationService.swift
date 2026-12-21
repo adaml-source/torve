@@ -1,5 +1,9 @@
 import Foundation
 import UserNotifications
+import CryptoKit
+import shared
+
+struct AppleEpisodeReminder { let mediaID: String; let showTitle: String; let season: Int; let episode: Int; let episodeTitle: String; let airDate: Date }
 
 /// Manages local notifications for upcoming TV show episodes.
 /// iOS counterpart of Android's EpisodeNotificationWorker.
@@ -12,6 +16,24 @@ final class EpisodeNotificationService {
     private static let notificationPrefix = "episode_"
 
     private init() {}
+    func reconcile(episodes: [AppleEpisodeReminder], owner: String) async {
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        guard AppleViewModels.shared.nativeFeatures().owner() == owner else { return }
+        center.removePendingNotificationRequests(withIdentifiers: pending.filter { $0.identifier.hasPrefix(Self.notificationPrefix) }.map(\.identifier))
+        let cutoff = Date().addingTimeInterval(24 * 3600)
+        for episode in episodes.filter({ $0.airDate > Date() && $0.airDate <= cutoff }).prefix(60) {
+            guard AppleViewModels.shared.nativeFeatures().owner() == owner, !Task.isCancelled else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "New episode available"
+            content.body = "\(episode.showTitle) · S\(episode.season) E\(episode.episode) · \(episode.episodeTitle)"
+            content.categoryIdentifier = Self.categoryId; content.sound = .default
+            content.userInfo = ["owner": owner, "mediaID": episode.mediaID, "season": episode.season, "episode": episode.episode]
+            let key = SHA256.hash(data: Data("\(owner):\(episode.mediaID):\(episode.season):\(episode.episode)".utf8)).map { String(format: "%02x", $0) }.joined()
+            let trigger = UNCalendarNotificationTrigger(dateMatching: Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: episode.airDate), repeats: false)
+            try? await center.add(UNNotificationRequest(identifier: Self.notificationPrefix + key, content: content, trigger: trigger))
+        }
+    }
 
     // MARK: - Permission
 

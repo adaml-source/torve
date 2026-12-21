@@ -1,4 +1,6 @@
 import Foundation
+import UIKit
+import shared
 
 /// Lightweight REST client for the Torve backend API.
 /// Handles auth, account, and device APIs for iOS.
@@ -12,14 +14,28 @@ final class TorveAPIClient: ObservableObject {
     @Published var isLoggedIn = false
     @Published var isPremium = true
     @Published var userEmail: String?
+    private var authCollector: Closeable?
 
     private var accessToken: String? {
-        get { UserDefaults.standard.string(forKey: "torve_access_token") }
-        set { UserDefaults.standard.set(newValue, forKey: "torve_access_token") }
+        get { IOSKeychainSecretStore().getString(key: "auth_access_token") ?? secureToken("torve_access_token") }
+        set { storeToken(newValue, key: "torve_access_token") }
     }
     private var refreshToken: String? {
-        get { UserDefaults.standard.string(forKey: "torve_refresh_token") }
-        set { UserDefaults.standard.set(newValue, forKey: "torve_refresh_token") }
+        get { IOSKeychainSecretStore().getString(key: "auth_refresh_token") ?? secureToken("torve_refresh_token") }
+        set { storeToken(newValue, key: "torve_refresh_token") }
+    }
+    private func secureToken(_ key: String) -> String? {
+        let storage = IOSKeychainSecretStore()
+        if let token = storage.getString(key: key) { return token }
+        guard let legacy = UserDefaults.standard.string(forKey: key) else { return nil }
+        storage.putString(key: key, value: legacy)
+        if storage.getString(key: key) != nil { UserDefaults.standard.removeObject(forKey: key) }
+        return legacy
+    }
+    private func storeToken(_ value: String?, key: String) {
+        let storage = IOSKeychainSecretStore()
+        if let value { guard storage.putString(key: key, value: value) else { return } } else { storage.removeKey(key: key) }
+        UserDefaults.standard.removeObject(forKey: key)
     }
     private var userId: String? {
         get { UserDefaults.standard.string(forKey: "torve_user_id") }
@@ -33,37 +49,34 @@ final class TorveAPIClient: ObservableObject {
     init() {
         isLoggedIn = accessToken != nil
         userEmail = UserDefaults.standard.string(forKey: "torve_user_email")
+        authCollector = FlowCollectorHelper.shared.collect(flow: AppleViewModels.shared.auth().authUserFlow) { [weak self] value in
+            Task { @MainActor [weak self] in
+                let user = value as? AuthUser
+                self?.isLoggedIn = user != nil
+                self?.userEmail = user?.email
+                self?.userId = user?.id
+                UserDefaults.standard.set(user?.email, forKey: "torve_user_email")
+            }
+        }
     }
 
     // MARK: - Auth
 
     func register(email: String, password: String) async throws {
-        let body: [String: Any] = [
-            "email": email,
-            "password": password,
-            "device": deviceRegistration()
-        ]
-        let data = try await post(path: "/auth/register", body: body, auth: false)
-        let response = try JSONDecoder().decode(AuthResponse.self, from: data)
-        persistAuth(response)
+        let result = try await AppleViewModels.shared.auth().register(email: email, password: password, displayName: nil)
+        guard result.success else { throw APIError.serverError(code: 400, message: result.error ?? "Could not create account") }
     }
 
     func login(email: String, password: String) async throws {
-        let body: [String: Any] = [
-            "email": email,
-            "password": password,
-            "device": deviceRegistration()
-        ]
-        let data = try await post(path: "/auth/login", body: body, auth: false)
-        let response = try JSONDecoder().decode(AuthResponse.self, from: data)
-        persistAuth(response)
+        let result = try await AppleViewModels.shared.auth().login(email: email, password: password)
+        guard result.success else { throw APIError.serverError(code: 401, message: result.error ?? "Could not sign in") }
     }
 
-    func logout() async {
-        if let token = refreshToken {
-            let body: [String: Any] = ["refresh_token": token]
-            _ = try? await post(path: "/auth/logout", body: body, auth: true)
-        }
+    func logout() async throws {
+        // Clear this device's account caches before releasing its credentials.
+        // This does not delete the account or its server-side data.
+        try await AppleViewModels.shared.accountSession().signOut()
+        try await AppleViewModels.shared.auth().logout()
         clearAuth()
     }
 
@@ -74,6 +87,7 @@ final class TorveAPIClient: ObservableObject {
     /// cleared on success.
     func deleteAccount() async throws {
         _ = try await delete(path: "/auth/account")
+        try? await AppleViewModels.shared.auth().logout()
         clearAuth()
     }
 
@@ -131,11 +145,11 @@ final class TorveAPIClient: ObservableObject {
     private func get(path: String) async throws -> Data {
         var request = URLRequest(url: URL(string: baseURL + path)!)
         request.httpMethod = "GET"
-        if let token = accessToken {
+        if let token = try await AppleViewModels.shared.auth().getValidAccessToken() {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         let (data, response) = try await URLSession.shared.data(for: request)
-        try checkResponse(response, data: data)
+        try await checkResponse(response, data: data)
         return data
     }
 
@@ -143,29 +157,30 @@ final class TorveAPIClient: ObservableObject {
         var request = URLRequest(url: URL(string: baseURL + path)!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if auth, let token = accessToken {
+        if auth, let token = try await AppleViewModels.shared.auth().getValidAccessToken() {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
-        try checkResponse(response, data: data)
+        try await checkResponse(response, data: data)
         return data
     }
 
     private func delete(path: String) async throws -> Data {
         var request = URLRequest(url: URL(string: baseURL + path)!)
         request.httpMethod = "DELETE"
-        if let token = accessToken {
+        if let token = try await AppleViewModels.shared.auth().getValidAccessToken() {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         let (data, response) = try await URLSession.shared.data(for: request)
-        try checkResponse(response, data: data)
+        try await checkResponse(response, data: data)
         return data
     }
 
-    private func checkResponse(_ response: URLResponse, data: Data) throws {
+    private func checkResponse(_ response: URLResponse, data: Data) async throws {
         guard let http = response as? HTTPURLResponse else { return }
         if http.statusCode == 401 {
+            try? await AppleViewModels.shared.auth().logout()
             clearAuth()
             throw APIError.unauthorized
         }

@@ -19,7 +19,9 @@ final class PersonViewModelWrapper: ObservableObject {
         }
     }
 
-    deinit { collector?.close() }
+    deinit { collector?.close(); viewModel.close() }
+
+    func retryPerson(personId: Int32) { viewModel.retryPerson(personId: personId) }
 
     func loadPerson(personId: Int32) {
         viewModel.loadPerson(personId: personId)

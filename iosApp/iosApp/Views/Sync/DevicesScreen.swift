@@ -2,7 +2,7 @@ import SwiftUI
 import shared
 
 struct DevicesScreen: View {
-    @StateObject private var syncCoordinator = iOSSyncCoordinator()
+    @ObservedObject private var syncCoordinator = iOSSyncCoordinator.shared
 
     @State private var showRemoveAllConfirmation = false
 
@@ -14,7 +14,7 @@ struct DevicesScreen: View {
                         Image(systemName: "laptopcomputer.and.iphone")
                             .font(.title2)
                             .foregroundColor(.secondary)
-                        Text("No devices registered")
+                        Text("No devices paired")
                             .foregroundColor(.secondary)
                     }
                     .frame(maxWidth: .infinity)
@@ -25,9 +25,9 @@ struct DevicesScreen: View {
                     }
                 }
             } header: {
-                Text("Registered Devices")
+                Text("Paired Devices")
             } footer: {
-                Text("Devices that have signed in to your Torve account. Synced data is shared across all registered devices.")
+                Text("Devices paired with this device for remote search and playback. Both devices must be on the same Wi-Fi network.")
             }
 
             Section {
@@ -47,37 +47,37 @@ struct DevicesScreen: View {
 
             if syncCoordinator.state.devices.count > 1 {
                 Section {
-                    Button("Remove All Other Devices", role: .destructive) {
+                    Button("Unpair All Other Devices", role: .destructive) {
                         showRemoveAllConfirmation = true
                     }
                 } footer: {
-                    Text("Remove all devices except this one. Other devices will need to sign in again to sync.")
+                    Text("Remove companion pairings. Account sign-in and synced settings stay available on those devices.")
                 }
             }
 
             if let error = syncCoordinator.state.error {
                 Section {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                    AppleUILabel(error, systemImage: "exclamationmark.triangle.fill")
                         .foregroundColor(SVColor.error)
                         .font(.caption)
                 }
             }
         }
-        .navigationTitle("Devices")
+        .localizedNavigationTitle("Devices")
         .onAppear {
             syncCoordinator.refreshDevices()
         }
-        .confirmationDialog("Remove All Other Devices?", isPresented: $showRemoveAllConfirmation) {
-            Button("Remove", role: .destructive) {
+        .confirmationDialog("Unpair All Other Devices?", isPresented: $showRemoveAllConfirmation) {
+            Button("Unpair", role: .destructive) {
                 removeOtherDevices()
             }
         } message: {
-            Text("Other devices will need to sign in again to sync.")
+            Text("Removed devices will need to be paired again to use remote control.")
         }
     }
 
     private func deviceRow(_ device: SyncDeviceDto) -> some View {
-        let isCurrent = device.installationId == UIDevice.current.identifierForVendor?.uuidString
+        let isCurrent = device.installationId == syncCoordinator.installationId()
 
         return HStack(spacing: 12) {
             Image(systemName: iconForPlatform(device.platform, deviceType: device.deviceType))
@@ -116,7 +116,7 @@ struct DevicesScreen: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
-                Text("Last seen: \(formatLastSeen(device.lastSeenAt))")
+                AppleUIText("Last seen: \(formatLastSeen(device.lastSeenAt))")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -156,12 +156,9 @@ struct DevicesScreen: View {
 
     private func removeOtherDevices() {
         // Keep only the current device
-        let selfId = UIDevice.current.identifierForVendor?.uuidString ?? ""
+        let selfId = syncCoordinator.installationId()
         let otherDevices = syncCoordinator.state.devices.filter { $0.installationId != selfId }
-        for device in otherDevices {
-            // Revoke through coordinator if API is available
-            // For now just refresh to show current state
-        }
+        for device in otherDevices { syncCoordinator.revokeDevice(device.id) }
         syncCoordinator.refreshDevices()
     }
 }

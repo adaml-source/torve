@@ -1,0 +1,155 @@
+name: Torve
+options:
+  minimumXcodeGenVersion: 2.42.0
+  deploymentTarget:
+    iOS: '17.0'
+    tvOS: '17.0'
+configs:
+  Debug: debug
+  Release: release
+packages:
+  VLCKit:
+    url: https://github.com/videolan/vlckit.git
+    revision: 2e0868f5ed40fe59cd92f377645fdcc260c6e759
+configFiles:
+  Debug: Build.xcconfig
+  Release: Build.xcconfig
+settings:
+  configs:
+    Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: '$(inherited) DEBUG'
+  base:
+    DEVELOPMENT_TEAM: L7T6S2NQC2
+    PRODUCT_BUNDLE_IDENTIFIER: com.torve.app
+    SWIFT_VERSION: '5.0'
+    SWIFT_OBJC_BRIDGING_HEADER: '$(SRCROOT)/appleShared/Torve-Bridging-Header.h'
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    FRAMEWORK_SEARCH_PATHS: '$(inherited) $(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)'
+    OTHER_LDFLAGS: '$(inherited) -framework shared -lsqlite3'
+targets:
+  Torve:
+    type: application
+    platform: iOS
+    deploymentTarget: '17.0'
+    dependencies:
+      - package: VLCKit
+    sources:
+      - path: iosApp
+        excludes:
+          - Info.plist
+          - Views/Panda
+          - Debug/ApplePandaSetupReview.swift
+          - Debug/AppleSportsReview.swift
+          - Views/Setup/SetupWizardScreen.swift
+          - Views/Setup/SetupIntentHubScreen.swift
+      - path: appleShared
+    settings:
+      base:
+        INFOPLIST_FILE: iosApp/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: '1,2'
+        SUPPORTS_MACCATALYST: NO
+        CODE_SIGN_STYLE: Automatic
+    preBuildScripts:
+      - name: Build Kotlin shared framework
+        script: |
+          set -eu
+          cd "$SRCROOT/.."
+          bash ./gradlew :shared:embedAndSignAppleFrameworkForXcode --console=plain
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
+  TorveTV:
+    type: application
+    platform: tvOS
+    deploymentTarget: '17.0'
+    dependencies:
+      - package: VLCKit
+    sources:
+      - path: tvOSApp
+        excludes: [Info.plist]
+      - path: iosApp/Platform/iOSDeviceIdProvider.swift
+      - path: iosApp/Platform/iOSPlaybackDiagnostics.swift
+      - path: iosApp/Platform/iOSKeychainSecretStore.swift
+      - path: iosApp/Platform/IOSTransferCryptoEngine.swift
+      - path: iosApp/Platform/StoreKitManager.swift
+      - path: iosApp/Platform/iOSSyncApiClient.swift
+      - path: iosApp/Platform/iOSSyncCoordinator.swift
+      - path: iosApp/Platform/iOSLanSyncService.swift
+      - path: iosApp/Platform/iOSWebSocketManager.swift
+      - path: iosApp/Views/Components/WatchedOverlay.swift
+      - path: iosApp/ViewModels/PandaSetupViewModelWrapper.swift
+      - path: iosApp/Extensions/ExtensionLinkDocument.swift
+      - path: iosApp/Extensions/ExtensionDiscovery.swift
+      - path: iosApp/ViewModels/DetailViewModelWrapper.swift
+      - path: iosApp/Views/Library/ServerLibraryCompatibility.swift
+      - path: iosApp/Views/Library/PlexLibraryArtworkView.swift
+      - path: iosApp/ViewModels/KoinViewModelFactory.swift
+      - path: iosApp/ViewModels/NzbdavSetupViewModelWrapper.swift
+      - path: iosApp/ViewModels/StatsViewModelWrapper.swift
+      - path: iosApp/ViewModels/MoodMatcherViewModelWrapper.swift
+      - path: appleShared
+      - path: iosApp/PrivacyInfo.xcprivacy
+    settings:
+      base:
+        INFOPLIST_FILE: tvOSApp/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: TVAppIcon
+        TARGETED_DEVICE_FAMILY: '3'
+        CODE_SIGN_STYLE: Automatic
+    preBuildScripts:
+      - name: Build Kotlin shared framework
+        script: |
+          set -eu
+          cd "$SRCROOT/.."
+          bash ./gradlew :shared:embedAndSignAppleFrameworkForXcode --console=plain
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
+  TorveUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Torve
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.torve.app.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Torve
+        OTHER_LDFLAGS: ''
+  TorveTVUITests:
+    type: bundle.ui-testing
+    platform: tvOS
+    sources: [UITests]
+    dependencies:
+      - target: TorveTV
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.torve.app.tvuitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: TorveTV
+        OTHER_LDFLAGS: ''
+schemes:
+  Torve:
+    build:
+      targets:
+        Torve: all
+    run:
+      config: Debug
+    test:
+      targets: [TorveUITests]
+      gatherCoverageData: false
+    archive:
+      config: Release
+  TorveTV:
+    build:
+      targets:
+        TorveTV: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+
+    test:
+      targets: [TorveTVUITests]
+      gatherCoverageData: false

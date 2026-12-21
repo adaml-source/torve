@@ -12,7 +12,7 @@ final class SecretsTransferReceiverViewModelWrapper: ObservableObject {
 
     let viewModel: SecretsTransferReceiverViewModel
 
-    @Published var state: ReceiverState = ReceiverState.Idle()
+    @Published var state: ReceiverState = ReceiverStateIdle.shared
 
     private var collector: Closeable?
 

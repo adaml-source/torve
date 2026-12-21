@@ -1,0 +1,2 @@
+// CI injects the packaged metadata API key into an ignored local override.
+#include? "Build.local.xcconfig"

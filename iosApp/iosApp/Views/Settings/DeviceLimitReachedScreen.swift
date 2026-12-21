@@ -18,12 +18,12 @@ struct DeviceLimitReachedScreen: View {
             }
 
             Section {
-                Text("To activate this device, remove one inactive or unused device from your account.")
+                Button("Refresh account access") { wrapper.fetchDevices() }
                     .font(.caption)
                     .foregroundColor(SVColor.onSurfaceVariant)
             }
         }
-        .navigationTitle("Device Limit Reached")
+        .localizedNavigationTitle("Device access")
         .onAppear { wrapper.fetchDevices() }
         .onChange(of: wrapper.state.premiumAccess) { _, newValue in
             if newValue {
@@ -49,7 +49,7 @@ struct DeviceLimitReachedScreen: View {
             }
             Button("Cancel", role: .cancel) { deviceToRemove = nil }
         } message: { device in
-            Text("Remove \"\(device.device_name)\"? Your current device will be activated for this account.")
+            AppleUIText("Remove \"\(device.device_name)\" from your account? Other Apple devices remain available.")
         }
     }
 
@@ -60,15 +60,13 @@ struct DeviceLimitReachedScreen: View {
                     .font(.system(size: 40))
                     .foregroundColor(SVColor.amber)
 
-                Text(wrapper.state.deviceLimitKnown
-                    ? "Your account is already active on \(wrapper.state.maxActiveDevices) devices. Remove one device to activate this device."
-                    : "Checking your account device limit. Remove one active device to activate this device.")
+                Text("There is no Apple device limit. Refresh your account access to register this device.")
                     .font(.subheadline)
                     .foregroundColor(SVColor.onSurfaceVariant)
                     .multilineTextAlignment(.center)
 
-                if wrapper.state.activeDeviceCountKnown && wrapper.state.deviceLimitKnown {
-                    Text("\(wrapper.state.activeDeviceCount) of \(wrapper.state.maxActiveDevices) devices active")
+                if wrapper.state.activeDeviceCountKnown {
+                    AppleUIText("\(wrapper.state.activeDeviceCount) devices active")
                         .font(.headline)
                         .foregroundColor(SVColor.amber)
                 }

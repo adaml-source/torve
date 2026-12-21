@@ -18,7 +18,7 @@ struct PandaManagementTokenCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Management token (advanced)")
                 .font(.headline)
-            Text(
+            AppleUIText(
                 notice ??
                 "This token lets you edit your Panda config from other devices or restore access if you uninstall. Most users don't need it."
             )

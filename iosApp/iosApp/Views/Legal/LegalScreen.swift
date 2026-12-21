@@ -7,7 +7,7 @@ struct LegalScreen: View {
                 NavigationLink {
                     licenseDetail(
                         title: "Torve",
-                        text: "Torve is licensed under AGPL-3.0-or-later.\n\nTorve is free software. There are no subscriptions, no paid tiers, no premium features, and no purchase required. Donations are optional and never unlock features."
+                        text: "Torve source code is licensed under AGPL-3.0-or-later.\n\nApple app access is offered through a monthly App Store subscription when the subscription service is available. The App Store shows the price for your region before purchase. Android and Fire TV access remain free. A Torve subscription does not include subscriptions or content rights from connected media services."
                     )
                 } label: {
                     Label("Torve", systemImage: "doc.text")
@@ -60,17 +60,10 @@ struct LegalScreen: View {
             }
 
             Section("Data Sources") {
-                dataSourceRow(
-                    name: "TMDB",
-                    description: "Movie and TV show metadata provided by The Movie Database (TMDB). This product uses the TMDB API but is not endorsed or certified by TMDB. Watch-provider availability data supplied through TMDB is powered by JustWatch."
-                )
+                AppleMetadataAttribution()
                 dataSourceRow(
                     name: "Trakt",
-                    description: "Watch tracking and list management powered by Trakt.tv."
-                )
-                dataSourceRow(
-                    name: "OMDB",
-                    description: "Additional ratings data from the Open Movie Database."
+                    description: "Movie and show metadata, discovery, ratings and optional watch tracking. Torve uses Trakt but is not endorsed or certified by Trakt"
                 )
                 dataSourceRow(
                     name: "MDBList",
@@ -79,7 +72,7 @@ struct LegalScreen: View {
             }
 
             Section("Disclaimer") {
-                Text("Torve does not host, store, or distribute any media content. It acts solely as a client application that connects to user-configured third-party services. Users are responsible for ensuring compliance with applicable laws in their jurisdiction.")
+                Text("Torve connects to media services you configure and can save selected media locally for offline playback. Connect only services and content you are authorized to use. Playback and download availability also depend on the connected service's permissions and terms.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -90,7 +83,7 @@ struct LegalScreen: View {
                     .foregroundColor(.secondary)
             }
         }
-        .navigationTitle("Legal")
+        .localizedNavigationTitle("Legal")
     }
 
     private func licenseDetail(title: String, text: String) -> some View {

@@ -9,24 +9,16 @@ struct MultiRatingPills: View {
     var body: some View {
         HStack(spacing: 6) {
             if let imdb = imdb {
-                RatingPill(label: "IMDb", value: String(format: "%.1f", imdb), color: .yellow)
+                AppleRatingBadge(provider: "IMDB", value: String(format: "%.1f", imdb))
             }
             if let tmdb = tmdb {
-                RatingPill(label: "TMDB", value: String(format: "%.1f", tmdb), color: SVColor.emerald)
+                AppleRatingBadge(provider: "TMDB", value: String(format: "%.1f", tmdb))
             }
             if let rt = rt {
-                RatingPillWithIcon(
-                    iconName: rtCriticsIconName(score: rt),
-                    value: "\(rt)%",
-                    color: rt >= 60 ? Color(red: 0x67/255.0, green: 0xB3/255.0, blue: 0x46/255.0) : Color(red: 0xFA/255.0, green: 0x32/255.0, blue: 0x0A/255.0)
-                )
+                AppleRatingBadge(provider: "ROTTEN_TOMATOES", value: "\(rt)%", compact: true)
             }
             if let rtAudience = rtAudience {
-                RatingPillWithIcon(
-                    iconName: rtAudienceIconName(score: rtAudience),
-                    value: "\(rtAudience)%",
-                    color: rtAudience >= 60 ? Color(red: 0x67/255.0, green: 0xB3/255.0, blue: 0x46/255.0) : Color(red: 0xFA/255.0, green: 0x32/255.0, blue: 0x0A/255.0)
-                )
+                AppleRatingBadge(provider: "RT_AUDIENCE", value: "\(rtAudience)%", compact: true)
             }
         }
     }
@@ -49,7 +41,7 @@ private struct RatingPill: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            Text(label)
+            AppleUIText(label)
                 .font(SVFont.pill)
                 .foregroundColor(color)
             Text(value)

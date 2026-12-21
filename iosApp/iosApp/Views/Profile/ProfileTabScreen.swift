@@ -23,7 +23,7 @@ struct ProfileTabScreen: View {
                 quickAccessSection
 
                 // App version
-                Text("Torve v1.0.0")
+                AppleUIText("Torve v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
                     .font(SVFont.caption)
                     .foregroundColor(SVColor.onSurfaceVariant.opacity(0.5))
                     .padding(.top, 8)
@@ -32,7 +32,7 @@ struct ProfileTabScreen: View {
             .padding(.bottom, 24)
         }
         .background(SVColor.obsidian.ignoresSafeArea())
-        .navigationTitle("Profile")
+        .localizedNavigationTitle("Profile")
     }
 
     // MARK: - Profile Header
@@ -56,7 +56,7 @@ struct ProfileTabScreen: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(settingsWrapper.state.traktUser?.username ?? "Torve User")
+                AppleUIText(settingsWrapper.state.traktUser?.username ?? "Torve User")
                     .font(.title3)
                     .fontWeight(.bold)
                     .foregroundColor(SVColor.onSurface)
@@ -100,7 +100,7 @@ struct ProfileTabScreen: View {
                 .font(.title3)
                 .fontWeight(.bold)
                 .foregroundColor(SVColor.amber)
-            Text(label)
+            AppleUIText(label)
                 .font(SVFont.caption)
                 .foregroundColor(SVColor.onSurfaceVariant)
         }
@@ -149,8 +149,8 @@ struct ProfileTabScreen: View {
 
                 profileNavItem(
                     icon: "checkmark.seal.fill",
-                    label: "Free Software",
-                    subtitle: "No subscriptions or paid tiers",
+                    label: "Licenses & Credits",
+                    subtitle: "Open source licenses and data sources",
                     route: .legal
                 )
                 Divider().background(SVColor.onSurfaceVariant.opacity(0.2))
@@ -189,7 +189,7 @@ struct ProfileTabScreen: View {
                     .frame(width: 24)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(label)
+                    AppleUIText(label)
                         .font(.body)
                         .fontWeight(.medium)
                         .foregroundColor(SVColor.onSurface)

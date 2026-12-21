@@ -6,32 +6,63 @@ final class ChannelsViewModelWrapper: ObservableObject {
     @Published var state: ChannelsUiState
 
     private var collector: Closeable?
+    private var lineupObserver: NSObjectProtocol?
+    private var guideObserver: NSObjectProtocol?
 
     init() {
         self.viewModel = KoinViewModelFactory.channelsViewModel()
         self.state = viewModel.state.value as! ChannelsUiState
         self.collector = nil
 
+        lineupObserver = NotificationCenter.default.addObserver(
+            forName: BackgroundTaskService.lineupUpdated, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let playlist = notification.object as? String else { return }
+            self?.viewModel.backgroundLineupReady(playlistId: playlist)
+        }
+        guideObserver = NotificationCenter.default.addObserver(
+            forName: BackgroundTaskService.guideUpdated, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let playlist = notification.object as? String else { return }
+            self?.viewModel.backgroundGuideReady(playlistId: playlist)
+        }
         collector = FlowCollectorHelper.shared.collect(flow: viewModel.state) { [weak self] newState in
             DispatchQueue.main.async {
-                if let s = newState as? ChannelsUiState {
-                    self?.state = s
-                }
+                guard let self, let s = self.viewModel.state.value as? ChannelsUiState else { return }
+                self.state = s
             }
         }
     }
 
-    deinit { collector?.close() }
+    deinit {
+        if let lineupObserver { NotificationCenter.default.removeObserver(lineupObserver) }
+        if let guideObserver { NotificationCenter.default.removeObserver(guideObserver) }
+        collector?.close()
+    }
 
     // MARK: - Sub-tab & view
 
-    func selectSubTab(_ tab: ChannelsSubTab) { viewModel.selectSubTab(tab: tab) }
+    func selectSubTab(_ tab: ChannelsSubTab) {
+        viewModel.selectSubTab(tab: tab)
+        state = viewModel.state.value as! ChannelsUiState
+    }
     func toggleViewMode() { viewModel.toggleViewMode() }
 
     // MARK: - Category
 
     func toggleCategoryExpanded(_ name: String) { viewModel.toggleCategoryExpanded(categoryName: name) }
     func toggleCategoryManager() { viewModel.toggleCategoryManager() }
+    func setCategoryManagerVisible(_ visible: Bool) { viewModel.setCategoryManagerVisible(visible: visible); state = viewModel.state.value as! ChannelsUiState }
+    func setFilterSheetVisible(_ visible: Bool) { viewModel.setFilterSheetVisible(visible: visible); state = viewModel.state.value as! ChannelsUiState }
+    func selectGroup(_ name: String?) {
+        if let name { viewModel.loadCategoryChannels(categoryName: name) }
+        else { viewModel.selectGroup(group: nil) }
+        state = viewModel.state.value as! ChannelsUiState
+    }
+    func setCountryVisible(_ code: String, visible: Bool) {
+        if visible { viewModel.showCountryCategories(countryCode: code) }
+        else { viewModel.hideCountryCategories(countryCode: code) }
+    }
     func toggleHiddenCategory(_ name: String) { viewModel.toggleHiddenCategory(categoryName: name) }
     func toggleHiddenChannel(_ id: String) { viewModel.toggleHiddenChannel(channelId: id) }
     func hideAllCategories() { viewModel.hideAllCategories() }
@@ -81,6 +112,10 @@ final class ChannelsViewModelWrapper: ObservableObject {
     func toggleCountryFilter() { viewModel.toggleCountryFilter() }
     func toggleCountry(_ country: String) { viewModel.toggleCountry(country: country) }
     func clearCountryFilter() { viewModel.clearCountryFilter() }
+    func selectCountry(_ country: String?) {
+        viewModel.setCountryFilter(countries: country.map { Set([$0]) } ?? [])
+        state = viewModel.state.value as! ChannelsUiState
+    }
     func setXxxEnabled(_ enabled: Bool) { viewModel.setXxxEnabled(enabled: enabled) }
 
     // MARK: - Audio
@@ -90,5 +125,16 @@ final class ChannelsViewModelWrapper: ObservableObject {
 
     // MARK: - EPG
 
+    var isRefreshingGuide: Bool { state.isLoadingGuide || state.epgRefreshProgress != nil }
+    var canRefreshGuide: Bool {
+        state.selectedPlaylistId != nil && !state.isLoadingChannels && !isRefreshingGuide
+    }
+
+    func refreshGuide() {
+        guard canRefreshGuide else { return }
+        // The groups menu can be opened before any category is loaded.
+        // Fetch the selected playlist's EPG without loading its whole catalogue.
+        viewModel.ensureEpgLoaded(forceRefresh: true)
+    }
     func retryGuideLoad() { viewModel.retryGuideLoad() }
 }

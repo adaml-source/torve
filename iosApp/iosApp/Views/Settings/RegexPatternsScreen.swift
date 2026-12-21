@@ -34,7 +34,7 @@ struct RegexPatternsScreen: View {
                         Button {
                             wrapper.viewModel.addRegexPattern(label: preset.label, pattern: preset.pattern)
                         } label: {
-                            Text(preset.label)
+                            AppleUIText(preset.label)
                                 .font(.subheadline.weight(.medium))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
@@ -103,7 +103,7 @@ struct RegexPatternsScreen: View {
                 Text("Regex patterns filter streams. Toggle individual patterns on or off, or swipe to delete.")
             }
         }
-        .navigationTitle("Regex Patterns")
+        .localizedNavigationTitle("Regex Patterns")
         .sheet(isPresented: $showAddSheet) {
             NavigationStack {
                 Form {
@@ -114,7 +114,7 @@ struct RegexPatternsScreen: View {
                         .autocorrectionDisabled()
                         .font(.system(.body, design: .monospaced))
                 }
-                .navigationTitle("New Pattern")
+                .localizedNavigationTitle("New Pattern")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

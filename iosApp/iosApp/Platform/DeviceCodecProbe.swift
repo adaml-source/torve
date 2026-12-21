@@ -1,6 +1,8 @@
 import Foundation
 import AVFoundation
 import VideoToolbox
+import UIKit
+import shared
 
 /// Detects the device's hardware video codec capabilities.
 /// iOS counterpart of Android's DeviceCodecProbe, using VideoToolbox
@@ -9,7 +11,7 @@ import VideoToolbox
 /// Unlike Android, iOS handles most codec negotiation internally,
 /// but this probe lets StreamSelector pre-filter streams the device
 /// cannot play (e.g., AV1 on older chips).
-final class DeviceCodecProbe {
+@MainActor final class DeviceCodecProbe {
 
     /// Device capability tier, used to make quick decisions about
     /// stream quality without checking individual codec flags.
@@ -127,9 +129,9 @@ final class DeviceCodecProbe {
 
     /// Converts the probe result into the KMP shared `DeviceCodecCaps`
     /// model so the shared StreamSelector can use it for filtering.
-    func toSharedDeviceCodecCaps() -> shared.DeviceCodecCaps {
+    func toSharedDeviceCodecCaps() -> DeviceCodecCaps {
         let c = caps
-        return shared.DeviceCodecCaps(
+        return DeviceCodecCaps(
             supportsH264: true, // All iOS devices support H.264
             supportsHevc: c.supportsHEVC,
             supportsHevcMain10: c.supportsHEVC && c.supportsHDR,

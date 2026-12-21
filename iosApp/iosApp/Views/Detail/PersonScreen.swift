@@ -5,6 +5,9 @@ struct PersonScreen: View {
     let personId: Int32
     @StateObject private var wrapper = PersonViewModelWrapper()
     @Environment(AppRouter.self) private var router
+    @State private var creditFilter = "roles"
+    @State private var creditSort = "imdb"
+    @State private var biographyExpanded = false
 
     var body: some View {
         Group {
@@ -20,10 +23,12 @@ struct PersonScreen: View {
                     Image(systemName: "person.crop.circle.badge.exclamationmark")
                         .font(.largeTitle)
                         .foregroundColor(SVColor.error)
-                    Text(error)
+                    AppleUIText(error)
                         .foregroundColor(SVColor.error)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal)
+                    Button("Try again") { wrapper.retryPerson(personId: personId) }
+                        .accessibilityIdentifier("person.retry")
                 }
             } else {
                 personContent()
@@ -31,7 +36,13 @@ struct PersonScreen: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle(wrapper.state.personName)
-        .onAppear { wrapper.loadPerson(personId: personId) }
+        .applePersonalBackground()
+        .task(id: personId) { wrapper.loadPerson(personId: personId) }
+        .onChange(of: wrapper.state.isCreditsLoading) { _, loading in
+            if !loading && wrapper.state.error == nil && !wrapper.state.credits.isEmpty && PersonFilmographyPolicy.shared.items(credits: wrapper.state.credits, filter: "roles", sort: "popular").isEmpty {
+                creditFilter = "other"
+            }
+        }
     }
 
     // MARK: - Content
@@ -46,24 +57,56 @@ struct PersonScreen: View {
                 // Biography
                 if !wrapper.state.biography.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        SectionHeader(title: "Biography")
+                        HStack {
+                            Text("Biography").font(.headline)
+                            Spacer()
+                            if wrapper.state.biography.count > 240 {
+                                Button(biographyExpanded ? "Show less" : "Read more") { biographyExpanded.toggle() }
+                                    .accessibilityIdentifier("person.biography.toggle")
+                            }
+                        }.padding(.horizontal)
                         Text(wrapper.state.biography)
                             .font(.body)
                             .foregroundColor(SVColor.onSurfaceVariant)
+                            .lineLimit(biographyExpanded ? nil : 6).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("person.biography.text")
                             .padding(.horizontal)
                     }
                 }
 
+                if wrapper.state.isCreditsLoading { ProgressView("Loading filmography…").padding(.horizontal) }
+                if let error = wrapper.state.creditsError {
+                    VStack(alignment: .leading, spacing: 8) {
+                        AppleUIText(error).font(.callout).foregroundStyle(.secondary)
+                        Button("Try again") { wrapper.retryPerson(personId: personId) }
+                    }.padding(.horizontal)
+                }
                 // Filmography
-                let credits = wrapper.state.credits as? [MediaItem] ?? []
+                let credits = PersonFilmographyPolicy.shared.items(credits: wrapper.state.credits as? [MediaItem] ?? [], filter: creditFilter, sort: creditSort)
+                HStack {
+                    Picker("Credits", selection: $creditFilter) {
+                        Text("Acting roles").tag("roles")
+                        Text("Movies").tag("movies")
+                        Text("TV shows").tag("tv")
+                        Text("Appearances & extras").tag("other")
+                    }.accessibilityIdentifier("person.filter")
+                    Spacer()
+                    Picker("Sort", selection: $creditSort) {
+                        Text("Highest IMDb rating").tag("imdb")
+                        Text("Popular").tag("popular")
+                        Text("Newest").tag("newest")
+                        Text("Highest TMDB rating").tag("rating")
+                    }.accessibilityIdentifier("person.sort")
+                }.pickerStyle(.menu).padding(.horizontal)
                 if !credits.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         SectionHeader(title: "Filmography")
                         HorizontalShelf(items: credits) { item in
-                            let mt = item.type == .series ? "tv" : "movie"
-                            router.navigate(to: .detail(mediaId: item.id, mediaType: mt))
+                            router.navigate(to: .media(item))
                         }
                     }
+                } else if !wrapper.state.isCreditsLoading && wrapper.state.creditsError == nil {
+                    Text("No credits match this filter.").foregroundStyle(.secondary).padding()
                 }
             }
             .padding(.vertical)
@@ -76,7 +119,7 @@ struct PersonScreen: View {
     private func profileHeader() -> some View {
         HStack(alignment: .top, spacing: 16) {
             // Profile image
-            AsyncImage(url: URL(string: wrapper.state.profileUrl ?? "")) { phase in
+            AppleCachedImage(url: URL(string: wrapper.state.profileUrl ?? "")) { phase in
                 switch phase {
                 case .success(let image):
                     image
@@ -113,9 +156,9 @@ struct PersonScreen: View {
                     }
                 }
 
-                let credits = wrapper.state.credits as? [MediaItem] ?? []
+                let credits = PersonFilmographyPolicy.shared.items(credits: wrapper.state.credits as? [MediaItem] ?? [], filter: creditFilter, sort: creditSort)
                 if !credits.isEmpty {
-                    Text("\(credits.count) credits")
+                    AppleUIText("\(credits.count) credits")
                         .font(.caption)
                         .foregroundColor(SVColor.onSurfaceVariant)
                 }

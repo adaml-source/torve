@@ -46,7 +46,7 @@ struct ProfileScreen: View {
             }
             .padding(.vertical)
         }
-        .navigationTitle("Profiles")
+        .localizedNavigationTitle("Profiles")
         .sheet(isPresented: $showCreateSheet) {
             createProfileSheet
         }
@@ -87,7 +87,7 @@ struct ProfileScreen: View {
                 .fontWeight(.bold)
 
             if let rating = profile.maxContentRating {
-                Text("Content Rating: \(rating.label)")
+                AppleUIText("Content Rating: \(rating.label)")
                     .font(.caption)
                     .foregroundColor(SVColor.onSurfaceVariant)
                     .padding(.horizontal, 12)
@@ -225,7 +225,7 @@ struct ProfileScreen: View {
                     }
                 }
             }
-            .navigationTitle("New Profile")
+            .localizedNavigationTitle("New Profile")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -341,7 +341,7 @@ private struct QuickLinkButton: View {
             Image(systemName: icon)
                 .font(.system(size: 22))
                 .foregroundColor(SVColor.amber)
-            Text(label)
+            AppleUIText(label)
                 .font(.caption)
                 .foregroundColor(SVColor.onSurface)
         }
@@ -416,7 +416,7 @@ private struct EditProfileSheet: View {
                     }
                 }
             }
-            .navigationTitle("Edit Profile")
+            .localizedNavigationTitle("Edit Profile")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

@@ -13,20 +13,24 @@ struct ShareSheet: UIViewControllerRepresentable {
 
 struct BackupSyncScreen: View {
     @StateObject private var wrapper = SettingsViewModelWrapper()
-    @State private var iCloudSyncEnabled = false
+    @ObservedObject private var access = StoreKitManager.shared
+    @State private var showSubscription = false
     @State private var showExportSheet = false
     @State private var showImportPicker = false
     @State private var exportURL: URL? = nil
 
     var body: some View {
         List {
+            Section { AppleCloudBackupPanel() }
             Section {
-                Toggle("iCloud Sync", isOn: $iCloudSyncEnabled)
+                NavigationLink(value: Route.account) {
+                    Label("Torve account sync", systemImage: "person.crop.circle.badge.checkmark")
+                }
             } footer: {
-                Text("Automatically sync your addons, preferences, and watch progress across your Apple devices via iCloud.")
+                Text("Manage your Torve account and sync status.")
             }
 
-            Section("Manual Backup") {
+            Section {
                 Button {
                     exportBackup()
                 } label: {
@@ -41,13 +45,16 @@ struct BackupSyncScreen: View {
                 .disabled(wrapper.state.isSyncing)
 
                 Button {
-                    showImportPicker = true
+                    if access.hasAccess { showImportPicker = true }
+                    else { showSubscription = true }
                 } label: {
                     Label("Import Backup", systemImage: "square.and.arrow.down")
                 }
                 .disabled(wrapper.state.isSyncing)
+            } header: {
+                Text("Manual Backup")
             } footer: {
-                Text("Export your extensions, preferences, watch progress, and channel favorites to a file. API keys and tokens are never included.")
+                Text("Exporting and importing backups requires Torve Premium. Export approved preferences and watch progress. Connections, extension URLs, channel playlists and favorites, credentials and artwork URLs are excluded. Cloud backup also includes profiles, watchlists and history.")
             }
 
             if let lastSync = wrapper.state.lastSyncTime?.int64Value {
@@ -55,7 +62,7 @@ struct BackupSyncScreen: View {
                     HStack {
                         Image(systemName: "clock")
                             .foregroundColor(.secondary)
-                        Text("Last sync: \(formattedDate(from: lastSync))")
+                        AppleUIText("Last sync: \(formattedDate(from: lastSync))")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -67,7 +74,7 @@ struct BackupSyncScreen: View {
                     HStack {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundColor(SVColor.error)
-                        Text(error)
+                        AppleUIText(error)
                             .font(.caption)
                             .foregroundColor(SVColor.error)
                     }
@@ -79,14 +86,18 @@ struct BackupSyncScreen: View {
                     HStack {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundColor(SVColor.emerald)
-                        Text(success)
+                        AppleUIText(success)
                             .font(.caption)
                             .foregroundColor(SVColor.emerald)
                     }
                 }
             }
         }
-        .navigationTitle("Backup & Sync")
+        .localizedNavigationTitle("Backup & Sync")
+        .appleSubscriptionPresentation(isPresented: $showSubscription)
+        .onChange(of: access.hasAccess) { _, allowed in
+            if !allowed { showExportSheet = false; showImportPicker = false }
+        }
         .sheet(isPresented: $showExportSheet) {
             if let url = exportURL {
                 ShareSheet(activityItems: [url])
@@ -109,22 +120,26 @@ struct BackupSyncScreen: View {
     }
 
     private func exportBackup() {
+        guard access.hasAccess else { showSubscription = true; return }
+        let owner = access.accountID
         wrapper.viewModel.exportBackup { jsonStr in
+            DispatchQueue.main.async {
+            guard access.hasAccess, access.accountID == owner else { return }
             let tempURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("torve_backup.json")
             do {
                 try jsonStr.write(to: tempURL, atomically: true, encoding: .utf8)
-                DispatchQueue.main.async {
-                    exportURL = tempURL
-                    showExportSheet = true
-                }
+                exportURL = tempURL
+                showExportSheet = true
             } catch {
                 // Write failure is unlikely for temp dir; VM already cleared isSyncing
+            }
             }
         }
     }
 
     private func importBackup(from url: URL) {
+        guard access.hasAccess else { showSubscription = true; return }
         guard url.startAccessingSecurityScopedResource() else { return }
         defer { url.stopAccessingSecurityScopedResource() }
 

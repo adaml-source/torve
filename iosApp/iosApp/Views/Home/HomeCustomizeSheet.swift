@@ -10,7 +10,7 @@ struct HomeCustomizeSheet: View {
                 Text("Home screen customization coming soon")
                     .foregroundColor(SVColor.onSurfaceVariant)
             }
-            .navigationTitle("Customize Home")
+            .localizedNavigationTitle("Customize Home")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

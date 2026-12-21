@@ -86,7 +86,7 @@ private struct CompactChannelCardView: View {
         Button(action: onTap) {
             VStack(spacing: 6) {
                 if let logo = channel.tvgLogo, let url = URL(string: logo) {
-                    AsyncImage(url: url) { image in
+                    AppleCachedImage(url: url) { image in
                         image.resizable().aspectRatio(contentMode: .fit)
                     } placeholder: {
                         RoundedRectangle(cornerRadius: 8)

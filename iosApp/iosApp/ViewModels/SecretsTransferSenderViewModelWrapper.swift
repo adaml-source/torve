@@ -13,7 +13,7 @@ final class SecretsTransferSenderViewModelWrapper: ObservableObject {
 
     @Published var receiverSessionString: String = ""
     @Published var selectedCategories: Set<SecretCategory> = []
-    @Published var status: SenderStatus = SenderStatus.Idle()
+    @Published var status: SenderStatus = SenderStatusIdle.shared
 
     private var collector: Closeable?
 

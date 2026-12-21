@@ -30,7 +30,7 @@ struct FilterSheetView: View {
                     ForEach(filters, id: \.0) { filter, label in
                         Button(action: { onFilterSelected(filter) }) {
                             HStack {
-                                Text(label)
+                                AppleUIText(label)
                                     .foregroundColor(.primary)
                                 Spacer()
                                 if activeFilter == filter {
@@ -46,7 +46,7 @@ struct FilterSheetView: View {
                     ForEach(sorts, id: \.0) { sort, label in
                         Button(action: { onSortSelected(sort) }) {
                             HStack {
-                                Text(label)
+                                AppleUIText(label)
                                     .foregroundColor(.primary)
                                 Spacer()
                                 if activeSort == sort {
@@ -58,7 +58,7 @@ struct FilterSheetView: View {
                     }
                 }
             }
-            .navigationTitle("Filter & Sort")
+            .localizedNavigationTitle("Filter & Sort")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: onDismiss)

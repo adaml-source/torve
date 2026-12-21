@@ -180,7 +180,7 @@ struct WatchedOverlay: View {
                         .fill(Color.black.opacity(0.5))
                         .frame(height: 3)
                     Rectangle()
-                        .fill(SVColor.amber)
+                        .fill(AppleAccessTheme.accent)
                         .frame(width: geo.size.width * CGFloat(watchState.progressPercent), height: 3)
                 }
             }

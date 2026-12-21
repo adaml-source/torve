@@ -255,12 +255,12 @@ struct RatingSettingsScreen: View {
             // Reset all
             Section {
                 Button("Reset to Defaults") {
-                    wrapper.viewModel.updateRatingPrefs(prefs: RatingDisplayPrefs())
+                    wrapper.viewModel.updateRatingPrefs(prefs: AppleViewModels.shared.defaultRatingPreferences())
                 }
                 .foregroundColor(SVColor.amber)
             }
         }
-        .navigationTitle("Ratings")
+        .localizedNavigationTitle("Ratings")
     }
 
     // MARK: - Helpers

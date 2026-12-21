@@ -13,7 +13,7 @@ struct ChannelRowView: View {
             HStack(spacing: 12) {
                 // Channel logo
                 if let logo = channel.tvgLogo, let url = URL(string: logo) {
-                    AsyncImage(url: url) { image in
+                    AppleCachedImage(url: url) { image in
                         image.resizable().aspectRatio(contentMode: .fit)
                     } placeholder: {
                         RoundedRectangle(cornerRadius: 8)
@@ -48,7 +48,7 @@ struct ChannelRowView: View {
                     }
 
                     if let next = enriched.nextProgramme {
-                        Text("Next: \(next.title)")
+                        AppleUIText("Next: \(next.title)")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                             .lineLimit(1)

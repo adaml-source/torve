@@ -58,7 +58,7 @@ struct SetupIntentHubScreen: View {
             }
             .padding()
         }
-        .navigationTitle("Setup")
+        .localizedNavigationTitle("Setup")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { wrapper.load() }
     }
@@ -126,7 +126,7 @@ struct SetupIntentHubScreen: View {
     private func intentShortName(_ intent: SetupIntent) -> String {
         switch intent {
         case .debrid: return "Debrid"
-        case .iptv: return "IPTV"
+        case .iptv: return "Channels"
         case .plexJellyfin: return "Plex/Jellyfin"
         case .usenet: return "Usenet"
         default: return ""
@@ -145,7 +145,7 @@ private struct SetupIntentRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(intent.title).font(.headline)
+                    Text(intent == .iptv ? String(localized: "Channels") : intent.title).font(.headline)
                     Text(intent.tagline).font(.caption).foregroundColor(SVColor.onSurfaceVariant)
                 }
                 Spacer()
@@ -178,7 +178,7 @@ private struct StatusPill: View {
     let status: SetupIntentStatus
     var body: some View {
         let (label, container, content) = style(for: status)
-        Text(label)
+        AppleUIText(label)
             .font(.caption2)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)

@@ -17,28 +17,8 @@ struct StreamActionSheet: View {
                             .font(.headline)
                             .lineLimit(2)
 
-                        HStack(spacing: 8) {
-                            qualityBadge
-                            if let size = stream.size {
-                                Text(size)
-                                    .font(.caption)
-                                    .foregroundColor(SVColor.onSurfaceVariant)
-                            }
-                            if let codec = stream.codec, !codec.isEmpty {
-                                Text(codec)
-                                    .font(.caption)
-                                    .foregroundColor(SVColor.onSurfaceVariant)
-                            }
-                            if let hdr = stream.hdr {
-                                Text(hdr)
-                                    .font(.caption)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(SVColor.amber.opacity(0.2))
-                                    .foregroundColor(SVColor.amber)
-                                    .cornerRadius(4)
-                            }
-                        }
+                        if let size = stream.size { Text(size).font(.caption).foregroundStyle(.secondary) }
+                        AppleSourceFormatBadges(stream: stream)
 
                         HStack(spacing: 8) {
                             Text(stream.addonName)
@@ -76,7 +56,7 @@ struct StreamActionSheet: View {
                     }
                 }
             }
-            .navigationTitle("Stream Options")
+            .localizedNavigationTitle("Stream Options")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

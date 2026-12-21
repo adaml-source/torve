@@ -19,7 +19,7 @@ struct TransferDiagnosticsScreen: View {
             lastAttemptSection
             actionsSection
         }
-        .navigationTitle("Transfer diagnostics")
+        .localizedNavigationTitle("Transfer diagnostics")
         .navigationBarTitleDisplayMode(.inline)
         .task { await wrapper.refresh() }
     }
@@ -110,7 +110,7 @@ private struct StatusRow: View {
 
     var body: some View {
         HStack {
-            Text(label)
+            AppleUIText(label)
             Spacer()
             Text(value)
                 .font(.callout.weight(.semibold))
@@ -134,7 +134,7 @@ private struct LabeledLine: View {
 
     var body: some View {
         HStack(alignment: .top) {
-            Text(label).foregroundColor(.secondary)
+            AppleUIText(label).foregroundColor(.secondary)
             Spacer()
             Text(value).font(.callout.monospacedDigit())
         }

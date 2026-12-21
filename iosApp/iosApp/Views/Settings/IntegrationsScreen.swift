@@ -6,8 +6,6 @@ struct IntegrationsScreen: View {
 
     @State private var jellyfinUrl: String = ""
     @State private var jellyfinApiKey: String = ""
-    @State private var plexUrl: String = ""
-    @State private var plexToken: String = ""
     @State private var omdbApiKey: String = ""
 
     // Kodi add host
@@ -19,221 +17,79 @@ struct IntegrationsScreen: View {
     var body: some View {
         List {
             traktSection
-            simklSection
+            Section("Jellyfin playback servers") {
+                AppleJellyfinServerSettings().id(wrapper.state.personalDataUserId)
+            }
             jellyfinSection
             plexSection
+            Section("Emby") {
+                AppleEmbyConnectionFields().id(wrapper.state.personalDataUserId)
+            }
+            NavigationLink(value: Route.automationConnections) {
+                Label("Media automation", systemImage: "externaldrive.badge.plus")
+            }.accessibilityIdentifier("integrations.automation")
             omdbSection
             kodiSection
-            // Backend-managed NzbDAV integration. The card owns its own
-            // wrapper instance (StateObject) so it doesn't depend on the
-            // existing SettingsViewModelWrapper plumbing.
-            NzbdavSetupCard()
         }
-        .navigationTitle("Integrations")
+        .localizedNavigationTitle("Integrations")
         .onAppear {
             jellyfinUrl = wrapper.state.jellyfinServerUrl
             jellyfinApiKey = wrapper.state.jellyfinApiKey
-            plexUrl = wrapper.state.plexServerUrl
-            plexToken = wrapper.state.plexAccessToken
+            omdbApiKey = wrapper.state.omdbApiKey
+            wrapper.viewModel.refreshSettings()
+        }
+        // Restore finishes in the background. Update untouched fields when its real values arrive.
+        // A user's edits stay intact if the field differs from the previous saved value.
+        .onChange(of: wrapper.state.jellyfinServerUrl) { old, value in if jellyfinUrl == old { jellyfinUrl = value } }
+        .onChange(of: wrapper.state.jellyfinApiKey) { old, value in if jellyfinApiKey == old { jellyfinApiKey = value } }
+        .onChange(of: wrapper.state.omdbApiKey) { old, value in if omdbApiKey == old { omdbApiKey = value } }
+        .onChange(of: wrapper.state.personalDataUserId) { _, _ in
+            jellyfinUrl = wrapper.state.jellyfinServerUrl
+            jellyfinApiKey = wrapper.state.jellyfinApiKey
             omdbApiKey = wrapper.state.omdbApiKey
         }
     }
 
-    // MARK: - Trakt
-
+    // Trackers always open their dedicated settings pages, including from this hub.
     private var traktSection: some View {
-        Section {
-            if wrapper.state.traktConnected {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label("Connected", systemImage: "checkmark.circle.fill")
-                            .foregroundColor(SVColor.emerald)
-                        if let user = wrapper.state.traktUser {
-                            Text(user.username)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    Spacer()
-                }
-
-                Toggle("Auto-Scrobble", isOn: Binding(
-                    get: { wrapper.state.traktScrobbleEnabled },
-                    set: { wrapper.viewModel.setTraktScrobbleEnabled(enabled: $0) }
-                ))
-
-                if let lastSync = wrapper.state.traktLastSyncTime?.int64Value {
-                    HStack {
-                        Text("Last Sync")
-                        Spacer()
-                        Text(formatTimestamp(lastSync))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-
-                Button {
-                    wrapper.viewModel.syncTraktNow()
-                } label: {
-                    HStack {
-                        Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
-                        Spacer()
-                        if wrapper.state.traktSyncing {
-                            ProgressView()
-                        }
-                    }
-                }
-                .disabled(wrapper.state.traktSyncing)
-
-                if wrapper.state.traktSyncSuccess {
-                    Label("Sync complete", systemImage: "checkmark")
-                        .foregroundColor(SVColor.emerald)
-                        .font(.caption)
-                }
-
-                Button("Disconnect", role: .destructive) {
-                    wrapper.viewModel.disconnectTrakt()
-                }
-            } else {
-                if let deviceCode = wrapper.state.traktDeviceCode {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Go to **trakt.tv/activate** and enter:")
-                            .font(.subheadline)
-                        Text(deviceCode.userCode)
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .foregroundColor(SVColor.amber)
-                            .textSelection(.enabled)
-
-                        if wrapper.state.isPollingTrakt {
-                            HStack {
-                                ProgressView()
-                                Text("Waiting for authorization...")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                    .padding(.leading, 8)
-                            }
-                        }
-                    }
-                } else {
-                    Button {
-                        wrapper.viewModel.startTraktDeviceAuth()
-                    } label: {
-                        Label("Connect with Device Code", systemImage: "link")
-                    }
-                }
-
-                if wrapper.state.traktLoading {
-                    HStack {
-                        ProgressView()
-                        Text("Connecting...")
-                            .foregroundColor(.secondary)
-                            .padding(.leading, 8)
-                    }
-                }
-
-                if let error = wrapper.state.traktError {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundColor(SVColor.error)
-                        .font(.caption)
-                }
-            }
-        } header: {
-            Text("Trakt")
-        } footer: {
-            Text("Track your watch history, manage watchlists, and sync progress across devices via Trakt.tv.")
-        }
-    }
-
-    // MARK: - SIMKL
-
-    private var simklSection: some View {
-        Section {
-            if wrapper.state.simklConnected {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label("Connected", systemImage: "checkmark.circle.fill")
-                            .foregroundColor(SVColor.emerald)
-                        if let user = wrapper.state.simklUser {
-                            Text(user.username)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    Spacer()
-                }
-
-                Button("Disconnect", role: .destructive) {
-                    wrapper.viewModel.disconnectSimkl()
-                }
-            } else {
-                if let deviceCode = wrapper.state.simklDeviceCode {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Go to **simkl.com/pin** and enter:")
-                            .font(.subheadline)
-                        Text(deviceCode.userCode)
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .foregroundColor(SVColor.amber)
-                            .textSelection(.enabled)
-
-                        if wrapper.state.isPollingSimkl {
-                            HStack {
-                                ProgressView()
-                                Text("Waiting for authorization...")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                    .padding(.leading, 8)
-                            }
-                        }
-                    }
-                } else {
-                    Button {
-                        wrapper.viewModel.startSimklDeviceAuth()
-                    } label: {
-                        Label("Connect with Device Code", systemImage: "link")
-                    }
-                }
-
-                if wrapper.state.simklLoading {
-                    HStack {
-                        ProgressView()
-                        Text("Connecting...")
-                            .foregroundColor(.secondary)
-                            .padding(.leading, 8)
-                    }
-                }
-
-                if let error = wrapper.state.simklError {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundColor(SVColor.error)
-                        .font(.caption)
-                }
-            }
-        } header: {
-            Text("SIMKL")
-        } footer: {
-            Text("Sync your anime and TV show tracking with SIMKL.")
+        Section("Tracking accounts") {
+            NavigationLink(value: Route.traktSettings) {
+                Label("Trakt.tv", systemImage: "list.bullet")
+            }.accessibilityIdentifier("integrations.trakt")
+            NavigationLink(value: Route.simklSettings) {
+                Label("SIMKL", systemImage: "chart.bar")
+            }.accessibilityIdentifier("integrations.simkl")
         }
     }
 
     // MARK: - Jellyfin
 
     private var jellyfinSection: some View {
-        Section("Jellyfin") {
+        Section("Jellyfin browsing and account connection") {
             TextField("Server URL", text: $jellyfinUrl)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
+                .accessibilityIdentifier("jellyfin.server")
 
             SecureField("API Key", text: $jellyfinApiKey)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .accessibilityIdentifier("jellyfin.key")
 
             Button("Connect") {
-                wrapper.viewModel.setJellyfinServer(url: jellyfinUrl, apiKey: jellyfinApiKey)
+                wrapper.viewModel.setJellyfinServerUrl(url: jellyfinUrl)
+                wrapper.viewModel.setJellyfinApiKey(key: jellyfinApiKey)
+                wrapper.viewModel.saveAndTestJellyfinConnection(storageMode: .account)
             }
             .disabled(jellyfinUrl.isEmpty || jellyfinApiKey.isEmpty)
+            .accessibilityIdentifier("jellyfin.connect")
+
+            if wrapper.state.jellyfinSaved {
+                Button("Remove browsing connection", role: .destructive) {
+                    wrapper.viewModel.disconnectJellyfin(onCompleted: {})
+                }.disabled(wrapper.state.jellyfinBusy)
+            }
 
             if !wrapper.state.jellyfinProfiles.isEmpty {
                 ForEach(wrapper.state.jellyfinProfiles, id: \.id) { profile in
@@ -253,7 +109,7 @@ struct IntegrationsScreen: View {
             }
 
             if let status = wrapper.state.jellyfinStatusMessage {
-                Text(status)
+                AppleUIText(status)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -263,40 +119,7 @@ struct IntegrationsScreen: View {
     // MARK: - Plex
 
     private var plexSection: some View {
-        Section("Plex") {
-            TextField("Server URL", text: $plexUrl)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-
-            SecureField("Access Token", text: $plexToken)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-
-            Button("Connect") {
-                wrapper.viewModel.setPlexServer(url: plexUrl, token: plexToken)
-            }
-            .disabled(plexUrl.isEmpty || plexToken.isEmpty)
-
-            if wrapper.state.plexConnected {
-                Label("Connected", systemImage: "checkmark.circle.fill")
-                    .foregroundColor(SVColor.emerald)
-            }
-
-            if wrapper.state.plexLoading {
-                HStack {
-                    ProgressView()
-                    Text("Connecting...")
-                        .foregroundColor(.secondary)
-                        .padding(.leading, 8)
-                }
-            }
-
-            if let error = wrapper.state.plexError {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundColor(SVColor.error)
-            }
-        }
+        Section("Plex servers") { ApplePlexServerSettings().id(wrapper.state.personalDataUserId) }
     }
 
     // MARK: - OMDB
@@ -308,7 +131,7 @@ struct IntegrationsScreen: View {
                 .autocorrectionDisabled()
 
             Button("Save & Verify") {
-                wrapper.viewModel.setOmdbApiKey(apiKey: omdbApiKey)
+                wrapper.viewModel.setOmdbApiKey(key: omdbApiKey)
             }
             .disabled(omdbApiKey.isEmpty)
 
@@ -402,7 +225,7 @@ struct IntegrationsScreen: View {
                     TextField("Port", text: $newKodiPort)
                         .keyboardType(.numberPad)
                 }
-                .navigationTitle("Add Kodi Host")
+                .localizedNavigationTitle("Add Kodi Host")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -422,13 +245,4 @@ struct IntegrationsScreen: View {
         }
     }
 
-    // MARK: - Helpers
-
-    private func formatTimestamp(_ millis: Int64) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(millis) / 1000.0)
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
-    }
 }

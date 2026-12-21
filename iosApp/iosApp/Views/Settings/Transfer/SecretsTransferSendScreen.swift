@@ -39,7 +39,7 @@ struct SecretsTransferSendScreen: View {
             // Disclosures: how this stays private + manual sealed-code
             privacyDisclosureSection
         }
-        .navigationTitle("Send credentials")
+        .localizedNavigationTitle("Send credentials")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -47,9 +47,9 @@ struct SecretsTransferSendScreen: View {
 
     private var step1Section: some View {
         Section {
-            Text(copy.sEND_STEP1_HEADER)
+            Text(copy.SEND_STEP1_HEADER)
                 .font(.headline)
-            Text(copy.sEND_STEP1_EXPLAINER)
+            Text(copy.SEND_STEP1_EXPLAINER)
                 .font(.subheadline)
                 .foregroundColor(.secondary)
         }
@@ -58,7 +58,7 @@ struct SecretsTransferSendScreen: View {
     private var scanSection: some View {
         Section(header: Text("Scan QR from receiving device")) {
             if let denied = scannerStatus, denied == .permissionDenied {
-                Text(copy.sEND_CAMERA_DENIED)
+                Text(copy.SEND_CAMERA_DENIED)
                     .font(.footnote)
                     .foregroundColor(.red)
             }
@@ -86,7 +86,7 @@ struct SecretsTransferSendScreen: View {
     }
 
     private var pasteSection: some View {
-        Section(header: Text(copy.sEND_RECEIVER_FIELD_LABEL)) {
+        Section(header: Text(copy.SEND_RECEIVER_FIELD_LABEL)) {
             TextEditor(text: Binding(
                 get: { wrapper.receiverSessionString },
                 set: { wrapper.updateReceiverSessionString($0) }
@@ -96,11 +96,11 @@ struct SecretsTransferSendScreen: View {
             // Empty-state hint — tells the user where the receiver code
             // actually comes from. Without this, "paste here" is opaque.
             if wrapper.receiverSessionString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(copy.sEND_RECEIVER_EMPTY_HINT)
+                Text(copy.SEND_RECEIVER_EMPTY_HINT)
                     .font(.footnote)
                     .foregroundColor(.secondary)
             } else {
-                Text(copy.sEND_RECEIVER_FIELD_PLACEHOLDER)
+                Text(copy.SEND_RECEIVER_FIELD_PLACEHOLDER)
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
@@ -125,7 +125,7 @@ struct SecretsTransferSendScreen: View {
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(copy.sEND_STEP2_HEADER).font(.headline)
+                    Text(copy.SEND_STEP2_HEADER).font(.headline)
                     Text(selectedCategoriesSummary)
                         .font(.footnote)
                         .foregroundColor(.secondary)
@@ -149,11 +149,11 @@ struct SecretsTransferSendScreen: View {
 
     private var generateSection: some View {
         Section {
-            Text(copy.sEND_STEP3_HEADER).font(.headline)
+            Text(copy.SEND_STEP3_HEADER).font(.headline)
             Button {
                 Task { await wrapper.generateEnvelope() }
             } label: {
-                if wrapper.status is SenderStatus.Generating {
+                if wrapper.status is SenderStatusGenerating {
                     HStack(spacing: 8) {
                         ProgressView()
                         Text("Generating…")
@@ -162,20 +162,20 @@ struct SecretsTransferSendScreen: View {
                     Text("Generate sealed code")
                 }
             }
-            .disabled(wrapper.status is SenderStatus.Generating)
+            .disabled(wrapper.status is SenderStatusGenerating)
         }
     }
 
     @ViewBuilder
     private var statusSection: some View {
         switch wrapper.status {
-        case is SenderStatus.Idle:
+        case is SenderStatusIdle:
             EmptyView()
-        case is SenderStatus.Generating:
+        case is SenderStatusGenerating:
             Section { TransferBanner(.info, "Sealing credentials", "Credentials stay local while the encrypted envelope is generated.") }
-        case let err as SenderStatus.Error:
+        case let err as SenderStatusError:
             Section { TransferBanner(.error, "Could not generate code", err.message) }
-        case let ready as SenderStatus.Ready:
+        case let ready as SenderStatusReady:
             readyBlock(ready)
         default:
             EmptyView()
@@ -183,7 +183,7 @@ struct SecretsTransferSendScreen: View {
     }
 
     @ViewBuilder
-    private func readyBlock(_ status: SenderStatus.Ready) -> some View {
+    private func readyBlock(_ status: SenderStatusReady) -> some View {
         let included = (status.includedCategories as! [SecretCategory])
             .map { TransferSecretCatalog.shared.titleFor(category: $0) }
             .joined(separator: ", ")
@@ -226,7 +226,7 @@ struct SecretsTransferSendScreen: View {
                     UIPasteboard.general.string = status.envelopeJson
                 }
             } label: {
-                Text(copy.sEND_ADVANCED_HEADER).font(.subheadline)
+                Text(copy.SEND_ADVANCED_HEADER).font(.subheadline)
             }
         }
     }
@@ -234,16 +234,16 @@ struct SecretsTransferSendScreen: View {
     @ViewBuilder
     private func relayBanner(_ delivery: RelayDeliveryState) -> some View {
         switch delivery {
-        case is RelayDeliveryState.NotAttempted:
+        case is RelayDeliveryStateNotAttempted:
             EmptyView()
-        case is RelayDeliveryState.Posting:
+        case is RelayDeliveryStatePosting:
             TransferBanner(.info, "Delivering through relay…",
                            "Posting the encrypted bundle to the Torve backend so the receiver can pull it automatically.")
-        case is RelayDeliveryState.Delivered:
+        case is RelayDeliveryStateDelivered:
             TransferBanner(.success, "Delivered to the receiver",
                            "The encrypted bundle is on the relay; the receiver will import on its next poll.")
-        case let failed as RelayDeliveryState.Failed:
-            TransferBanner(.warning, copy.sEND_RELAY_UNAVAILABLE, failed.reason)
+        case let failed as RelayDeliveryStateFailed:
+            TransferBanner(.warning, copy.SEND_RELAY_UNAVAILABLE, failed.reason)
         default:
             EmptyView()
         }
@@ -254,11 +254,11 @@ struct SecretsTransferSendScreen: View {
     private var privacyDisclosureSection: some View {
         Section {
             DisclosureGroup(isExpanded: $privacyExpanded) {
-                Text(copy.sEND_PRIVACY_DISCLOSURE_BODY)
+                Text(copy.SEND_PRIVACY_DISCLOSURE_BODY)
                     .font(.footnote)
                     .foregroundColor(.secondary)
             } label: {
-                Text(copy.sEND_PRIVACY_DISCLOSURE_HEADER).font(.subheadline)
+                Text(copy.SEND_PRIVACY_DISCLOSURE_HEADER).font(.subheadline)
             }
         }
     }

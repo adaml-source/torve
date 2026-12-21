@@ -2,16 +2,45 @@ import SwiftUI
 import shared
 
 struct WatchlistScreen: View {
-    @StateObject private var wrapper = WatchlistViewModelWrapper()
+    var showCollectionHelp: (() -> Void)?
+    @StateObject private var wrapper: WatchlistViewModelWrapper
+    @StateObject private var watching = WatchingHubViewModelWrapper()
+    @StateObject private var gridLayout = ApplePosterGridState(page: "watchlist")
+    @ObservedObject private var preferences = ApplePreferencesStore.shared
     @Environment(AppRouter.self) private var router
-    @State private var selectedSegment = 0
+    @Environment(\.phoneTabActive) private var tabActive
+    @Environment(\.scenePhase) private var scenePhase
+    private var ratingsKey: String {
+        AppleViewModels.shared.nativeFeatures().owner() + "|" + wrapper.state.items.map { "\($0.mediaId):\($0.mediaType.name)" }.joined(separator: "|")
+    }
 
     private let segments = ["Watchlist", "In Progress", "History"]
+    private var continuing: [ContinueWatchingEntry] {
+        AppleContinueWatching.shared.scopedEntries(progress: wrapper.inProgressItems, watching: watching.state,
+            progressOwner: wrapper.progressOwner, currentOwner: AppleViewModels.shared.nativeFeatures().owner())
+    }
+
+    init(showCollectionHelp: (() -> Void)? = nil, wrapper: WatchlistViewModelWrapper? = nil) {
+        self.showCollectionHelp = showCollectionHelp
+        var reviewSegment: Int?
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--torve-watch-history-review") { reviewSegment = 2 }
+        else if arguments.contains("--torve-watch-progress-review") { reviewSegment = 1 }
+        #endif
+        _wrapper = StateObject(wrappedValue: Self.pageModel(existing: wrapper, reviewSegment: reviewSegment))
+    }
+    private static func pageModel(existing: WatchlistViewModelWrapper?, reviewSegment: Int?) -> WatchlistViewModelWrapper {
+        let model = existing ?? WatchlistViewModelWrapper()
+        if let reviewSegment { model.selectedSegment = reviewSegment }
+        return model
+    }
 
     var body: some View {
         VStack(spacing: 0) {
+            CompactSearchField(prompt: "Search your library", text: $wrapper.query, identifier: "watchlist.search.field")
             // Segmented Picker
-            Picker("Tab", selection: $selectedSegment) {
+            Picker("Tab", selection: $wrapper.selectedSegment) {
                 ForEach(0..<segments.count, id: \.self) { index in
                     Text(segments[index]).tag(index)
                 }
@@ -21,7 +50,7 @@ struct WatchlistScreen: View {
             .padding(.vertical, 8)
 
             // Tab Content
-            switch selectedSegment {
+            switch wrapper.selectedSegment {
             case 0:
                 watchlistContent
             case 1:
@@ -32,24 +61,61 @@ struct WatchlistScreen: View {
                 EmptyView()
             }
         }
-        .navigationTitle("Watchlist")
+        .localizedNavigationTitle("")
+        .applePersonalBackground()
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: AppleViewModels.shared.nativeFeatures().owner()) {
+            gridLayout.restore(); wrapper.refreshOwner()
+            if wrapper.selectedSegment == 1 { wrapper.loadInProgress() }
+            else if wrapper.selectedSegment == 2 { wrapper.loadHistory() }
+        }
+        .task(id: tabActive && scenePhase == .active && wrapper.selectedSegment == 0) {
+            if tabActive && scenePhase == .active && wrapper.selectedSegment == 0 { wrapper.loadWatchlist() }
+        }
+        // Tabs stay mounted behind Search. A save from a detail page must not
+        // start an enrichment pass over the entire hidden watchlist.
+        .task(id: tabActive && wrapper.selectedSegment == 0 ? ratingsKey : nil) {
+            guard tabActive, wrapper.selectedSegment == 0 else { return }
+            await wrapper.enrichRatings()
+        }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    wrapper.loadWatchlist()
-                    wrapper.loadInProgress()
-                    wrapper.loadHistory()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
+            AppleBrowseToolbar(layout: wrapper.selectedSegment == 0 ? gridLayout : nil, refresh: {
+                wrapper.loadWatchlist(); wrapper.loadInProgress(); wrapper.loadHistory()
+            }, help: showCollectionHelp, filters: {
+                Menu {
+                    if wrapper.selectedSegment == 0 {
+                        Picker("Minimum IMDb rating", selection: $wrapper.minimumImdb) {
+                            Text("Any").tag(0.0)
+                            ForEach([6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0], id: \.self) { value in AppleUIText(String(format: "%.1f or higher", value)).tag(value) }
+                        }
+                    }
+                    Picker("Content type", selection: $wrapper.mediaFilter) {
+                        Text("All").tag("all")
+                        Text("Movies").tag("movie")
+                        Text("TV Shows").tag("tv")
+                    }
+                } label: { AppleBrowseControlLabel(.filter, active: wrapper.mediaFilter != "all" || (wrapper.selectedSegment == 0 && wrapper.minimumImdb > 0)) }
+                    .accessibilityLabel("Filters")
+                    .accessibilityIdentifier("watchlist.filters.open")
+            }, sort: {
+                if wrapper.selectedSegment == 0 {
+                    Menu {
+                        Picker("Sort", selection: $wrapper.order) {
+                            Text("Highest IMDb rating").tag("IMDB")
+                            Text("Title A–Z").tag("NAME")
+                            Text("Watchlist order").tag("DEFAULT")
+                        }
+                    } label: { AppleBrowseControlLabel(.sort) }
+                        .accessibilityIdentifier("watchlist.sort")
                 }
-            }
+            }, extras: {})
         }
         .overlay(alignment: .bottom) {
             if let message = wrapper.state.snackbarMessage {
                 snackbar(message)
             }
         }
-        .onChange(of: selectedSegment) { _, newValue in
+        .onChange(of: wrapper.selectedSegment) { _, newValue in
             switch newValue {
             case 1: wrapper.loadInProgress()
             case 2: wrapper.loadHistory()
@@ -85,11 +151,14 @@ struct WatchlistScreen: View {
 
     private var watchlistSections: some View {
         ScrollView {
-            let items = wrapper.state.items
+            let items = wrapper.state.items.filter { matches(title: $0.title, type: $0.mediaType == .movie ? "movie" : "tv") }
             let movies = items.filter { $0.mediaType == .movie }
             let shows = items.filter { $0.mediaType != .movie }
 
             VStack(alignment: .leading, spacing: 20) {
+                if items.isEmpty {
+                    ContentUnavailableView("No matching titles", systemImage: "magnifyingglass", description: Text("Try changing your filters or search."))
+                }
                 if !movies.isEmpty {
                     watchlistRow(title: "Movies", items: movies)
                 }
@@ -108,20 +177,18 @@ struct WatchlistScreen: View {
                 .foregroundColor(SVColor.onSurface)
                 .padding(.horizontal)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
-                    ForEach(items, id: \.mediaId) { item in
+                LazyVGrid(columns: gridLayout.columns(minimum: preferences.cardWidth, spacing: CGFloat(preferences.cardStyle.appearance.cardSpacingDp)), alignment: .leading, spacing: 16) {
+                    ForEach(orderedItems(items), id: \.mediaId) { item in
                         Button {
-                            let mediaType = item.mediaType == .movie ? "movie" : "tv"
-                            router.navigate(to: .detail(mediaId: item.mediaId, mediaType: mediaType))
+                            let card = wrapper.ratingCards["\(item.mediaType.name):\(item.mediaId)"] ?? AppleViewModels.shared.nativeFeatures().watchlistCard(item: item)
+                            router.navigate(to: .media(card))
                         } label: {
-                            posterCard(
-                                posterUrl: item.posterUrl,
-                                title: item.title,
-                                subtitle: subtitleForWatchlistItem(item)
-                            )
+                            VStack(alignment: .leading, spacing: 4) {
+                                PosterCard(item: wrapper.ratingCards["\(item.mediaType.name):\(item.mediaId)"] ?? AppleViewModels.shared.nativeFeatures().watchlistCard(item: item))
+                            }
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("watchlist.poster.\(item.mediaType.name).\(item.mediaId)")
                         .contextMenu {
                             Button(role: .destructive) {
                                 removeItem(item)
@@ -132,7 +199,6 @@ struct WatchlistScreen: View {
                     }
                 }
                 .padding(.horizontal)
-            }
         }
     }
 
@@ -158,7 +224,7 @@ struct WatchlistScreen: View {
                         .tint(SVColor.amber)
                     Spacer()
                 }
-            } else if wrapper.inProgressItems.isEmpty {
+            } else if continuing.isEmpty {
                 emptyState(
                     icon: "play.circle",
                     title: "Nothing In Progress",
@@ -167,14 +233,14 @@ struct WatchlistScreen: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
-                        ForEach(wrapper.inProgressItems, id: \.mediaId) { item in
+                        ForEach(continuing.filter { matches(title: $0.item.title, type: $0.item.type == .movie ? "movie" : "tv") }, id: \.appleContinueIdentity) { item in
                             Button {
-                                let mediaType = item.mediaType == .movie ? "movie" : "tv"
-                                router.navigate(to: .detail(mediaId: item.mediaId, mediaType: mediaType))
+                                router.navigate(to: .continuing(item))
                             } label: {
                                 continueWatchingCard(item)
                             }
                             .buttonStyle(.plain)
+                            .overlay(alignment: .trailing) { ContinueWatchingMenu(item: item.item) }
                         }
                     }
                     .padding(.horizontal)
@@ -185,66 +251,21 @@ struct WatchlistScreen: View {
         .onAppear { wrapper.loadInProgress() }
     }
 
-    private func continueWatchingCard(_ item: WatchProgress) -> some View {
-        HStack(spacing: 12) {
-            // Poster
-            AsyncImage(url: URL(string: item.posterUrl ?? "")) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .aspectRatio(2/3, contentMode: .fill)
-                case .failure:
-                    smallPosterPlaceholder
-                case .empty:
-                    smallPosterPlaceholder
-                        .overlay(ProgressView().tint(SVColor.amber))
-                @unknown default:
-                    EmptyView()
-                }
+    private func continueWatchingCard(_ item: ContinueWatchingEntry) -> some View {
+        LibraryViewingCard(title: item.item.title, mediaID: item.item.id,
+            mediaType: item.item.type == .movie ? "movie" : "tv", poster: item.item.posterUrl, backdrop: item.item.backdropUrl) {
+            episodeLabel(season: item.season, episode: item.episode)
+            ProgressView(value: min(1, max(0, Double(item.progressPercent?.floatValue ?? 0)))).tint(SVColor.amber)
+                .accessibilityLabel("Playback position")
+            if let bookmark = wrapper.inProgressItems.first(where: { $0.mediaId == item.item.id &&
+                $0.seasonNumber == item.season && $0.episodeNumber == item.episode && $0.durationMs > 0 }) {
+                let remaining = max(0, bookmark.durationMs - bookmark.positionMs)
+                AppleUIText(remaining < 60_000 ? "Less than a minute remaining" : "\(remaining / 60_000) min remaining")
+                    .font(.caption).foregroundStyle(.white.opacity(0.8))
+            } else {
+                Text("Next episode").font(.caption).foregroundStyle(.white.opacity(0.8))
             }
-            .frame(width: 60, height: 90)
-            .cornerRadius(8)
-
-            // Info
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.showTitle ?? item.title)
-                    .font(SVFont.cardTitle)
-                    .foregroundColor(SVColor.onSurface)
-                    .lineLimit(1)
-
-                if let season = item.seasonNumber?.int32Value,
-                   let episode = item.episodeNumber?.int32Value {
-                    Text("S\(String(format: "%02d", season))E\(String(format: "%02d", episode))")
-                        .font(SVFont.caption)
-                        .foregroundColor(SVColor.amber)
-                }
-
-                // Progress bar
-                let posMs = Int64(item.positionMs)
-                let durMs = Int64(item.durationMs)
-                let progress = durMs > 0
-                    ? Float(posMs) / Float(durMs)
-                    : Float(0)
-
-                ProgressView(value: progress)
-                    .tint(SVColor.amber)
-
-                // Remaining time
-                let remainingMs = max(0, durMs - posMs)
-                let remainingMin = remainingMs / 60000
-                Text("\(remainingMin)min remaining")
-                    .font(SVFont.caption)
-                    .foregroundColor(SVColor.onSurfaceVariant)
-            }
-
-            Spacer()
-        }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(SVColor.surfaceVariant)
-        )
+        }.accessibilityIdentifier("watchlist.progress.\(item.item.id)")
     }
 
     // MARK: - History Content
@@ -267,9 +288,9 @@ struct WatchlistScreen: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
-                        ForEach(wrapper.historyItems, id: \.id) { entry in
+                        ForEach(wrapper.historyItems.filter { matches(title: $0.showTitle ?? $0.title, type: $0.mediaType) }, id: \.id) { entry in
                             Button {
-                                router.navigate(to: .detail(mediaId: entry.mediaId, mediaType: entry.mediaType))
+                                router.navigate(to: .history(entry))
                             } label: {
                                 historyEntryCard(entry)
                             }
@@ -285,66 +306,28 @@ struct WatchlistScreen: View {
     }
 
     private func historyEntryCard(_ entry: WatchHistoryEntry) -> some View {
-        HStack(spacing: 12) {
-            // Poster
-            AsyncImage(url: URL(string: entry.posterUrl ?? "")) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .aspectRatio(2/3, contentMode: .fill)
-                case .failure:
-                    smallPosterPlaceholder
-                case .empty:
-                    smallPosterPlaceholder
-                        .overlay(ProgressView().tint(SVColor.amber))
-                @unknown default:
-                    EmptyView()
-                }
-            }
-            .frame(width: 60, height: 90)
-            .cornerRadius(8)
+        LibraryViewingCard(title: entry.showTitle ?? entry.title, mediaID: entry.mediaId,
+            mediaType: entry.mediaType == "movie" ? "movie" : "tv", poster: entry.posterUrl, backdrop: entry.backdropUrl) {
+            episodeLabel(season: entry.seasonNumber, episode: entry.episodeNumber)
+            // Imported/manual history has no measured watch time. The latest date is authoritative.
+            let date = Date(timeIntervalSince1970: Double(entry.watchedAt) / 1000)
+            AppleUIText("Last watched \(date.formatted(.relative(presentation: .named)))")
+                .font(.caption).foregroundStyle(.white.opacity(0.8))
+        }.accessibilityIdentifier("watchlist.history.\(entry.mediaType).\(entry.mediaId)")
+    }
 
-            // Info
-            VStack(alignment: .leading, spacing: 4) {
-                Text(entry.showTitle ?? entry.title)
-                    .font(SVFont.cardTitle)
-                    .foregroundColor(SVColor.onSurface)
-                    .lineLimit(1)
-
-                if let season = entry.seasonNumber?.int32Value,
-                   let episode = entry.episodeNumber?.int32Value {
-                    Text("S\(String(format: "%02d", season))E\(String(format: "%02d", episode))")
-                        .font(SVFont.caption)
-                        .foregroundColor(SVColor.amber)
-                }
-
-                let watchedMin = Int64(entry.durationWatchedMs) / 60000
-                Text("Watched \(watchedMin)min")
-                    .font(SVFont.caption)
-                    .foregroundColor(SVColor.onSurfaceVariant)
-
-                // Watched date
-                let date = Date(timeIntervalSince1970: TimeInterval(entry.watchedAt / 1000))
-                Text(date, style: .relative)
-                    .font(SVFont.caption)
-                    .foregroundColor(SVColor.onSurfaceVariant.opacity(0.7))
-            }
-
-            Spacer()
+    @ViewBuilder private func episodeLabel(season: KotlinInt?, episode: KotlinInt?) -> some View {
+        if let season, let episode {
+            Text(String(format: "S%02dE%02d", season.int32Value, episode.int32Value))
+                .font(.caption.weight(.semibold)).foregroundStyle(SVColor.amber)
         }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(SVColor.surfaceVariant)
-        )
     }
 
     // MARK: - Shared Components
 
     private func posterCard(posterUrl: String?, title: String, subtitle: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            AsyncImage(url: URL(string: posterUrl ?? "")) { phase in
+            AppleCachedImage(url: URL(string: posterUrl ?? ""), maxPixelSize: AppleArtworkRequest.posterPixels) { phase in
                 switch phase {
                 case .success(let image):
                     image
@@ -401,7 +384,7 @@ struct WatchlistScreen: View {
                 .font(.title2)
                 .fontWeight(.semibold)
                 .foregroundColor(SVColor.onSurface)
-            Text(message)
+            AppleUIText(message)
                 .foregroundColor(SVColor.onSurfaceVariant)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
@@ -417,7 +400,7 @@ struct WatchlistScreen: View {
             Image(systemName: "exclamationmark.triangle")
                 .font(.largeTitle)
                 .foregroundColor(SVColor.error)
-            Text(error)
+            AppleUIText(error)
                 .foregroundColor(SVColor.onSurfaceVariant)
                 .multilineTextAlignment(.center)
             Button("Retry") { wrapper.loadWatchlist() }
@@ -431,7 +414,8 @@ struct WatchlistScreen: View {
     // MARK: - Snackbar
 
     private func snackbar(_ message: String) -> some View {
-        Text(message)
+        let snapshot = wrapper.state
+        return AppleUIText(message)
             .font(.subheadline)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -441,26 +425,34 @@ struct WatchlistScreen: View {
             .shadow(radius: 4)
             .padding(.bottom, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
-            .onAppear {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                    wrapper.clearSnackbar()
-                }
+            .task(id: ObjectIdentifier(snapshot)) {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                guard !Task.isCancelled, let current = wrapper.viewModel.state.value as? WatchlistUiState,
+                      current === snapshot else { return }
+                wrapper.clearSnackbar()
             }
     }
 
     // MARK: - Helpers
 
+    private func orderedItems(_ items: [WatchlistItem]) -> [WatchlistItem] { wrapper.orderedItems(items) }
+    private func matches(title: String, type: String) -> Bool {
+        (wrapper.mediaFilter == "all" || type == wrapper.mediaFilter) && (wrapper.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || title.localizedStandardContains(wrapper.query.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+
     private func removeItem(_ item: WatchlistItem) {
         let mediaItem = MediaItem(
             id: item.mediaId,
-            tmdbId: KotlinInt(int: item.tmdbId),
+            tmdbId: item.tmdbId > 0 ? KotlinInt(int: item.tmdbId) : nil,
             imdbId: item.imdbId,
             type: item.mediaType,
             title: item.title,
-            year: nil,
+            adult: nil,
+            year: item.year,
             overview: nil,
             posterUrl: item.posterUrl,
             backdropUrl: item.backdropUrl,
+            logoUrl: nil,
             rating: item.rating.map { KotlinDouble(double: $0.doubleValue) },
             voteCount: nil,
             runtime: nil,
@@ -469,14 +461,58 @@ struct WatchlistScreen: View {
             cast: [],
             director: nil,
             directorId: nil,
+            directorProfileUrl: nil,
+            studios: [],
             releaseDate: nil,
             status: nil,
             trailerKey: nil,
             seasons: [],
             tagline: nil,
             popularity: nil,
-            ratings: nil
+            ratings: nil,
+            isContentPlaceholder: false,
+            catalogueNotice: nil,
+            isStubDetail: false,
+            titlelessBackdropUrl: nil, creditCharacter: nil, creditJob: nil, creditIsCrew: false, collectionId: nil, collectionName: nil
         )
         wrapper.toggleWatchlist(mediaItem)
+    }
+}
+
+/// Matches the artwork and contrast treatment used by the calendar / Your Shows cards.
+private struct LibraryViewingCard<Content: View>: View {
+    let title: String
+    let mediaID: String
+    let mediaType: String
+    let poster: String?
+    let backdrop: String?
+    @ViewBuilder var content: () -> Content
+    @ScaledMetric(relativeTo: .body) private var posterWidth: CGFloat = 56
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AppleMediaArtwork(candidates: [poster].compactMap { $0 }, mediaID: mediaID, mediaType: mediaType, landscape: false, preferSuppliedArtwork: true)
+                .frame(width: posterWidth, height: posterWidth * 1.5).clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.headline).lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                content()
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.8))
+        }.padding(12).frame(maxWidth: .infinity, minHeight: 108, alignment: .leading).foregroundStyle(.white)
+            .background {
+                GeometryReader { geometry in
+                    AppleMediaArtwork(candidates: [backdrop, poster].compactMap { $0 }, mediaID: mediaID, mediaType: mediaType, landscape: true, preferSuppliedArtwork: true)
+                        .frame(width: geometry.size.width, height: geometry.size.height).clipped()
+                        .overlay {
+                            LinearGradient(colors: [.black.opacity(0.8), .black.opacity(0.6), .black.opacity(0.45)],
+                                startPoint: .leading, endPoint: .trailing)
+                        }
+                }.accessibilityHidden(true)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.08), lineWidth: 1) }
+            .contentShape(RoundedRectangle(cornerRadius: 16)).accessibilityElement(children: .combine)
     }
 }

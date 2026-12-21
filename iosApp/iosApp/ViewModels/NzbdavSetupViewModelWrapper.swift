@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import shared
 
 /// Thin Swift wrapper over the shared `NzbdavSetupViewModel`. Mirrors the
@@ -16,7 +17,7 @@ final class NzbdavSetupViewModelWrapper: ObservableObject {
     private var collector: Closeable?
 
     init() {
-        self.viewModel = KoinViewModelFactory.nzbdavSetupViewModel()
+        self.viewModel = AppleViewModels.shared.resolve(name: "NzbdavSetupViewModel") as! NzbdavSetupViewModel
         self.state = viewModel.state.value as! NzbdavSetupUiState
         self.collector = nil
 

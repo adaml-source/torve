@@ -2,9 +2,20 @@ import Foundation
 import shared
 import Security
 
-final class IOSKeychainSecretStore: IntegrationSecretStore, SecureStorage {
+final class IOSKeychainSecretStore: IosKeyValueStorage {
 
     private let serviceName = "com.torve.secrets"
+    func getValue(key: String) -> String? { getString(key: key) }
+    func putValue(key: String, value: String) { putString(key: key, value: value) }
+    func removeValue(key: String) { removeKey(key: key) }
+    func allKeys() -> [String] {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: serviceName, kSecReturnAttributes as String: true, kSecMatchLimit as String: kSecMatchLimitAll]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let rows = result as? [[String: Any]] else { return [] }
+        return rows.compactMap { $0[kSecAttrAccount as String] as? String }
+    }
 
     // MARK: - IntegrationSecretStore
 
@@ -46,9 +57,13 @@ final class IOSKeychainSecretStore: IntegrationSecretStore, SecureStorage {
         return String(data: data, encoding: .utf8)
     }
 
-    func putString(key: String, value: String) {
-        guard let data = value.data(using: .utf8) else { return }
-        removeKey(key: key)
+    @discardableResult func putString(key: String, value: String) -> Bool {
+        guard let data = value.data(using: .utf8) else { return false }
+        let match: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: serviceName, kSecAttrAccount as String: key]
+        let updated = SecItemUpdate(match as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if updated == errSecSuccess { return true }
+        guard updated == errSecItemNotFound else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
@@ -56,7 +71,7 @@ final class IOSKeychainSecretStore: IntegrationSecretStore, SecureStorage {
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
         ]
-        SecItemAdd(query as CFDictionary, nil)
+        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
     }
 
     func removeKey(key: String) {

@@ -207,9 +207,10 @@ final class iOSLanSyncServer {
     var selfDeviceProvider: (() -> SyncDeviceDto)?
     var onPairClaim: ((LanPairClaimRequest) -> LanPairClaimResponse)?
     var onInboundEvent: ((LanEventEnvelope) -> LanStatusResponse)?
+    var onReady: ((Int) -> Void)?
 
     var port: Int {
-        listener?.port?.rawValue.hashValue ?? 0
+        Int(listener?.port?.rawValue ?? 0)
     }
 
     var actualPort: UInt16 {
@@ -223,7 +224,7 @@ final class iOSLanSyncServer {
         nwListener.stateUpdateHandler = { [weak self] state in
             switch state {
             case .ready:
-                break
+                if let port = self?.getPort(), port > 0 { DispatchQueue.main.async { self?.onReady?(port) } }
             case .failed(let error):
                 print("[LanSyncServer] Listener failed: \(error)")
                 self?.listener = nil

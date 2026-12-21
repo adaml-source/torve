@@ -18,7 +18,7 @@ struct CustomSectionEditorScreen: View {
                             .foregroundColor(.secondary)
                         Text("No custom sections yet")
                             .foregroundColor(.secondary)
-                        Text("Create sections from TMDB discover filters to show on your Home screen")
+                        Text("Create sections from supported discovery filters to show on your Home screen")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
@@ -32,7 +32,7 @@ struct CustomSectionEditorScreen: View {
                                 Text(section.title)
                                     .fontWeight(.medium)
                                 HStack(spacing: 6) {
-                                    Text(section.mediaType == "tv" ? "TV Shows" : section.mediaType == "both" ? "All" : "Movies")
+                                    AppleUIText(section.mediaType == "tv" ? "TV Shows" : section.mediaType == "both" ? "All" : "Movies")
                                         .font(.caption2)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
@@ -56,7 +56,7 @@ struct CustomSectionEditorScreen: View {
                                         mediaType: section.mediaType,
                                         filters: section.filters,
                                         order: section.order,
-                                        enabled: newValue
+                                        enabled: newValue, presetId: section.presetId
                                     )
                                     wrapper.viewModel.updateCustomSection(section: updated)
                                     loadSections()
@@ -83,10 +83,10 @@ struct CustomSectionEditorScreen: View {
                     }
                 }
             } footer: {
-                Text("Custom sections appear on the Home screen. Use TMDB filters to create curated content rails.")
+                Text("Custom sections appear on the Home screen. Use supported discovery filters to create curated content rails.")
             }
         }
-        .navigationTitle("Custom Sections")
+        .localizedNavigationTitle("Custom Sections")
         .toolbar {
             EditButton()
         }
@@ -123,6 +123,8 @@ struct CustomSectionEditorScreen: View {
         if !f.originCountries.isEmpty { parts.append(f.originCountries.joined(separator: ",")) }
         if !f.withKeywords.isEmpty { parts.append("\(f.withKeywords.count) keywords") }
         if !f.specificTmdbIds.isEmpty { parts.append("\(f.specificTmdbIds.count) titles") }
+        if f.moodId == "comfort" { parts.append("Feel-good") }
+        if f.excludedGenreIds.contains(KotlinInt(int: 27)) { parts.append("No horror") }
         return parts
     }
 
@@ -157,22 +159,33 @@ private struct AddCustomSectionSheet: View {
     @State private var runtimeLte: String = ""
     @State private var selectedGenreIds: Set<Int32> = []
     @State private var keywordIds: [Int32] = []
-    @State private var specificTmdbIds: [Int32] = []
+    @State private var specificItems: [SpecificTmdbItem] = []
+    @State private var catalogueTitles: [SavedCatalogueTitle] = []
+    @State private var excludedGenreIds: [KotlinInt] = []
+    @State private var moodId: String?
+    @State private var person: SavedPerson?
+    @State private var personIsDirector = false
 
     // AI search state
     @State private var aiSearchQuery: String = ""
+    @State private var aiPreference: Bool?
+    @State private var appliedAiQuery: String?
+    @State private var generatedTitle: String?
     @State private var isAiSearching: Bool = false
     @State private var aiSearchError: String? = nil
     @State private var inferredKeywordTerms: [String] = []
 
     @Environment(\.dismiss) private var dismiss
+    private var parsedRating: Float? { Float(minRating.replacingOccurrences(of: ",", with: ".")) }
+    private var searchDescription: String { aiSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var aiEnabled: Bool { aiPreference ?? !settingsWrapper.state.activeAiApiKey.isEmpty }
 
-    private let sortOptions: [(String, String)] = [
+    private var sortOptions: [(String, String)] { (sortBy == "ai" || !catalogueTitles.isEmpty ? [("ai", "AI Order")] : []) + [
         ("popularity.desc", "Most Popular"),
         ("vote_average.desc", "Highest Rated"),
         ("primary_release_date.desc", "Newest First"),
         ("revenue.desc", "Highest Revenue"),
-    ]
+    ] }
 
     private var movieGenres: [(Int32, String)] {
         [
@@ -202,10 +215,18 @@ private struct AddCustomSectionSheet: View {
         NavigationStack {
             Form {
                 Section {
+                    Toggle("Use AI", isOn: Binding(get: { aiEnabled }, set: {
+                        aiPreference = $0
+                        appliedAiQuery = nil
+                        aiSearchError = nil
+                    }))
+                    .disabled(isAiSearching)
                     HStack {
-                        TextField("e.g. dark sci-fi thrillers from the 90s", text: $aiSearchQuery)
+                        TextField(aiEnabled ? "e.g. Marvel movies in story order" : "Title or theme", text: $aiSearchQuery)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .disabled(isAiSearching)
+                            .onChange(of: aiSearchQuery) { _, _ in aiSearchError = nil }
                             .onSubmit { performAiSearch() }
                         if isAiSearching {
                             ProgressView()
@@ -214,21 +235,21 @@ private struct AddCustomSectionSheet: View {
                             Button {
                                 performAiSearch()
                             } label: {
-                                Image(systemName: "sparkles")
+                                Image(systemName: aiEnabled ? "sparkles" : "magnifyingglass")
                                     .foregroundColor(SVColor.amber)
                             }
-                            .disabled(aiSearchQuery.isEmpty)
+                            .disabled(searchDescription.isEmpty)
                         }
                     }
 
-                    if settingsWrapper.state.activeAiApiKey.isEmpty {
-                        Text("No AI key configured — using TMDB keyword fallback")
+                    if aiEnabled && settingsWrapper.state.activeAiApiKey.isEmpty {
+                        Text("Add an AI provider key in Settings to use AI Search.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
 
                     if let error = aiSearchError {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                        AppleUILabel(error, systemImage: "exclamationmark.triangle.fill")
                             .foregroundColor(SVColor.error)
                             .font(.caption)
                     }
@@ -246,10 +267,17 @@ private struct AddCustomSectionSheet: View {
                             }
                         }
                     }
+                    if moodId == "comfort" { Text("Feel-good").font(.caption).foregroundStyle(.secondary) }
+                    if excludedGenreIds.contains(KotlinInt(int: 27)) { Text("No horror").font(.caption).foregroundStyle(.secondary) }
+                    if let person { Text(person.name).font(.caption).foregroundStyle(.secondary) }
+                    let matchCount = catalogueTitles.count + specificItems.count
+                    if matchCount > 0 && appliedAiQuery == searchDescription {
+                        Text("\(matchCount) matched titles").font(.caption).foregroundStyle(.secondary)
+                    }
                 } header: {
-                    Text("AI Search")
+                    Text("Search")
                 } footer: {
-                    Text("Describe the kind of content you want and AI will auto-fill the filters below.")
+                    Text(aiEnabled ? "Describe what you want to watch. AI chooses the titles and their order." : "Search for titles or themes in your installed catalogues.")
                 }
 
                 Section("Basic") {
@@ -263,7 +291,7 @@ private struct AddCustomSectionSheet: View {
 
                     Picker("Sort By", selection: $sortBy) {
                         ForEach(sortOptions, id: \.0) { value, label in
-                            Text(label).tag(value)
+                            AppleUIText(label).tag(value)
                         }
                     }
                 }
@@ -294,7 +322,7 @@ private struct AddCustomSectionSheet: View {
                 }
 
                 Section("Filters") {
-                    TextField("Min Rating (0-10)", text: $minRating)
+                    TextField("Minimum TMDB rating (0–10)", text: $minRating)
                         .keyboardType(.decimalPad)
                     TextField("Year From", text: $yearFrom)
                         .keyboardType(.numberPad)
@@ -313,7 +341,7 @@ private struct AddCustomSectionSheet: View {
                         .keyboardType(.numberPad)
                 }
             }
-            .navigationTitle("New Section")
+            .localizedNavigationTitle("New Section")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -321,67 +349,68 @@ private struct AddCustomSectionSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
-                        createSection()
+                        if !searchDescription.isEmpty && appliedAiQuery != searchDescription {
+                            performAiSearch(createOnSuccess: true)
+                        } else {
+                            createSection()
+                        }
                     }
-                    .disabled(title.isEmpty)
+                    .disabled((title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && searchDescription.isEmpty) ||
+                              isAiSearching || aiSearchError != nil ||
+                              (!minRating.isEmpty && !(parsedRating.map { (0...10).contains($0) } ?? false)))
                 }
             }
         }
     }
 
-    private func performAiSearch() {
-        guard !aiSearchQuery.isEmpty else { return }
+    private func performAiSearch(createOnSuccess: Bool = false) {
+        let query = searchDescription
+        guard !query.isEmpty, !isAiSearching else { return }
         isAiSearching = true
         aiSearchError = nil
 
-        let koin = KoinHelper.shared.getKoin()
-        guard let searchService = koin.get(objCClass: KeywordSearchService.self) as? KeywordSearchService else {
-            aiSearchError = "Search service not available"
-            isAiSearching = false
-            return
-        }
+        let searchService = AppleViewModels.shared.keywordSearch()
 
         let aiKey = settingsWrapper.state.activeAiApiKey
         let provider = settingsWrapper.state.aiProvider
-        let query = aiSearchQuery
+        let usesAI = aiEnabled
+        let selectedType = mediaType
 
         Task {
             do {
                 let result: KeywordSearchResult
-                if !aiKey.isEmpty {
-                    result = try await searchService.searchWithAi(provider: provider, apiKey: aiKey, phrase: query)
+                if usesAI {
+                    result = try await searchService.searchForCustomRow(provider: provider, apiKey: aiKey, phrase: query)
                 } else {
-                    result = try await searchService.searchWithTmdbFallback(phrase: query)
+                    result = try await searchService.searchCatalogueForCustomRow(phrase: query, preferredMediaType: selectedType)
                 }
 
                 await MainActor.run {
-                    if !result.title.isEmpty { title = result.title }
-
-                    if result.mode == "specific", !result.specificItems.isEmpty {
-                        specificTmdbIds = result.specificItems.map { Int32($0.tmdbId) }
-                        selectedGenreIds = []
-                        keywordIds = []
-                        yearFrom = ""
-                        yearTo = ""
-                        minRating = ""
-                        sortBy = "popularity.desc"
-                    } else {
-                        specificTmdbIds = []
-                        if !result.genreIds.isEmpty {
-                            selectedGenreIds = Set(result.genreIds.map { ($0 as! KotlinInt).int32Value })
-                        }
-                        if !result.keywordIds.isEmpty {
-                            keywordIds = result.keywordIds.map { ($0 as! KotlinInt).int32Value }
-                        }
-                        if let yf = result.yearFrom { yearFrom = "\(yf)" }
-                        if let yt = result.yearTo { yearTo = "\(yt)" }
-                        if !result.sortBy.isEmpty { sortBy = result.sortBy }
-                        if let mr = result.minRating { minRating = "\(mr)" }
-                        if let mt = result.mediaType { mediaType = mt }
+                    if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || title == generatedTitle {
+                        title = result.title
+                        generatedTitle = result.title
                     }
 
+                    catalogueTitles = result.catalogueTitles
+                    specificItems = result.specificItems.map {
+                        SpecificTmdbItem(tmdbId: $0.tmdbId, title: $0.title, mediaType: $0.mediaType)
+                    }
+                    selectedGenreIds = Set(result.genreIds.map { ($0 as! KotlinInt).int32Value })
+                    keywordIds = result.keywordIds.map { ($0 as! KotlinInt).int32Value }
+                    excludedGenreIds = result.excludedGenreIds.compactMap { $0 as? KotlinInt }
+                    moodId = result.moodId
+                    person = result.personId.map { SavedPerson(id: $0.int32Value, name: result.personName ?? "") }
+                    personIsDirector = result.isDirector
+                    yearFrom = result.yearFrom.map { String($0.int32Value) } ?? ""
+                    yearTo = result.yearTo.map { String($0.int32Value) } ?? ""
+                    if !result.sortBy.isEmpty { sortBy = result.sortBy }
+                    minRating = result.minRating.map { String($0.floatValue) } ?? ""
+                    if let type = result.mediaType { mediaType = type }
+
                     inferredKeywordTerms = result.inferredKeywordTerms as? [String] ?? []
+                    appliedAiQuery = query
                     isAiSearching = false
+                    if createOnSuccess { createSection() }
                 }
             } catch {
                 await MainActor.run {
@@ -399,7 +428,7 @@ private struct AddCustomSectionSheet: View {
         let filters = CustomSectionFilters(
             genreIds: selectedGenreIds.map { KotlinInt(int: $0) },
             sortBy: sortBy,
-            minRating: Float(minRating).map { KotlinFloat(float: $0) },
+            minRating: parsedRating.map { KotlinFloat(float: $0) },
             yearFrom: Int32(yearFrom).map { KotlinInt(int: $0) },
             yearTo: Int32(yearTo).map { KotlinInt(int: $0) },
             originCountries: countries,
@@ -410,12 +439,14 @@ private struct AddCustomSectionSheet: View {
             certificationGte: nil,
             certificationLte: nil,
             certificationCountry: nil,
-            withCast: [],
-            withCrew: [],
+            withCast: !personIsDirector ? person.map { [$0] } ?? [] : [],
+            withCrew: personIsDirector ? person.map { [$0] } ?? [] : [],
             withWatchProviders: [],
             watchRegion: nil,
             withKeywords: keywordIds.map { KotlinInt(int: $0) },
-            specificTmdbIds: specificTmdbIds.map { KotlinInt(int: $0) }
+            specificTmdbIds: specificItems, traktListId: nil, traktListOwned: false,
+            excludedGenreIds: excludedGenreIds, moodId: moodId, requireAllKeywords: !keywordIds.isEmpty,
+            catalogueTitles: catalogueTitles
         )
 
         let section = CustomSection(
@@ -424,7 +455,7 @@ private struct AddCustomSectionSheet: View {
             mediaType: mediaType,
             filters: filters,
             order: Int32(0),
-            enabled: true
+            enabled: true, presetId: nil
         )
 
         viewModel.addCustomSection(section: section)

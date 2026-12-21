@@ -48,6 +48,6 @@ object AppleTvLibraryLayout {
             key.startsWith("id:${item.type.name}:") || key.startsWith("tmdb:${item.type.name}:") ||
                 key.startsWith("imdb:${item.type.name}:") || key.startsWith("title:${item.type.name}:")
         }
-        return merged.withEnrichedRatingsFrom(typed)
+        return AppleCatalogueDetail.heroPresentation(merged.withEnrichedRatingsFrom(typed), candidates)
     }
 }

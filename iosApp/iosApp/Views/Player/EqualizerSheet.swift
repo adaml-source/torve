@@ -60,7 +60,7 @@ struct EqualizerSheet: View {
                 .padding()
             }
             .background(SVColor.surface.ignoresSafeArea())
-            .navigationTitle("Equalizer")
+            .localizedNavigationTitle("Equalizer")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -150,8 +150,8 @@ struct EqualizerSheet: View {
 
             Slider(
                 value: Binding(
-                    get: { equalizer.bandGains[index] },
-                    set: { equalizer.setBandGain(band: index, gain: $0) }
+                    get: { Double(equalizer.bandGains[index]) },
+                    set: { equalizer.setBandGain(band: index, gain: Float($0)) }
                 ),
                 in: Double(iOSAudioEqualizer.minGain)...Double(iOSAudioEqualizer.maxGain)
             )

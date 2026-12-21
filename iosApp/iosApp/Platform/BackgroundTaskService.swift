@@ -1,9 +1,9 @@
 import BackgroundTasks
 import Foundation
+import shared
 
 /// Registers and manages iOS background tasks for periodic Trakt sync
-/// and episode notification checks. iOS counterpart of Android's
-/// TraktSyncWorker and EpisodeNotificationWorker.
+/// as well as episode notifications and Live TV guide updates.
 ///
 /// Note: Background task identifiers must also be declared in
 /// Info.plist under BGTaskSchedulerPermittedIdentifiers.
@@ -12,9 +12,14 @@ final class BackgroundTaskService {
     static let traktSyncId = "com.torve.traktSync"
     static let episodeCheckId = "com.torve.episodeCheck"
 
+    static let lineupUpdated = Notification.Name("TorveLineupUpdated")
+    static let guideUpdated = Notification.Name("TorveGuideUpdated")
+    private static let guideId = "com.torve.liveGuide"
+    @MainActor private static var foregroundGuide: Closeable?
+
     // MARK: - Registration
 
-    /// Registers both background task handlers with the system.
+    /// Registers background task handlers with the system.
     /// Must be called before the app finishes launching (e.g., in
     /// `application(_:didFinishLaunchingWithOptions:)` or the App init).
     static func registerTasks() {
@@ -39,9 +44,52 @@ final class BackgroundTaskService {
             }
             handleEpisodeCheck(task: processingTask)
         }
+
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: guideId, using: .main) { task in
+            guard let guide = task as? BGProcessingTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            scheduleGuide()
+            let job = AppleViewModels.shared.refreshDueGuides(restoreSession: true, lineupUpdated: publishLineup, updated: publishGuide) { success in
+                guide.expirationHandler = nil
+                guide.setTaskCompleted(success: success.boolValue)
+            }
+            guide.expirationHandler = { job.close() }
+        }
     }
 
     // MARK: - Scheduling
+
+    private static func publishLineup(_ playlist: String) {
+        NotificationCenter.default.post(name: lineupUpdated, object: playlist)
+    }
+
+    private static func publishGuide(_ playlist: String) {
+        NotificationCenter.default.post(name: guideUpdated, object: playlist)
+    }
+
+    /// Keep an earlier request in place when the user frequently switches apps.
+    static func scheduleGuide() {
+        BGTaskScheduler.shared.getPendingTaskRequests { requests in
+            guard !requests.contains(where: { $0.identifier == guideId }) else { return }
+            let request = BGProcessingTaskRequest(identifier: guideId)
+            request.requiresNetworkConnectivity = true
+            request.requiresExternalPower = false
+            request.earliestBeginDate = Date(timeIntervalSinceNow: 60 * 60)
+            do { try BGTaskScheduler.shared.submit(request) }
+            catch { print("[Live TV] Background scheduling unavailable. Will check on activation.") }
+        }
+    }
+
+    /// Launch and resume never wait for the guide. The repository checks freshness per playlist.
+    @MainActor static func checkGuideWhileActive() {
+        guard foregroundGuide == nil else { return }
+        foregroundGuide = AppleViewModels.shared.refreshDueGuides(restoreSession: false, lineupUpdated: publishLineup, updated: publishGuide) { _ in
+            foregroundGuide = nil
+        }
+    }
+
 
     /// Schedules a background Trakt sync. The system will run this at its
     /// discretion, no sooner than 1 hour from now.
@@ -92,10 +140,7 @@ final class BackgroundTaskService {
         }
 
         // Handle expiration — cancel our work if the system needs resources
-        task.expirationHandler = {
-            syncTask.cancel()
-            task.setTaskCompleted(success: false)
-        }
+        task.expirationHandler = { syncTask.cancel() }
     }
 
     /// Checks for upcoming episodes and schedules local notifications.
@@ -104,6 +149,7 @@ final class BackgroundTaskService {
         scheduleEpisodeCheck()
 
         let checkTask = Task {
+            await SeerrGuestNotifications.shared.check()
             do {
                 try await performEpisodeCheck()
                 task.setTaskCompleted(success: true)
@@ -113,49 +159,35 @@ final class BackgroundTaskService {
             }
         }
 
-        task.expirationHandler = {
-            checkTask.cancel()
-            task.setTaskCompleted(success: false)
-        }
+        task.expirationHandler = { checkTask.cancel() }
     }
 
     // MARK: - Sync Logic
 
     /// Runs the actual Trakt sync operations. Mirrors TraktSyncWorker.doWork().
     private static func performTraktSync() async throws {
-        // TODO: Wire up KMP Koin-provided repositories once KoinHelper exposes them.
-        // Example:
-        //   let watchlistRepo = KoinHelper.shared.get(WatchlistRepository.self)
-        //   let historyRepo = KoinHelper.shared.get(WatchHistoryRepository.self)
-        //   let progressRepo = KoinHelper.shared.get(WatchProgressRepository.self)
-        //   let traktSyncRepo = KoinHelper.shared.get(TraktSyncRepository.self)
-        //
-        //   try await watchlistRepo.syncFromTrakt()
-        //   try await historyRepo.syncFromTrakt()
-        //   try await progressRepo.syncFromTrakt()
-        //   try await traktSyncRepo.syncRatingsFromTrakt()
-        //   try await traktSyncRepo.flushPendingWrites()
-
-        print("[BackgroundTasks] Trakt sync completed.")
+        try Task.checkCancellation()
+        _ = try await AppleViewModels.shared.nativeFeatures().syncTrakt()
+        try Task.checkCancellation()
     }
 
     /// Fetches the Trakt calendar and schedules notifications for
     /// episodes airing in the next 24 hours.
     private static func performEpisodeCheck() async throws {
-        // TODO: Wire up KMP Trakt calendar API once available.
-        // Example:
-        //   let traktApi = KoinHelper.shared.get(TraktAuthorizedApi.self)
-        //   let calendar = try await traktApi.getCalendar()
-        //   let episodes = calendar.map { entry in
-        //       (showTitle: entry.showTitle,
-        //        season: Int(entry.season),
-        //        episode: Int(entry.episode),
-        //        episodeTitle: entry.episodeTitle,
-        //        airDate: Date(timeIntervalSince1970: entry.airDateEpoch))
-        //   }
-        //   EpisodeNotificationService.shared.checkAndScheduleUpcoming(episodes: episodes)
-
-        print("[BackgroundTasks] Episode check completed.")
+        try Task.checkCancellation()
+        let features = AppleViewModels.shared.nativeFeatures(), owner = features.owner()
+        let values = try await features.upcomingNotifications()
+        try Task.checkCancellation()
+        guard owner == features.owner() else { return }
+        let formatter = ISO8601DateFormatter()
+        let episodes = values.compactMap { entry -> AppleEpisodeReminder? in
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let withFraction = formatter.date(from: entry.firstAired)
+            formatter.formatOptions = [.withInternetDateTime]
+            guard let date = withFraction ?? formatter.date(from: entry.firstAired), let id = entry.showTmdbId else { return nil }
+            return AppleEpisodeReminder(mediaID: "tmdb:tv:\(id.int32Value)", showTitle: entry.showTitle, season: Int(entry.season), episode: Int(entry.episode), episodeTitle: entry.episodeTitle, airDate: date)
+        }
+        await EpisodeNotificationService.shared.reconcile(episodes: episodes, owner: owner)
     }
 
     // MARK: - Cancel

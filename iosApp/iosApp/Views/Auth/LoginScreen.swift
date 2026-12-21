@@ -4,6 +4,8 @@ import shared
 struct LoginScreen: View {
     @Environment(AppRouter.self) private var router
 
+    @State private var showingForm = false
+    @FocusState private var passwordFocus: Bool
     @State private var isRegisterMode = false
     @State private var email = ""
     @State private var password = ""
@@ -12,137 +14,55 @@ struct LoginScreen: View {
     @State private var isLoading = false
 
     private let authClient: AuthClient = {
-        let koin = KoinHelper.shared.getKoin()
-        return koin.get(objCClass: AuthClient.self) as! AuthClient
+        return AppleViewModels.shared.auth()
     }()
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                Spacer().frame(height: 60)
-
-                // MARK: - Header
-
-                Image(systemName: "play.rectangle.fill")
-                    .font(.system(size: 60))
-                    .foregroundColor(SVColor.amber)
-
-                Spacer().frame(height: 12)
-
-                Text("Torve")
-                    .font(.largeTitle)
-                    .fontWeight(.bold)
-                    .foregroundColor(SVColor.amber)
-
-                Spacer().frame(height: 8)
-
-                Text(isRegisterMode ? "Create Account" : "Sign In")
-                    .font(.headline)
-                    .foregroundColor(SVColor.onSurface)
-
-                Spacer().frame(height: 32)
-
-                // MARK: - Form fields
-
-                VStack(spacing: 12) {
-                    if isRegisterMode {
-                        TextField("Display Name", text: $displayName)
-                            .textFieldStyle(.roundedBorder)
-                            .textInputAutocapitalization(.words)
-                            .autocorrectionDisabled()
-                    }
-
-                    TextField("Email", text: $email)
-                        .textFieldStyle(.roundedBorder)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.emailAddress)
-                        .onChange(of: email) { _, _ in error = nil }
-
-                    SecureField("Password", text: $password)
-                        .textFieldStyle(.roundedBorder)
-                        .onChange(of: password) { _, _ in error = nil }
-                }
-                .padding(.horizontal)
-
-                // MARK: - Error
-
-                if let error {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundColor(SVColor.error)
-                        .padding(.top, 8)
-                        .padding(.horizontal)
-                        .multilineTextAlignment(.center)
-                }
-
-                Spacer().frame(height: 24)
-
-                // MARK: - Primary action
-
-                Button {
-                    performAuth()
-                } label: {
-                    Group {
-                        if isLoading {
-                            ProgressView()
-                                .tint(.black)
-                        } else {
-                            Text(isRegisterMode ? "Create Account" : "Sign In")
-                                .fontWeight(.semibold)
+        Group {
+            if showingForm {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Button { password = ""; error = nil; showingForm = false } label: {
+                            Label("Back", systemImage: "chevron.left").frame(minHeight: 44)
+                        }.disabled(isLoading)
+                        AppleUIText(isRegisterMode ? "Create account" : "Sign in")
+                            .font(.largeTitle.bold()).foregroundStyle(.white)
+                        if isRegisterMode {
+                            TextField("Display Name", text: $displayName).textContentType(.nickname)
+                                .textInputAutocapitalization(.words).autocorrectionDisabled().modifier(AccountField())
                         }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding()
-                    .background(canSubmit ? SVColor.amber : SVColor.amber.opacity(0.4))
-                    .foregroundColor(.black)
-                    .cornerRadius(12)
-                }
-                .disabled(!canSubmit)
-                .padding(.horizontal)
-
-                Spacer().frame(height: 8)
-
-                // MARK: - Mode toggle
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        isRegisterMode.toggle()
-                        error = nil
-                    }
-                } label: {
-                    Text(isRegisterMode
-                         ? "Already have an account? Sign In"
-                         : "Don't have an account? Register")
-                        .font(.subheadline)
-                        .foregroundColor(SVColor.amber)
-                }
-                .padding(.top, 4)
-
-                Spacer().frame(height: 16)
-
-                // MARK: - Skip
-
-                Button {
-                    router.popToRoot()
-                } label: {
-                    Text("Continue as Guest")
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .stroke(SVColor.onSurfaceVariant, lineWidth: 1)
-                        )
-                        .foregroundColor(SVColor.onSurfaceVariant)
-                }
-                .padding(.horizontal)
-
-                Spacer().frame(height: 40)
+                        TextField("Email", text: $email)
+                            .keyboardType(.emailAddress).textContentType(.username)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .submitLabel(.next).onSubmit { passwordFocus = true }.modifier(AccountField())
+                            .onChange(of: email) { _, _ in error = nil }.accessibilityIdentifier("auth.email")
+                        SecureField("Password", text: $password)
+                            .textContentType(isRegisterMode ? .newPassword : .password)
+                            .focused($passwordFocus).submitLabel(.go).onSubmit(performAuth).modifier(AccountField())
+                            .onChange(of: password) { _, value in if !value.isEmpty { error = nil } }
+                            .accessibilityIdentifier("auth.password")
+                        if !isRegisterMode {
+                            Link("Forgot Password?", destination: URL(string: "https://www.torve.app/reset-password")!)
+                                .font(.subheadline).frame(minHeight: 44)
+                        }
+                        if let error { AppleUIText(error).font(.callout).foregroundStyle(.white) }
+                        Button(action: performAuth) {
+                            Group {
+                                if isLoading { ProgressView().tint(.black) }
+                                else { AppleUIText(isRegisterMode ? "Create account" : "Sign in").font(.headline) }
+                            }.frame(maxWidth: .infinity, minHeight: 54).foregroundStyle(.black)
+                                .background(AppleAccessTheme.accent, in: Capsule())
+                        }.disabled(!canSubmit).opacity(canSubmit ? 1 : 0.6)
+                        Button(isRegisterMode ? "Sign in" : "Create account") {
+                            password = ""; error = nil; isRegisterMode.toggle()
+                        }.frame(minHeight: 44).disabled(isLoading)
+                    }.padding(24).frame(maxWidth: 480).frame(maxWidth: .infinity)
+                }.background(AppleWelcomeBackdrop().overlay(.black.opacity(0.46)))
+            } else {
+                AppleAccountEntry(email: { register in isRegisterMode = register; showingForm = true },
+                    guest: { router.popToRoot() }, authenticated: { router.popToRoot() })
             }
-        }
-        .background(SVColor.obsidian.ignoresSafeArea())
-        .navigationTitle(isRegisterMode ? "Create Account" : "Sign In")
-        .navigationBarTitleDisplayMode(.inline)
+        }.preferredColorScheme(.dark).tint(AppleAccessTheme.accent).navigationBarTitleDisplayMode(.inline)
     }
 
     // MARK: - Helpers
@@ -156,27 +76,36 @@ struct LoginScreen: View {
         isLoading = true
         error = nil
 
-        Task {
-            let result: AuthResult
-            if isRegisterMode {
-                let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-                result = try await authClient.register(
-                    email: email,
-                    password: password,
-                    displayName: name.isEmpty ? nil : name
-                )
-            } else {
-                result = try await authClient.login(email: email, password: password)
-            }
-
-            await MainActor.run {
-                isLoading = false
+        Task { @MainActor in
+            defer { isLoading = false; password = "" }
+            do {
+                let result: AuthResult
+                if isRegisterMode {
+                    let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    result = try await authClient.register(
+                        email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+                        password: password,
+                        displayName: name.isEmpty ? nil : name
+                    )
+                } else {
+                    result = try await authClient.login(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
+                }
                 if result.success {
+                    UserDefaults.standard.set("email", forKey: "torve.auth.lastMethod")
                     router.popToRoot()
                 } else {
                     self.error = result.error ?? "An unknown error occurred"
                 }
+            } catch {
+                self.error = "Could not connect. Check your connection and try again."
             }
         }
+    }
+}
+
+private struct AccountField: ViewModifier {
+    func body(content: Content) -> some View {
+        content.textFieldStyle(.plain).padding(.horizontal, 16).frame(minHeight: 54)
+            .background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 14))
     }
 }

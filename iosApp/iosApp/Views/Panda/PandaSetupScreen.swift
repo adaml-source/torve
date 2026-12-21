@@ -6,59 +6,87 @@ struct PandaSetupScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var recoveryDialogShown = false
     @State private var recoveryInput = ""
+    @State private var initialSaveToken: Int32?
 
     var body: some View {
         VStack(spacing: 0) {
             progressBar
 
-            TabView(selection: Binding(
-                get: { wrapper.state.currentStep },
-                set: { _ in }
-            )) {
-                providerStep.tag(PandaSetupStep.provider)
-                authStep.tag(PandaSetupStep.auth)
-                sourcesStep.tag(PandaSetupStep.sources)
-                usenetStep.tag(PandaSetupStep.usenet)
-                qualityStep.tag(PandaSetupStep.quality)
-                reviewStep.tag(PandaSetupStep.review)
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .animation(.easeInOut, value: wrapper.state.currentStep)
+            currentStep
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             navigationButtons
         }
-        .navigationTitle("Panda setup")
+        .localizedNavigationTitle("Panda setup")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if initialSaveToken == nil {
+                initialSaveToken = wrapper.state.saveCompletionToken
+                wrapper.viewModel.openSetup()
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                    .accessibilityIdentifier("panda.keyboard.done")
+            }
+        }
+    }
+
+    // Only the active form owns keyboard focus. Page-style tabs kept adjacent
+    // forms alive and could rebuild their text fields while editing.
+    @ViewBuilder private var currentStep: some View {
+        switch wrapper.state.currentStep {
+        case .setupType, .provider, .auth: connectionsStep
+        case .sources: sourcesStep
+        case .usenet: usenetStep
+        case .quality: qualityStep
+        case .review: reviewStep
+        default: connectionsStep
+        }
     }
 
     // MARK: - Progress
 
     private var progressBar: some View {
-        let steps: [PandaSetupStep] = [.provider, .auth, .sources, .usenet, .quality, .review]
+        let steps: [PandaSetupStep] = wrapper.state.setupMode == .usenetOnly || wrapper.state.selectedProvider?.id == "none"
+            ? [.auth, .usenet, .quality, .review] : [.auth, .sources, .usenet, .quality, .review]
         let currentIndex = steps.firstIndex(of: wrapper.state.currentStep) ?? 0
         let progress = Double(currentIndex + 1) / Double(steps.count)
 
-        return ProgressView(value: progress)
-            .tint(.orange)
-            .padding(.horizontal)
-            .padding(.top, 8)
+        let title: String = switch wrapper.state.currentStep {
+        case .sources: "Torrent sources"
+        case .usenet: "Usenet"
+        case .quality: "Quality"
+        case .review: "Review & save"
+        default: "Connections"
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            AppleUIText("Step \(currentIndex + 1) of \(steps.count) · \(title)")
+                .font(.caption).foregroundStyle(.secondary)
+            ProgressView(value: progress).tint(SVColor.amber)
+        }.padding(.horizontal).padding(.top, 8)
     }
 
     // MARK: - Nav buttons
 
     private var navigationButtons: some View {
         HStack {
-            if wrapper.state.currentStep != .provider {
+            if wrapper.state.currentStep != .auth {
                 Button("Back") { wrapper.previousStep() }
+                    .accessibilityIdentifier("panda.previous")
             } else {
                 Button("Close") { dismiss() }
             }
 
             Spacer()
 
-            if canAdvance {
+            if wrapper.state.currentStep != .review {
                 Button("Next") { wrapper.nextStep() }
                     .fontWeight(.semibold)
+                    .disabled(!canAdvance)
+                    .accessibilityIdentifier("panda.next")
             }
         }
         .padding()
@@ -66,6 +94,7 @@ struct PandaSetupScreen: View {
 
     private var canAdvance: Bool {
         switch wrapper.state.currentStep {
+        case .setupType: return wrapper.state.setupMode != nil
         case .provider: return wrapper.state.selectedProvider != nil
         case .auth: return wrapper.state.authConnected
         case .sources, .usenet, .quality: return true
@@ -76,35 +105,35 @@ struct PandaSetupScreen: View {
 
     // MARK: - Provider step
 
-    private var providerStep: some View {
+    private var connectionsStep: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Choose a cloud provider").font(.title2).fontWeight(.bold)
-                Text("Panda will stream through your debrid account.")
-                    .foregroundColor(.secondary)
-
+                Text("Connections").font(.title2.bold())
+                Text("Add one or more providers. Tap a provider to connect or manage it; your other connections stay saved. You can add Usenet on the next pages.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button { wrapper.viewModel.selectSetupMode(mode: .usenetOnly) } label: {
+                    Label("Usenet only", systemImage: wrapper.state.setupMode == .usenetOnly ? "checkmark.circle.fill" : "server.rack")
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                }.buttonStyle(.borderedProminent).tint(Color(UIColor.secondarySystemBackground)).foregroundStyle(.primary)
                 if wrapper.state.providersLoading {
-                    HStack { Spacer(); ProgressView(); Spacer() }.padding(.vertical, 24)
+                    ProgressView().frame(maxWidth: .infinity)
                 } else if wrapper.state.providers.isEmpty {
                     Button("Retry") { wrapper.retryLoadProviders() }
                 } else {
-                    ForEach(wrapper.state.providers, id: \.id) { provider in
+                    ForEach(wrapper.state.providers.filter { $0.id != "none" }, id: \.id) { provider in
                         providerRow(provider)
+                        if wrapper.state.selectedProvider?.id == provider.id {
+                            authStep.id(provider.id)
+                        }
                     }
                 }
-            }
-            .padding()
+            }.padding()
         }
     }
 
     private func providerRow(_ provider: PandaProvider) -> some View {
         let selected = wrapper.state.selectedProvider?.id == provider.id
-        let subtitle: String = {
-            if provider.id == "none" {
-                return "No debrid — configure Usenet on the next steps"
-            }
-            return provider.authMethods.map { labelForAuth($0) }.joined(separator: " / ")
-        }()
+        let subtitle = wrapper.state.debridStatusLabel(providerId: provider.id)
         return Button {
             wrapper.selectProvider(provider)
         } label: {
@@ -120,18 +149,18 @@ struct PandaSetupScreen: View {
                         Text(subtitle)
                             .font(.caption)
                             .foregroundColor(.secondary)
+                            .accessibilityIdentifier("panda.provider.\(provider.id).status")
                     }
                 }
                 Spacer()
-                if selected {
-                    Image(systemName: "checkmark.circle.fill").foregroundColor(.orange)
-                }
+                Image(systemName: selected ? "chevron.up" : "chevron.down").foregroundColor(SVColor.amber)
             }
             .padding(12)
             .background(selected ? Color.orange.opacity(0.1) : Color(UIColor.secondarySystemBackground))
             .cornerRadius(12)
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("panda.provider.\(provider.id)")
     }
 
     private func labelForAuth(_ method: String) -> String {
@@ -145,19 +174,37 @@ struct PandaSetupScreen: View {
     // MARK: - Auth step
 
     private var authStep: some View {
-        ScrollView {
+        Group {
             VStack(alignment: .leading, spacing: 16) {
                 if let provider = wrapper.state.selectedProvider {
-                    Text("Connect \(provider.name)").font(.title2).fontWeight(.bold)
+                    AppleUIText("Connect \(provider.name)").font(.title2).fontWeight(.bold)
 
-                    if wrapper.state.authConnected {
+                    if wrapper.state.hasDebridCredential(providerId: provider.id) {
                         HStack {
-                            Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
-                            Text(wrapper.state.existingCredentialDetected
-                                 ? "Using existing \(provider.name) credentials"
-                                 : "Connected")
+                            Image(systemName: wrapper.state.isDebridVerified(providerId: provider.id) ? "checkmark.circle.fill" : "key.fill")
+                                .foregroundColor(SVColor.amber)
+                            Text(wrapper.state.debridStatusLabel(providerId: provider.id))
                                 .fontWeight(.semibold)
                         }
+                        Toggle("Use this provider", isOn: Binding(
+                            get: { wrapper.state.isDebridEnabled(providerId: provider.id) },
+                            set: { wrapper.viewModel.setDebridProviderEnabled(providerId: provider.id, enabled: $0) }
+                        )).tint(SVColor.amber)
+                            .disabled(wrapper.state.authLoading || wrapper.state.debridApiKeys[provider.id] == nil)
+                            .accessibilityIdentifier("panda.provider.enabled")
+                        HStack {
+                            Button("Check connection") { wrapper.validateApiKey() }
+                                .disabled(wrapper.state.authLoading || wrapper.state.apiKeyInput.isEmpty)
+                                .accessibilityIdentifier("panda.provider.check")
+                            Button("Reconnect") { wrapper.viewModel.reconnectSelectedDebrid() }
+                                .disabled(wrapper.state.authLoading)
+                                .accessibilityIdentifier("panda.provider.reconnect")
+                        }.buttonStyle(.borderedProminent).tint(SVColor.amber).foregroundStyle(.black)
+                        Button("Disconnect") { wrapper.viewModel.disconnectSelectedDebrid() }
+                            .buttonStyle(.borderedProminent).tint(SVColor.amber).foregroundStyle(.black)
+                            .disabled(wrapper.state.authLoading)
+                            .accessibilityIdentifier("panda.provider.disconnect")
+                        if wrapper.state.authLoading { ProgressView("Checking connection…") }
                     } else {
                         let supportsOAuth = provider.authMethods.contains("oauth")
                         if supportsOAuth {
@@ -169,6 +216,7 @@ struct PandaSetupScreen: View {
                                 Text("API key").tag("apikey")
                             }
                             .pickerStyle(.segmented)
+                            .accessibilityIdentifier("panda.auth.method")
                         }
 
                         if wrapper.state.authMethod == "oauth" && supportsOAuth {
@@ -179,7 +227,7 @@ struct PandaSetupScreen: View {
                     }
 
                     if let error = wrapper.state.error {
-                        Text(error).foregroundColor(.red).font(.caption)
+                        AppleUIText(error).foregroundColor(.red).font(.caption)
                     }
                 }
             }
@@ -215,18 +263,15 @@ struct PandaSetupScreen: View {
             } else if wrapper.state.authLoading {
                 ProgressView()
             } else {
-                Button("Retry") { wrapper.startOAuth() }
+                Button("Connect in browser") { wrapper.startOAuth() }
+                    .buttonStyle(.borderedProminent).tint(SVColor.amber).foregroundStyle(.black)
+                    .accessibilityIdentifier("panda.auth.browser")
             }
         }
         .frame(maxWidth: .infinity)
         .padding()
         .background(Color(UIColor.secondarySystemBackground))
         .cornerRadius(12)
-        .onAppear {
-            if wrapper.state.deviceCode == nil && !wrapper.state.authLoading && !wrapper.state.authConnected {
-                wrapper.startOAuth()
-            }
-        }
     }
 
     private var apiKeySection: some View {
@@ -236,6 +281,9 @@ struct PandaSetupScreen: View {
                 set: { wrapper.setApiKeyInput($0) }
             ))
             .textFieldStyle(.roundedBorder)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .accessibilityIdentifier("panda.auth.key")
 
             Button {
                 wrapper.validateApiKey()
@@ -249,6 +297,7 @@ struct PandaSetupScreen: View {
             .buttonStyle(.borderedProminent)
             .tint(.orange)
             .disabled(wrapper.state.apiKeyInput.isEmpty || wrapper.state.authLoading)
+            .accessibilityIdentifier("panda.auth.validate")
         }
     }
 
@@ -333,29 +382,38 @@ struct PandaSetupScreen: View {
                 ForEach(Array(wrapper.state.nzbIndexers.enumerated()), id: \.offset) { item in
                     let index = item.offset
                     let row = item.element
-                    Section(header: Text(wrapper.state.nzbIndexers.count > 1
+                    Section(header: AppleUIText(wrapper.state.nzbIndexers.count > 1
                                         ? "NZB indexer #\(index + 1)"
                                         : "NZB indexer")) {
                         Picker("Indexer", selection: Binding(
-                            get: { row.type },
+                            get: { wrapper.indexer(at: index)?.type ?? "none" },
                             set: { wrapper.setIndexerType(index, $0) }
                         )) {
                             ForEach(wrapper.state.schema.nzbIndexers, id: \.self) { id in
                                 Text(labelForNzbIndexer(id)).tag(id)
                             }
                         }
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("panda.indexer.\(index).type")
 
                         if row.type == "custom" {
                             TextField("URL", text: Binding(
-                                get: { row.url },
+                                get: { wrapper.indexer(at: index)?.url ?? "" },
                                 set: { wrapper.setIndexerUrl(index, $0) }
                             ))
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("panda.indexer.\(index).url")
                         }
                         if row.type != "none" {
                             SecureField("API key", text: Binding(
-                                get: { row.apiKey },
+                                get: { wrapper.indexer(at: index)?.apiKey ?? "" },
                                 set: { wrapper.setIndexerApiKey(index, $0) }
                             ))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("panda.indexer.\(index).key")
                         }
                         if wrapper.state.nzbIndexers.count > 1 {
                             Button(role: .destructive) {
@@ -363,6 +421,8 @@ struct PandaSetupScreen: View {
                             } label: {
                                 Label("Remove indexer", systemImage: "trash")
                             }
+                            .buttonStyle(.borderless)
+                            .accessibilityIdentifier("panda.indexer.\(index).remove")
                         }
                     }
                 }
@@ -373,6 +433,8 @@ struct PandaSetupScreen: View {
                     } label: {
                         Label("Add another indexer", systemImage: "plus.circle")
                     }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("panda.indexer.add")
                 }
 
                 Section(header: Text("Download client")) {
@@ -396,16 +458,16 @@ struct PandaSetupScreen: View {
     }
 
     private var bandwidthSaverSection: some View {
-        let cloudClients: Set<String> = ["premiumize", "torbox", "alldebrid"]
+        let cloudClients: Set<String> = ["alldebrid"]
         let hasIndexer = wrapper.state.nzbIndexers.contains { $0.type != "none" && !$0.apiKey.isEmpty }
         let hasCloudClient = cloudClients.contains(wrapper.state.downloadClient)
         let canEnable = wrapper.state.enableUsenet && hasIndexer && hasCloudClient
 
         return Section(
             header: Text("Bandwidth saver"),
-            footer: Text(canEnable
+            footer: AppleUIText(canEnable
                          ? "When the same release is on both Easynews and one of your NZB indexers, route playback through your cloud download service. Saves Easynews data."
-                         : "Configure at least one NZB indexer with an API key and a cloud download client (Premiumize / TorBox / AllDebrid) to enable.")
+                         : "Configure at least one NZB indexer with an API key and a cloud download client (AllDebrid) to enable.")
         ) {
             Toggle("Use NZB path when available", isOn: Binding(
                 get: { canEnable && wrapper.state.easynewsPreferNzb },
@@ -472,8 +534,6 @@ struct PandaSetupScreen: View {
         case "none": return "None"
         case "nzbget": return "NZBget"
         case "sabnzbd": return "SABnzbd"
-        case "premiumize": return "Premiumize"
-        case "torbox": return "TorBox"
         case "alldebrid": return "AllDebrid"
         default: return id.capitalized
         }
@@ -569,20 +629,31 @@ struct PandaSetupScreen: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Review & save").font(.title2).fontWeight(.bold)
 
-                reviewRow("Provider", wrapper.state.selectedProvider?.name ?? "—")
-                reviewRow("Auth", wrapper.state.authConnected ? "Connected" : "Not connected")
+                if wrapper.state.setupMode == .usenetOnly {
+                    reviewRow("Providers", "Usenet only")
+                } else {
+                    ForEach(wrapper.state.providers.filter { wrapper.state.hasDebridCredential(providerId: $0.id) }, id: \.id) { provider in
+                        reviewRow(provider.name, wrapper.state.debridStatusLabel(providerId: provider.id))
+                    }
+                }
                 reviewRow("Sources", "\(wrapper.state.enabledSources.count) enabled")
                 reviewRow("Max quality", wrapper.state.maxQuality)
                 reviewRow("Profile", wrapper.state.qualityProfile)
                 if wrapper.state.enableUsenet {
                     reviewRow("Usenet", wrapper.state.usenetProvider)
+                    reviewRow("NZB indexers", "\(wrapper.state.nzbIndexers.filter { $0.type != "none" }.count)")
+                    ForEach(Array(wrapper.state.nzbIndexers.enumerated()), id: \.offset) { entry in
+                        if entry.element.type != "none" {
+                            reviewRow(labelForNzbIndexer(entry.element.type), entry.element.type == "custom" ? entry.element.url : "Configured")
+                        }
+                    }
                 }
 
                 if wrapper.state.isEditMode && wrapper.state.configId != nil {
                     managementTokenSection
                 }
 
-                if wrapper.state.addonInstalled {
+                if wrapper.state.addonInstalled && wrapper.state.saveCompletionToken > (initialSaveToken ?? wrapper.state.saveCompletionToken) {
                     VStack(alignment: .leading) {
                         Label("Panda installed", systemImage: "checkmark.seal.fill")
                             .foregroundColor(.green)
@@ -629,7 +700,7 @@ struct PandaSetupScreen: View {
                         if wrapper.state.isSaving {
                             ProgressView().controlSize(.small)
                         } else {
-                            Text(wrapper.state.isEditMode ? "Update Panda" : "Install Panda")
+                            AppleUIText(wrapper.state.isEditMode ? "Update Panda" : "Install Panda")
                                 .frame(maxWidth: .infinity)
                         }
                     }
@@ -638,6 +709,7 @@ struct PandaSetupScreen: View {
                     .disabled(wrapper.state.isSaving
                               || wrapper.state.selectedProvider == nil
                               || !wrapper.state.authConnected)
+                    .accessibilityIdentifier("panda.save")
                 }
             }
             .padding()
@@ -646,7 +718,7 @@ struct PandaSetupScreen: View {
 
     private func reviewRow(_ title: String, _ value: String) -> some View {
         HStack {
-            Text(title).foregroundColor(.secondary)
+            AppleUIText(title).foregroundColor(.secondary)
             Spacer()
             Text(value).fontWeight(.medium)
         }
@@ -658,7 +730,7 @@ struct PandaSetupScreen: View {
             Divider()
             Text("Management token")
                 .font(.headline)
-            Text(
+            AppleUIText(
                 wrapper.state.hasManagementToken
                 ? "Required for editing, deleting, or rotating this Panda config."
                 : "This device has no management token for this config. Paste an admin-issued token to enable edits."
@@ -700,11 +772,10 @@ struct PandaSetupScreen: View {
             .disabled(recoveryInput.trimmingCharacters(in: .whitespaces).isEmpty)
             Button("Cancel", role: .cancel) { wrapper.clearError() }
         } message: {
-            Text(
+            AppleUIText(
                 wrapper.state.recoveryError ??
                 "Paste the admin-issued management token. It validates immediately; invalid tokens aren't stored."
             )
         }
     }
 }
-

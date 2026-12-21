@@ -63,7 +63,7 @@ struct CardStyleSettingsScreen: View {
                 Section("Customize: \(selectedPreset.name)") {
                     let style = selectedPreset.cardStyle
 
-                    Toggle("Show Ratings", isOn: Binding(
+                    Toggle("Show ratings on detail pages", isOn: Binding(
                         get: { style.ratingPrefs.showRatingsOnDetailPage },
                         set: { newVal in
                             let newRatingPrefs = style.ratingPrefs.doCopy(
@@ -122,17 +122,12 @@ struct CardStyleSettingsScreen: View {
 
                     // Corner radius
                     VStack(alignment: .leading) {
-                        Text("Corner Radius: \(Int(style.appearance.cornerRadius))")
+                        AppleUIText("Corner Radius: \(style.appearance.cornerRadiusDp)")
                         Slider(
                             value: Binding(
-                                get: { Double(style.appearance.cornerRadius) },
+                                get: { Double(style.appearance.cornerRadiusDp) },
                                 set: { newVal in
-                                    let newAppearance = style.appearance.doCopy(
-                                        cornerRadius: Float(newVal),
-                                        showTitle: style.appearance.showTitle,
-                                        showYear: style.appearance.showYear,
-                                        showOverview: style.appearance.showOverview
-                                    )
+                                    let newAppearance = updatedAppearance(style.appearance, cornerRadiusDp: Int32(newVal))
                                     let newStyle = style.doCopy(
                                         size: style.size,
                                         hover: style.hover,
@@ -149,15 +144,10 @@ struct CardStyleSettingsScreen: View {
                         .tint(SVColor.amber)
                     }
 
-                    Toggle("Show Title", isOn: Binding(
-                        get: { style.appearance.showTitle },
+                    Picker("Title Position", selection: Binding(
+                        get: { style.appearance.titlePosition },
                         set: { newVal in
-                            let newAppearance = style.appearance.doCopy(
-                                cornerRadius: style.appearance.cornerRadius,
-                                showTitle: newVal,
-                                showYear: style.appearance.showYear,
-                                showOverview: style.appearance.showOverview
-                            )
+                            let newAppearance = updatedAppearance(style.appearance, titlePosition: newVal)
                             let newStyle = style.doCopy(
                                 size: style.size,
                                 hover: style.hover,
@@ -167,17 +157,16 @@ struct CardStyleSettingsScreen: View {
                             )
                             wrapper.viewModel.updateCardStylePreset(presetId: selectedPreset.presetId, style: newStyle)
                         }
-                    ))
+                    )) {
+                        Text("Below artwork").tag(CardTitlePosition.below)
+                        Text("Over artwork").tag(CardTitlePosition.overlayBottom)
+                        Text("Hidden").tag(CardTitlePosition.hidden)
+                    }
 
                     Toggle("Show Year", isOn: Binding(
                         get: { style.appearance.showYear },
                         set: { newVal in
-                            let newAppearance = style.appearance.doCopy(
-                                cornerRadius: style.appearance.cornerRadius,
-                                showTitle: style.appearance.showTitle,
-                                showYear: newVal,
-                                showOverview: style.appearance.showOverview
-                            )
+                            let newAppearance = updatedAppearance(style.appearance, showYear: newVal)
                             let newStyle = style.doCopy(
                                 size: style.size,
                                 hover: style.hover,
@@ -189,15 +178,10 @@ struct CardStyleSettingsScreen: View {
                         }
                     ))
 
-                    Toggle("Show Overview", isOn: Binding(
-                        get: { style.appearance.showOverview },
+                    Toggle("Show Border", isOn: Binding(
+                        get: { style.appearance.showBorder },
                         set: { newVal in
-                            let newAppearance = style.appearance.doCopy(
-                                cornerRadius: style.appearance.cornerRadius,
-                                showTitle: style.appearance.showTitle,
-                                showYear: style.appearance.showYear,
-                                showOverview: newVal
-                            )
+                            let newAppearance = updatedAppearance(style.appearance, showBorder: newVal)
                             let newStyle = style.doCopy(
                                 size: style.size,
                                 hover: style.hover,
@@ -248,21 +232,33 @@ struct CardStyleSettingsScreen: View {
                 .padding(.vertical, 8)
             }
         }
-        .navigationTitle("Card Style")
+        .localizedNavigationTitle("Card Style")
     }
 
     // MARK: - Helpers
 
+    private func updatedAppearance(_ current: CardAppearancePrefs, cornerRadiusDp: Int32? = nil,
+                                   titlePosition: CardTitlePosition? = nil, showYear: Bool? = nil,
+                                   showBorder: Bool? = nil) -> CardAppearancePrefs {
+        current.doCopy(cornerRadiusDp: cornerRadiusDp ?? current.cornerRadiusDp,
+                       cardSpacingDp: current.cardSpacingDp, cardElevationDp: current.cardElevationDp,
+                       showBottomGradient: current.showBottomGradient, titlePosition: titlePosition ?? current.titlePosition,
+                       showYear: showYear ?? current.showYear, showBorder: showBorder ?? current.showBorder,
+                       showGenreTags: current.showGenreTags, showTypeBadge: current.showTypeBadge,
+                       showRuntime: current.showRuntime, scrollAnimation: current.scrollAnimation,
+                       yearPosition: current.yearPosition, ratingPosition: current.ratingPosition, postersPerRow: current.postersPerRow)
+    }
+
     private var cornerRadiusForPreview: CGFloat {
         if let preset = presets.first(where: { $0.presetId == defaultPresetId }) {
-            return CGFloat(preset.cardStyle.appearance.cornerRadius)
+            return CGFloat(preset.cardStyle.appearance.cornerRadiusDp)
         }
         return 8
     }
 
     private var showTitleForPreview: Bool {
         if let preset = presets.first(where: { $0.presetId == defaultPresetId }) {
-            return preset.cardStyle.appearance.showTitle
+            return preset.cardStyle.appearance.titlePosition != .hidden
         }
         return true
     }
@@ -276,7 +272,7 @@ struct CardStyleSettingsScreen: View {
 
     @ViewBuilder
     private func presetPreview(_ preset: CardStylePreset) -> some View {
-        RoundedRectangle(cornerRadius: CGFloat(preset.cardStyle.appearance.cornerRadius))
+        RoundedRectangle(cornerRadius: CGFloat(preset.cardStyle.appearance.cornerRadiusDp))
             .fill(SVColor.surfaceVariant)
             .frame(width: 48, height: 72)
             .overlay(
@@ -286,7 +282,7 @@ struct CardStyleSettingsScreen: View {
                     .foregroundColor(SVColor.amber)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: CGFloat(preset.cardStyle.appearance.cornerRadius))
+                RoundedRectangle(cornerRadius: CGFloat(preset.cardStyle.appearance.cornerRadiusDp))
                     .stroke(
                         preset.presetId == defaultPresetId ? SVColor.amber : Color.clear,
                         lineWidth: 2
@@ -298,19 +294,19 @@ struct CardStyleSettingsScreen: View {
     private func presetDetails(_ preset: CardStylePreset) -> some View {
         let style = preset.cardStyle
         HStack(spacing: 8) {
-            if style.appearance.showTitle {
+            if style.appearance.titlePosition != .hidden {
                 detailPill("Title")
             }
             if style.appearance.showYear {
                 detailPill("Year")
             }
-            detailPill("R:\(Int(style.appearance.cornerRadius))")
+            detailPill("R:\(style.appearance.cornerRadiusDp)")
         }
     }
 
     @ViewBuilder
     private func detailPill(_ text: String) -> some View {
-        Text(text)
+        AppleUIText(text)
             .font(.caption2)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)

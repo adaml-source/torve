@@ -17,8 +17,8 @@ final class RestoreSetupRecoveryWrapper: ObservableObject {
     private var notifierCollector: Closeable?
 
     init() {
-        self.provider = KoinViewModelFactory.resolve(ProviderHealthRecoveryStateProvider.self)
-        self.notifier = KoinViewModelFactory.resolve(TransferImportCompletionNotifier.self)
+        self.provider = KoinViewModelFactory.resolve(ProviderHealthRecoveryStateProvider.self, name: "ProviderHealthRecoveryStateProvider")
+        self.notifier = KoinViewModelFactory.resolve(TransferImportCompletionNotifier.self, name: "TransferImportCompletionNotifier")
 
         // Observe the shared completion notifier — every successful import
         // bumps `lastImportEpochMs`, and we re-snapshot here so the card

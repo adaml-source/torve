@@ -26,7 +26,7 @@ struct ChannelsFavouritesView: View {
                             wrapper.recordChannelViewed(channel)
                         } label: {
                             HStack(spacing: 12) {
-                                AsyncImage(url: URL(string: channel.tvgLogo ?? "")) { phase in
+                                AppleCachedImage(url: URL(string: channel.tvgLogo ?? "")) { phase in
                                     if case .success(let img) = phase {
                                         img.resizable().scaledToFit()
                                     } else {
@@ -42,6 +42,7 @@ struct ChannelsFavouritesView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .listRowBackground(AppleAccessTheme.surface)
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
                                 wrapper.toggleFavorite(channel)
@@ -51,7 +52,8 @@ struct ChannelsFavouritesView: View {
                         }
                     }
                 }
-                .listStyle(.plain)
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
             }
         }
     }

@@ -14,16 +14,9 @@ struct DiagnosticsScreen: View {
         Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
     }
 
-    private var deviceModel: String {
-        var systemInfo = utsname()
-        uname(&systemInfo)
-        let machine = withUnsafePointer(to: &systemInfo.machine) {
-            $0.withMemoryRebound(to: CChar.self, capacity: 1) {
-                String(cString: $0)
-            }
-        }
-        return machine
-    }
+    @ObservedObject private var backup = AppleCloudBackupStore.shared
+    @ObservedObject private var connections = ApplePreferencesStore.shared
+    private var deviceModel: String { AppleHardware.name(AppleHardware.identifier, fallback: UIDevice.current.model) }
 
     private var systemVersion: String {
         "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
@@ -42,10 +35,11 @@ struct DiagnosticsScreen: View {
             ("connectedDebridCount", "\(s.connectedDebridProviders.count)"),
             ("simklConnected", "\(s.simklConnected)"),
             ("jellyfinConfigured", "\(jellyfinConfigured)"),
-            ("jellyfinUrl", s.jellyfinServerUrl.isEmpty ? "" : s.jellyfinServerUrl),
             ("plexConnected", "\(s.plexConnected)"),
-            ("plexUrl", s.plexServerUrl.isEmpty ? "" : s.plexServerUrl),
-            ("regionCode", s.regionCode),
+            ("catalogueRegion", s.regionCode),
+            ("deviceRegion", AppleHardware.region),
+            ("hardware", AppleHardware.identifier),
+            ("embyConfigured", String(!s.embyServers.isEmpty)),
             ("traktLastSync", s.traktLastSyncTime.map { "\($0.int64Value)" } ?? ""),
             ("availabilityLastSync", s.availabilityLastSyncTime.map { "\($0.int64Value)" } ?? ""),
             ("libraryOverlayLastSync", s.libraryOverlayLastSyncTime.map { "\($0.int64Value)" } ?? ""),
@@ -76,10 +70,12 @@ struct DiagnosticsScreen: View {
         return """
         Torve diagnostics
         appVersion=\(appVersion)
+        buildNumber=\(buildNumber)
         buildType=release
         device=\(deviceModel)
         system=\(systemVersion)
         settings=\(settingsLine)
+        playbackJournal=\(iOSPlaybackDiagnostics.shared.journal.summary)
         """
     }
 
@@ -91,18 +87,40 @@ struct DiagnosticsScreen: View {
                 diagRow("Build", value: buildNumber)
                 diagRow("Device", value: deviceModel)
                 diagRow("System", value: systemVersion)
-                diagRow("Region", value: wrapper.state.regionCode)
+                diagRow("Device region", value: AppleHardware.regionName(AppleHardware.region))
+                NavigationLink {
+                    CatalogueRegionList(preferences: connections)
+                } label: {
+                    diagRow("Catalogue region", value: AppleHardware.regionName(connections.state.regionCode))
+                }
             } header: {
                 Text("Device & App Info")
             }
 
             // 2. Service Health
             Section {
-                statusRow("Cloud", connected: wrapper.state.debridConnected)
+                NavigationLink(value: Route.backupSync) {
+                    diagRow("Automatic cloud backup", value: backup.automatic ? "On" : "Off")
+                }
+                NavigationLink {
+                    AppleStorageView()
+                } label: {
+                    Label("Cloud storage", systemImage: "externaldrive.connected.to.line.below")
+                }
+                if !wrapper.state.connectedDebridProviders.isEmpty {
+                    diagRow("Playback accounts", value: String(wrapper.state.connectedDebridProviders.count))
+                }
                 statusRow("Trakt", connected: wrapper.state.traktConnected)
                 statusRow("SIMKL", connected: wrapper.state.simklConnected)
-                statusRow("Jellyfin", connected: !wrapper.state.jellyfinApiKey.isEmpty)
-                statusRow("Plex", connected: wrapper.state.plexConnected)
+                statusRow("Jellyfin", connected: connections.state.jellyfinSaved || !connections.state.jellyfinServers.isEmpty, configured: true)
+                statusRow("Plex", connected: connections.state.plexAccountConnected || !connections.state.plexServers.isEmpty, configured: true)
+                NavigationLink {
+                    AppleFamilySettingsGuard {
+                        List { AppleEmbyConnectionFields().id(connections.state.personalDataUserId) }.navigationTitle("Emby")
+                    }
+                } label: {
+                    statusRow("Emby", connected: !connections.state.embyServers.isEmpty, configured: true)
+                }
                 statusRow("AI (\(wrapper.state.aiProvider.name))", connected: !wrapper.state.activeAiApiKey.isEmpty)
                 statusRow("MDBList", connected: !wrapper.state.mdblistApiKey.isEmpty)
             } header: {
@@ -127,8 +145,7 @@ struct DiagnosticsScreen: View {
                 diagRow("Kodi devices", value: "\(wrapper.state.kodiHosts.count)")
                 diagRow("AI provider", value: wrapper.state.aiProvider.name)
                 diagRow("AI key configured", value: wrapper.state.activeAiApiKey.isEmpty ? "No" : "Yes")
-                diagRow("Cloud provider", value: wrapper.state.debridProvider.name)
-                diagRow("Connected cloud services", value: "\(wrapper.state.connectedDebridProviders.count)")
+
             } header: {
                 Text("Content & Configuration")
             }
@@ -167,15 +184,25 @@ struct DiagnosticsScreen: View {
 
             // 7. Integrations Detail
             Section {
-                diagRow("Jellyfin URL", value: wrapper.state.jellyfinServerUrl.isEmpty ? "Not configured" : wrapper.state.jellyfinServerUrl)
+                diagRow("Jellyfin servers", value: String(connections.state.jellyfinServers.count))
                 diagRow("Jellyfin profiles", value: "\(wrapper.state.jellyfinProfiles.count)")
-                diagRow("Plex URL", value: wrapper.state.plexServerUrl.isEmpty ? "Not configured" : wrapper.state.plexServerUrl)
+                diagRow("Plex servers", value: String(connections.state.plexServers.count))
+                diagRow("Emby servers", value: String(connections.state.embyServers.count))
                 diagRow("Plex connected", value: "\(wrapper.state.plexConnected)")
                 diagRow("Trakt scrobble", value: "\(wrapper.state.traktScrobbleEnabled)")
                 diagRow("Theme", value: wrapper.state.themeMode.name)
                 diagRow("Language", value: wrapper.state.appLanguage.displayName)
             } header: {
                 Text("Integrations Detail")
+            }
+
+            Section {
+                Text("Records recent player state, playback position and memory warnings locally. An unfinished session does not by itself confirm a crash.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(iOSPlaybackDiagnostics.shared.journal.summary)
+                    .font(.caption2.monospaced()).textSelection(.enabled)
+            } header: {
+                Text("Recent playback")
             }
 
             // 8. Raw Diagnostics
@@ -210,7 +237,7 @@ struct DiagnosticsScreen: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Diagnostics")
+        .localizedNavigationTitle("Diagnostics")
         .overlay(alignment: .bottom) {
             if showCopiedToast {
                 Text("Copied to clipboard")
@@ -231,7 +258,7 @@ struct DiagnosticsScreen: View {
 
     private func diagRow(_ label: String, value: String) -> some View {
         HStack {
-            Text(label)
+            AppleUIText(label)
                 .foregroundColor(SVColor.onSurfaceVariant)
             Spacer()
             Text(value)
@@ -241,13 +268,13 @@ struct DiagnosticsScreen: View {
         .font(.subheadline)
     }
 
-    private func statusRow(_ label: String, connected: Bool) -> some View {
+    private func statusRow(_ label: String, connected: Bool, configured: Bool = false) -> some View {
         HStack {
-            Text(label)
+            AppleUIText(label)
                 .font(.subheadline)
                 .foregroundColor(SVColor.onSurfaceVariant)
             Spacer()
-            Text(connected ? "Connected" : "Not configured")
+            AppleUIText(connected ? (configured ? "Configured" : "Connected") : "Not configured")
                 .font(.caption)
                 .fontWeight(connected ? .semibold : .regular)
                 .padding(.horizontal, 8)
@@ -294,5 +321,36 @@ struct DiagnosticsScreen: View {
             }
             rootVC.present(activityVC, animated: true)
         }
+    }
+}
+
+struct CatalogueRegionList: View {
+    @ObservedObject var preferences: ApplePreferencesStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    private static let codes = Locale.Region.isoRegions.map(\.identifier).filter { $0.count == 2 }
+        .sorted { AppleHardware.regionName($0).localizedStandardCompare(AppleHardware.regionName($1)) == .orderedAscending }
+
+    var body: some View {
+        List {
+            if Self.codes.contains(AppleHardware.region) {
+                Button("Use device region") { choose(AppleHardware.region) }
+            }
+            ForEach(Self.codes.filter { search.isEmpty || AppleHardware.regionName($0).localizedCaseInsensitiveContains(search) }, id: \.self) { code in
+                Button { choose(code) } label: {
+                    HStack {
+                        Text(AppleHardware.regionName(code))
+                        Spacer()
+                        if code == preferences.state.regionCode { Image(systemName: "checkmark") }
+                    }
+                }
+            }
+        }
+        .searchable(text: $search)
+        .navigationTitle("Catalogue region")
+    }
+    private func choose(_ code: String) {
+        preferences.vm.setRegionCode(value: code)
+        dismiss()
     }
 }

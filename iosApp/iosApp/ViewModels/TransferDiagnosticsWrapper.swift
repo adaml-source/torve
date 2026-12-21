@@ -19,7 +19,7 @@ final class TransferDiagnosticsWrapper: ObservableObject {
     private let collector: TransferDiagnosticsCollector
 
     init() {
-        self.collector = KoinViewModelFactory.resolve(TransferDiagnosticsCollector.self)
+        self.collector = KoinViewModelFactory.resolve(TransferDiagnosticsCollector.self, name: "TransferDiagnosticsCollector")
     }
 
     func refresh() async {
@@ -53,7 +53,7 @@ final class TransferDiagnosticsWrapper: ObservableObject {
         case .networkError: return "network error"
         case .notSignedIn: return "not signed in"
         case .noCryptoEngine: return "no crypto engine"
-        @unknown default: return "unknown"
+        default: return "unknown"
         }
     }
 
@@ -61,7 +61,7 @@ final class TransferDiagnosticsWrapper: ObservableObject {
         switch r {
         case .sender: return "sender"
         case .receiver: return "receiver"
-        @unknown default: return "unknown"
+        default: return "unknown"
         }
     }
 
@@ -72,7 +72,7 @@ final class TransferDiagnosticsWrapper: ObservableObject {
         case .imported: return "imported"
         case .failed: return "failed"
         case .relayUnavailable: return "relay unavailable"
-        @unknown default: return "unknown"
+        default: return "unknown"
         }
     }
 

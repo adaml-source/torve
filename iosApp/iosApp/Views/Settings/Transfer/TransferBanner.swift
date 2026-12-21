@@ -14,18 +14,18 @@ struct TransferBanner: View {
 
     let tone: Tone
     let title: String
-    let body: String
+    let message: String
 
     init(_ tone: Tone, _ title: String, _ body: String) {
         self.tone = tone
         self.title = title
-        self.body = body
+        self.message = body
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).fontWeight(.semibold)
-            Text(body).font(.caption).foregroundColor(textColor)
+            AppleUIText(title).fontWeight(.semibold)
+            AppleUIText(message).font(.caption).foregroundColor(textColor)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

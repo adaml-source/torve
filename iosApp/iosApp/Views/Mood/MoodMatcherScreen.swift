@@ -17,7 +17,7 @@ struct MoodMatcherScreen: View {
                 resultsView
             }
         }
-        .navigationTitle("Mood Match")
+        .localizedNavigationTitle("Mood Match")
         .toolbar {
             if wrapper.state.selectedMood != nil {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -81,7 +81,7 @@ struct MoodMatcherScreen: View {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 36))
                         .foregroundColor(SVColor.error)
-                    Text(error)
+                    AppleUIText(error)
                         .font(.subheadline)
                         .foregroundColor(SVColor.onSurfaceVariant)
                         .multilineTextAlignment(.center)
@@ -105,7 +105,7 @@ struct MoodMatcherScreen: View {
                         ForEach(results, id: \.item.id) { result in
                             NavigationLink(value: Route.detail(
                                 mediaId: result.item.id,
-                                mediaType: result.item.mediaType
+                                mediaType: result.item.type == .series ? "tv" : "movie"
                             )) {
                                 MoodResultCard(result: result)
                             }
@@ -158,20 +158,9 @@ private struct MoodResultCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            AsyncImage(url: URL(string: result.item.posterUrl ?? "")) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .aspectRatio(2/3, contentMode: .fill)
-                case .failure:
-                    posterPlaceholder
-                case .empty:
-                    posterPlaceholder.overlay(ProgressView())
-                @unknown default:
-                    EmptyView()
-                }
-            }
+            AppleMediaArtwork(candidates: [result.item.posterUrl].compactMap { $0 }, mediaID: result.item.id,
+                mediaType: result.item.type == .series ? "tv" : "movie", landscape: false, preferSuppliedArtwork: true)
+                .aspectRatio(2/3, contentMode: .fill)
             .cornerRadius(12)
 
             Text(result.item.title)

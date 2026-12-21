@@ -28,7 +28,7 @@ struct ManageDevicesScreen: View {
 
             footerSection
         }
-        .navigationTitle("Manage Devices")
+        .localizedNavigationTitle("Manage Devices")
         .onAppear { wrapper.fetchDevices() }
         .refreshable { wrapper.fetchDevices() }
         .confirmationDialog(
@@ -45,30 +45,23 @@ struct ManageDevicesScreen: View {
             }
             Button("Cancel", role: .cancel) { deviceToRemove = nil }
         } message: { device in
-            Text("Remove \"\(device.device_name)\" from your account? This will free a device registration.")
+            AppleUIText("Remove \"\(device.device_name)\" from your account? This will free a device registration.")
         }
     }
 
     private var headerSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                Text(wrapper.state.deviceLimitKnown
-                    ? "Your account can be active on up to \(wrapper.state.maxActiveDevices) devices at a time."
-                    : "Checking your account device limit.")
+                Text("There is no limit on your registered iPhone, iPad and Apple TV devices.")
                     .font(.subheadline)
                     .foregroundColor(SVColor.onSurfaceVariant)
 
-                Text(wrapper.state.activeDeviceCountKnown && wrapper.state.deviceLimitKnown
-                    ? "\(wrapper.state.activeDeviceCount) of \(wrapper.state.maxActiveDevices) devices active"
+                AppleUIText(wrapper.state.activeDeviceCountKnown
+                    ? "\(wrapper.state.activeDeviceCount) devices active"
                     : "Checking active devices")
                     .font(.headline)
                     .foregroundColor(SVColor.amber)
 
-                if wrapper.state.effectiveCapReached && wrapper.state.deviceLimitKnown {
-                    Text("You have reached your \(wrapper.state.maxActiveDevices)-device limit.")
-                        .font(.caption)
-                        .foregroundColor(SVColor.error)
-                }
             }
         }
     }

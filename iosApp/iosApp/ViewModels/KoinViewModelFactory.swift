@@ -4,12 +4,9 @@ import shared
 /// Typed Koin resolution helper for ViewModels.
 enum KoinViewModelFactory {
 
-    private static var koin: Koin_coreKoin {
-        KoinHelper.shared.getKoin()
-    }
 
-    static func resolve<T: AnyObject>(_ type: T.Type) -> T {
-        guard let instance = koin.get(objCClass: type) as? T else {
+    static func resolve<T: AnyObject>(_ type: T.Type, name: String) -> T {
+        guard let instance = AppleViewModels.shared.resolve(name: name) as? T else {
             fatalError("Koin could not resolve \(type)")
         }
         return instance
@@ -18,102 +15,102 @@ enum KoinViewModelFactory {
     // MARK: - Convenience accessors
 
     static func homeViewModel() -> HomeViewModel {
-        resolve(HomeViewModel.self)
+        resolve(HomeViewModel.self, name: "HomeViewModel")
     }
 
     static func settingsViewModel() -> SettingsViewModel {
-        resolve(SettingsViewModel.self)
+        resolve(SettingsViewModel.self, name: "SettingsViewModel")
     }
 
     static func channelsViewModel() -> ChannelsViewModel {
-        resolve(ChannelsViewModel.self)
+        resolve(ChannelsViewModel.self, name: "ChannelsViewModel")
     }
 
     static func detailViewModel() -> DetailViewModel {
-        resolve(DetailViewModel.self)
+        resolve(DetailViewModel.self, name: "DetailViewModel")
     }
 
     static func searchViewModel() -> SearchViewModel {
-        resolve(SearchViewModel.self)
+        resolve(SearchViewModel.self, name: "SearchViewModel")
     }
 
     static func watchlistViewModel() -> WatchlistViewModel {
-        resolve(WatchlistViewModel.self)
+        resolve(WatchlistViewModel.self, name: "WatchlistViewModel")
     }
 
     static func downloadViewModel() -> DownloadViewModel {
-        resolve(DownloadViewModel.self)
+        resolve(DownloadViewModel.self, name: "DownloadViewModel")
     }
 
     static func calendarViewModel() -> CalendarViewModel {
-        resolve(CalendarViewModel.self)
+        resolve(CalendarViewModel.self, name: "CalendarViewModel")
     }
 
     static func subscriptionViewModel() -> SubscriptionViewModel {
-        resolve(SubscriptionViewModel.self)
+        resolve(SubscriptionViewModel.self, name: "SubscriptionViewModel")
     }
 
     static func addonViewModel() -> AddonViewModel {
-        resolve(AddonViewModel.self)
+        resolve(AddonViewModel.self, name: "AddonViewModel")
     }
 
     static func setupWizardViewModel() -> SetupWizardViewModel {
-        resolve(SetupWizardViewModel.self)
+        resolve(SetupWizardViewModel.self, name: "SetupWizardViewModel")
     }
 
     static func setupWizardCoordinator() -> SetupWizardCoordinator {
-        resolve(SetupWizardCoordinator.self)
+        resolve(SetupWizardCoordinator.self, name: "SetupWizardCoordinator")
     }
 
     static func discoverViewModel() -> DiscoverViewModel {
-        resolve(DiscoverViewModel.self)
+        resolve(DiscoverViewModel.self, name: "DiscoverViewModel")
     }
 
     static func moodMatcherViewModel() -> MoodMatcherViewModel {
-        resolve(MoodMatcherViewModel.self)
+        resolve(MoodMatcherViewModel.self, name: "MoodMatcherViewModel")
     }
 
     static func statsViewModel() -> StatsViewModel {
-        resolve(StatsViewModel.self)
+        resolve(StatsViewModel.self, name: "StatsViewModel")
     }
 
     static func profileViewModel() -> ProfileViewModel {
-        resolve(ProfileViewModel.self)
+        resolve(ProfileViewModel.self, name: "ProfileViewModel")
     }
 
     static func personViewModel() -> PersonViewModel {
-        resolve(PersonViewModel.self)
+        resolve(PersonViewModel.self, name: "PersonViewModel")
     }
 
     static func mdbListViewModel() -> MdbListViewModel {
-        resolve(MdbListViewModel.self)
+        resolve(MdbListViewModel.self, name: "MdbListViewModel")
     }
 
     static func seeAllViewModel() -> SeeAllViewModel {
-        resolve(SeeAllViewModel.self)
+        resolve(SeeAllViewModel.self, name: "SeeAllViewModel")
     }
 
     static func downloadCatalogueViewModel() -> DownloadCatalogueViewModel {
-        resolve(DownloadCatalogueViewModel.self)
+        resolve(DownloadCatalogueViewModel.self, name: "DownloadCatalogueViewModel")
     }
 
     static func deviceGovernanceViewModel() -> DeviceGovernanceViewModel {
-        resolve(DeviceGovernanceViewModel.self)
+        resolve(DeviceGovernanceViewModel.self, name: "DeviceGovernanceViewModel")
     }
 
     static func pandaSetupViewModel() -> PandaSetupViewModel {
-        resolve(PandaSetupViewModel.self)
+        resolve(PandaSetupViewModel.self, name: "PandaSetupViewModel")
     }
 
     static func nzbdavSetupViewModel() -> NzbdavSetupViewModel {
-        resolve(NzbdavSetupViewModel.self)
+        resolve(NzbdavSetupViewModel.self, name: "NzbdavSetupViewModel")
     }
 
     static func secretsTransferSenderViewModel() -> SecretsTransferSenderViewModel {
-        resolve(SecretsTransferSenderViewModel.self)
+        resolve(SecretsTransferSenderViewModel.self, name: "SecretsTransferSenderViewModel")
     }
 
     static func secretsTransferReceiverViewModel() -> SecretsTransferReceiverViewModel {
-        resolve(SecretsTransferReceiverViewModel.self)
+        resolve(SecretsTransferReceiverViewModel.self, name: "SecretsTransferReceiverViewModel")
     }
 }

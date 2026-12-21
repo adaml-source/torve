@@ -3,6 +3,8 @@ import shared
 
 struct PlaybackSettingsScreen: View {
     @StateObject private var wrapper = SettingsViewModelWrapper()
+    @ObservedObject private var preferences = ApplePreferencesStore.shared
+    private var owner: String { AppleViewModels.shared.nativeFeatures().owner() }
 
     private let codecOptions = ["HEVC Preferred", "H.264 Only", "Any"]
     private let hdrOptions = ["Prefer HDR", "SDR Only", "Auto"]
@@ -10,27 +12,77 @@ struct PlaybackSettingsScreen: View {
 
     var body: some View {
         List {
+            Section {
+                NavigationLink { WatchNowSettings() } label: {
+                    Label("Watch Now priority", systemImage: "list.number")
+                }.accessibilityIdentifier("playback.priority")
+            }
+            languageSection
             autoPlaySection
+            Section("OpenSubtitles") {
+                AppleOpenSubtitlesSettings(state: wrapper.state, model: wrapper.viewModel)
+                    .id(wrapper.state.personalDataUserId)
+            }
             codecSection
             hdrSection
             qualitySection
             cacheSection
+            Section("Source organization") {
+                NavigationLink(value: Route.streamGroups) { Label("Stream Groups", systemImage: "folder") }
+                NavigationLink(value: Route.regexPatterns) { Label("Regex Patterns", systemImage: "textformat.abc") }
+            }
         }
-        .navigationTitle("Playback")
+        .localizedNavigationTitle("Playback")
+        .accessibilityIdentifier("settings.playback.page")
     }
 
     // MARK: - Auto-Play
+
+    private var languageSection: some View {
+        Section {
+            Picker("Preferred audio language", selection: Binding(
+                get: {
+                    let value = wrapper.state.preferredAudioLanguage.lowercased()
+                    if value.isEmpty || value == "system" { return "system" }
+                    if value == "any" { return "any" }
+                    return PlaybackLanguagePolicy.shared.preferredLanguage(preference: value, appLanguage: wrapper.state.appLanguage.code)
+                },
+                set: { wrapper.viewModel.setPreferredAudioLanguage(language: $0) }
+            )) {
+                Text("Use app language").tag("system")
+                Text("Any language").tag("any")
+                ForEach(SourceLanguages.shared.allOptions(), id: \.code) { option in
+                    AppleUIText(option.label).tag(option.code)
+                }
+            }
+            .accessibilityIdentifier("playback.preferredLanguage")
+            Toggle("Include matching subtitles", isOn: Binding(
+                get: { wrapper.state.allowSubtitleLanguageFallback },
+                set: { wrapper.viewModel.setAllowSubtitleLanguageFallback(enabled: $0) }
+            ))
+            .accessibilityIdentifier("playback.subtitleFallback")
+            Toggle("Scan source audio", isOn: Binding(
+                get: { preferences.sourceAudioScanningEnabled(owner: owner) },
+                set: { preferences.setSourceAudioScanningEnabled($0, owner: owner) }
+            ))
+            .accessibilityIdentifier("playback.scanSourceAudio")
+        } header: {
+            Text("Playback language")
+        } footer: {
+            Text("Select your preferred audio automatically. Scanning checks audio tracks in small batches of cached or ready sources. Uncached videos are checked when ready to play. Turn scanning off to use provider language hints without background checks. Matching subtitles can be included when matching audio is unavailable.")
+        }
+    }
 
     private var autoPlaySection: some View {
         Section {
             Toggle("Auto-Play Best Stream", isOn: Binding(
                 get: { wrapper.state.autoPlayEnabled },
-                set: { wrapper.viewModel.setAutoPlay(enabled: $0) }
+                set: { wrapper.viewModel.setAutoPlayEnabled(enabled: $0) }
             ))
             Toggle("Auto-Play Next Episode", isOn: Binding(
                 get: { wrapper.state.autoPlayNextEpisodeEnabled },
-                set: { wrapper.viewModel.setAutoPlayNextEpisode(enabled: $0) }
-            ))
+                set: { wrapper.viewModel.setAutoPlayNextEpisodeEnabled(enabled: $0) }
+            )).accessibilityIdentifier("settings.autoplayNext")
         } footer: {
             Text("Auto-play best stream picks the highest-scored stream. Auto-play next episode continues to the next episode when playback finishes.")
         }
@@ -99,19 +151,12 @@ struct PlaybackSettingsScreen: View {
     // MARK: - Quality
 
     private var qualitySection: some View {
-        Section("Quality Limits") {
-            HStack {
-                Text("Max Quality")
-                Spacer()
-                Text(wrapper.state.maxQuality.name)
-                    .foregroundColor(.secondary)
+        Section {
+            Picker("Max Quality", selection: Binding(get: { wrapper.state.maxQuality.name }, set: { AppleViewModels.shared.nativeFeatures().quality(maximum: true, name: $0) })) {
+                ForEach(["REMUX_4K", "UHD_4K", "FHD_1080P", "HD_720P", "SD_480P", "UNKNOWN"], id: \.self) { Text($0.replacingOccurrences(of: "_", with: " ")).tag($0) }
             }
-
-            HStack {
-                Text("Min Quality")
-                Spacer()
-                Text(wrapper.state.minQuality.name)
-                    .foregroundColor(.secondary)
+            Picker("Min Quality", selection: Binding(get: { wrapper.state.minQuality.name }, set: { AppleViewModels.shared.nativeFeatures().quality(maximum: false, name: $0) })) {
+                ForEach(["REMUX_4K", "UHD_4K", "FHD_1080P", "HD_720P", "SD_480P", "UNKNOWN"], id: \.self) { Text($0.replacingOccurrences(of: "_", with: " ")).tag($0) }
             }
 
             if let maxSize = wrapper.state.maxFileSizeMb {
@@ -128,10 +173,21 @@ struct PlaybackSettingsScreen: View {
                 set: { wrapper.viewModel.setHdrEnabled(enabled: $0) }
             ))
 
+            Toggle("Hide watched titles", isOn: Binding(
+                get: { wrapper.state.hideWatched }, set: { wrapper.viewModel.setHideWatched(enabled: $0) }))
+                .accessibilityIdentifier("settings.hideWatched")
+            Toggle("Exclude season packs", isOn: Binding(
+                get: { wrapper.state.excludeSeasonPacks }, set: { wrapper.viewModel.setExcludeSeasonPacks(enabled: $0) }))
+                .accessibilityIdentifier("settings.excludeSeasonPacks")
+            Toggle("Keep subtitles above controls", isOn: Binding(
+                get: { wrapper.state.keepSubtitlesAboveControls }, set: { wrapper.viewModel.setKeepSubtitlesAboveControls(enabled: $0) }))
+                .accessibilityIdentifier("settings.keepSubtitlesAboveControls")
             Toggle("Cached Streams Only", isOn: Binding(
                 get: { wrapper.state.cachedOnly },
                 set: { wrapper.viewModel.setCachedOnly(enabled: $0) }
             ))
+        } header: {
+            Text("Quality Limits")
         } footer: {
             Text("Restrict streams to your preferred quality range. Cached-only mode ensures instant playback through your debrid service.")
         }
@@ -143,7 +199,7 @@ struct PlaybackSettingsScreen: View {
         Section {
             Toggle("Deduplicate Results", isOn: Binding(
                 get: { wrapper.state.dedupeResults },
-                set: { wrapper.viewModel.setDedupeResults(enabled: $0) }
+                set: { wrapper.viewModel.setDedupeResultsEnabled(enabled: $0) }
             ))
         } footer: {
             Text("Remove duplicate streams from different addons that point to the same source.")

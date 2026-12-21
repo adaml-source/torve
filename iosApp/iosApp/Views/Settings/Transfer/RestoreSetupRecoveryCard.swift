@@ -21,7 +21,7 @@ struct RestoreSetupRecoveryCard: View {
                     Text("Transfer encrypted credentials from a device that already works. Faster than re-entering each one by hand.")
                         .font(.footnote)
                         .foregroundColor(.secondary)
-                    Text("\(wrapper.missingCount) provider categories missing local credentials.")
+                    AppleUIText("\(wrapper.missingCount) provider categories missing local credentials.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                     HStack {

@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import UIKit
+import shared
 
 // MARK: - Sync Account State
 
@@ -45,13 +46,19 @@ enum SyncInboundEvent {
 // MARK: - Sync Coordinator
 
 final class iOSSyncCoordinator: ObservableObject {
+    static let shared = iOSSyncCoordinator()
     @Published var state: SyncAccountState
     let inboundEvents = PassthroughSubject<SyncInboundEvent, Never>()
 
     private let defaults = UserDefaults.standard
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
-    private let tokenStore = SyncTokenStore()
+    private let auth = AppleViewModels.shared.auth()
+    private let features = AppleViewModels.shared.nativeFeatures()
+    private var authCollector: Closeable?
+    private var pairingIDs: [String: String] = [:]
+    private var accountGeneration = UUID()
+    private var seenEvents = Set<String>()
 
     private let lanServer = iOSLanSyncServer()
     private lazy var lanDiscovery = iOSLanSyncDiscovery(selfServiceNameHint: localServiceNameHint())
@@ -78,105 +85,45 @@ final class iOSSyncCoordinator: ObservableObject {
 
     private static let eventSearchPush = "SEARCH_PUSH"
     private static let eventPlaybackIntent = "PLAYBACK_INTENT"
+    private static let eventPlaybackSourceIntent = "PLAYBACK_SOURCE_INTENT"
     private static let eventSettingsPush = "SETTINGS_PUSH"
 
     // MARK: - Init
 
     init() {
         self.state = SyncAccountState()
-        self.state = buildInitialState()
+        self.state.deviceId = installationId()
         setupLanServer()
         startLanTransport()
         setupLanDiscoveryListeners()
 
-        Task { await loadDevices() }
+        authCollector = FlowCollectorHelper.shared.collect(flow: auth.authUserFlow) { [weak self] value in
+            Task { @MainActor in
+                guard let self else { return }
+                let user = value as? AuthUser
+                if self.state.userId != user?.id {
+                    self.accountGeneration = UUID()
+                    self.pairingIDs = [:]; self.seenEvents = []
+                    self.peerQueue.sync { self.endpointByDeviceId = [:]; self.serviceNameByDeviceId = [:] }
+                    self.state = SyncAccountState(deviceId: self.installationId())
+                }
+                self.state.isAuthenticated = user != nil; self.state.userId = user?.id; self.state.userEmail = user?.email
+                await self.loadDevices()
+            }
+        }
     }
 
     // MARK: - Installation ID
 
-    func installationId() -> String {
-        if let existing = defaults.string(forKey: "torve_installation_id"), !existing.isEmpty {
-            return existing
-        }
-        let generated = UUID().uuidString
-        defaults.set(generated, forKey: "torve_installation_id")
-        return generated
-    }
+    func installationId() -> String { auth.currentDeviceRegistration().installation_id }
 
     // MARK: - Local Profile
 
-    func createLocalProfile(profileName: String, pin: String?) {
-        let normalizedName = profileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedName.isEmpty else {
-            state.error = "Profile name is required."
-            return
-        }
-        if let pin = pin, !pin.isEmpty {
-            let pinRegex = try? NSRegularExpression(pattern: "^[0-9]{4,8}$")
-            let range = NSRange(pin.startIndex..., in: pin)
-            if pinRegex?.firstMatch(in: pin, range: range) == nil {
-                state.error = "PIN must be 4 to 8 digits."
-                return
-            }
-        }
-        let hashedPin = (pin?.isEmpty == false) ? hashPin(pin!) : nil
-        defaults.set(normalizedName, forKey: Self.keyProfileName)
-        defaults.set(hashedPin, forKey: Self.keyProfilePinHash)
+    func clearLocalProfile() { Task { try? await auth.logout() } }
 
-        let selfDeviceId = getOrCreateSelfDeviceId()
-        var devices = readDevices()
-        devices = ensureSelfDevice(devices, selfDeviceId: selfDeviceId)
-        persistDevices(devices)
+    func login(email: String, password: String) { Task { let result = try? await auth.login(email: email, password: password); await MainActor.run { state.error = result?.success == true ? nil : result?.error ?? "Could not sign in." } } }
 
-        state = SyncAccountState(
-            isLoading: false,
-            isAuthenticated: true,
-            userId: localUserId(),
-            userEmail: normalizedName,
-            profileName: normalizedName,
-            hasPin: hashedPin != nil,
-            deviceId: selfDeviceId,
-            devices: devices,
-            pairingStatus: "Local profile ready. Pair TVs on this Wi-Fi network.",
-            wsStatus: onlineTransportStatus(),
-            error: nil
-        )
-    }
-
-    func clearLocalProfile() {
-        let selfDeviceId = getOrCreateSelfDeviceId()
-        let selfDevice = ensureSelfDevice([], selfDeviceId: selfDeviceId)
-        persistDevices(selfDevice)
-
-        defaults.removeObject(forKey: Self.keyProfileName)
-        defaults.removeObject(forKey: Self.keyProfilePinHash)
-        defaults.removeObject(forKey: Self.keyPendingPairCode)
-        defaults.removeObject(forKey: Self.keyPendingPairExpiresAt)
-        tokenStore.clear()
-
-        state = SyncAccountState(
-            isLoading: false,
-            isAuthenticated: false,
-            deviceId: selfDeviceId,
-            devices: selfDevice,
-            pairingStatus: "Local mode active.",
-            wsStatus: onlineTransportStatus()
-        )
-    }
-
-    func login(email: String, password: String) {
-        let fallback = email.trimmingCharacters(in: .whitespacesAndNewlines)
-            .components(separatedBy: "@").first ?? "Torve User"
-        let name = fallback.isEmpty ? "Torve User" : fallback
-        let pinRegex = try? NSRegularExpression(pattern: "^[0-9]{4,8}$")
-        let range = NSRange(password.startIndex..., in: password)
-        let maybePin = pinRegex?.firstMatch(in: password, range: range) != nil ? password : nil
-        createLocalProfile(profileName: name, pin: maybePin)
-    }
-
-    func register(email: String, password: String) {
-        login(email: email, password: password)
-    }
+    func register(email: String, password: String) { Task { let result = try? await auth.register(email: email, password: password, displayName: nil); await MainActor.run { state.error = result?.success == true ? nil : result?.error ?? "Could not create an account." } } }
 
     func logout() {
         clearLocalProfile()
@@ -184,19 +131,23 @@ final class iOSSyncCoordinator: ObservableObject {
 
     // MARK: - Devices
 
-    func loadDevices() async {
-        let selfDeviceId = getOrCreateSelfDeviceId()
-        var devices = readDevices()
-        devices = ensureSelfDevice(devices, selfDeviceId: selfDeviceId)
-        persistDevices(devices)
-
-        await MainActor.run {
-            state.isLoading = false
-            state.devices = devices
-            state.deviceId = selfDeviceId
-            state.wsStatus = onlineTransportStatus()
-            state.error = nil
-        }
+    @MainActor func loadDevices() async {
+        let generation = accountGeneration
+        state.isLoading = true
+        guard let user = try? await auth.getAuthenticatedUser() else { state.isLoading = false; state.devices = []; return }
+        do {
+            let pairs = try await features.pairings()
+            guard generation == accountGeneration else { return }
+            let peers = pairs.filter { $0.resolvedPairingState() == "paired" && $0.revokedAt == nil }
+            pairingIDs = Dictionary(peers.map { ($0.resolvedDeviceId(), $0.resolvedPairingId()) }, uniquingKeysWith: { _, new in new })
+            state.devices = ensureSelfDevice(peers.map { pair in
+                SyncDeviceDto(id: pair.resolvedDeviceId(), installationId: pair.resolvedInstallationId(), deviceName: pair.resolvedDeviceName(), deviceType: pair.resolvedDeviceType(), platform: pair.resolvedPlatform(), lastSeenAt: pair.resolvedLastSeenAt(), revokedAt: pair.revokedAt)
+            }, selfDeviceId: installationId())
+            state.userId = user.id; state.userEmail = user.email; state.isAuthenticated = true
+            state.deviceId = installationId(); state.error = nil; state.wsStatus = onlineTransportStatus()
+            await refreshKnownPeers()
+        } catch { if generation == accountGeneration { state.error = "Could not load paired devices. Check the Torve connection and retry." } }
+        if generation == accountGeneration { state.isLoading = false }
     }
 
     func refreshDevices() {
@@ -207,31 +158,12 @@ final class iOSSyncCoordinator: ObservableObject {
     }
 
     func revokeDevice(_ deviceId: String) {
-        guard deviceId != state.deviceId else {
-            state.error = "This device cannot revoke itself."
-            return
-        }
-        let updated = state.devices.map { device in
-            device.id == deviceId ? device.revoked(at: utcNow()) : device
-        }
-        peerQueue.sync {
-            endpointByDeviceId.removeValue(forKey: deviceId)
-            serviceNameByDeviceId.removeValue(forKey: deviceId)
-        }
-        persistDevices(updated)
-        state.devices = updated
-        state.error = nil
+        guard let pairingID = pairingIDs[deviceId] else { state.error = "This pairing is unavailable."; return }
+        Task { do { try await features.revokePair(id: pairingID); await loadDevices() } catch { await MainActor.run { state.error = "Could not remove this pairing. Try again." } } }
     }
 
     func targetDevices(includeSelf: Bool = false) -> [SyncDeviceDto] {
-        let selfId = state.deviceId
-        let reachable: Set<String> = peerQueue.sync { Set(endpointByDeviceId.keys) }
-        return state.devices.filter { device in
-            let notRevoked = device.revokedAt == nil
-            let isSelf = device.id == selfId
-            let isReachable = device.id == selfId || reachable.contains(device.id)
-            return notRevoked && isReachable && (includeSelf || !isSelf)
-        }
+        state.devices.filter { $0.revokedAt == nil && (includeSelf || $0.installationId != installationId()) }
     }
 
     // MARK: - Send Events
@@ -254,14 +186,14 @@ final class iOSSyncCoordinator: ObservableObject {
             inboundEvents.send(.searchPush(query: trimmed, filters: filters, issuedByDeviceId: state.deviceId))
             return .success(eventId)
         }
-        guard let endpoint: LanResolvedService = peerQueue.sync(execute: { endpointByDeviceId[target.id] }) else {
+        guard let endpoint: LanResolvedService = peerQueue.sync(execute: { endpointByDeviceId[target.installationId] ?? endpointByDeviceId[target.id] }) else {
             return .failure(SyncCoordinatorError.targetNotReachable)
         }
         let event = LanEventEnvelope(
             eventId: eventId,
             eventType: Self.eventSearchPush,
             sourceDeviceId: state.deviceId ?? "",
-            targetDeviceId: target.id,
+            targetDeviceId: target.installationId,
             payload: AnyCodable(encodeToDictionary(SyncSearchPushPayload(query: trimmed, filters: filters, issuedByDeviceId: state.deviceId)))
         )
         let result = await lanHttpClient.sendEvent(service: endpoint, event: event)
@@ -277,7 +209,8 @@ final class iOSSyncCoordinator: ObservableObject {
 
     func sendPlaybackIntent(
         targetDeviceId: String, contentId: String, providerTarget: String,
-        positionMs: Int64, mediaType: String? = nil, audio: String? = nil, subtitles: String? = nil
+        positionMs: Int64, mediaType: String? = nil, audio: String? = nil, subtitles: String? = nil,
+        extendedRequest: Bool = false
     ) async -> Result<String, Error> {
         let trimmed = contentId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -300,7 +233,7 @@ final class iOSSyncCoordinator: ObservableObject {
             ))
             return .success(eventId)
         }
-        guard let endpoint: LanResolvedService = peerQueue.sync(execute: { endpointByDeviceId[target.id] }) else {
+        guard let endpoint: LanResolvedService = peerQueue.sync(execute: { endpointByDeviceId[target.installationId] ?? endpointByDeviceId[target.id] }) else {
             return .failure(SyncCoordinatorError.targetNotReachable)
         }
         let payload = SyncPlaybackIntentPayload(
@@ -309,9 +242,9 @@ final class iOSSyncCoordinator: ObservableObject {
         )
         let event = LanEventEnvelope(
             eventId: eventId,
-            eventType: Self.eventPlaybackIntent,
+            eventType: extendedRequest ? Self.eventPlaybackSourceIntent : Self.eventPlaybackIntent,
             sourceDeviceId: state.deviceId ?? "",
-            targetDeviceId: target.id,
+            targetDeviceId: target.installationId,
             payload: AnyCodable(encodeToDictionary(payload))
         )
         let result = await lanHttpClient.sendEvent(service: endpoint, event: event)
@@ -319,139 +252,36 @@ final class iOSSyncCoordinator: ObservableObject {
         case .success(let response) where response.status == "ok":
             return .success(eventId)
         case .success(let response):
+            if extendedRequest && response.message?.contains(Self.eventPlaybackSourceIntent) == true {
+                return .failure(SyncCoordinatorError.remoteError("Update Torve on this TV for this playback request."))
+            }
             return .failure(SyncCoordinatorError.remoteError(response.message ?? "Failed to transfer playback"))
         case .failure(let error):
             return .failure(error)
         }
     }
 
-    func sendSettingsPush(targetDeviceId: String, categories: [String], payloadJson: String) async -> Result<String, Error> {
-        guard !categories.isEmpty else {
-            return .failure(SyncCoordinatorError.blankInput("No categories selected"))
-        }
-        guard state.isAuthenticated else {
-            return .failure(SyncCoordinatorError.notAuthenticated)
-        }
-        guard let target = state.devices.first(where: { $0.id == targetDeviceId && $0.revokedAt == nil }) else {
-            return .failure(SyncCoordinatorError.targetNotPaired)
-        }
-        let eventId = UUID().uuidString
-        appendRecentEvent("settings_push:\(eventId):\(target.deviceName):\(categories.joined(separator: ","))")
-
-        if target.id == state.deviceId {
-            inboundEvents.send(.settingsPush(categories: categories, payloadJson: payloadJson, issuedByDeviceId: state.deviceId))
-            return .success(eventId)
-        }
-        guard let endpoint: LanResolvedService = peerQueue.sync(execute: { endpointByDeviceId[target.id] }) else {
-            return .failure(SyncCoordinatorError.targetNotReachable)
-        }
-        let payload = SyncSettingsPushPayload(categories: categories, payloadJson: payloadJson, issuedByDeviceId: state.deviceId)
-        let event = LanEventEnvelope(
-            eventId: eventId,
-            eventType: Self.eventSettingsPush,
-            sourceDeviceId: state.deviceId ?? "",
-            targetDeviceId: target.id,
-            payload: AnyCodable(encodeToDictionary(payload))
-        )
-        let result = await lanHttpClient.sendEvent(service: endpoint, event: event)
-        switch result {
-        case .success(let response) where response.status == "ok":
-            return .success(eventId)
-        case .success(let response):
-            return .failure(SyncCoordinatorError.remoteError(response.message ?? "Failed to push settings"))
-        case .failure(let error):
-            return .failure(error)
-        }
-    }
-
-    func reportWatchState(contentId: String, provider: String, positionMs: Int64) -> Result<Void, Error> {
-        let trimmed = contentId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return .failure(SyncCoordinatorError.blankInput("Content id is blank"))
-        }
-        guard state.isAuthenticated else {
-            return .failure(SyncCoordinatorError.notAuthenticated)
-        }
-        appendRecentEvent("watch_state:\(trimmed):\(provider):\(max(positionMs, 0))")
-        return .success(())
-    }
-
     // MARK: - Pairing
 
     func claimPairingCode(_ code: String) {
-        let normalized = normalizePairingCode(code)
-        guard !normalized.isEmpty else {
-            state.error = "Enter a valid pairing code."
-            return
-        }
-        guard state.isAuthenticated else {
-            state.error = "Create a local profile before pairing TVs."
-            return
-        }
-        state.isLoading = true
-        state.error = nil
-
-        Task {
-            let discovered: [LanResolvedService] = peerQueue.sync { Array(serviceByName.values) }
-            guard !discovered.isEmpty else {
-                await MainActor.run {
-                    state.isLoading = false
-                    state.error = "No Torve TVs discovered on local Wi-Fi."
-                }
-                return
-            }
-            let selfDevice = buildSelfDevice(getOrCreateSelfDeviceId())
-            let request = LanPairClaimRequest(code: normalized, sourceDevice: selfDevice)
-
-            var pairedDevice: SyncDeviceDto?
-            var pairedService: LanResolvedService?
-            for service in discovered {
-                if case .success(let response) = await lanHttpClient.claimPairingCode(service: service, request: request) {
-                    if response.status == "paired", let device = response.device {
-                        pairedDevice = device
-                        pairedService = service
-                        break
-                    }
-                }
-            }
-            guard let pairedDevice = pairedDevice, let pairedService = pairedService else {
-                await MainActor.run {
-                    state.isLoading = false
-                    state.error = "Pairing code not found on local Wi-Fi."
-                }
-                return
-            }
-            peerQueue.sync {
-                endpointByDeviceId[pairedDevice.id] = pairedService
-                serviceNameByDeviceId[pairedDevice.id] = pairedService.serviceName
-            }
-            let updated = upsertDevice(state.devices, candidate: pairedDevice.withLastSeen(utcNow()).unrevoked())
-            persistDevices(updated)
-
-            await MainActor.run {
-                state.isLoading = false
-                state.devices = updated
-                state.error = nil
-                state.pairingStatus = "Paired \(pairedDevice.deviceName) on local Wi-Fi."
-                state.wsStatus = onlineTransportStatus()
-            }
-            appendRecentEvent("pair_claimed:\(pairedDevice.deviceName)")
-        }
+        let value = normalizePairingCode(code)
+        guard state.isAuthenticated, value.count == 6 else { state.error = "Sign in and enter the TV's six-character code."; return }
+        let generation = accountGeneration
+        Task { do {
+            let status = try await features.claimPair(code: value, signIn: false)
+            await MainActor.run { guard generation == accountGeneration else { return }; state.pairingStatus = "Pairing: \(status)" }
+            await loadDevices()
+        } catch { await MainActor.run { guard generation == accountGeneration else { return }; state.error = "Could not pair this device. Check that the code is current and your account supports pairing." } } }
     }
-
-    func startTvPairingFlow() {
-        state.isLoading = true
-        state.error = nil
-        let code = generatePairingCode()
-        let expiresAt = utcAt(Date().addingTimeInterval(600))
-
-        defaults.set(code, forKey: Self.keyPendingPairCode)
-        defaults.set(expiresAt, forKey: Self.keyPendingPairExpiresAt)
-
-        state.isLoading = false
-        state.pairingCode = SyncPairingCodeResponse(code: code, expiresAt: expiresAt)
-        state.pairingStatus = "Open Torve on your phone and enter this code to pair over local Wi-Fi."
-        state.wsStatus = onlineTransportStatus()
+    func signInTV(_ code: String) {
+        let value = normalizePairingCode(code)
+        guard state.isAuthenticated, value.count == 6 else { state.error = "Sign in and enter the TV's six-character code."; return }
+        let generation = accountGeneration
+        Task { do {
+            _ = try await features.claimPair(code: value, signIn: true)
+            await MainActor.run { guard generation == accountGeneration else { return }; state.pairingStatus = "TV signed in." }
+            guard generation == accountGeneration else { return }; await loadDevices()
+        } catch { await MainActor.run { guard generation == accountGeneration else { return }; state.error = "Could not sign in the TV. Check the code and your device limit." } } }
     }
 
     func clearError() {
@@ -477,11 +307,13 @@ final class iOSSyncCoordinator: ObservableObject {
 
     private func startLanTransport() {
         do {
+            lanServer.onReady = { [weak self] port in
+                guard let self else { return }
+                self.lanDiscovery.start(port: port)
+                self.lanReady = true
+                self.state.wsStatus = self.onlineTransportStatus()
+            }
             try lanServer.startIfNeeded()
-            let port = lanServer.getPort()
-            lanDiscovery.start(port: port)
-            lanReady = true
-            state.wsStatus = onlineTransportStatus()
         } catch {
             lanReady = false
             state.wsStatus = "local-lan-error"
@@ -517,32 +349,19 @@ final class iOSSyncCoordinator: ObservableObject {
             serviceByName[service.serviceName] = service
         }
         Task {
+            let generation = await MainActor.run { accountGeneration }
             guard case .success(let hello) = await lanHttpClient.fetchHello(service: service) else { return }
             let remote = hello.device
-            let selfId = getOrCreateSelfDeviceId()
-            guard remote.id != selfId else { return }
-
-            peerQueue.sync {
-                endpointByDeviceId[remote.id] = service
-                serviceNameByDeviceId[remote.id] = service.serviceName
-            }
-
             await MainActor.run {
-                if state.devices.contains(where: { $0.id == remote.id }) {
-                    let updated = state.devices.map { existing in
-                        if existing.id == remote.id {
-                            return SyncDeviceDto(
-                                id: existing.id, installationId: remote.installationId,
-                                deviceName: remote.deviceName, deviceType: remote.deviceType,
-                                platform: remote.platform, lastSeenAt: utcNow(), revokedAt: nil
-                            )
-                        }
-                        return existing
+                guard generation == accountGeneration, state.isAuthenticated,
+                      remote.installationId != installationId(), !remote.installationId.isEmpty,
+                      let paired = state.devices.first(where: { $0.revokedAt == nil && $0.installationId == remote.installationId }) else { return }
+                peerQueue.sync {
+                    for id in Set([paired.id, paired.installationId, remote.id]) {
+                        endpointByDeviceId[id] = service; serviceNameByDeviceId[id] = service.serviceName
                     }
-                    persistDevices(updated)
-                    state.devices = updated
-                    state.wsStatus = onlineTransportStatus()
                 }
+                state.wsStatus = onlineTransportStatus()
             }
         }
     }
@@ -584,47 +403,20 @@ final class iOSSyncCoordinator: ObservableObject {
     // MARK: - Inbound Handlers
 
     private func handleInboundPairClaim(_ request: LanPairClaimRequest) -> LanPairClaimResponse {
-        guard let active = state.pairingCode else {
-            return LanPairClaimResponse(status: "invalid_code", message: "No active pairing code.")
-        }
-        if isPairingExpired(active.expiresAt) {
-            DispatchQueue.main.async {
-                self.state.pairingCode = nil
-                self.state.pairingStatus = "Pairing code expired. Generate a new code."
-            }
-            return LanPairClaimResponse(status: "expired", message: "Pairing code expired.")
-        }
-        guard normalizePairingCode(request.code) == normalizePairingCode(active.code) else {
-            return LanPairClaimResponse(status: "invalid_code", message: "Pairing code mismatch.")
-        }
-        let source = request.sourceDevice.withLastSeen(utcNow()).unrevoked()
-        let updated = upsertDevice(state.devices, candidate: source)
-        persistDevices(updated)
-
-        defaults.removeObject(forKey: Self.keyPendingPairCode)
-        defaults.removeObject(forKey: Self.keyPendingPairExpiresAt)
-
-        DispatchQueue.main.async {
-            self.state.devices = updated
-            self.state.pairingCode = nil
-            self.state.pairingStatus = "Paired with \(source.deviceName)."
-            self.state.wsStatus = self.onlineTransportStatus()
-            self.state.error = nil
-        }
-        appendRecentEvent("pair_accepted:\(source.deviceName)")
-        return LanPairClaimResponse(
-            status: "paired",
-            device: buildSelfDevice(getOrCreateSelfDeviceId()),
-            message: "paired"
-        )
+        LanPairClaimResponse(status: "unsupported", message: "Pair devices through your Torve account.")
     }
 
     private func handleInboundLanEvent(_ event: LanEventEnvelope) -> LanStatusResponse {
-        let selfId = state.deviceId ?? getOrCreateSelfDeviceId()
+        let selfId = installationId()
         guard event.targetDeviceId == selfId else {
             return LanStatusResponse(status: "ignored", message: "Not target device.")
         }
 
+        guard state.isAuthenticated, state.devices.contains(where: { $0.revokedAt == nil && ($0.id == event.sourceDeviceId || $0.installationId == event.sourceDeviceId || "self-\($0.installationId)" == event.sourceDeviceId) }), !seenEvents.contains(event.eventId) else {
+            return LanStatusResponse(status: "denied", message: "Unpaired sender or duplicate event.")
+        }
+        seenEvents.insert(event.eventId)
+        if seenEvents.count > 256 { seenEvents = [event.eventId] }
         switch event.eventType {
         case Self.eventSearchPush:
             guard let payload = decodePayload(SyncSearchPushPayload.self, from: event.payload) else {
@@ -655,16 +447,7 @@ final class iOSSyncCoordinator: ObservableObject {
             return LanStatusResponse(status: "ok")
 
         case Self.eventSettingsPush:
-            guard let payload = decodePayload(SyncSettingsPushPayload.self, from: event.payload) else {
-                return LanStatusResponse(status: "bad_request", message: "Invalid settings push payload")
-            }
-            inboundEvents.send(.settingsPush(
-                categories: payload.categories,
-                payloadJson: payload.payloadJson,
-                issuedByDeviceId: payload.issuedByDeviceId ?? event.sourceDeviceId
-            ))
-            appendRecentEvent("settings_received:\(event.eventId):\(payload.categories.joined(separator: ","))")
-            return LanStatusResponse(status: "ok")
+            return LanStatusResponse(status: "denied", message: "Use encrypted credential transfer.")
 
         default:
             return LanStatusResponse(status: "bad_request", message: "Unsupported event type \(event.eventType)")
@@ -673,64 +456,7 @@ final class iOSSyncCoordinator: ObservableObject {
 
     // MARK: - State Builders
 
-    private func buildInitialState() -> SyncAccountState {
-        let profileName = defaults.string(forKey: Self.keyProfileName)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasPin = !(defaults.string(forKey: Self.keyProfilePinHash) ?? "").isEmpty
-        let selfDeviceId = getOrCreateSelfDeviceId()
-        var devices = readDevices()
-        devices = ensureSelfDevice(devices, selfDeviceId: selfDeviceId)
-        persistDevices(devices)
-
-        let pendingCode = defaults.string(forKey: Self.keyPendingPairCode)
-        let pendingExpires = defaults.string(forKey: Self.keyPendingPairExpiresAt)
-        let pendingPairing: SyncPairingCodeResponse?
-        if let code = pendingCode, !code.isEmpty,
-           let expires = pendingExpires, !expires.isEmpty,
-           !isPairingExpired(expires) {
-            pendingPairing = SyncPairingCodeResponse(code: code, expiresAt: expires)
-        } else {
-            defaults.removeObject(forKey: Self.keyPendingPairCode)
-            defaults.removeObject(forKey: Self.keyPendingPairExpiresAt)
-            pendingPairing = nil
-        }
-
-        let authenticated = profileName != nil && !profileName!.isEmpty
-        return SyncAccountState(
-            isLoading: false,
-            isAuthenticated: authenticated,
-            userId: authenticated ? localUserId() : nil,
-            userEmail: profileName,
-            profileName: profileName,
-            hasPin: hasPin,
-            deviceId: selfDeviceId,
-            devices: devices,
-            pairingCode: pendingPairing,
-            pairingStatus: pendingPairing != nil ? "Pairing code \(pendingPairing!.code)" : (authenticated ? nil : "Local mode active."),
-            wsStatus: onlineTransportStatus()
-        )
-    }
-
-    // MARK: - Device Helpers
-
-    private func getOrCreateSelfDeviceId() -> String {
-        if let existing = defaults.string(forKey: Self.keySelfDeviceId), !existing.isEmpty {
-            return existing
-        }
-        let generated = "self-\(installationId())"
-        defaults.set(generated, forKey: Self.keySelfDeviceId)
-        return generated
-    }
-
-    private func readDevices() -> [SyncDeviceDto] {
-        guard let data = defaults.data(forKey: Self.keyDevicesJson) else { return [] }
-        return (try? decoder.decode([SyncDeviceDto].self, from: data)) ?? []
-    }
-
-    private func persistDevices(_ devices: [SyncDeviceDto]) {
-        if let data = try? encoder.encode(devices) {
-            defaults.set(data, forKey: Self.keyDevicesJson)
-        }
-    }
+    private func getOrCreateSelfDeviceId() -> String { installationId() }
 
     private func ensureSelfDevice(_ devices: [SyncDeviceDto], selfDeviceId: String) -> [SyncDeviceDto] {
         let selfDevice = buildSelfDevice(selfDeviceId)
@@ -761,13 +487,19 @@ final class iOSSyncCoordinator: ObservableObject {
     private func buildSelfDevice(_ selfDeviceId: String) -> SyncDeviceDto {
         let model = UIDevice.current.model
         let isIPad = model.lowercased().contains("ipad")
-        let deviceType = isIPad ? "tablet" : "mobile"
+        #if os(tvOS)
+        let deviceType = "tv"
+        let platform = "tvos"
+        #else
+        let deviceType = isIPad ? "tablet" : "phone"
+        let platform = "ios"
+        #endif
         return SyncDeviceDto(
             id: selfDeviceId,
             installationId: installationId(),
             deviceName: UIDevice.current.name,
             deviceType: deviceType,
-            platform: "ios",
+            platform: platform,
             lastSeenAt: utcNow(),
             revokedAt: nil
         )

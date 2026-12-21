@@ -57,7 +57,7 @@ struct SetupWizardScreen: View {
                 guidedFlow
             }
         }
-        .navigationTitle("Setup")
+        .localizedNavigationTitle("Setup")
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled()
     }
@@ -249,8 +249,6 @@ struct SetupWizardScreen: View {
                 )) {
                     Text("Real-Debrid").tag(DebridServiceType.realDebrid)
                     Text("AllDebrid").tag(DebridServiceType.allDebrid)
-                    Text("Premiumize").tag(DebridServiceType.premiumize)
-                    Text("TorBox").tag(DebridServiceType.torbox)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
@@ -293,7 +291,7 @@ struct SetupWizardScreen: View {
                 }
 
                 if let error = wrapper.state.debridError {
-                    Text(error)
+                    AppleUIText(error)
                         .font(.caption)
                         .foregroundColor(SVColor.error)
                 }
@@ -329,7 +327,7 @@ struct SetupWizardScreen: View {
                             .foregroundColor(SVColor.emerald)
                             .font(.headline)
                         if let username = wrapper.state.traktUsername {
-                            Text("Signed in as \(username)")
+                            AppleUIText("Signed in as \(username)")
                                 .font(.subheadline)
                                 .foregroundColor(SVColor.onSurfaceVariant)
                         }
@@ -377,7 +375,7 @@ struct SetupWizardScreen: View {
                 }
 
                 if let error = wrapper.state.traktError {
-                    Text(error)
+                    AppleUIText(error)
                         .font(.caption)
                         .foregroundColor(SVColor.error)
                 }

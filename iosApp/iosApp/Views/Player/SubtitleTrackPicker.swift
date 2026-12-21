@@ -36,7 +36,7 @@ struct SubtitleTrackPicker: View {
                     }
                 }
             }
-            .navigationTitle("Audio & Subtitles")
+            .localizedNavigationTitle("Audio & Subtitles")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

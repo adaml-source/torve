@@ -125,7 +125,7 @@ struct PlayerControlsOverlay: View {
                     .foregroundColor(SVColor.amber)
             }
 
-            Text("Audio \(audioDelayMs >= 0 ? "+" : "")\(audioDelayMs)ms")
+            AppleUIText("Audio \(audioDelayMs >= 0 ? "+" : "")\(audioDelayMs)ms")
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .foregroundColor(audioDelayMs != 0 ? SVColor.amber : .white.opacity(0.5))
 

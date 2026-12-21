@@ -2,10 +2,14 @@ import SwiftUI
 import shared
 
 struct AccountScreen: View {
+    @Environment(AppRouter.self) private var router
     @StateObject private var wrapper = SettingsViewModelWrapper()
+    @ObservedObject private var accountSync = AppleAccountSyncStore.shared
     @ObservedObject private var api = TorveAPIClient.shared
 
     @State private var email: String = ""
+    @State private var signOutInFlight = false
+    @State private var signOutError: String?
     @State private var showDeleteConfirmation = false
     @State private var deletionError: String?
     @State private var deletionInFlight = false
@@ -13,6 +17,9 @@ struct AccountScreen: View {
     @State private var exportFileURL: URL?
     @State private var showExportShare = false
     @State private var exportError: String?
+    @State private var accountRefreshInFlight = false
+    @State private var accountRefreshMessage: String?
+    @State private var accountRefreshError: String?
 
     var body: some View {
         List {
@@ -22,7 +29,12 @@ struct AccountScreen: View {
             dataRightsSection
             dangerZoneSection
         }
-        .navigationTitle("Account & Sync")
+        .localizedNavigationTitle("Account & Sync")
+        .alert("Could not sign out", isPresented: .constant(signOutError != nil)) {
+            Button("OK") { signOutError = nil }
+        } message: {
+            Text(signOutError ?? "")
+        }
         .confirmationDialog(
             "Delete Account",
             isPresented: $showDeleteConfirmation,
@@ -47,8 +59,20 @@ struct AccountScreen: View {
         }
         .sheet(isPresented: $showExportShare) {
             if let url = exportFileURL {
-                ShareSheet(items: [url])
+                ShareSheet(activityItems: [url])
             }
+        }
+    }
+
+    @MainActor private func performSignOut() async {
+        guard !signOutInFlight else { return }
+        signOutInFlight = true
+        defer { signOutInFlight = false }
+        do {
+            try await api.logout()
+            router.resetForSignOut()
+        } catch {
+            signOutError = "Could not finish signing out. Please try again."
         }
     }
 
@@ -84,6 +108,27 @@ struct AccountScreen: View {
         }
     }
 
+    @MainActor private func refreshAccountData() async {
+        guard !accountRefreshInFlight else { return }
+        accountRefreshInFlight = true
+        accountRefreshError = nil
+        accountRefreshMessage = nil
+        defer { accountRefreshInFlight = false }
+        do {
+            let result = try await AppleViewModels.shared.accountSession()
+                .refreshAccountDataAfterCredentialTransfer(initialMessage: "Refreshing account data…")
+            wrapper.viewModel.refreshSettings()
+            if result.isReady && result.issues.isEmpty {
+                accountRefreshMessage = "Account data refreshed."
+            } else {
+                accountRefreshError = result.error ?? result.issues.joined(separator: "\n")
+                if accountRefreshError?.isEmpty != false { accountRefreshError = "Could not refresh account data. Try again." }
+            }
+        } catch {
+            accountRefreshError = "Could not refresh account data. Check your connection and try again."
+        }
+    }
+
     // MARK: - Profile
 
     private var profileSection: some View {
@@ -94,8 +139,8 @@ struct AccountScreen: View {
                     .foregroundColor(SVColor.amber)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    if let traktUser = wrapper.state.traktUser {
-                        Text(traktUser.username)
+                    if let account = api.userEmail {
+                        Text(account)
                             .fontWeight(.semibold)
                     } else {
                         Text("Not signed in")
@@ -107,6 +152,27 @@ struct AccountScreen: View {
                 }
             }
             .padding(.vertical, 4)
+            if api.isLoggedIn {
+                Button {
+                    Task { await performSignOut() }
+                } label: {
+                    HStack {
+                        AppleUILabel(signOutInFlight ? "Signing out…" : "Sign out", systemImage: "rectangle.portrait.and.arrow.right")
+                        if signOutInFlight { Spacer(); ProgressView() }
+                    }
+                }
+                .disabled(signOutInFlight || deletionInFlight || exportInFlight || accountRefreshInFlight)
+                .accessibilityIdentifier("account.signOut")
+                Text("Signs out on this device. Your Torve account and synced data are kept.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Button {
+                    router.navigate(to: .login)
+                } label: {
+                    Label("Sign in to Torve", systemImage: "person.crop.circle.badge.checkmark")
+                }
+                .accessibilityIdentifier("account.signIn")
+            }
         }
     }
 
@@ -114,7 +180,22 @@ struct AccountScreen: View {
 
     private var syncStatusSection: some View {
         Section("Sync") {
-            if wrapper.state.isSyncing {
+            if accountSync.isRunning || accountSync.needsAttention {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        if accountSync.isRunning { ProgressView() }
+                        else { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange) }
+                        AppleUIText(accountSync.progress.message).font(.headline)
+                    }
+                    ForEach(accountSync.progress.issues, id: \.self) { issue in
+                        Text(issue).font(.callout).foregroundStyle(.secondary)
+                    }
+                    if accountSync.needsAttention {
+                        Button("Retry account restore") { accountSync.retry() }
+                    }
+                }.padding(.vertical, 6).accessibilityIdentifier("account.restoreStatus")
+            }
+            if wrapper.state.isSyncing || accountRefreshInFlight {
                 HStack {
                     ProgressView()
                     Text("Syncing...")
@@ -124,29 +205,35 @@ struct AccountScreen: View {
             }
 
             Button {
-                wrapper.viewModel.syncAll()
+                Task { await refreshAccountData() }
             } label: {
                 Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
             }
-            .disabled(wrapper.state.isSyncing)
+            .disabled(!api.isLoggedIn || wrapper.state.isSyncing || accountRefreshInFlight || accountSync.isRunning)
 
             if let lastSync = wrapper.state.lastSyncTime {
                 HStack {
                     Text("Last Sync")
                     Spacer()
-                    Text(formatTimestamp(lastSync))
+                    Text(formatTimestamp(lastSync.int64Value))
                         .foregroundColor(.secondary)
                 }
             }
 
             if let error = wrapper.state.syncError {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
+                AppleUILabel(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundColor(SVColor.error)
             }
 
             if let success = wrapper.state.syncSuccess {
                 Label(success, systemImage: "checkmark.circle.fill")
                     .foregroundColor(SVColor.emerald)
+            }
+            if let accountRefreshError {
+                Label(accountRefreshError, systemImage: "exclamationmark.circle").foregroundStyle(SVColor.error)
+            }
+            if let accountRefreshMessage {
+                Label(accountRefreshMessage, systemImage: "checkmark.circle").foregroundStyle(SVColor.emerald)
             }
         }
     }
@@ -157,7 +244,7 @@ struct AccountScreen: View {
         Section("Connected Services") {
             serviceRow("Debrid", connected: wrapper.state.debridConnected, detail: wrapper.state.debridUser?.username)
             serviceRow("Trakt", connected: wrapper.state.traktConnected, detail: wrapper.state.traktUser?.username)
-            serviceRow("SIMKL", connected: wrapper.state.simklConnected, detail: wrapper.state.simklUser?.name)
+            serviceRow("SIMKL", connected: wrapper.state.simklConnected, detail: wrapper.state.simklUser?.username)
             serviceRow("Plex", connected: wrapper.state.plexConnected, detail: nil)
         }
     }
@@ -236,7 +323,7 @@ struct AccountScreen: View {
                     Text("Delete account")
                 }
             }
-            .disabled(deletionInFlight || !api.isLoggedIn)
+            .disabled(deletionInFlight || signOutInFlight || !api.isLoggedIn)
         } header: {
             Text("Account deletion")
         } footer: {

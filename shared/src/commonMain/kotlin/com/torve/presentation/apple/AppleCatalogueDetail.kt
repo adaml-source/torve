@@ -120,6 +120,24 @@ object AppleCatalogueDetail {
         if ((imdbScore == null && imdbVotes == null) || hasValueFor(RatingSource.IMDB)) this
         else copy(imdbScore = null, imdbVotes = null)
 
+    /** Only fill presentation gaps for the identical movie/show. Never change the playback id. */
+    fun heroPresentation(seed: MediaItem, matches: List<MediaItem>): MediaItem {
+        if (seed.isContentPlaceholder || seed.catalogueNotice != null) return seed
+        val imdb = seed.imdbId ?: seed.id.takeIf { it.matches(Regex("tt[0-9]+")) }
+        val tmdb = seed.stableTmdbIdString()
+        var result = seed
+        for (candidate in matches) {
+            if (candidate.type != seed.type || candidate.isContentPlaceholder || candidate.catalogueNotice != null) continue
+            val other = candidate.imdbId ?: candidate.id.takeIf { it.startsWith("tt") }
+            if (imdb != null && other != null && imdb != other) continue
+            if (candidate.id != seed.id && (imdb == null || imdb != other) &&
+                (tmdb == null || tmdb != candidate.stableTmdbIdString())) continue
+            result = fillMissing(result, candidate)
+            if (!result.logoUrl.isNullOrBlank() && !result.overview.isNullOrBlank() && result.ratings != null) break
+        }
+        return result
+    }
+
     internal fun fillMissing(item: MediaItem, detail: MediaItem): MediaItem = item.copy(
         // Catalogue IDs are also playback IDs; enrichment only adds the resolved TMDB ID.
         tmdbId = item.tmdbId ?: detail.tmdbId,
@@ -129,7 +147,7 @@ object AppleCatalogueDetail {
         overview = item.overview?.takeIf { it.isNotBlank() } ?: detail.overview,
         posterUrl = item.posterUrl?.takeIf { it.isNotBlank() } ?: detail.posterUrl,
         backdropUrl = item.backdropUrl?.takeIf { it.isNotBlank() } ?: detail.backdropUrl,
-        logoUrl = item.logoUrl ?: detail.logoUrl,
+        logoUrl = item.logoUrl?.takeIf { it.isNotBlank() } ?: detail.logoUrl,
         logoCandidates = item.logoCandidates.ifEmpty { detail.logoCandidates },
         rating = item.rating ?: detail.rating,
         // The detailed response can add IMDb while the selected catalogue has
