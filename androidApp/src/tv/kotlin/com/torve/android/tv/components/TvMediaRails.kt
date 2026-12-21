@@ -1483,7 +1483,7 @@ internal fun TvMediaRails(
                                             canFocus = rowCanReceiveFocus
                                         }
                                         if (itemIndex == 0) {
-                                            left = railFocusRequester
+                                            left = FocusRequester.Cancel
                                         }
                                         if (catalogHeroMode && itemIndex == row.items.lastIndex && !rowHasSeeAll) {
                                             right = FocusRequester.Cancel
@@ -1501,6 +1501,8 @@ internal fun TvMediaRails(
                                     }
                                     .onPreviewKeyEvent { event ->
                                         if (event.type == KeyEventType.KeyDown) navigationSignal += 1
+                                        // Consume both phases, including repeats, before the TV can move focus to the top menu.
+                                        if (itemIndex == 0 && event.key == Key.DirectionLeft) return@onPreviewKeyEvent true
                                         if (wrapRowFocus && itemIndex == row.items.lastIndex && event.key == Key.DirectionRight) {
                                             if (event.type == KeyEventType.KeyDown) coroutineScope.launch {
                                                 rowListState.scrollToItem(0)

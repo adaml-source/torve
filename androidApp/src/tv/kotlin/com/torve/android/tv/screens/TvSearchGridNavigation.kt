@@ -39,7 +39,6 @@ internal fun Modifier.tvSearchGridNavigation(
     state: LazyGridState,
     scope: CoroutineScope,
     requesterAt: (Int) -> FocusRequester?,
-    rail: FocusRequester,
     header: FocusRequester,
     positions: List<TvSearchGridPosition> = emptyList(),
     onBottom: () -> Unit = {},
@@ -50,7 +49,7 @@ internal fun Modifier.tvSearchGridNavigation(
     val column = index - rowStart
     val destination = when (event.key) {
         Key.DirectionRight -> if (index == rowEnd) rowStart else index + 1
-        Key.DirectionLeft -> if (index == rowStart) null else index - 1
+        Key.DirectionLeft -> if (index == rowStart) return@onPreviewKeyEvent true else index - 1
         Key.DirectionUp -> if (position != null) position.previousRowCards?.let { minOf(it.first + column, it.last) }
             else if (index < columns) null else index - columns
         Key.DirectionDown -> if (position != null) position.nextRowCards?.let { minOf(it.first + column, it.last) }
@@ -70,7 +69,6 @@ internal fun Modifier.tvSearchGridNavigation(
                     if (requesterAt(destination)?.let { runCatching { it.requestFocus() }.isSuccess } == true) return@launch
                 }
             }
-            event.key == Key.DirectionLeft -> runCatching { rail.requestFocus() }
             event.key == Key.DirectionUp -> runCatching { header.requestFocus() }
             event.key == Key.DirectionDown -> onBottom()
         }

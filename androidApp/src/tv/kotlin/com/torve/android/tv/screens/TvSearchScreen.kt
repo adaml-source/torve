@@ -2085,7 +2085,7 @@ internal fun TvSearchScreen(
                                                         FocusRequester()
                                                     }
                                                 } },
-                                                rail = railFocusRequester, header = lastVisibleFilterRequester ?: inputFocusRequester,
+                                                header = lastVisibleFilterRequester ?: inputFocusRequester,
                                                 positions = gridPositions,
                                                 onBottom = {
                                                     if (!loading && !loadingMoreResults && !loadMoreRequestPending) {
@@ -2097,7 +2097,7 @@ internal fun TvSearchScreen(
                                             )
                                             .focusProperties {
                                                 if (index == rowStart) {
-                                                    left = railFocusRequester
+                                                    left = FocusRequester.Cancel
                                                 }
                                                 if (rowIndex == 0) {
                                                     up = lastVisibleFilterRequester ?: inputFocusRequester
@@ -2629,7 +2629,7 @@ internal fun TvSearchScreen(
                                 .aspectRatio(2f / 3f)
                                 .focusProperties {
                                     if (index % 6 == 0) {
-                                        left = railFocusRequester
+                                        left = FocusRequester.Cancel
                                     }
                                     up = if (showFilters) firstFilterRequester else inputFocusRequester
                                 },

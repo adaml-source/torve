@@ -1314,7 +1314,7 @@ private fun TvCatalogContextualSearchSurface(
                                     )
                                     .focusProperties {
                                         if (index % resultsView.columns == 0) {
-                                            left = railFocusRequester
+                                            left = FocusRequester.Cancel
                                         }
                                         if (showFilters) {
                                             up = firstFilterRequester

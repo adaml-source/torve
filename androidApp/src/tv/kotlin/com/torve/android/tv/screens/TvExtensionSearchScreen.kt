@@ -256,8 +256,8 @@ internal fun TvExtensionSearchContent(
                     .tvSearchGridNavigation(index, results.size, columns, gridState, scope,
                         requesterAt = { targetIndex -> results.getOrNull(targetIndex)?.let { target ->
                             requesters.getOrPut(target.tvSearchStableKey()) { FocusRequester() }
-                        } }, rail = rail, header = toolbar[0])
-                    .focusProperties { if (index < columns) up = toolbar[0]; if (index % columns == 0) left = rail },
+                        } }, header = toolbar[0])
+                    .focusProperties { if (index < columns) up = toolbar[0]; if (index % columns == 0) left = FocusRequester.Cancel },
                     onFocused = { selectedKey = item.tvSearchStableKey(); focused(requester) }, onClick = { onMedia(item) },
                     onContextMenuRequested = onPosterMenuRequested?.let { open -> { bounds -> open(item, bounds, requester) } })
             }

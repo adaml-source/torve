@@ -1937,7 +1937,7 @@ internal fun TvSeeAllScreen(
                                     .focusRequester(requester)
                                     .focusProperties {
                                         if (index % posterColumns == 0) {
-                                            left = railFocusRequester
+                                            left = FocusRequester.Cancel
                                         }
                                         if (index < posterColumns) {
                                             up = when {
