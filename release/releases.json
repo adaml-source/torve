@@ -1,0 +1,111 @@
+{
+  "updated_at": "2026-12-21T10:15:50Z",
+  "source": {
+    "version": "1.9.0",
+    "released_platforms": [
+      "fire_tv",
+      "android_tv",
+      "android_mobile"
+    ],
+    "repository": "https://github.com/adaml-source/torve",
+    "commit": "9e6d422daa9966c121e334be68005a032f348d22",
+    "tag": "v1.9.0-build.300",
+    "provenance_url": "https://torve.app/downloads/provenance/torve-1.9.0.json",
+    "url": "https://github.com/adaml-source/torve/tree/v1.9.0-build.300",
+    "includes_uncommitted_worktree_changes": false,
+    "google_play": {
+      "commit": "704b1c139d88437d3cf11e4beb153f3ff2a36f4a",
+      "tag": "v1.9.0-google-build.300",
+      "url": "https://github.com/adaml-source/torve/tree/v1.9.0-google-build.300",
+      "provenance_url": "https://torve.app/downloads/provenance/torve-1.9.0-build.300.json"
+    }
+  },
+  "channels": {
+    "stable": {
+      "windows": {
+        "version": "1.7.38",
+        "file": "torve-windows-1.7.38-20261122.msi",
+        "url": "https://torve.app/downloads/windows/torve-windows-1.7.38-20261122.msi",
+        "sha256": "8f3666fb814d1087479f99ac36aa35211e6f0ef94742539cddc860ac8df87809",
+        "sha256_url": "https://torve.app/downloads/windows/torve-windows-1.7.38-20261122.msi.sha256",
+        "size_bytes": 215414161,
+        "status": "available",
+        "provenance_url": "https://torve.app/downloads/provenance/torve-1.7.38.json"
+      },
+      "android_tv": {
+        "version": "1.9.0",
+        "file": "torve-google-tv-1.9.0-20300-20261221.apk",
+        "url": "https://torve.app/downloads/android/torve-google-tv-1.9.0-20300-20261221.apk",
+        "sha256": "05b3c12f922975d7d89650756e3c95798dcf1545b2c23a67f3c45d50e55c2985",
+        "sha256_url": "https://torve.app/downloads/android/torve-google-tv-1.9.0-20300-20261221.apk.sha256",
+        "size_bytes": 120428607,
+        "status": "available",
+        "provenance_url": "https://torve.app/downloads/provenance/torve-1.9.0-build.300.json",
+        "version_code": 20300,
+        "package": "com.torve.app"
+      },
+      "android_mobile": {
+        "version": "1.9.0",
+        "file": "torve-android-mobile-1.9.0-10261-20261221.apk",
+        "url": "https://torve.app/downloads/android/torve-android-mobile-1.9.0-10261-20261221.apk",
+        "sha256": "1cd158e96f8b6af43ba66e583e05d612b6a9f1b4758c84749a3b2d90062c911f",
+        "sha256_url": "https://torve.app/downloads/android/torve-android-mobile-1.9.0-10261-20261221.apk.sha256",
+        "size_bytes": 117890148,
+        "status": "available",
+        "provenance_url": "https://torve.app/downloads/provenance/torve-1.9.0-build.300.json",
+        "version_code": 10261,
+        "package": "com.torve.app"
+      },
+      "fire_tv": {
+        "version": "1.9.0",
+        "package": "com.torve.app.amazon",
+        "file": "torve-android-tv-1.9.0-20300-20261221.apk",
+        "url": "https://torve.app/downloads/android/torve-android-tv-1.9.0-20300-20261221.apk",
+        "sha256": "f9041c8ff078d1f5cf6b23fe4d5850e9e6a794e9315501774cc9178c2ae9ee02",
+        "sha256_url": "https://torve.app/downloads/android/torve-android-tv-1.9.0-20300-20261221.apk.sha256",
+        "size_bytes": 118114595,
+        "status": "available",
+        "version_code": 20300,
+        "provenance_url": "https://torve.app/downloads/provenance/torve-1.9.0.json"
+      },
+      "amazon_mobile": {
+        "version": "1.7.38",
+        "file": "torve-android-amazon-mobile-1.7.38-10232-20261122.apk",
+        "url": "https://torve.app/downloads/android/torve-android-amazon-mobile-1.7.38-10232-20261122.apk",
+        "sha256": "38f63c520f71e9680aa92c540a0d27cf6837811ede376cc3c32a310a8ffe60d0",
+        "sha256_url": "https://torve.app/downloads/android/torve-android-amazon-mobile-1.7.38-10232-20261122.apk.sha256",
+        "size_bytes": 114043139,
+        "status": "available",
+        "provenance_url": "https://torve.app/downloads/provenance/torve-1.7.38.json",
+        "version_code": 10232,
+        "package": "com.torve.app.amazon"
+      }
+    }
+  },
+  "stores": {
+    "google_play": {
+      "url": "https://play.google.com/store/apps/details?id=com.torve.app",
+      "version": "1.9.0",
+      "status": "submitted_for_review",
+      "builds": {
+        "android_phone": 10261,
+        "android_tv": 20300
+      },
+      "rollout_percent": 100
+    },
+    "ios": {
+      "url": "https://apps.apple.com/app/torve-media-hub/id6820592993",
+      "version": "1.9.0",
+      "build": 507,
+      "testflight": "internal_available",
+      "status": "submitted_for_review"
+    },
+    "tvos": {
+      "url": "https://apps.apple.com/app/torve-media-hub/id6820592993",
+      "version": "1.9.0",
+      "build": 508,
+      "testflight": "internal_available",
+      "status": "submitted_for_review"
+    }
+  }
+}

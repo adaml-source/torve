@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "version": "1.9.0",
+  "build_number": 300,
+  "released_at_utc": "2026-12-21T09:56:37Z",
+  "source": {
+    "repository": "https://github.com/adaml-source/torve",
+    "commit": "704b1c139d88437d3cf11e4beb153f3ff2a36f4a",
+    "tag": "v1.9.0-google-build.300",
+    "tag_url": "https://github.com/adaml-source/torve/tree/v1.9.0-google-build.300",
+    "includes_uncommitted_worktree_changes": false
+  },
+  "required_artifacts": [
+    "google_mobile_aab",
+    "google_mobile_apk",
+    "google_tv_aab",
+    "google_tv_apk"
+  ],
+  "artifacts": [
+    {
+      "id": "google_mobile_aab",
+      "local_path": "androidApp/build/outputs/bundle/googleMobileRelease/androidApp-google-mobile-release.aab",
+      "version_code": 10261,
+      "package": "com.torve.app",
+      "filename": "Torve-1.9.0-10261-google-mobile.aab",
+      "bytes": 73497508,
+      "sha256": "e9bd2460509b3146b4ac057e1429fdd10ae7dfb1827fbe315662afee2ca63f1a",
+      "signer_certificate_sha256": "cc4e51f3d775e199059f58b0c80444e7b9e8c86e23e3ed29d2332b485c73e2fa",
+      "signatureVerified": true,
+      "signingCertificateSha256": "cc4e51f3d775e199059f58b0c80444e7b9e8c86e23e3ed29d2332b485c73e2fa"
+    },
+    {
+      "id": "google_mobile_apk",
+      "local_path": "androidApp/build/outputs/apk/googleMobile/release/androidApp-google-mobile-release.apk",
+      "version_code": 10261,
+      "package": "com.torve.app",
+      "filename": "torve-android-mobile-1.9.0-10261-20261221.apk",
+      "bytes": 117890148,
+      "sha256": "1cd158e96f8b6af43ba66e583e05d612b6a9f1b4758c84749a3b2d90062c911f",
+      "signer_certificate_sha256": "cc4e51f3d775e199059f58b0c80444e7b9e8c86e23e3ed29d2332b485c73e2fa",
+      "signatureVerified": true,
+      "signingCertificateSha256": "cc4e51f3d775e199059f58b0c80444e7b9e8c86e23e3ed29d2332b485c73e2fa",
+      "public_url": "https://torve.app/downloads/android/torve-android-mobile-1.9.0-10261-20261221.apk"
+    },
+    {
+      "id": "google_tv_aab",
+      "local_path": "androidApp/build/outputs/bundle/googleTvRelease/androidApp-google-tv-release.aab",
+      "version_code": 20300,
+      "package": "com.torve.app",
+      "filename": "Torve-1.9.0-20300-google-tv.aab",
+      "bytes": 78717539,
+      "sha256": "bd33e79a6a8c9a95e06477f1cea5904ee0d3f806129c8731fbbe51a38ec884fe",
+      "signer_certificate_sha256": "cc4e51f3d775e199059f58b0c80444e7b9e8c86e23e3ed29d2332b485c73e2fa",
+      "signatureVerified": true,
+      "signingCertificateSha256": "cc4e51f3d775e199059f58b0c80444e7b9e8c86e23e3ed29d2332b485c73e2fa"
+    },
+    {
+      "id": "google_tv_apk",
+      "local_path": "androidApp/build/outputs/apk/googleTv/release/androidApp-google-tv-release.apk",
+      "version_code": 20300,
+      "package": "com.torve.app",
+      "filename": "torve-google-tv-1.9.0-20300-20261221.apk",
+      "bytes": 120428607,
+      "sha256": "05b3c12f922975d7d89650756e3c95798dcf1545b2c23a67f3c45d50e55c2985",
+      "signer_certificate_sha256": "cc4e51f3d775e199059f58b0c80444e7b9e8c86e23e3ed29d2332b485c73e2fa",
+      "signatureVerified": true,
+      "signingCertificateSha256": "cc4e51f3d775e199059f58b0c80444e7b9e8c86e23e3ed29d2332b485c73e2fa",
+      "public_url": "https://torve.app/downloads/android/torve-google-tv-1.9.0-20300-20261221.apk"
+    }
+  ],
+  "validation": {
+    "fresh": [
+      "Production signature, release package, version, 16 KB alignment, TMDB configuration and known series metadata",
+      "Google phone and TV bundletool validation and debug-symbol checks"
+    ],
+    "reused": []
+  }
+}

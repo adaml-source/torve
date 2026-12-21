@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "version": "1.9.0",
+  "build_number": 300,
+  "released_at_utc": "2026-12-21T09:56:37Z",
+  "source": {
+    "repository": "https://github.com/adaml-source/torve",
+    "commit": "9e6d422daa9966c121e334be68005a032f348d22",
+    "tag": "v1.9.0-build.300",
+    "tag_url": "https://github.com/adaml-source/torve/tree/v1.9.0-build.300",
+    "includes_uncommitted_worktree_changes": false
+  },
+  "required_artifacts": [
+    "amazon_tv_apk"
+  ],
+  "artifacts": [
+    {
+      "id": "amazon_tv_apk",
+      "local_path": "androidApp/build/outputs/apk/amazonTv/release/androidApp-amazon-tv-release.apk",
+      "version_code": 20300,
+      "package": "com.torve.app.amazon",
+      "filename": "torve-android-tv-1.9.0-20300-20261221.apk",
+      "bytes": 118114595,
+      "sha256": "f9041c8ff078d1f5cf6b23fe4d5850e9e6a794e9315501774cc9178c2ae9ee02",
+      "signer_certificate_sha256": "cc4e51f3d775e199059f58b0c80444e7b9e8c86e23e3ed29d2332b485c73e2fa",
+      "signatureVerified": true,
+      "signingCertificateSha256": "cc4e51f3d775e199059f58b0c80444e7b9e8c86e23e3ed29d2332b485c73e2fa",
+      "public_url": "https://torve.app/downloads/android/torve-android-tv-1.9.0-20300-20261221.apk"
+    }
+  ],
+  "validation": {
+    "fresh": [
+      "Production signature, release package, version, 16 KB alignment, TMDB configuration and known series metadata"
+    ],
+    "reused": [
+      "Preview-trailer test results from the preceding build (trailer code unchanged)"
+    ]
+  }
+}

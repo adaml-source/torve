@@ -4,162 +4,54 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Download Torve</title>
-  <meta name="description" content="Download Torve for supported platforms. Torve is free software with no subscriptions, no paid tiers, and no purchase required." />
+  <meta name="description" content="Get Torve for Android phones and Google TV on Google Play, or download the Windows app. Torve is available for Apple TV. iPhone and iPad are in preparation." />
   <link rel="canonical" href="https://torve.app/download.html" />
   <meta property="og:title" content="Download Torve" />
-  <meta property="og:description" content="Free software downloads for supported Torve platforms." />
+  <meta property="og:description" content="Find current Torve downloads and Apple release information." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://torve.app/download.html" />
-  <meta property="og:image" content="https://torve.app/assets/new_screenshots/mobile/1%20-%20Home%20Screen.jpg" />
+  <meta property="og:image" content="https://torve.app/assets/torve-logo-transparent.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="robots" content="index,follow,max-image-preview:large" />
   <link rel="icon" type="image/png" href="assets/favicon.png" />
-  <link rel="stylesheet" href="assets/site-base.css?v=20260701-storecopy" />
-  <link rel="stylesheet" href="assets/style.css?v=20260701-storecopy" />
+<link rel="stylesheet" href="/assets/torve-site.css?v=1">
 </head>
-<body class="download-page">
+<body class="torve get-app download-page modern-page">
   <a class="skip-link" href="#main">Skip to content</a>
-  <header class="site-header">
-    <div class="site-header-inner">
-      <a href="/"><img src="assets/torve-logo-transparent.png" alt="Torve" class="site-header-logo" /></a>
-      <button class="site-header-toggle nav-toggle" aria-label="Menu" aria-expanded="false"><span></span></button>
-      <nav class="site-header-nav nav-links">
-        <a href="/">Home</a>
-        <a class="active" href="/download.html">Download</a>
-        <a href="/source.html">Source</a>
-        <a href="/account-deletion.html">Account deletion</a>
-      </nav>
-      <div class="site-header-spacer"></div>
-      <div class="site-header-actions">
-        <a href="/signin.html" class="t-btn t-btn-secondary t-btn-sm">Sign in</a>
-      </div>
-    </div>
-  </header>
+  <header class="site-header" data-site-header>
+  <div class="site-header-inner">
+    <a class="site-brand" href="/" aria-label="Torve home"><img src="/assets/torve-logo-transparent.png" alt="Torve" width="172" height="86" class="site-header-logo"></a>
+    <nav id="site-navigation" class="site-header-nav" aria-label="Main navigation">
+      <a href="/#explore">Explore</a><a href="/download.html">Downloads</a><a href="/guides/">Guides</a><a href="/support.html">Support</a>
+    </nav>
+    <div class="site-header-actions"><a class="site-account-link" href="/account.html" aria-label="My account">Account</a></div>
+    <button class="site-menu-toggle" type="button" aria-label="Open menu" aria-controls="site-navigation" aria-expanded="false"><span></span><span></span></button>
+  </div>
+</header>
 
   <main id="main">
-    <section class="page-hero">
-      <div class="container article-wide center">
-        <div class="eyebrow">Downloads</div>
-        <h1 class="section-title">Download Torve</h1>
-        <p class="section-subtitle">Torve is free software. No subscriptions, no paid tiers, and no purchase required. Sign in only for cross-device sync, device linking, and account-backed data.</p>
-      </div>
-    </section>
+<section class="page-hero download-intro"><div class="container"><h1 class="section-title">Download Torve</h1><p class="section-subtitle">Choose your device for the right app and setup steps.</p></div></section>
+<section class="section download-section" id="downloads" aria-label="Download options"><div class="container">
+<div class="platform-panels">
+<article class="download-panel" data-firetv-install-block data-platform="firetv" data-label="Fire TV"><div class="download-content"><span class="release-status release-pending" data-firetv-paused hidden>Download paused</span><span class="release-status" data-firetv-download><span></span> Available now · Free access</span><h2>Torve for Fire TV</h2><p class="download-description">Install with Downloader on your Fire TV or get the APK directly.</p><p class="download-note" data-firetv-paused hidden>The Fire TV download is on hold while we verify the source for the APK.</p><div class="button-row download-actions"><a id="fireTvDownloadBtn" href="https://torve.app/downloads/android/torve-android-tv-1.9.0-20300-20261221.apk" class="btn btn-primary" data-firetv-download>Download Fire TV APK</a></div><button class="t-btn t-btn-secondary t-btn-sm" type="button" data-copy-firetv-url>Copy Fire TV setup address</button><p data-code-feedback aria-live="polite"></p><details class="release-details" data-firetv-download><summary>Version &amp; file verification</summary><p id="fireTvDownloadCopy">Direct Fire TV APK 1.9.0 · build 20300.</p><a id="fireTvShaBtn" href="https://torve.app/downloads/android/torve-android-tv-1.9.0-20300-20261221.apk.sha256">SHA-256</a> · <a href="/source.html#fire-tv-source">Source and build record</a></details></div><div class="download-steps"><h3>Fire TV setup</h3><p>Use the Downloader app to open torve.app/firetv. Follow the on-screen installation steps.</p><a class="quiet-link" href="/firetv.html">Read the Fire TV guide <svg aria-hidden="true" class="" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a></div></article>
+<article class="download-panel" data-platform="windows" data-label="Windows"><div class="download-content"><span class="release-status"><span></span> Available now</span><h2>Torve for Windows</h2><p class="download-description">Install the desktop player on your PC.</p><div class="button-row download-actions"><a id="windowsDownloadBtn" class="btn btn-primary" href="https://torve.app/downloads/windows/torve-windows-1.7.38-20261122.msi">Download Windows</a><a class="btn btn-secondary" href="/guides/">Setup guide</a></div><details class="release-details"><summary>Version &amp; file verification</summary><p id="windowsDownloadCopy">Windows desktop build 1.7.38 is available. macOS and Linux packages are not publicly available yet.</p><a id="windowsShaBtn" href="https://torve.app/downloads/windows/torve-windows-1.7.38-20261122.msi.sha256">SHA-256</a></details></div><div class="download-steps"><p class="eyebrow">Windows setup</p><ol><li><span>01</span><div><h3>Install Torve</h3><p>Download and open the Windows installer.</p></div></li><li><span>02</span><div><h3>Sign in for sync</h3><p>Sync your watch history across devices.</p></div></li><li><span>03</span><div><h3>Connect your sources</h3><p>Add your server or TV playlist.</p></div></li></ol></div></article>
+<article class="download-panel" data-platform="android" data-label="Android"><div class="download-content"><span class="release-status"><span></span> Available on Google Play · Free access</span><h2>Torve for Android</h2><p class="download-description">For Android phones and tablets.</p><p class="download-note">Android access remains free. Bring your own lawful media sources.</p><div class="button-row download-actions"><a class="btn btn-primary" href="https://play.google.com/store/apps/details?id=com.torve.app">Get it on Google Play <svg class="tr-arrow" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 8h10M8 3l5 5-5 5"/></svg></a><a id="androidMobileDownloadBtn" class="btn btn-secondary" href="https://torve.app/downloads/android/torve-android-mobile-1.9.0-10261-20261221.apk">Download Android APK</a><a class="quiet-link" href="/guides/">Setup guide</a></div><details class="release-details"><summary>APK version &amp; file verification</summary><p id="androidMobileDownloadCopy">Direct APK 1.9.0 · build 10261.</p><a id="androidMobileShaBtn" href="https://torve.app/downloads/android/torve-android-mobile-1.9.0-10261-20261221.apk.sha256">SHA-256</a> · <a href="/downloads/provenance/torve-1.9.0-build.300.json">Android build record</a><p>Amazon phone build: <a id="amazonMobileDownloadBtn" href="https://torve.app/downloads/android/torve-android-amazon-mobile-1.7.38-10232-20261122.apk">Download APK</a> · <a id="amazonMobileShaBtn" href="https://torve.app/downloads/android/torve-android-amazon-mobile-1.7.38-10232-20261122.apk.sha256">SHA-256</a></p></details></div><div class="download-steps"><h3>Your first video</h3><p>Sign in to sync your watchlist. Connect an existing library or add a TV playlist to play your own media.</p><a class="quiet-link" href="/guides/#setup">Set up a source <svg aria-hidden="true" class="" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a></div></article>
+<article class="download-panel" data-platform="googletv" data-label="Google TV"><div class="download-content"><span class="release-status"><span></span> Available on Google Play · Free access</span><h2>Torve for Google TV</h2><p class="download-description">Install Torve on a Google TV or Android TV device.</p><p class="download-note">For Amazon Fire TV, <a href="/firetv.html">check the Installation guide</a>.</p><div class="button-row download-actions"><a class="btn btn-primary" href="https://play.google.com/store/apps/details?id=com.torve.app">Get it on Google Play <svg class="tr-arrow" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 8h10M8 3l5 5-5 5"/></svg></a><a id="googleTvDownloadBtn" class="btn btn-secondary" href="https://torve.app/downloads/android/torve-google-tv-1.9.0-20300-20261221.apk">Download Google TV APK</a><a class="quiet-link" href="/guides/">Setup guide</a></div><details class="release-details"><summary>APK version &amp; file verification</summary><p id="googleTvDownloadCopy">Direct APK 1.9.0 · build 20300.</p><a id="googleTvShaBtn" href="https://torve.app/downloads/android/torve-google-tv-1.9.0-20300-20261221.apk.sha256">SHA-256</a> · <a href="/downloads/provenance/torve-1.9.0-build.300.json">Google TV build record</a></details></div><div class="download-steps"><h3>Start on your TV</h3><p>Open Google Play on the TV, search for Torve and install it. Use the same Torve account as on your other devices.</p><a class="quiet-link" href="/guides/#setup">Set up a source <svg aria-hidden="true" class="" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a></div></article>
+<article class="download-panel" data-platform="ios" data-label="iPhone &amp; iPad"><div class="download-content"><span class="release-status release-pending">Submitted for review</span><h2>Torve for iPhone and iPad</h2><p class="download-description">The first iPhone and iPad release is awaiting Apple’s review. This page will link to the App Store once the app is available.</p><div class="button-row"><a class="btn btn-secondary" href="/pricing.html">Apple access and pricing</a></div></div><div class="download-steps"><h3>Using Apple TV?</h3><p>The Apple TV app is available on the App Store. You can browse the catalogue for free.</p><a class="quiet-link" href="#tvos">View Apple TV <svg aria-hidden="true" class="" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a></div></article>
+<article class="download-panel" data-platform="tvos" data-label="Apple TV"><div class="download-content"><span class="release-status"><span></span> Available on the App Store</span><h2>Torve for Apple TV</h2><p class="download-description">Torve is available for Apple TV running tvOS 17 or later.</p><div class="button-row"><a class="btn btn-primary" href="https://apps.apple.com/app/torve-media-hub/id6820592993">View on the App Store</a><a class="btn btn-secondary" href="/pricing.html">Apple Premium details</a></div></div><div class="download-steps"><h3>Apple TV Premium</h3><p>Catalog browsing is free. Use a Torve account and a monthly auto-renewing Premium subscription to connect your own sources and play media. Connected services may charge separately.</p></div></article>
+</div></div></section>
+<section class="section"><div class="container"><div class="download-companion"><a href="/guides/">Setup guides</a><a href="/pricing.html">Pricing</a><a href="/signin.html">Sign in</a><a href="/signup.html">Create account</a></div></div></section>
 
-    <section class="section" id="downloads" aria-label="Download options">
-      <div class="container">
-        <div class="section-header center">
-          <div class="eyebrow">Supported platforms</div>
-          <h2 class="section-title">Choose your device</h2>
-          <p class="section-subtitle">Signed Fire TV and Windows downloads are public. Google Play phone and TV builds remain in controlled testing.</p>
-        </div>
+</main>
 
-        <div class="trust-grid">
-          <article class="trust-item fade-in">
-            <h3>Android phone &amp; tablet</h3>
-            <p>The signed Google Play mobile bundle is in controlled testing. A public Play listing is not available yet.</p>
-            <div class="button-row">
-              <span class="btn btn-secondary" aria-disabled="true">Controlled testing</span>
-            </div>
-          </article>
+  <footer class="end">
+  <nav aria-label="More about Torve"><a href="/guides/">Guides</a><a href="/support.html">Support</a><a href="/pricing.html">Pricing</a><a href="/source.html">Open source</a><a href="/status.html">Service status</a><a href="/credits.html">Credits</a></nav>
+  <nav aria-label="Torve policies"><a href="/impressum.html" lang="de">Impressum</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="/account-deletion.html">Delete account</a></nav>
+</footer>
 
-          <article class="trust-item fade-in">
-            <h3>Google TV &amp; Android TV</h3>
-            <p>The signed Google TV bundle is in controlled testing while current-device and store-review gates are completed.</p>
-            <div class="button-row">
-              <span class="btn btn-secondary" aria-disabled="true">Controlled testing</span>
-            </div>
-          </article>
-
-          <article class="trust-item fade-in">
-            <h3>Fire TV</h3>
-            <p id="fireTvDownloadCopy">Fire TV uses the direct APK sideload path. Version 1.3.0 is signed and listed in the public release manifest.</p>
-            <div class="button-row">
-              <a id="fireTvDownloadBtn" class="btn btn-primary" href="/downloads/android/torve-android-tv-1.3.0-20127-20260829.apk">Download Fire TV APK</a>
-              <a id="fireTvShaBtn" class="btn btn-secondary" href="/downloads/android/torve-android-tv-1.3.0-20127-20260829.apk.sha256">SHA-256</a>
-            </div>
-          </article>
-
-          <article class="trust-item fade-in">
-            <h3>Desktop</h3>
-            <p id="windowsDownloadCopy">Windows desktop build 1.3.0 is available. macOS and Linux packages are not publicly available yet.</p>
-            <div class="button-row">
-              <a id="windowsDownloadBtn" class="btn btn-primary" href="/downloads/windows/torve-windows-1.3.0-20260829.msi">Download Windows</a>
-              <a id="windowsShaBtn" class="btn btn-secondary" href="/downloads/windows/torve-windows-1.3.0-20260829.msi.sha256">SHA-256</a>
-            </div>
-          </article>
-
-          <article class="trust-item fade-in">
-            <h3>iPhone &amp; iPad</h3>
-            <p>Torve is not publicly available for iOS yet.</p>
-            <div class="button-row">
-              <span class="btn btn-secondary" aria-disabled="true">Unavailable</span>
-            </div>
-          </article>
-
-          <article class="trust-item fade-in">
-            <h3>Source code</h3>
-            <p>Review, build, and contribute through the public AGPL-3.0-or-later source repository.</p>
-            <div class="button-row">
-              <a class="btn btn-primary" href="https://github.com/adaml-source/torve/tree/v1.3.0">View 1.3.0 source</a>
-              <a class="btn btn-secondary" href="/downloads/provenance/torve-1.3.0.json">Build provenance</a>
-              <a class="btn btn-secondary" href="https://github.com/adaml-source/torve/issues">Issue tracker</a>
-            </div>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section-dark" id="install-notes">
-      <div class="container">
-        <div class="section-header center">
-          <div class="eyebrow">Install notes</div>
-          <h2 class="section-title">What to expect</h2>
-        </div>
-        <div class="faq-list">
-          <details class="faq-item fade-in">
-            <summary>Why does sync require sign-in?</summary>
-            <p>Sync, device linking, account-backed watch state, preferences, exports, and account deletion are tied to your Torve account so the service can enforce account ownership.</p>
-          </details>
-          <details class="faq-item fade-in">
-            <summary>Do downloads include content?</summary>
-            <p>No. Torve does not provide content, channels, playlists, streams, movies, series, IPTV subscriptions, or rights to third-party media. You are responsible for your own lawful sources.</p>
-          </details>
-          <details class="faq-item fade-in">
-            <summary>Do donations change app access?</summary>
-            <p>No. Donations are optional and never unlock features.</p>
-          </details>
-        </div>
-      </div>
-    </section>
-
-    <section class="section-sm">
-      <div class="container">
-        <div class="cta-block fade-in">
-          <h2 class="cta-title">Free software, account-backed sync</h2>
-          <p class="cta-sub">Local app workflows do not require payment. Sign in only for sync, device linking, account-backed data, data export, and account deletion.</p>
-          <div class="button-row">
-            <a class="btn btn-primary" href="/download.html">Download Torve</a>
-            <a class="btn btn-secondary" href="/source.html">View source</a>
-          </div>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="footer">
-    <div class="container footer-row">
-      <div>&copy; <span data-current-year></span> Torve. Free software under AGPL-3.0-or-later.</div>
-      <div class="footer-links">
-        <a href="/">Home</a>
-        <a href="/source.html">Source</a>
-        <a href="/privacy.html">Privacy</a>
-        <a href="/terms.html">Terms</a>
-        <a href="/account-deletion.html">Account Deletion</a>
-      </div>
-    </div>
-  </footer>
-
-  <script src="assets/app/download-releases.js?v=20260706"></script>
+  <script src="assets/app/download-releases.js?v=20261208-1"></script>
+  <script src="/assets/firetv-install.js?v=20261015-1" defer></script>
   <script src="assets/script.js"></script>
+  <script src="/assets/modern-site.js?v=20261220-2" defer></script>
 </body>
 </html>
