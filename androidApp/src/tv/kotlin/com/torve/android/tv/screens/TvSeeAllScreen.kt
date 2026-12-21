@@ -1,5 +1,7 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.tvPosterLeftBoundary
+
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 
 import com.torve.android.tv.components.tvGlassControl
@@ -1937,7 +1939,7 @@ internal fun TvSeeAllScreen(
                                     .focusRequester(requester)
                                     .focusProperties {
                                         if (index % posterColumns == 0) {
-                                            left = FocusRequester.Cancel
+                                            left = tvPosterLeftBoundary
                                         }
                                         if (index < posterColumns) {
                                             up = when {
