@@ -15,15 +15,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.SubcomposeAsyncImage
+import com.torve.android.ui.components.MultiRatingPills
+import com.torve.data.mdblist.RatingsEnricher
 import com.torve.domain.model.MediaItem
+import com.torve.domain.model.MediaRatings
+import com.torve.domain.model.RatingDisplayPrefs
+import com.torve.domain.model.RatingSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import java.util.Date
-import java.util.Locale
 import kotlin.math.ceil
 
 @Composable
 internal fun PausedVideoDetails(item: MediaItem?, title: String, season: Int?, episode: Int?, overview: String?,
-                                position: Long, duration: Long, speed: Float, tv: Boolean) {
+                                position: Long, duration: Long, speed: Float, tv: Boolean,
+                                prefs: RatingDisplayPrefs, owner: String) {
     val context = LocalContext.current
     val millis = ((duration - position).coerceAtLeast(0L) / speed.coerceAtLeast(.1f).toDouble()).toLong()
     val now by produceState(System.currentTimeMillis()) {
@@ -34,7 +42,6 @@ internal fun PausedVideoDetails(item: MediaItem?, title: String, season: Int?, e
         item?.year?.toString(),
         if (season != null && episode != null) "S$season E$episode" else null,
         duration.takeIf { it > 0 }?.let { time((it + 30_000) / 60_000) },
-        (item?.ratings?.imdbScore?.toDouble() ?: item?.rating)?.takeIf { it > 0 }?.let { String.format(Locale.getDefault(), "★ %.1f", it) },
         item?.genres?.take(2)?.joinToString(", ") { it.name }?.takeIf { it.isNotBlank() }
     ).joinToString("  ·  ")
     BoxWithConstraints(Modifier.fillMaxSize().background(Brush.horizontalGradient(
@@ -55,8 +62,15 @@ internal fun PausedVideoDetails(item: MediaItem?, title: String, season: Int?, e
                 contentScale = ContentScale.Fit, alignment = Alignment.CenterStart,
                 modifier = Modifier.fillMaxWidth(.8f).height(if (tight) 46.dp else 80.dp),
                 loading = { logoFallback() }, error = { logoFallback() })
-            if (details.isNotBlank()) Text(details, color = Color.White.copy(alpha = .8f), maxLines = 1,
-                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                if (item != null && prefs.showRatingsOnDetailPage) {
+                    key(owner, item.type, item.id, item.tmdbId, item.imdbId, season, episode) {
+                        PauseTitleScores(item, prefs)
+                    }
+                }
+                if (details.isNotBlank()) Text(details, color = Color.White.copy(alpha = .8f), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+            }
             if (!overview.isNullOrBlank() && showDescription) Text(overview, color = Color.White.copy(alpha = .9f),
                 maxLines = if (tight) 2 else 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             if (millis > 0) {
@@ -67,4 +81,47 @@ internal fun PausedVideoDetails(item: MediaItem?, title: String, season: Int?, e
             }
         }
     }
+}
+
+/** A provider's unlabelled VOD score must never be shown as an IMDb rating. */
+internal fun pauseProviderScores(retained: MediaRatings?, extra: MediaRatings?): MediaRatings {
+    fun Float.valid() = this > 0f && this <= 10f
+    return MediaRatings(
+        imdbScore = retained?.imdbScore?.takeIf { it.valid() } ?: extra?.imdbScore?.takeIf { it.valid() },
+        rottenTomatoesScore = retained?.rottenTomatoesScore?.takeIf { it in 0..100 }
+            ?: extra?.rottenTomatoesScore?.takeIf { it in 0..100 },
+    )
+}
+
+@Composable
+private fun PauseTitleScores(item: MediaItem, prefs: RatingDisplayPrefs) {
+    val providers = prefs.enabledProviders.filter { it == RatingSource.IMDB || it == RatingSource.ROTTEN_TOMATOES }
+    if (providers.isEmpty()) return
+    var extra by remember { mutableStateOf<MediaRatings?>(null) }
+    val scores = pauseProviderScores(item.ratings, extra)
+    fun missing(values: MediaRatings) =
+        (RatingSource.IMDB in providers && values.imdbScore == null) ||
+            (RatingSource.ROTTEN_TOMATOES in providers && values.rottenTomatoesScore == null)
+    LaunchedEffect(item.ratings, providers) {
+        if (!missing(scores)) return@LaunchedEffect
+        if (item.tmdbId == null && item.imdbId.isNullOrBlank() &&
+            (item.id.startsWith("vod:", true) || item.id.startsWith("vod_source:", true))) return@LaunchedEffect
+        try {
+            val source = org.koin.java.KoinJavaComponent.getKoin().get<RatingsEnricher>()
+            val cached = withContext(Dispatchers.IO) { source.hydrateFromCache(item) }
+            extra = cached.ratings
+            if (missing(pauseProviderScores(item.ratings, extra))) {
+                val fresh = source.enrichList(listOf(cached), "").singleOrNull()
+                extra = pauseProviderScores(fresh?.ratings, extra)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Metadata is optional. Playback and retained scores remain available offline.
+        }
+    }
+    MultiRatingPills(
+        ratings = scores,
+        prefs = prefs.copy(enabledProviders = providers, maxRatingsOnCard = 2),
+    )
 }

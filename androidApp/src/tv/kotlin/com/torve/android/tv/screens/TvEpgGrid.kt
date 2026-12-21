@@ -1,790 +1,340 @@
 package com.torve.android.tv.screens
 
-import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
-
-import com.torve.android.tv.components.tvLiquidGlass
-
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Surface
-import com.torve.android.R
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Ash
-import com.torve.android.ui.theme.Charcoal
-import com.torve.android.ui.theme.Graphite
-import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Snow
-import com.torve.android.ui.theme.Steel
-import com.torve.domain.model.Channel
-import com.torve.domain.model.EnrichedChannel
-import com.torve.domain.model.EpgProgramme
-import com.torve.domain.model.programmesForEpgChannel
-import com.torve.presentation.channels.guideProgrammeSlots
-import com.torve.domain.model.stableChannelId
+import coil3.compose.AsyncImage
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+import com.torve.domain.model.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.delay
 
-internal const val IPTV_EPG_WINDOW_HOURS = 2
-private const val EPG_SLOT_MINUTES = 30
-private const val EPG_CHANNEL_COL_WIDTH_DP = 178
-private const val EPG_ROW_HEIGHT_DP = 48
-private const val CHANNEL_LIST_ROW_HEIGHT_DP = 48
-private val epgTimeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
-private val epgDateFormat = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
-
-// Navigation tuning
-private const val VERTICAL_DEBOUNCE_MS = 120L
-private const val FOCUS_SETTLE_MS = 40L
-
-internal data class EpgWindowCell(
-    val startMs: Long,
-    val endMs: Long,
-    val programme: EpgProgramme?,
-) {
-    fun isCurrentAt(nowMs: Long): Boolean = programme != null && nowMs >= startMs && nowMs < endMs
+internal val liveBase = Color(0xFF0B0D12)
+internal val liveGold = Color(0xFFFFCD59)
+internal val liveGray = Color(0xFFB7BDC8)
+internal val liveRule = Color(0xFF24262E)
+private val liveTime = SimpleDateFormat("HH:mm", Locale.getDefault())
+internal fun liveClock(ms: Long): String = liveTime.format(Date(ms))
+internal fun EpgProgramme.rangeLabel() = liveClock(startTime) + " – " + liveClock(endTime)
+internal fun EpgProgramme.relativeTime(now: Long) = when {
+    now < startTime -> "Starts in " + ((startTime - now + 59_999) / 60_000) + " min"
+    now < endTime -> ((endTime - now + 59_999) / 60_000).toString() + " min left"
+    else -> "Finished"
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun TvEpgGrid(
-    channels: List<EnrichedChannel>,
-    guideProgrammes: Map<String, List<EpgProgramme>>,
-    isGuideLoading: Boolean = false,
-    playlistId: String? = null,
-    windowStartMs: Long,
-    windowEndMs: Long,
-    canPageForward: Boolean,
-    focusRowIndex: Int,
-    focusColIndex: Int,
-    focusRequestToken: Int,
-    isFocusEnabled: Boolean,
-    onChannelFocused: (EnrichedChannel, EpgProgramme?) -> Unit,
-    onGridCellFocused: (rowIndex: Int, colIndex: Int) -> Unit,
-    onMoveVertical: (delta: Int) -> Unit,
-    onChannelPlay: (Channel) -> Unit,
-    onProgrammeActions: (Channel, EpgProgramme?) -> Unit,
-    onTimeForward: () -> Unit,
-    modifier: Modifier = Modifier,
-    channelColumnWidth: Dp = EPG_CHANNEL_COL_WIDTH_DP.dp,
-    showGuide: Boolean,
-    favoriteIds: Set<String> = emptySet(),
-    showEmptyMessage: Boolean = true,
-    onGridFocusRequester: (FocusRequester) -> Unit = {},
-    focusCenterInRoot: Float? = null,
-) {
-    var rowViewportTop by remember { mutableFloatStateOf(0f) }
-    var rowViewportHeight by remember { mutableFloatStateOf(0f) }
-    val rowHeightPx = with(LocalDensity.current) { EPG_ROW_HEIGHT_DP.dp.toPx() }
-    val rowCenter = (focusCenterInRoot?.minus(rowViewportTop) ?: (rowViewportHeight / 2f))
-        .coerceIn(0f, rowViewportHeight)
-    val centerBringIntoViewSpec = remember(rowCenter) {
-        TvChannelCenterBringIntoViewSpec(rowCenter.takeIf { it > 0f })
-    }
-    CompositionLocalProvider(LocalBringIntoViewSpec provides centerBringIntoViewSpec) {
-    BoxWithConstraints(modifier) {
-    val slotMillis = EPG_SLOT_MINUTES * 60_000L
-    val slotCount = ((windowEndMs - windowStartMs) / slotMillis).toInt().coerceAtLeast(1)
-    val timelineWidth = (maxWidth - channelColumnWidth).coerceAtLeast(1.dp)
-    val slotWidth = timelineWidth / slotCount
-    val listState = rememberLazyListState()
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val useChannelListLayout = !showGuide
+internal fun LiveText(value: String, size: Int = 12, color: Color = Color.White,
+    modifier: Modifier = Modifier, bold: Boolean = false, lines: Int = 1) {
+    Text(value, modifier, color, size.sp, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal,
+        maxLines = lines, lineHeight = (size + 3).sp, overflow = TextOverflow.Ellipsis)
+}
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(30_000)
-            nowMs = System.currentTimeMillis()
+@Composable
+internal fun LiveLogo(station: Channel, title: String, modifier: Modifier = Modifier) {
+    val logo = station.tvgLogo?.takeIf(String::isNotBlank)
+    var loaded by remember(logo) { mutableStateOf(false) }
+    Box(modifier.size(46.dp, 27.dp).clip(RoundedCornerShape(5.dp))
+        .background(if (loaded) Color(0xFF1A1D24) else liveRule), contentAlignment = Alignment.Center) {
+        if (!loaded) LiveText(title.split(' ').mapNotNull { it.firstOrNull() }.take(3).joinToString("").uppercase(), 11, liveGray)
+        if (logo != null) AsyncImage(model = logo, contentDescription = null, contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().padding(2.dp), onSuccess = { loaded = true }, onError = { loaded = false })
+    }
+}
+
+@Composable
+private fun LiveStation(station: Channel, display: TvChannelPresentation, number: Int, favorite: Boolean,
+    sparse: Boolean, focused: Boolean, modifier: Modifier) {
+    Row(modifier.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        LiveText(number.toString(), 11, liveGray, Modifier.width(38.dp).testTag("channel_number:$number"))
+        LiveLogo(station, display.title)
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            val label = display.format.orEmpty()
+            LiveText(display.title, if (sparse) 14 else 13,
+                if (sparse && focused) liveGold else Color.White, bold = true, lines = if (label.isBlank() && !sparse) 2 else 1)
+            if (!sparse && label.isNotBlank()) LiveText(label, 10, liveGray)
         }
+        if (favorite) Icon(Icons.Default.Star, localizedUiText("Favorites"), Modifier.size(12.dp), tint = liveGold)
     }
+}
 
-    val targetRow = focusRowIndex.coerceIn(0, (channels.lastIndex).coerceAtLeast(0))
-    val targetCol = focusColIndex
-    var lastVerticalMoveMs by remember { mutableLongStateOf(0L) }
-
-    // Compose an offscreen restored row before its requester runs. Visible rows
-    // use the same centre pivot for channel lists and the programme guide.
-    LaunchedEffect(focusRequestToken, targetRow, channels.size, isFocusEnabled) {
-        if (channels.isEmpty() || !isFocusEnabled) return@LaunchedEffect
-        val layout = listState.layoutInfo
-        if (layout.visibleItemsInfo.none { it.index == targetRow }) {
-            val centerOffset = (rowCenter - rowHeightPx / 2f - layout.beforeContentPadding).toInt()
-            runCatching { listState.scrollToItem(targetRow, -centerOffset) }
-        }
+// Shared geometry for the header and the seven visible station rows.
+private val listInset = 12.dp
+private val listStation = 181.dp
+private const val nowWeight = .62f
+private fun Modifier.listColumns(sparse: Boolean, header: Boolean = false, alternate: Boolean = false) = drawBehind {
+    val inset = listInset.toPx()
+    val available = size.width - 2 * inset
+    val station = if (sparse) available * .49f else listStation.toPx()
+    val first = inset + station - 8.dp.toPx()
+    val second = first + if (sparse) available * .15f else (available - station) * nowWeight
+    if (header) {
+        drawRoundRect(Color(0xFF191D26), cornerRadius = CornerRadius(5.dp.toPx()))
+    } else {
+        drawRect(Color(0xFF11141C), size = Size(first, size.height))
+        if (alternate) drawRect(Color.White.copy(alpha = .038f))
     }
+    val pad = if (header) 5.dp.toPx() else 0f
+    fun rule(x: Float) = drawLine(if (header) Color(0xFF515661) else Color(0xFF343944),
+        Offset(x, pad), Offset(x, size.height - pad), 1.dp.toPx())
+    rule(first)
+    rule(second)
+}
 
-    Column(
-        modifier = Modifier.fillMaxSize()
-            .tvLiquidGlass(cornerRadius = 16.dp, quiet = true, baseTint = Obsidian.copy(alpha = .24f))
-            .onPreviewKeyEvent { event ->
-                // Serialize vertical navigation at the grid level.
-                // Debounce prevents stacked DPAD events from causing double-jumps.
-                when (event.key) {
-                    Key.DirectionUp, Key.DirectionDown -> {
-                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
-                        val now = System.currentTimeMillis()
-                        if (now - lastVerticalMoveMs < VERTICAL_DEBOUNCE_MS) return@onPreviewKeyEvent true
-                        lastVerticalMoveMs = now
-                        onMoveVertical(if (event.key == Key.DirectionUp) -1 else 1)
-                        true
-                    }
-                    else -> false
+@Composable
+private fun LiveListRow(item: EnrichedChannel, number: Int, current: EpgProgramme?, next: EpgProgramme?,
+    now: Long, sparse: Boolean, favorite: Boolean, focused: Boolean, modifier: Modifier) {
+    val station = item.channel
+    val display = remember(station) { tvChannelPresentation(station) }
+    Row(modifier.then(if (focused) Modifier.background(liveGold.copy(alpha = .12f), RoundedCornerShape(7.dp))
+        .border(2.dp, liveGold, RoundedCornerShape(7.dp)) else Modifier)
+        .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        LiveStation(station, display, number, favorite, sparse, focused,
+            if (sparse) Modifier.weight(.49f) else Modifier.width(listStation))
+        if (sparse) {
+            val country = remember(station) { tvChannelCountry(station)?.let { resolveCountryName(it) ?: it } }
+            LiveText(display.format ?: "—", 12, liveGray, Modifier.weight(.15f))
+            LiveText(display.detail ?: country.orEmpty(), 12, liveGray, Modifier.weight(.22f))
+            Box(Modifier.weight(.14f)) {
+                if (focused) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.PlayArrow, null, Modifier.size(15.dp), liveGold)
+                    LiveText(localizedUiText(if (display.status == TvChannelEventStatus.FINISHED) "Details" else "Watch live"), 12, liveGold)
                 }
-            }
-            .focusGroup(),
-    ) {
-        if (useChannelListLayout) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(24.dp)
-                    .background(Obsidian.copy(alpha = 0.78f))
-                    .padding(horizontal = 18.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Text(
-                    text = stringResource(R.string.tv_live_channels_list),
-                    color = Snow,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
             }
         } else {
-            EpgTimeHeader(
-                windowStartMs = windowStartMs,
-                slotCount = slotCount,
-                slotMillis = slotMillis,
-                channelColumnWidth = channelColumnWidth,
-                slotWidth = slotWidth,
-                nowMs = nowMs,
-                windowEndMs = windowEndMs,
-            )
-        }
-
-        if (channels.isEmpty()) {
-            if (showEmptyMessage) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.tv_iptv_no_channels_in_group),
-                    color = Silver,
-                    fontSize = 14.sp,
-                )
-            }
-            }
-            return@Column
-        }
-
-        Box(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().testTag("channels-row-viewport")
-                    .onGloballyPositioned {
-                        rowViewportTop = it.positionInRoot().y
-                        rowViewportHeight = it.size.height.toFloat()
-                    },
-            ) {
-                itemsIndexed(
-                    items = channels,
-                    key = { _, enriched -> tvChannelBrowseKey(enriched.channel) },
-                ) { rowIndex, enriched ->
-                    val programmes = remember(enriched.channel, guideProgrammes, playlistId) {
-                        val lookupPlaylistId = enriched.channel.playlistId
-                            .takeIf { it.isNotBlank() }
-                            ?: playlistId.orEmpty()
-                        programmesForEpgChannel(
-                            programmesByChannelKey = guideProgrammes,
-                            playlistId = lookupPlaylistId,
-                            channel = enriched.channel,
-                        )
+            Column(Modifier.weight(nowWeight).padding(end = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (focused && current != null) Icon(Icons.Default.PlayArrow, null, Modifier.size(15.dp), liveGold)
+                    LiveText(current?.title ?: display.detail ?: display.status.label.ifBlank { "—" },
+                        14, if (focused) liveGold else Color.White, bold = focused)
+                }
+                if (current != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LiveText(current.rangeLabel(), 11, liveGray)
+                    val progress = ((now - current.startTime).toFloat() / (current.endTime - current.startTime).coerceAtLeast(1)).coerceIn(0f,1f)
+                    Box(Modifier.size(88.dp, 3.dp).background(Color.White.copy(alpha = .16f))) {
+                        Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(if (focused) liveGold else liveGray))
                     }
-                    if (useChannelListLayout) {
-                        val currentProgramme = programmes.firstOrNull {
-                            nowMs >= it.startTime && nowMs < it.endTime
-                        }
-                        val nextProgramme = programmes.firstOrNull { it.startTime > nowMs }
-                        CompactChannelRow(
-                            rowNumber = rowIndex + 1,
-                            channel = enriched,
-                            programme = currentProgramme,
-                            rowIndex = rowIndex,
-                            focusTargetRow = targetRow,
-                            focusRequestToken = focusRequestToken,
-                            isFocusEnabled = isFocusEnabled,
-                            isFavorite = stableChannelId(enriched.channel) in favoriteIds,
-                            onFocused = { onChannelFocused(enriched.copy(currentProgramme = currentProgramme, nextProgramme = nextProgramme), currentProgramme) },
-                            onGridCellFocused = { onGridCellFocused(rowIndex, 0) },
-                            onFocusRequester = onGridFocusRequester,
-                            onPlay = {
-                                if (tvChannelPresentation(enriched.channel).status == TvChannelEventStatus.FINISHED)
-                                    onProgrammeActions(enriched.channel, currentProgramme)
-                                else onChannelPlay(enriched.channel)
-                            },
-                            onOpenActions = { onProgrammeActions(enriched.channel, currentProgramme) },
-                        )
+                    if (focused) LiveText(localizedUiText(current.relativeTime(now)), 11, liveGray)
+                }
+            }
+            Column(Modifier.weight(1f - nowWeight)) {
+                LiveText(next?.title ?: "—", 13, Color(0xFFE0E2E6))
+                if (next != null) LiveText(liveClock(next.startTime), 11, liveGray)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveProgramme(cell: EpgWindowCell, selected: Boolean, now: Long, loading: Boolean, modifier: Modifier) {
+    val current = cell.isCurrentAt(now)
+    val color = when {
+        selected -> liveGold
+        current -> Color(0xFF292C35)
+        cell.endMs <= now -> Color(0xFF14171D)
+        else -> Color(0xFF1A1D25)
+    }
+    val fg = if (selected) liveBase else if (cell.endMs <= now) liveGray else Color.White
+    val programme = cell.programme
+    BoxWithConstraints(modifier.fillMaxHeight().padding(2.dp).clip(RoundedCornerShape(5.dp)).background(color)) {
+        val cellWidth = maxWidth
+        if (cellWidth > 22.dp) Row(Modifier.fillMaxSize().padding(horizontal = if (maxWidth > 65.dp) 8.dp else 3.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (selected && cellWidth > 83.dp && current) Icon(Icons.Default.PlayArrow, null, Modifier.size(17.dp), fg)
+            Column {
+                LiveText(programme?.title ?: localizedUiText(if (loading) "Loading schedule" else "No listings"), 12,
+                    if (programme != null || selected) fg else liveGray, bold = selected)
+                if (programme != null) LiveText(if (cellWidth < 100.dp) liveClock(programme.startTime) else programme.rangeLabel(),
+                    10, if (selected) liveBase else liveGray)
+            }
+        }
+        if (current) {
+            val elapsed = (now - cell.startMs).toFloat() / (cell.endMs - cell.startMs)
+            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(elapsed.coerceIn(0f, 1f)).height(2.dp)
+                .background(if (selected) liveBase else liveGold))
+        }
+    }
+}
+
+
+/** One focus target survives schedule refreshes and row recycling. Remote input
+ * updates the logical cell immediately, without per-cell focus delay or D-pad debounce. */
+@Composable
+internal fun TvEpgGrid(
+    channels: List<EnrichedChannel>, guideProgrammes: Map<String, List<EpgProgramme>>,
+    playlistId: String, windowStartMs: Long, windowEndMs: Long, now: Long,
+    showGuide: Boolean, sparse: Boolean, isGuideLoading: Boolean, favoriteIds: Set<String>,
+    focusRowIndex: Int, focusColIndex: Int, focusRequestToken: Int, isFocusEnabled: Boolean,
+    onGridFocusRequester: (FocusRequester) -> Unit, onMoveVertical: (Int) -> Unit,
+    onMoveHorizontal: (Int) -> Unit, onChannelPlay: (Channel) -> Unit,
+    onProgrammeActions: (Channel, EpgProgramme?) -> Unit,
+    modifier: Modifier = Modifier, loadingHeader: (@Composable () -> Unit)? = null,
+) {
+    val requester = remember { FocusRequester() }
+    val list = rememberLazyListState()
+    val row = focusRowIndex.coerceIn(0, channels.lastIndex.coerceAtLeast(0))
+    val target = channels.getOrNull(row)?.channel
+    val enabled = isFocusEnabled && target != null
+    var focused by remember { mutableStateOf(false) }
+    val current = remember(target, guideProgrammes, windowStartMs, now, focusColIndex, showGuide) {
+        target?.let {
+            val schedule = programmesForEpgChannel(guideProgrammes, it.playlistId.ifBlank { playlistId }, it)
+            if (showGuide && focusColIndex >= 0) buildWindowCells(schedule, windowStartMs, windowEndMs)
+                .getOrNull(focusColIndex)?.programme
+            else schedule.firstOrNull { entry -> now in entry.startTime until entry.endTime }
+        }
+    }
+    fun activate(options: Boolean) {
+        if (!enabled || target == null) return
+        if (options || tvProgrammeNeedsDetails(current, System.currentTimeMillis()) ||
+            tvChannelPresentation(target).status == TvChannelEventStatus.FINISHED) onProgrammeActions(target, current)
+        else onChannelPlay(target)
+    }
+    LaunchedEffect(enabled, focusRequestToken) {
+        if (enabled && !focused) {
+            withFrameNanos { }
+            requester.requestFocus()
+        }
+    }
+    LaunchedEffect(row, channels.size, sparse, showGuide) {
+        if (target == null) return@LaunchedEffect
+        val first = list.firstVisibleItemIndex
+        val start = when {
+            row < first -> row
+            row >= first + 7 -> row - 6
+            else -> first
+        }.coerceIn(0, (channels.size - 7).coerceAtLeast(0))
+        if (first != start || list.firstVisibleItemScrollOffset != 0) list.scrollToItem(start)
+    }
+    Column(modifier.focusRequester(requester).onFocusChanged {
+        focused = it.isFocused
+        if (focused) onGridFocusRequester(requester)
+    }.onPreviewKeyEvent { e ->
+        if (!enabled) return@onPreviewKeyEvent false
+        val down = e.type == KeyEventType.KeyDown
+        when (e.key) {
+            Key.DirectionUp -> if (down) onMoveVertical(-1)
+            Key.DirectionDown -> if (down) onMoveVertical(1)
+            Key.DirectionLeft -> if (down) onMoveHorizontal(-1)
+            Key.DirectionRight -> if (down) onMoveHorizontal(1)
+            Key.Menu -> if (down && e.nativeKeyEvent.repeatCount == 0) activate(true)
+            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> if (!down) activate(false)
+            else -> return@onPreviewKeyEvent false
+        }
+        true
+    }.semantics {
+        if (enabled && target != null) {
+            stateDescription = listOfNotNull(target.name, current?.title, current?.rangeLabel()).joinToString(", ")
+            onClick { activate(false); true }
+        }
+    }.focusable(enabled)) {
+        val stationWidth = 191.dp
+        val span = (windowEndMs - windowStartMs).toFloat()
+        val fraction = (now - windowStartMs) / span
+        BoxWithConstraints(Modifier.fillMaxWidth().height(if (showGuide) 31.dp else 34.dp)
+            .then(if (showGuide) Modifier else Modifier.listColumns(sparse, header = true)),
+            contentAlignment = Alignment.CenterStart) {
+            val width = maxWidth - stationWidth
+            when {
+                loadingHeader != null -> loadingHeader()
+                showGuide -> {
+                    LiveText(localizedUiText("Channel"), 12, liveGray)
+                    val x = width * fraction
+                    repeat(4) { i ->
+                        val offset = width * (i / 4f)
+                        if (fraction !in 0f..1f || x < offset - 26.dp || x > offset + 62.dp)
+                            LiveText(liveClock(windowStartMs + i * 1_800_000L), 12, liveGray,
+                                Modifier.offset(x = stationWidth + offset + 2.dp))
+                    }
+                    if (fraction in 0f..1f) LiveText(liveClock(now), 12, liveBase,
+                        Modifier.offset(x = (stationWidth + x - 22.dp).coerceAtMost(maxWidth - 46.dp))
+                            .background(liveGold, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp), true)
+                }
+                else -> Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    LiveText(localizedUiText("Channel"), 12, liveGray, if (sparse) Modifier.weight(.49f) else Modifier.width(listStation))
+                    if (sparse) {
+                        LiveText(localizedUiText("Quality"), 12, liveGray, Modifier.weight(.15f))
+                        LiveText(localizedUiText("Country"), 12, liveGray, Modifier.weight(.36f))
                     } else {
-                        val cells = remember(programmes, windowStartMs, windowEndMs) {
-                            buildWindowCells(
-                                programmes = programmes,
-                                windowStartMs = windowStartMs,
-                                windowEndMs = windowEndMs,
-                            )
-                        }
-                        EpgChannelRow(
-                            rowNumber = rowIndex + 1,
-                            channel = enriched,
-                            cells = cells,
-                            channelColumnWidth = channelColumnWidth,
-                            windowStartMs = windowStartMs,
-                            windowEndMs = windowEndMs,
-                            timelineWidth = timelineWidth,
-                            canPageForward = canPageForward,
-                            rowIndex = rowIndex,
-                            focusTargetRow = targetRow,
-                            focusTargetCol = targetCol,
-                            focusRequestToken = focusRequestToken,
-                            isFocusEnabled = isFocusEnabled,
-                            isGuideLoading = isGuideLoading,
-                            nowMs = nowMs,
-                            onChannelFocused = { programme -> onChannelFocused(enriched.copy(
-                                currentProgramme = programmes.firstOrNull { nowMs >= it.startTime && nowMs < it.endTime },
-                                nextProgramme = programmes.firstOrNull { it.startTime > nowMs }), programme) },
-                            onGridCellFocused = { colIndex ->
-                                onGridCellFocused(rowIndex, colIndex)
-                            },
-                            onFocusRequester = onGridFocusRequester,
-                            onChannelPlay = { onChannelPlay(enriched.channel) },
-                            onProgrammeActions = { programme ->
-                                onProgrammeActions(enriched.channel, programme)
-                            },
-                            onTimeForward = onTimeForward,
-                        )
+                        LiveText(localizedUiText("On now"), 12, liveGray, Modifier.weight(nowWeight))
+                        LiveText(localizedUiText("Up next"), 12, liveGray, Modifier.weight(1f - nowWeight))
                     }
                 }
             }
-
-            if (!useChannelListLayout && nowMs in windowStartMs..windowEndMs) {
-                val nowFraction = ((nowMs - windowStartMs).toFloat() / (windowEndMs - windowStartMs).toFloat())
-                    .coerceIn(0f, 1f)
-                val nowOffsetDp = timelineWidth * nowFraction
-                Box(
-                    modifier = Modifier
-                        .testTag("epg_current_time_line")
-                        .offset(x = channelColumnWidth + nowOffsetDp, y = 0.dp)
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(Amber.copy(alpha = 0.86f)),
-                )
-            }
         }
-    }
-    }
-    }
-}
-
-@Composable
-private fun CompactChannelRow(
-    rowNumber: Int,
-    channel: EnrichedChannel,
-    programme: EpgProgramme?,
-    rowIndex: Int,
-    focusTargetRow: Int,
-    focusRequestToken: Int,
-    isFocusEnabled: Boolean,
-    onFocused: () -> Unit,
-    onGridCellFocused: () -> Unit,
-    onFocusRequester: (FocusRequester) -> Unit,
-    onPlay: () -> Unit,
-    onOpenActions: () -> Unit,
-    isFavorite: Boolean,
-) {
-    val focusRequester = remember { FocusRequester() }
-    var isFocused by remember { mutableStateOf(false) }
-    val display = remember(channel.channel) { tvChannelPresentation(channel.channel) }
-
-    LaunchedEffect(focusRequestToken, focusTargetRow, rowIndex, isFocusEnabled) {
-        if (!isFocusEnabled || rowIndex != focusTargetRow) return@LaunchedEffect
-        delay(FOCUS_SETTLE_MS)
-        runCatching { focusRequester.requestFocus() }
-    }
-
-    Surface(
-        onClick = onPlay,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(CHANNEL_LIST_ROW_HEIGHT_DP.dp)
-            .padding(horizontal = 5.dp, vertical = 3.dp)
-            .focusRequester(focusRequester)
-            .focusProperties { canFocus = isFocusEnabled }
-            .onFocusChanged {
-                isFocused = it.isFocused
-                if (it.isFocused) {
-                    onFocused()
-                    onGridCellFocused()
-                    onFocusRequester(focusRequester)
-                }
-            }
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (event.key) {
-                    Key.Menu -> {
-                        onOpenActions()
-                        true
+        if (channels.isEmpty()) return@Column
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val px = constraints.maxHeight
+            val density = LocalDensity.current
+            val width = maxWidth - stationWidth
+            LazyColumn(state = list, userScrollEnabled = false,
+                modifier = Modifier.fillMaxSize().testTag("channels-row-viewport")) {
+                itemsIndexed(channels, key = { _, item -> tvChannelBrowseKey(item.channel) }) { index, item ->
+                    val station = item.channel
+                    val selected = focused && enabled && index == row
+                    val schedule = remember(station, guideProgrammes, playlistId) {
+                        programmesForEpgChannel(guideProgrammes, station.playlistId.ifBlank { playlistId }, station)
                     }
-                    else -> false
-                }
-            },
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent,
-            focusedContainerColor = Color.Transparent,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .tvLiquidGlass(isFocused, cornerRadius = 10.dp, focusScale = 1f, quiet = true)
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = (channel.channel.channelNumber ?: rowNumber).toString(),
-                color = Ash,
-                fontSize = 11.sp,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.widthIn(min = 40.dp).testTag("channel_number:${channel.channel.channelNumber ?: rowNumber}"),
-            )
-            TvChannelLogo(channel.channel, size = 32.dp)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = display.title,
-                    color = Snow,
-                    fontSize = 13.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val subtitle = programme?.title?.takeIf { it.isNotBlank() }
-                    ?: listOfNotNull(display.detail, display.startMs?.let {
-                        SimpleDateFormat("EEE d MMM · HH:mm", Locale.getDefault()).format(Date(it))
-                    }).joinToString(" · ").takeIf(String::isNotBlank)
-                    ?: tvChannelCountry(channel.channel)?.let { resolveCountryName(it) ?: it }
-                if (subtitle != null) Text(
-                    text = subtitle,
-                    color = Silver,
-                    fontSize = 10.sp,
-                    lineHeight = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (display.status.label.isNotBlank()) Text(display.status.label,
-                color = if (display.status == TvChannelEventStatus.LIVE) Color(0xFF8ED6B1) else Silver,
-                fontSize = 10.sp, maxLines = 1)
-            display.quality?.let { QualityBadge(it) }
-            if (isFavorite) Icon(Icons.Filled.Star, contentDescription = localizedUiText("Favorite channel"), tint = Amber, modifier = Modifier.size(14.dp))
-        }
-    }
-}
-
-@Composable
-private fun EpgTimeHeader(
-    windowStartMs: Long,
-    slotCount: Int,
-    slotMillis: Long,
-    channelColumnWidth: Dp,
-    slotWidth: Dp,
-    nowMs: Long,
-    windowEndMs: Long,
-) {
-    val timelineWidth = slotWidth * slotCount
-    val showNow = windowEndMs > windowStartMs && nowMs in windowStartMs..windowEndMs
-    val nowFraction = ((nowMs - windowStartMs).toFloat() / (windowEndMs - windowStartMs).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-    val badgeWidth = 42.dp.coerceAtMost(timelineWidth)
-    val badgeLeft = (timelineWidth * nowFraction - badgeWidth / 2).coerceIn(0.dp, (timelineWidth - badgeWidth).coerceAtLeast(0.dp))
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(26.dp)
-            .background(Obsidian.copy(alpha = 0.78f)),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .width(channelColumnWidth)
-                .fillMaxHeight()
-                .background(Obsidian.copy(alpha = 0.70f))
-                .padding(horizontal = 16.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Text(
-                text = epgDateFormat.format(Date(windowStartMs)),
-                color = Snow,
-                fontSize = 12.sp,
-                lineHeight = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-        Box(Modifier.width(timelineWidth).fillMaxHeight().testTag("epg_timeline")) {
-        Row {
-            repeat(slotCount) { index ->
-                val slotStart = windowStartMs + index * slotMillis
-                Box(
-                    modifier = Modifier
-                        .width(slotWidth)
-                        .fillMaxHeight()
-                        .background(
-                            if (index % 2 == 0) Charcoal.copy(alpha = 0.34f)
-                            else Graphite.copy(alpha = 0.28f),
-                        ),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    val labelLeft = slotWidth * index + 8.dp
-                    if (!showNow || labelLeft + 40.dp <= badgeLeft || labelLeft >= badgeLeft + badgeWidth) Text(
-                        text = epgTimeFormat.format(Date(slotStart)),
-                        color = Silver,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
-                }
-            }
-        }
-        if (showNow) Box(Modifier.offset(x = badgeLeft).width(badgeWidth).height(20.dp)
-            .align(Alignment.CenterStart).testTag("epg_current_time")
-            .background(Amber, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
-            Text(epgTimeFormat.format(Date(nowMs)), color = Obsidian, fontSize = 11.sp,
-                lineHeight = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-        }
-        }
-    }
-}
-
-@Composable
-private fun EpgChannelRow(
-    rowNumber: Int,
-    channel: EnrichedChannel,
-    cells: List<EpgWindowCell>,
-    channelColumnWidth: Dp,
-    windowStartMs: Long,
-    windowEndMs: Long,
-    timelineWidth: androidx.compose.ui.unit.Dp,
-    canPageForward: Boolean,
-    rowIndex: Int,
-    focusTargetRow: Int,
-    focusTargetCol: Int,
-    focusRequestToken: Int,
-    isFocusEnabled: Boolean,
-    isGuideLoading: Boolean,
-    nowMs: Long,
-    onChannelFocused: (EpgProgramme?) -> Unit,
-    onGridCellFocused: (colIndex: Int) -> Unit,
-    onFocusRequester: (FocusRequester) -> Unit,
-    onChannelPlay: () -> Unit,
-    onProgrammeActions: (EpgProgramme?) -> Unit,
-    onTimeForward: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(EPG_ROW_HEIGHT_DP.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            modifier = Modifier
-                .width(channelColumnWidth)
-                .fillMaxHeight()
-                .background(Obsidian.copy(alpha = 0.44f))
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val channelNumber = channel.channel.channelNumber ?: rowNumber
-            Text(
-                text = channelNumber.toString(),
-                color = Ash,
-                fontSize = 11.sp,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.widthIn(min = 40.dp).testTag("channel_number:$channelNumber"),
-            )
-            TvChannelLogo(channel.channel, size = 26.dp)
-            Text(
-                text = remember(channel.channel) { tvChannelPresentation(channel.channel).title },
-                color = Snow,
-                fontSize = 12.sp,
-                lineHeight = 15.sp,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .padding(start = 8.dp)
-                    .weight(1f),
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .width(timelineWidth)
-                .fillMaxHeight(),
-            horizontalArrangement = Arrangement.Start,
-        ) {
-            val targetColForRow = when {
-                focusTargetCol >= 0 -> focusTargetCol.coerceAtMost(cells.lastIndex)
-                else -> cells.indexOfFirst { nowMs >= it.startMs && nowMs < it.endMs }.takeIf { it >= 0 } ?: 0
-            }
-            cells.forEachIndexed { index, cell ->
-                val cellFraction = ((cell.endMs - cell.startMs).toFloat() / (windowEndMs - windowStartMs).toFloat())
-                    .coerceIn(0f, 1f)
-                val cellWidth = (timelineWidth * cellFraction).coerceAtLeast(1.dp)
-                EpgProgrammeCell(
-                    programme = cell.programme,
-                    fallbackTitle = if (isGuideLoading) "Loading schedule" else "Schedule unavailable",
-                    width = cellWidth,
-                    isNow = cell.isCurrentAt(nowMs),
-                    isLastFocusableCell = index == cells.lastIndex,
-                    canPageForward = canPageForward,
-                    applyFocusTarget = rowIndex == focusTargetRow && index == targetColForRow,
-                    focusRequestToken = focusRequestToken,
-                    isFocusEnabled = isFocusEnabled,
-                    onFocused = { onChannelFocused(cell.programme) },
-                    onCellFocused = { onGridCellFocused(index) },
-                    onFocusRequester = onFocusRequester,
-                    onPlay = {
-                        if (tvProgrammeNeedsDetails(cell.programme, System.currentTimeMillis())) onProgrammeActions(cell.programme)
-                        else onChannelPlay()
-                    },
-                    onOpenActions = { onProgrammeActions(cell.programme) },
-                    onTimeForward = onTimeForward,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EpgProgrammeCell(
-    programme: EpgProgramme?,
-    fallbackTitle: String,
-    width: androidx.compose.ui.unit.Dp,
-    isNow: Boolean,
-    isLastFocusableCell: Boolean,
-    canPageForward: Boolean,
-    applyFocusTarget: Boolean,
-    focusRequestToken: Int,
-    isFocusEnabled: Boolean,
-    onFocused: () -> Unit,
-    onCellFocused: () -> Unit,
-    onFocusRequester: (FocusRequester) -> Unit,
-    onPlay: () -> Unit,
-    onOpenActions: () -> Unit,
-    onTimeForward: () -> Unit,
-) {
-    val cellFocusRequester = remember { FocusRequester() }
-    var isFocused by remember { mutableStateOf(false) }
-
-    // Single focus request per cell: only fires when this cell becomes the
-    // explicit target. The short settle delay lets the LazyColumn compose
-    // the target row before we request focus.
-    LaunchedEffect(focusRequestToken, applyFocusTarget, isFocusEnabled) {
-        if (!isFocusEnabled || !applyFocusTarget) return@LaunchedEffect
-        delay(FOCUS_SETTLE_MS)
-        runCatching { cellFocusRequester.requestFocus() }
-    }
-
-    Surface(
-        onClick = onPlay,
-        modifier = Modifier
-            .width(width)
-            .fillMaxHeight()
-            .padding(horizontal = 4.dp, vertical = 3.dp)
-            .focusRequester(cellFocusRequester)
-            .focusProperties { canFocus = isFocusEnabled }
-            .onFocusChanged {
-                isFocused = it.isFocused
-                if (it.isFocused) {
-                    onFocused()
-                    onCellFocused()
-                    onFocusRequester(cellFocusRequester)
-                }
-            }
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (event.key) {
-                    Key.Menu -> {
-                        onOpenActions()
-                        true
-                    }
-
-                    Key.DirectionRight -> {
-                        if (!isLastFocusableCell) return@onPreviewKeyEvent false
-                        if (canPageForward) {
-                            onTimeForward()
-                            true
+                    val number = station.channelNumber ?: index + 1
+                    val favorite = stableChannelId(station) in favoriteIds
+                    val height = with(density) { (px / 7 + if (index % 7 < px % 7) 1 else 0).toDp() }
+                    Box(Modifier.fillMaxWidth().height(height)) {
+                        if (showGuide) {
+                            val cells = remember(schedule, windowStartMs) { buildWindowCells(schedule, windowStartMs, windowEndMs) }
+                            val selectedCol = if (focusColIndex < 0) cells.indexOfFirst { now in it.startMs until it.endMs }.coerceAtLeast(0)
+                                else focusColIndex.coerceAtMost(cells.lastIndex)
+                            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                                LiveStation(station, remember(station) { tvChannelPresentation(station) }, number,
+                                    favorite, false, selected, Modifier.width(stationWidth))
+                                cells.forEachIndexed { column, cell ->
+                                    LiveProgramme(cell, selected && selectedCol == column, now, isGuideLoading,
+                                        Modifier.weight((cell.endMs - cell.startMs).coerceAtLeast(1L).toFloat() / span))
+                                }
+                            }
                         } else {
-                            false
+                            LiveListRow(item, number, schedule.firstOrNull { now in it.startTime until it.endTime },
+                                schedule.firstOrNull { it.startTime > now }, now, sparse, favorite, selected,
+                                if (selected) Modifier.fillMaxSize() else Modifier.fillMaxSize().listColumns(sparse, alternate = index % 2 == 1))
                         }
+                        if (!selected) Box(Modifier.align(Alignment.BottomStart)
+                            .fillMaxWidth(if (showGuide) .195f else 1f).height(1.dp).background(liveRule))
                     }
-
-                    else -> false
                 }
-            },
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(9.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent,
-            focusedContainerColor = Color.Transparent,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .tvLiquidGlass(isFocused, selected = isNow, cornerRadius = 9.dp, focusScale = 1f, quiet = true)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-        ) {
-            Text(
-                text = programme?.title?.takeIf { it.isNotBlank() } ?: fallbackTitle,
-                color = when {
-                    programme == null -> Silver.copy(alpha = 0.72f)
-                    isFocused || isNow -> Snow
-                    else -> Silver
-                },
-                fontSize = if (isFocused && programme != null) 13.sp else 12.sp,
-                fontWeight = when {
-                    programme == null -> FontWeight.Normal
-                    isFocused -> FontWeight.SemiBold
-                    else -> FontWeight.Medium
-                },
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.CenterStart),
-            )
+            }
+            if (showGuide && fraction in 0f..1f) {
+                val marker = (stationWidth + width * fraction - 1.5.dp).coerceIn(stationWidth, maxWidth - 3.dp)
+                Box(Modifier.offset(x = marker).testTag("epg_current_time_line")
+                    .fillMaxHeight().width(3.dp).background(Color.Black.copy(alpha = .4f))
+                    .padding(horizontal = .6.dp).background(liveGold))
+            }
         }
-    }
-}
-
-internal fun buildWindowCells(
-    programmes: List<EpgProgramme>,
-    windowStartMs: Long,
-    windowEndMs: Long,
-): List<EpgWindowCell> {
-    if (windowEndMs <= windowStartMs) {
-        return listOf(EpgWindowCell(startMs = windowStartMs, endMs = windowStartMs + 1L, programme = null))
-    }
-
-    val cells = mutableListOf<EpgWindowCell>()
-    var cursor = windowStartMs
-    var hadVisibleProgramme = false
-
-    // Feed entries may overlap or repeat. Lay out non-overlapping display slots, while
-    // retaining original programme times for details and replay.
-    guideProgrammeSlots(programmes).forEach { slot ->
-        if (slot.endTime <= windowStartMs) return@forEach
-        if (slot.startTime >= windowEndMs) return@forEach
-        val start = slot.startTime.coerceAtLeast(windowStartMs)
-        val end = slot.endTime.coerceAtMost(windowEndMs)
-        if (end <= start) return@forEach
-        hadVisibleProgramme = true
-        if (start > cursor) {
-            cells += EpgWindowCell(
-                startMs = cursor,
-                endMs = start,
-                programme = null,
-            )
-        }
-        cells += EpgWindowCell(
-            startMs = start,
-            endMs = end,
-            programme = slot.programme,
-        )
-        cursor = end
-    }
-
-    if (!hadVisibleProgramme) {
-        return listOf(EpgWindowCell(startMs = windowStartMs, endMs = windowEndMs, programme = null))
-    }
-
-    if (cursor < windowEndMs) {
-        cells += EpgWindowCell(
-            startMs = cursor,
-            endMs = windowEndMs,
-            programme = null,
-        )
-    }
-    return if (cells.isEmpty()) {
-        listOf(EpgWindowCell(startMs = windowStartMs, endMs = windowEndMs, programme = null))
-    } else {
-        cells
     }
 }

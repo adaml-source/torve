@@ -262,12 +262,35 @@ private fun FormatBadge(label: String, detail: String?, logo: Int?) {
 }
 
 @Composable
+internal fun BoxScope.TvAudioSyncControls(
+    draft: androidx.compose.runtime.MutableIntState,
+    onPreview: (Int) -> Unit,
+    onDone: () -> Unit,
+) {
+    // Only the strip observes repeated D-pad changes. Commit preferences once on Save or Back.
+    // Use the latest value even if multiple repeats arrive within one frame.
+    fun step(delta: Int) {
+        val next = (draft.intValue + delta).coerceIn(-2000, 2000)
+        if (next != draft.intValue) {
+            draft.intValue = next
+            onPreview(next)
+        }
+    }
+    TvStreamingSyncBar(
+        title = androidx.compose.ui.res.stringResource(com.torve.android.R.string.player_audio_delay),
+        value = draft.intValue,
+        doneLabel = androidx.compose.ui.res.stringResource(com.torve.android.R.string.common_save),
+        onStep = ::step,
+        onDone = onDone,
+    )
+}
+
+@Composable
 internal fun BoxScope.TvStreamingSyncBar(
     title: String,
     value: Int,
-    limits: IntRange,
     doneLabel: String,
-    onChange: (Int) -> Unit,
+    onStep: (Int) -> Unit,
     onDone: () -> Unit,
 ) {
     val requester = remember { FocusRequester() }
@@ -306,7 +329,7 @@ internal fun BoxScope.TvStreamingSyncBar(
                     Key.DirectionRight -> 50
                     else -> return@onPreviewKeyEvent false
                 }
-                if (event.type == KeyEventType.KeyDown) onChange((value + adjustment).coerceIn(limits))
+                if (event.type == KeyEventType.KeyDown) onStep(adjustment)
                 true
             }
             .background(Color(0xAD17231B), shape)

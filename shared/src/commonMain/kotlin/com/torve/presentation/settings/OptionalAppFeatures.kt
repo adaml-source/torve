@@ -49,6 +49,8 @@ suspend fun PreferencesRepository.readOptionalAppFeatures() = OptionalAppFeature
 suspend fun PreferencesRepository.isHealthProviderEnabled(providerKey: String, category: ProviderHealthCategory? = null): Boolean = when {
     category == ProviderHealthCategory.IPTV || category == ProviderHealthCategory.EPG -> isAppFeatureEnabled(OptionalAppFeature.CHANNELS)
     category == ProviderHealthCategory.REQUEST_MANAGER -> isAppFeatureEnabled(OptionalAppFeature.ARR_STACK)
+    providerKey == "library:emby" || providerKey == "library:plex" -> true
+    providerKey == "library:jellyfin" -> isAppFeatureEnabled(OptionalAppFeature.JELLYFIN)
     category == ProviderHealthCategory.PLEX_JELLYFIN -> isAppFeatureEnabled(OptionalAppFeature.JELLYFIN) ||
         hasPlexServerPreference()
     providerKey.startsWith("iptv:") -> isAppFeatureEnabled(OptionalAppFeature.CHANNELS)

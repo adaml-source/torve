@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_settings_playlist_edit">Modifica playlist</string>
+    <string name="tv_settings_playlist_saving">Salvataggio…</string>
+    <string name="tv_settings_playlist_saved">Playlist aggiornata</string>
+    <string name="tv_settings_playlist_new_password">Nuova password</string>
+    <string name="tv_settings_playlist_keep_password">Lascia vuoto per mantenere la password salvata.</string>
+    <string name="tv_menu_play_trailer">Guarda trailer</string>
+    <string name="tv_preview_trailers">Riproduci trailer nell’anteprima</string>
+    <string name="tv_preview_trailers_hint">Premi Riproduci/Pausa per passare a schermo intero. Premi Indietro per tornare alla scheda.</string>
+    <string name="tv_preview_trailers_on">Attiva trailer nell’anteprima</string>
+    <string name="tv_preview_trailers_off">Disattiva trailer nell’anteprima</string>
+    <string name="tv_preview_sound">Audio dei trailer in anteprima</string>
+    <string name="tv_preview_sound_on">Attiva audio dei trailer</string>
+    <string name="tv_preview_sound_off">Silenzia trailer</string>
+    <string name="tv_preview_delay">Attesa prima del trailer</string>
+    <string name="tv_preview_now">Subito</string>
+    <string name="tv_preview_youtube">Usa YouTube come alternativa</string>
+    <string name="tv_preview_source_hint">Torve dà la precedenza ai trailer dei tuoi server. Se non ce ne sono e YouTube è disattivato, resta visibile la locandina. Puoi scegliere Guarda trailer dal menu.</string>
+</resources>

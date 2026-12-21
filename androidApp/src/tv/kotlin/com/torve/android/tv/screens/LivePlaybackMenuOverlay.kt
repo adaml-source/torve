@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
@@ -199,6 +200,7 @@ internal fun LivePlaybackMenuOverlay(
     onSelectAudioOutputMode: (LiveAudioOutputMode) -> Unit,
     onSelectBufferSize: (LiveBufferPreset) -> Unit,
     onSelectSleepTimer: (Int?) -> Unit,
+    onLock: () -> Unit,
 ) {
     var openPanel by remember { mutableStateOf<LiveOsdPanel?>(null) }
     var focusedControlId by remember { mutableStateOf(LivePlaybackOsdPolicy.DEFAULT_CONTROL_ID) }
@@ -325,7 +327,7 @@ internal fun LivePlaybackMenuOverlay(
         add(LiveOsdControl("audio", "Audio", selectedAudio?.language ?: selectedAudio?.label ?: "Auto", Icons.Filled.Audiotrack, onClick = { showPanel(LiveOsdPanel.AUDIO) }))
         add(LiveOsdControl("subtitles", "Subtitles", selectedSubtitle?.language ?: selectedSubtitle?.label ?: "Off", Icons.Filled.Subtitles, onClick = { showPanel(LiveOsdPanel.SUBTITLES) }))
         add(LiveOsdControl("sync", "Sync", formatDelayMs(subtitleDelayMs), Icons.Filled.Sync, onClick = { showPanel(LiveOsdPanel.SUBTITLE_DELAY) }))
-        add(LiveOsdControl("aspect", "Aspect", selectedAspect, Icons.Filled.AspectRatio, onClick = { showPanel(LiveOsdPanel.ASPECT_RATIO) }))
+        add(LiveOsdControl("aspect", "Video", if (selectedPictureFormatKey == "source") "Fit" else selectedAspect, Icons.Filled.AspectRatio, onClick = { showPanel(LiveOsdPanel.ASPECT_RATIO) }))
         add(LiveOsdControl("timer", "Timer", sleepTimerRemainingLabel ?: "Off", Icons.Filled.Timer, onClick = { showPanel(LiveOsdPanel.SLEEP_TIMER) }))
         add(
             LiveOsdControl(
@@ -339,7 +341,7 @@ internal fun LivePlaybackMenuOverlay(
         add(
             LiveOsdControl(
                 "stream",
-                "Stream",
+                "More",
                 resolutionLabel.ifBlank { selectedBufferPreset.label },
                 Icons.Filled.Settings,
                 onClick = { showPanel(LiveOsdPanel.STREAM) },
@@ -354,6 +356,7 @@ internal fun LivePlaybackMenuOverlay(
                 onClick = { showPanel(LiveOsdPanel.INFO) },
             ),
         )
+        add(LiveOsdControl("lock", "Lock", "Back to unlock", Icons.Filled.Lock, onClick = onLock))
         if (pipSupported) {
             add(
                 LiveOsdControl("pip", "Picture in picture", "Open", Icons.Filled.PictureInPicture) {

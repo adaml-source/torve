@@ -44,6 +44,42 @@ object EpgCorrectionApplier {
         val correctedProgrammes: List<EpgProgramme>,
     )
 
+    /** Both the main guide and the player call this with raw, playlist-scoped
+     * buckets. Resolve an explicit remap before aliases, then shift exactly once.
+     * A missing bucket can still be in the indexed DB outside the warm snapshot. */
+    internal suspend fun resolveSchedules(
+        playlistId: String,
+        channels: List<EnrichedChannel>,
+        correction: EpgCorrection?,
+        readRaw: suspend (String) -> List<EpgProgramme>,
+    ): Map<String, List<EpgProgramme>> {
+        val settings = correction?.takeIf { it.playlistId == playlistId }
+        val schedules = mutableMapOf<String, List<EpgProgramme>>()
+        val buckets = mutableMapOf<String, List<EpgProgramme>>()
+        for (row in channels) {
+            val channel = row.channel
+            if (channel.playlistId.isNotBlank() && channel.playlistId != playlistId) continue
+            val own = canonicalEpgChannelKey(playlistId, channel) ?: continue
+            if (own in schedules) continue
+            val mapped = resolveLookupKey(own, playlistId, row, settings?.tvgIdRemap.orEmpty())
+            val keys = if (mapped != own) listOf(mapped)
+                else com.torve.domain.model.LiveTvEpgResolver.lookupKeys(playlistId, channel)
+            for (key in keys) {
+                val programmes = buckets.getOrPut(key) {
+                    val raw = readRaw(key).filter { it.endTime > it.startTime }
+                        .sortedWith(compareBy<EpgProgramme> { it.startTime }.thenByDescending { it.endTime })
+                        .distinctBy { it.startTime }
+                    applyEpgOffset(raw, settings?.offsetMinutes ?: 0)
+                }
+                if (programmes.isNotEmpty()) {
+                    schedules[own] = programmes
+                    break
+                }
+            }
+        }
+        return schedules
+    }
+
     fun apply(
         playlistId: String,
         channels: List<EnrichedChannel>,

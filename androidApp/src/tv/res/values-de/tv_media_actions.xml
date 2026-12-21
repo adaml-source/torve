@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_settings_playlist_edit">Playlist bearbeiten</string>
+    <string name="tv_settings_playlist_saving">Wird gespeichert…</string>
+    <string name="tv_settings_playlist_saved">Playlist aktualisiert</string>
+    <string name="tv_settings_playlist_new_password">Neues Passwort</string>
+    <string name="tv_settings_playlist_keep_password">Leer lassen, um das gespeicherte Passwort zu behalten.</string>
+</resources>

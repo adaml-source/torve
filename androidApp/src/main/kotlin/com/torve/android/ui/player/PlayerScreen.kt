@@ -304,6 +304,7 @@ fun PlayerScreen(
     // isInPipMode is a Compose mutableStateOf — reads trigger recomposition automatically.
     val isInPip = ActivePlaybackState.isInPipMode
     var showControls by remember { mutableStateOf(true) }
+    val controlsReveal = remember { TvControlsReveal() }
     var orientationRotateFrom by remember { mutableStateOf<Int?>(null) }
     // Hide controls in PiP; restore when leaving PiP.
     LaunchedEffect(isInPip) {
@@ -619,6 +620,7 @@ fun PlayerScreen(
         }
     }
 
+    val audioDraft = remember(engine, playbackPrefsKey) { mutableIntStateOf(0) }
     val playbackAuthentication = remember(engine) {
         (engine as? ExoPlayerEngine)?.playbackRequestAuthentication
             ?: com.torve.android.files.PlaybackRequestAuthentication()
@@ -715,7 +717,7 @@ fun PlayerScreen(
             currentSeasonNumber == season && currentEpisodeNumber == episode && currentUrl == session.original.url &&
             replayIds.currentDataUserId() == session.owner && seekMark == seekSuppressionUntilMs &&
             playbackAuthentication.qualityFor(currentUrl, session.owner) === session.plan &&
-            (!stalled || (session.autoReduce && player.playWhenReady && !isSeekSuppressionActive() &&
+            (!stalled || (!showAudioDelayDialog && session.autoReduce && player.playWhenReady && !isSeekSuppressionActive() &&
                 session.stalled && !session.policy.manual))
         if (!valid()) return
         session.capture(audioTracks, subtitleTracks)
@@ -731,7 +733,7 @@ fun PlayerScreen(
     plexQuality?.let { session ->
         if (engine is ExoPlayerEngine) {
             MonitorPlexQuality(session, engine, allowed = {
-                !playerExitInFlight && !isSeeking && !showResumePrompt && !isSeekSuppressionActive() &&
+                !playerExitInFlight && !isSeeking && !showResumePrompt && !showAudioDelayDialog && !isSeekSuppressionActive() &&
                     errorMessage == null && replayIds.currentDataUserId() == session.owner &&
                     currentUrl == session.original.url
             }, reduce = { choosePlex(it, false, true) }, restore = { restorePlex() })
@@ -1170,23 +1172,24 @@ fun PlayerScreen(
         },
     )
 
+    fun applyTvAudioDelay(value: Int) {
+        if (engine.getAudioDelay() == value) return
+        markUserSeekActivity()
+        engine.setAudioDelay(value)
+    }
+
     fun finishTvAudioDelay() {
         showAudioDelayDialog = false
         showControls = false
-        engine.setAudioDelay(audioDelayMs)
+        if (audioDraft.intValue != audioDelayMs) markUserSeekActivity()
+        audioDelayMs = audioDraft.intValue
+        applyTvAudioDelay(audioDelayMs)
     }
 
     fun finishTvSubtitleDelay() {
         showSubtitleDelayDialog = false
         showControls = false
         engine.setSubtitleDelay(subtitleDelayMs)
-    }
-
-    LaunchedEffect(engine, isTv, showAudioDelayDialog, audioDelayMs) {
-        if (isTv && showAudioDelayDialog) {
-            delay(140)
-            engine.setAudioDelay(audioDelayMs)
-        }
     }
 
     LaunchedEffect(engine, isTv, showSubtitleDelayDialog, subtitleDelayMs) {
@@ -2237,9 +2240,26 @@ fun PlayerScreen(
         else -> (engine as? ExoPlayerEngine)?.getPlaybackRuntimeInfo()
     }
     val supportsLiveBufferControl = isLiveChannelPlayback && engine is ExoPlayerEngine
-    val displayedCurrentProgramme = activeReplayProgramme ?: livePlaybackContext.currentProgramme
+    val mobileStation = livePlaybackContext.currentChannel
+    val currentListings by androidx.compose.runtime.key(mobileStation,channelsState.selectedPlaylistId) { androidx.compose.runtime.produceState<List<com.torve.domain.model.EpgProgramme>>(
+        emptyList(), mobileStation, channelsState.selectedPlaylistId, channelsState.guideProgrammes, channelsState.epgState,
+    ) {
+        value = emptyList()
+        if (!isTv && mobileStation != null && isLiveChannelPlayback) {
+            val owner = mobileStation.playlistId.ifBlank { channelsState.selectedPlaylistId.orEmpty() }
+            val cached = com.torve.domain.model.programmesForEpgChannel(channelsState.guideProgrammes,owner,mobileStation)
+            value = cached
+            val direct = channelsViewModel.getProgrammesForChannelsDirect(owner,listOf(com.torve.domain.model.EnrichedChannel(mobileStation)))
+            value = (com.torve.domain.model.programmesForEpgChannel(direct,owner,mobileStation) + cached)
+                .distinctBy { it.startTime }.sortedBy { it.startTime }
+        }
+    }
+    }
+    val liveTime = System.currentTimeMillis()
+    val displayedCurrentProgramme = activeReplayProgramme ?: currentListings.firstOrNull { liveTime in it.startTime until it.endTime }
+        ?: livePlaybackContext.currentProgramme?.takeIf { liveTime in it.startTime until it.endTime }
     val displayedNextProgramme = if (activeReplayProgramme == null) {
-        livePlaybackContext.nextProgramme
+        currentListings.firstOrNull { it.startTime > liveTime } ?: livePlaybackContext.nextProgramme?.takeIf { it.startTime > liveTime }
     } else {
         null
     }
@@ -2396,16 +2416,34 @@ fun PlayerScreen(
         mobileSheetLoading = true
         mobileSheetError = null
         try {
-            val channels = channelsViewModel.getChannelsForCategoryDirect(playlistId, categoryName)
+            val channels = withContext(Dispatchers.IO) {
+                channelsViewModel.getChannelsForCategoryDirect(playlistId, categoryName)
+            }.ifEmpty { listOfNotNull(livePlaybackContext.currentEnrichedChannel) }
             mobileCategoryChannels = channels
-            mobileGuideProgrammes = if (
-                sheet == MobilePlaybackSheet.Guide ||
-                sheet == MobilePlaybackSheet.CurrentChannelGuide
-            ) {
-                channelsViewModel.getProgrammesForChannelsDirect(playlistId, channels)
-            } else {
-                emptyMap()
+            mobileSheetLoading = false
+            val cached = channelsState.guideProgrammes
+            val direct = mutableMapOf<String,List<com.torve.domain.model.EpgProgramme>>()
+            val first = channels.filter { it.channel.url==currentUrl }.plus(channels.take(32)).distinct()
+            val remaining = channels - first.toSet()
+            for (batch in listOf(first, remaining)) {
+                if (batch.isEmpty()) continue
+                direct.putAll(channelsViewModel.getProgrammesForChannelsDirect(playlistId,batch))
+                val snapshot = withContext(Dispatchers.Default) {
+                    val now=System.currentTimeMillis()
+                    val map = cached + direct
+                    val items = channels.map { item ->
+                        val entries = com.torve.domain.model.programmesForEpgChannel(map,playlistId,item.channel)
+                        item.copy(currentProgramme=entries.firstOrNull { now in it.startTime until it.endTime }
+                            ?: item.currentProgramme?.takeIf { now in it.startTime until it.endTime },
+                            nextProgramme=entries.firstOrNull { it.startTime > now } ?: item.nextProgramme?.takeIf { it.startTime > now })
+                    }
+                    items to map
+                }
+                mobileCategoryChannels=snapshot.first
+                mobileGuideProgrammes=snapshot.second
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             mobileCategoryChannels = emptyList()
             mobileGuideProgrammes = emptyMap()
@@ -2462,6 +2500,22 @@ fun PlayerScreen(
                 if (isTv && keyEvent.key == Key.Back) {
                     if (keyEvent.type == KeyEventType.KeyUp) handleTvBack()
                     return@onPreviewKeyEvent true
+                }
+                if (isTv && (keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)) {
+                    val native = keyEvent.nativeKeyEvent
+                    val canReveal = !showControls && !playerModalVisible &&
+                        !segmentActionOwnsActivationKey(isTv, focusCoordinator.currentRegion, keyEvent.key)
+                    if (controlsReveal.consume(
+                            keyCode = native.keyCode,
+                            down = keyEvent.type == KeyEventType.KeyDown,
+                            repeated = native.repeatCount > 0,
+                            canReveal = canReveal,
+                        ) {
+                            resetSeekAcceleration()
+                            showControls = true
+                            controlsInteractionTick++
+                        }
+                    ) return@onPreviewKeyEvent true
                 }
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 // The remote Menu key must always expose the full, focusable playback
@@ -2595,12 +2649,8 @@ fun PlayerScreen(
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         resetSeekAcceleration()
-                        if (isTv) {
-                            // First OK press shows controls; user then presses play/pause explicitly
-                            showControls = true
-                        } else {
-                            togglePlayback()
-                        }
+                        // TV reveal gestures are consumed before dispatch to focused controls.
+                        if (!isTv) togglePlayback()
                         true
                     }
                     Key.Spacebar, Key.MediaPlayPause -> {
@@ -2847,6 +2897,7 @@ fun PlayerScreen(
                     onAudioDelay = {
                         showTrackDialog = false
                         showControls = false
+                        audioDraft.intValue = audioDelayMs
                         showAudioDelayDialog = true
                     },
                     onDownloadSubtitles = {
@@ -2916,14 +2967,7 @@ fun PlayerScreen(
         if (showAudioDelayDialog) {
             if (isTv) {
                 RegisterFocusRegion(focusCoordinator, PlaybackFocusRegion.AudioDelayOverlay) { true }
-                TvStreamingSyncBar(
-                    title = stringResource(R.string.player_audio_delay),
-                    value = audioDelayMs,
-                    limits = -2000..2000,
-                    doneLabel = stringResource(R.string.common_save),
-                    onChange = { audioDelayMs = it },
-                    onDone = ::finishTvAudioDelay,
-                )
+                TvAudioSyncControls(audioDraft, onPreview = ::applyTvAudioDelay, onDone = ::finishTvAudioDelay)
             } else {
                 AudioDelayDialog(
                     currentDelayMs = audioDelayMs,
@@ -2945,9 +2989,8 @@ fun PlayerScreen(
             TvStreamingSyncBar(
                 title = localizedUiText("Subtitle delay"),
                 value = subtitleDelayMs,
-                limits = -10000..10000,
                 doneLabel = stringResource(R.string.common_save),
-                onChange = { subtitleDelayMs = it },
+                onStep = { subtitleDelayMs = (subtitleDelayMs + it).coerceIn(-10000, 10000) },
                 onDone = ::finishTvSubtitleDelay,
             )
         }
@@ -3179,7 +3222,7 @@ fun PlayerScreen(
             PausedVideoDetails(playbackMetadata?.mediaItem, currentTitle, currentSeasonNumber, currentEpisodeNumber,
                 if (showOverview) PlaybackMetadataStore.synopsis(replayOwner, mediaId, parsedMediaType,
                     currentSeasonNumber, currentEpisodeNumber)?.overview else null,
-                currentPosition, duration, playbackSpeed, isTv)
+                currentPosition, duration, playbackSpeed, isTv, settingsState.ratingPrefs, replayOwner)
         }
         if (isTv) {
             val speedOptions = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)

@@ -99,6 +99,7 @@ private fun TvProfilesContent(onBack: () -> Unit, onSwitched: () -> Unit, onCont
         var pin by remember(profile.id) { mutableStateOf("") }
         var pinEdited by remember { mutableStateOf(false) }
         var rating by remember(profile.id) { mutableStateOf(profile.maxContentRating) }
+        var showRatings by remember(profile.id) { mutableStateOf(false) }
         TvWorkflowDialog(stringResource(R.string.flow_manage_named, profile.name), { if (!state.isSavingProfile) {
             editing = null; viewModel.dismissEditDialog(); viewModel.clearError()
         } }, origin) {
@@ -109,7 +110,8 @@ private fun TvProfilesContent(onBack: () -> Unit, onSwitched: () -> Unit, onCont
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TvWorkflowAction(stringResource(R.string.flow_rating_named, rating?.label ?: stringResource(R.string.flow_all_ratings)), {
                     val choices = listOf<ContentRating?>(null) + ContentRating.entries
-                    rating = choices[(choices.indexOf(rating) + 1) % choices.size]
+                    if (fireSettings) showRatings = true
+                    else rating = choices[(choices.indexOf(rating) + 1) % choices.size]
                 })
                 if (!profile.pin.isNullOrBlank()) TvWorkflowAction(stringResource(R.string.flow_pin_remove), { pin = ""; pinEdited = true })
             }
@@ -117,6 +119,14 @@ private fun TvProfilesContent(onBack: () -> Unit, onSwitched: () -> Unit, onCont
             TvWorkflowAction(stringResource(R.string.flow_save_changes), {
                 viewModel.saveProfile(profile.id, name, rating, pin, pinEdited)
             }, subtitle = if (state.isSavingProfile) stringResource(R.string.flow_saving) else null)
+        }
+        if (showRatings) {
+            val choices = listOf<ContentRating?>(null) + ContentRating.entries
+            val all = stringResource(R.string.flow_all_ratings)
+            TvSettingsChoiceDialog(TvSettingsChoice("Age limit", rating?.name.orEmpty(),
+                choices.map { it?.name.orEmpty() to (it?.label ?: all) }) { name ->
+                rating = choices.firstOrNull { it?.name == name }
+            }) { showRatings = false }
         }
     }
     state.pinPromptProfileId?.let { id ->

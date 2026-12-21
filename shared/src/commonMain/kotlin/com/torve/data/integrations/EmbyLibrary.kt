@@ -81,6 +81,24 @@ class EmbyLibrary(
             mapOf(HttpHeaders.Authorization to session.authorization, "X-Emby-Token" to session.token))
     }
 
+    /** Use the current user's endpoint. Public server info cannot validate a session. */
+    suspend fun probeSavedServers(): com.torve.domain.integrations.ConnectionProbeResult? = users.withPersonalDataScope {
+        if (!allowed()) return@withPersonalDataScope null
+        val current = sessions()
+        for (session in current) {
+            val result = authenticatedProbe {
+                http.get("${session.apiBase}/Users/${session.userId.safeId()}") {
+                    header(HttpHeaders.Authorization, session.authorization)
+                    header("X-Emby-Token", session.token)
+                }.status
+            }
+            users.checkPersonalScope()
+            if (!allowed() || current != sessions()) return@withPersonalDataScope null
+            if (result != com.torve.domain.integrations.ConnectionProbeResult.CONNECTED) return@withPersonalDataScope result
+        }
+        com.torve.domain.integrations.ConnectionProbeResult.CONNECTED.takeIf { current.isNotEmpty() }
+    }
+
     suspend fun serverUrl(): String? = servers().firstOrNull()?.url
 
     suspend fun libraryPage(serverUrl: String, parentId: String?, offset: Int): EmbyLibraryPage? = users.withPersonalDataScope {

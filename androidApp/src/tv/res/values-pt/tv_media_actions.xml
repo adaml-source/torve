@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_settings_playlist_edit">Editar playlist</string>
+    <string name="tv_settings_playlist_saving">Salvando…</string>
+    <string name="tv_settings_playlist_saved">Playlist atualizada</string>
+    <string name="tv_settings_playlist_new_password">Nova senha</string>
+    <string name="tv_settings_playlist_keep_password">Deixe em branco para manter a senha salva.</string>
+    <string name="tv_menu_play_trailer">Ver trailer</string>
+    <string name="tv_preview_trailers">Reproduzir trailers na prévia</string>
+    <string name="tv_preview_trailers_hint">Pressione Reproduzir/Pausar na prévia para abrir em tela cheia. Pressione Voltar para retornar ao cartão.</string>
+    <string name="tv_preview_trailers_on">Ativar trailers na prévia</string>
+    <string name="tv_preview_trailers_off">Desativar trailers na prévia</string>
+    <string name="tv_preview_sound">Som dos trailers na prévia</string>
+    <string name="tv_preview_sound_on">Ativar som dos trailers</string>
+    <string name="tv_preview_sound_off">Silenciar trailers</string>
+    <string name="tv_preview_delay">Espera antes do trailer</string>
+    <string name="tv_preview_now">Imediatamente</string>
+    <string name="tv_preview_youtube">Usar YouTube como alternativa</string>
+    <string name="tv_preview_source_hint">O Torve prioriza trailers dos seus servidores. Se não houver um trailer e o YouTube estiver desativado, o pôster permanece visível. Você pode escolher Ver trailer no menu.</string>
+</resources>

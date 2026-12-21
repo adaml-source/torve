@@ -28,13 +28,19 @@ internal fun mergeTvTitleSearch(query: String, results: List<MediaItem>, suggest
 internal suspend fun MetadataRepository.searchTvTitles(
     query: String,
     type: String?,
+    known: List<MediaItem>? = null,
     onResults: (List<MediaItem>, PagedResult?) -> Unit,
 ) = coroutineScope {
     var page: PagedResult? = null
     var suggestions = emptyList<MediaItem>()
     var searchFailure: Exception? = null
+    val match = known?.let { FireTitleMatch(query) }
+    val local = match?.ranked(emptyList(), known.orEmpty().take(120), type).orEmpty()
+    fun merged() = match?.ranked(page?.items.orEmpty(), suggestions + local, type)
+        ?: mergeTvTitleSearch(query, page?.items.orEmpty(), suggestions)
     fun publish() {
-        if (page != null || suggestions.isNotEmpty()) onResults(mergeTvTitleSearch(query, page?.items.orEmpty(), suggestions), page)
+        val titles = merged()
+        if (page != null || titles.isNotEmpty()) onResults(titles, page)
     }
     val completionJob = launch {
         try {
@@ -48,5 +54,54 @@ internal suspend fun MetadataRepository.searchTvTitles(
         publish()
     } catch (e: CancellationException) { throw e } catch (e: Exception) { searchFailure = e }
     completionJob.join()
-    if (page == null && suggestions.isEmpty()) searchFailure?.let { throw it }
+    if (page == null && merged().isEmpty()) searchFailure?.let { throw it }
+    // A fallback supplements the original first page. It must not change its paging cursor.
+    val anchor = match?.anchor()
+    if (match != null && page != null && anchor != null && merged().none { (match.rank(it.title) ?: 99) <= 3 }) {
+        try {
+            val candidates = withTimeoutOrNull(1_500) { searchMultiPaged(anchor, 1, type).items }.orEmpty()
+            if (candidates.isNotEmpty()) { suggestions = suggestions + candidates; publish() }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* Keep the original result set. */ }
+    }
+}
+
+/** One profile-scoped, cancellable query. Keep existing catalogue permissions and caches. */
+internal fun MetadataRepository.fireTitleCompletions(
+    text: String, type: String?, known: List<MediaItem>, allowed: (MediaItem) -> Boolean,
+): kotlinx.coroutines.flow.Flow<List<MediaItem>> = kotlinx.coroutines.flow.channelFlow {
+    val matcher = FireTitleMatch(text)
+    val local = matcher.ranked(emptyList(), known.take(120), type)
+    if (local.isNotEmpty()) send(local.filter(allowed))
+    var remote = emptyList<MediaItem>()
+    var page = emptyList<MediaItem>()
+    fun publish() {
+        val titles = matcher.ranked(emptyList(), page + remote + local, type).filter(allowed)
+        if (titles.isNotEmpty()) trySend(titles)
+    }
+    val job = launch {
+        try {
+            withTimeoutOrNull(1_800) {
+                titleSuggestions(text, type).collect { remote = it; publish() }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* A slow completion service never replaces a local match. */ }
+    }
+    try {
+        // The Torve backend may have title completions disabled. Reuse its first page on submit.
+        if (text.length >= 3) {
+            page = searchMultiPaged(text, 1, type).items
+            publish()
+        }
+    } catch (cancelled: CancellationException) { throw cancelled }
+    catch (_: Exception) { /* The other source can still return suggestions. */ }
+    job.join()
+    val anchor = matcher.anchor()
+    if (anchor != null && page.isEmpty() && remote.isEmpty() && local.isEmpty()) {
+        try {
+            page = withTimeoutOrNull(900) { searchMultiPaged(anchor, 1, type).items }.orEmpty()
+            publish()
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* A missing hint should not interrupt input. */ }
+    }
 }

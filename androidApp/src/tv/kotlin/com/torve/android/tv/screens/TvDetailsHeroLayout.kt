@@ -109,8 +109,8 @@ internal fun TvDetailsScrollViewport(
             }
         }
     }
-    LaunchedEffect(listState, headerFocused.value, reduceMotion) {
-        if (!headerFocused.value) return@LaunchedEffect
+    LaunchedEffect(listState, headerFocused.value || currentSeasonFocus(), reduceMotion) {
+        if (!headerFocused.value && !currentSeasonFocus()) return@LaunchedEffect
         withFrameNanos { }
         if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
             if (reduceMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0)
@@ -118,7 +118,7 @@ internal fun TvDetailsScrollViewport(
     }
     val headerFocus = Modifier.onFocusChanged { headerFocused.value = it.hasFocus }.focusGroup()
     CompositionLocalProvider(LocalBringIntoViewSpec provides scroll) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = contentPadding) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(bottom = 38.dp), contentPadding = contentPadding) {
             content(headerFocus)
         }
     }

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_settings_playlist_edit">Modifier la playlist</string>
+    <string name="tv_settings_playlist_saving">Enregistrement…</string>
+    <string name="tv_settings_playlist_saved">Playlist mise à jour</string>
+    <string name="tv_settings_playlist_new_password">Nouveau mot de passe</string>
+    <string name="tv_settings_playlist_keep_password">Laissez vide pour conserver le mot de passe enregistré.</string>
+    <string name="tv_menu_play_trailer">Voir la bande-annonce</string>
+    <string name="tv_preview_trailers">Lire les bandes-annonces dans l’aperçu</string>
+    <string name="tv_preview_trailers_hint">Appuyez sur Lecture/Pause pour passer en plein écran, puis sur Retour pour revenir à la fiche.</string>
+    <string name="tv_preview_trailers_on">Activer les bandes-annonces dans l’aperçu</string>
+    <string name="tv_preview_trailers_off">Désactiver les bandes-annonces dans l’aperçu</string>
+    <string name="tv_preview_sound">Son des bandes-annonces dans l’aperçu</string>
+    <string name="tv_preview_sound_on">Activer le son des bandes-annonces</string>
+    <string name="tv_preview_sound_off">Couper le son des bandes-annonces</string>
+    <string name="tv_preview_delay">Délai avant la bande-annonce</string>
+    <string name="tv_preview_now">Immédiatement</string>
+    <string name="tv_preview_youtube">Autoriser YouTube en secours</string>
+    <string name="tv_preview_source_hint">Torve privilégie les bandes-annonces de vos serveurs. Si aucune n’est disponible et que YouTube est désactivé, l’affiche reste visible. Vous pouvez choisir Voir la bande-annonce dans le menu.</string>
+</resources>

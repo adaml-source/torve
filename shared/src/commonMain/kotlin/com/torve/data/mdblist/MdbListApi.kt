@@ -7,11 +7,19 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
 import kotlinx.serialization.json.*
 
 data class MdbListPage(val items: List<MdbListItem>, val hasMore: Boolean)
+
+// Error bodies and request URLs may contain private data or the API key.
+internal class MdbListHttpFailure(val status: Int) : Exception("MDBList HTTP $status")
+
+private fun HttpResponse.requireListSuccess() {
+    if (!status.isSuccess()) throw MdbListHttpFailure(status.value)
+}
 
 class MdbListApi(private val httpClient: HttpClient) {
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
@@ -44,10 +52,7 @@ class MdbListApi(private val httpClient: HttpClient) {
             parameter("unified", true)
             parameter("append_to_response", "poster,description,ratings")
         }
-        if (!response.status.isSuccess()) {
-            val body = try { response.bodyAsText().take(200) } catch (_: Exception) { "" }
-            throw Exception("MDBList API error ${response.status.value}: $body")
-        }
+        response.requireListSuccess()
         val root = json.parseToJsonElement(response.bodyAsText())
         val entries: List<Pair<JsonElement, String?>> = when (root) {
             is JsonArray -> root.map { it to null }
@@ -75,11 +80,8 @@ class MdbListApi(private val httpClient: HttpClient) {
         val response = httpClient.get("$BASE_URL/lists/$listId") {
             parameter("apikey", apiKey)
         }
-        if (!response.status.isSuccess()) {
-            val body = try { response.bodyAsText().take(200) } catch (_: Exception) { "" }
-            throw Exception("MDBList API error ${response.status.value}: $body")
-        }
-        return response.body()
+        response.requireListSuccess()
+        return json.decodeFromString(response.bodyAsText())
     }
 
     suspend fun searchLists(query: String, apiKey: String): List<MdbListInfo> {
@@ -87,22 +89,16 @@ class MdbListApi(private val httpClient: HttpClient) {
             parameter("apikey", apiKey)
             parameter("query", query)
         }
-        if (!response.status.isSuccess()) {
-            val body = try { response.bodyAsText().take(200) } catch (_: Exception) { "" }
-            throw Exception("MDBList API error ${response.status.value}: $body")
-        }
-        return response.body()
+        response.requireListSuccess()
+        return json.decodeFromString(response.bodyAsText())
     }
 
     suspend fun getUserLists(apiKey: String): List<MdbListInfo> {
         val response = httpClient.get("$BASE_URL/lists/user") {
             parameter("apikey", apiKey)
         }
-        if (!response.status.isSuccess()) {
-            val body = try { response.bodyAsText().take(200) } catch (_: Exception) { "" }
-            throw Exception("MDBList API error ${response.status.value}: $body")
-        }
-        return response.body()
+        response.requireListSuccess()
+        return json.decodeFromString(response.bodyAsText())
     }
 
     suspend fun getTopLists(apiKey: String, limit: Int = 25): List<MdbListInfo> {
@@ -110,11 +106,8 @@ class MdbListApi(private val httpClient: HttpClient) {
             parameter("apikey", apiKey)
             parameter("limit", limit)
         }
-        if (!response.status.isSuccess()) {
-            val body = try { response.bodyAsText().take(200) } catch (_: Exception) { "" }
-            throw Exception("MDBList API error ${response.status.value}: $body")
-        }
-        return response.body()
+        response.requireListSuccess()
+        return json.decodeFromString(response.bodyAsText())
     }
 
     suspend fun getRatings(imdbId: String, apiKey: String): MdbListRatings? {

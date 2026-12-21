@@ -140,7 +140,7 @@ fun TvPairingSignInScreen(
         Spacer(Modifier.height(8.dp))
         Text(
             text = if (method.value == null) stringResource(R.string.tv_pairing_sign_in_desc)
-                else "Scan with your phone camera. Confirm the code matches this TV.",
+                else stringResource(R.string.tv_browse_pair_verify),
             style = MaterialTheme.typography.bodyLarge,
             color = Torve.colors.textSecondary,
         )
@@ -149,11 +149,11 @@ fun TvPairingSignInScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 providers.forEach { provider ->
                     OutlinedButton(onClick = { method.value = provider }) {
-                        Text(if (provider == "apple") "Continue with Apple" else "Continue with Google",
+                        Text(if (provider == "apple") stringResource(R.string.tv_browse_pair_apple) else stringResource(R.string.tv_browse_pair_google),
                             color = if (method.value == provider) Amber else Snow)
                     }
                 }
-                OutlinedButton(onClick = { method.value = null }) { Text("Use Torve app", color = if (method.value == null) Amber else Snow) }
+                OutlinedButton(onClick = { method.value = null }) { Text(stringResource(R.string.tv_browse_pair_app), color = if (method.value == null) Amber else Snow) }
             }
         }
         Spacer(Modifier.height(12.dp))

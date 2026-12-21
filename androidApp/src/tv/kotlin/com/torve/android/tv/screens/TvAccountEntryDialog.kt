@@ -27,7 +27,7 @@ internal enum class TvAccountEntryStep { EMAIL, PASSWORD, CONFIRM_PASSWORD }
 @Composable
 internal fun TvAccountEntryDialog(
     step: TvAccountEntryStep, initialValue: String, registering: Boolean,
-    onConfirm: (String) -> Unit, onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit, onDismiss: () -> Unit, reset: Boolean = false,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val title = when (step) {
@@ -35,13 +35,13 @@ internal fun TvAccountEntryDialog(
         TvAccountEntryStep.PASSWORD -> "Password"
         TvAccountEntryStep.CONFIRM_PASSWORD -> "Confirm password"
     }
-    val lastStep = step == TvAccountEntryStep.CONFIRM_PASSWORD ||
+    val lastStep = reset || step == TvAccountEntryStep.CONFIRM_PASSWORD ||
         (step == TvAccountEntryStep.PASSWORD && !registering)
     val confirm by rememberUpdatedState(onConfirm)
     TorveRemoteDialog(onDismissRequest = { keyboard?.hide(); onDismiss() }) {
         Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.widthIn(max = 560.dp).padding(28.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                Text(localizedUiText(if (registering) "Create account" else "Sign in"), style = MaterialTheme.typography.headlineSmall)
+                Text(localizedUiText(if (reset) "Reset password" else if (registering) "Create account" else "Sign in"), style = MaterialTheme.typography.headlineSmall)
                 key(step) {
                     var value by remember { mutableStateOf(initialValue) }
                     val field = remember { FocusRequester() }
@@ -56,7 +56,7 @@ internal fun TvAccountEntryDialog(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton({ keyboard?.hide(); onDismiss() }) { Text(localizedUiText("Cancel")) }
                         Button({ advance() }, enabled = value.isNotBlank()) {
-                            Text(localizedUiText(if (lastStep) { if (registering) "Create account" else "Sign in" } else "Next"))
+                            Text(localizedUiText(if (reset) "Send reset link" else if (lastStep) { if (registering) "Create account" else "Sign in" } else "Next"))
                         }
                     }
                     LaunchedEffect(step) {

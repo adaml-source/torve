@@ -66,6 +66,8 @@ class TorveApp : Application(), androidx.work.Configuration.Provider, coil3.Sing
         super.onCreate()
         val applicationEnteredAtMs = android.os.SystemClock.elapsedRealtime()
         android.util.Log.i("TorveStartup", "application_enter")
+        com.torve.data.account.AccountAwarePreferencesRepository.fireTvGuestSettings =
+            BuildConfig.FLAVOR.equals("amazonTv", ignoreCase = true)
         com.torve.data.addon.ExtensionRuntimePolicy.restorePandaFromAccount = false
         com.torve.data.addon.ExtensionRuntimePolicy.preserveLegacyLocalAppInstalls = true
         com.torve.data.addon.ExtensionRuntimePolicy.userManagedOnly = true

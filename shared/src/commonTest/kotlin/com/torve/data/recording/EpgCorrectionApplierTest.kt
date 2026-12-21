@@ -23,6 +23,35 @@ class EpgCorrectionApplierTest {
 
     private val playlistId = "p1"
 
+    @Test
+    fun playbackAndGuideUseTheSameMappedTimeAndNeverBorrowAnotherPlaylist() = kotlinx.coroutines.test.runTest {
+        val raw = listOf(p("p1::zdf", "News", 120_000L, 180_000L))
+        val row = ch("JOYN: ZDF HD (720P)", "provider-id")
+        val variant = ch("ZDF RAW", "provider-id")
+        val wrong = ch("Other", "other").let { it.copy(channel = it.channel.copy(playlistId = "other")) }
+        val settings = EpgCorrection("p1", offsetMinutes = -1, tvgIdRemap = mapOf("provider-id" to "zdf"))
+        val keys = mutableListOf<String>()
+        val result = EpgCorrectionApplier.resolveSchedules("p1", listOf(row, variant, wrong), settings) {
+            keys += it
+            raw
+        }
+        assertEquals(listOf("p1::zdf"), keys)
+        assertEquals(60_000L, result.getValue("p1::provider-id").single().startTime)
+        assertEquals(120_000L, raw.single().startTime)
+        assertEquals(EpgCorrectionApplier.apply("p1", listOf(row), epgData(raw), settings).programmesByKey, result)
+    }
+
+    @Test
+    fun sparseGuideFallsBackToNameWithoutIgnoringExplicitRemaps() = kotlinx.coroutines.test.runTest {
+        val row = ch("ZDF", "unknown")
+        val show = p("p1::zdf", "News", 1, 200)
+        suspend fun load(key: String) = if (key == "p1::zdf") listOf(show, show) else emptyList()
+        val schedule = EpgCorrectionApplier.resolveSchedules("p1", listOf(row), null, ::load)
+        assertEquals(listOf(show), schedule["p1::unknown"])
+        val remap = EpgCorrection("p1", tvgIdRemap = mapOf("unknown" to "zdfneo"))
+        assertTrue(EpgCorrectionApplier.resolveSchedules("p1", listOf(row), remap, ::load).isEmpty())
+    }
+
     private fun ch(name: String, tvgId: String?, group: String? = null): EnrichedChannel =
         EnrichedChannel(
             channel = Channel(

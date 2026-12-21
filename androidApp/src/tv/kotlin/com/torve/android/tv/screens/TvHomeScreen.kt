@@ -282,20 +282,11 @@ internal fun TvHomeScreen(
             com.torve.android.debug.StartupMetrics.record("STARTUP home_rails_ready rows=${preparedRails.size} cards=${preparedRails.sumOf { it.items.size }}")
         }
     }
-    val prepared = if (showSportsReplays && railSnapshot.replayOwner == replayState.owner) railSnapshot.rails
+    val rails = if (showSportsReplays && railSnapshot.replayOwner == replayState.owner) railSnapshot.rails
         else railSnapshot.rails.filterNot { it.key == "web_replays" }
     val heroEnabled = sectionConfigs.firstOrNull { it.section == HomeSection.HERO }?.enabled ?: HomeSection.HERO.defaultEnabled
-    val lead = queue.firstOrNull()?.takeIf { entry ->
-        heroEnabled &&
-        onResumeEntry != null && !entry.item.isContentPlaceholder && !entry.item.isStubDetail &&
-            prepared.any { it.key == "continue_watching" && it.items.firstOrNull()?.id == entry.item.id }
-    }
-    val rails = remember(prepared, lead) {
-        if (lead == null) prepared else prepared.mapNotNull { rail ->
-            if (rail.key != "continue_watching") rail
-            else rail.copy(items = rail.items.drop(1)).takeIf { it.items.isNotEmpty() }
-        }
-    }
+    // Rotation takes the resume banner off screen. Keep the same title reachable in Up Next.
+    val lead = if (heroEnabled && onResumeEntry != null) tvHomeResumeEntry(queue, rails) else null
     val startupSnapshotReady = railSnapshot.state === state && !state.isLoading && sectionConfigs.isNotEmpty()
     val activity = androidx.compose.ui.platform.LocalContext.current as? com.torve.android.TvMainActivity
     val application = androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.torve.android.TorveApp

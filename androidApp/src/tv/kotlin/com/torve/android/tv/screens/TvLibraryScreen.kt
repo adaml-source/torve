@@ -11,6 +11,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +21,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -199,6 +205,7 @@ private fun libraryItemRatingsChanged(
 
 @Composable
 internal fun TvLibraryScreen(
+    onFindTitle: () -> Unit,
     railFocusRequester: FocusRequester,
     headerFocusRequester: FocusRequester?,
     onMediaClick: (MediaItem) -> Unit,
@@ -245,6 +252,7 @@ internal fun TvLibraryScreen(
     val featureSettings: SettingsViewModel = koinInject()
     val featureState by featureSettings.state.collectAsState()
     val availableTabs = TvLibraryFocusPolicy.tabsForFeatures(featureState.optionalAppFeatures, featureState.optionalAppFeaturesLoaded)
+        .sortedBy(TvLibraryFocusPolicy.displayOrder::indexOf)
     val tabRequestersByTab = remember { TvLibraryTab.entries.associateWith { FocusRequester() } }
     val tabRequesters = availableTabs.map { tabRequestersByTab.getValue(it) }
     val currentTab = TvLibraryFocusPolicy.restoreCanonicalTab(selectedTabCanonicalIndex, availableTabs)
@@ -255,7 +263,20 @@ internal fun TvLibraryScreen(
     }
     val toolsRequester = remember { FocusRequester() }
     val yourShowsRequester = remember { FocusRequester() }
-    val filesRequester = remember { FocusRequester() }
+    val searchButton = remember { FocusRequester() }
+    val queryField = remember { FocusRequester() }
+    var searchOpen by rememberSaveable(featureState.personalDataUserId) { mutableStateOf(false) }
+    var query by rememberSaveable(featureState.personalDataUserId) { mutableStateOf("") }
+    val vod = currentTab == TvLibraryTab.VOD && !yourShowsSelected
+    fun closeSearch() {
+        query = ""
+        searchOpen = false
+        runCatching { searchButton.requestFocus() }
+    }
+    androidx.activity.compose.BackHandler(enabled = searchOpen && !vod && isActive) { closeSearch() }
+    LaunchedEffect(searchOpen, vod) {
+        if (searchOpen && !vod) { withFrameNanos { }; runCatching { queryField.requestFocus() } }
+    }
     val vodSearchRequester = remember { FocusRequester() }
     var showLibraryTools by remember { mutableStateOf(false) }
     var returnToTools by remember { mutableStateOf(false) }
@@ -263,17 +284,17 @@ internal fun TvLibraryScreen(
         if (returnToTools) { withFrameNanos { }; toolsRequester.requestFocus(); returnToTools = false }
     }
     if (showLibraryTools) {
-        TvLibraryToolsHub(onBack = { showLibraryTools = false; returnToTools = true }, onOpen = { destination ->
+        TvLibraryMore(filesAvailable = onOpenFiles != null, onBack = { showLibraryTools = false; returnToTools = true }, onOpen = { destination ->
             showLibraryTools = false
             onContentFocused(toolsRequester)
             when (destination) {
+                "files" -> onOpenFiles?.invoke()
                 "groups" -> onOpenCatalogGroups?.invoke()
                 "trakt" -> onOpenTraktLists?.invoke()
                 "profiles" -> onOpenProfiles?.invoke()
                 else -> onOpenLibraryTool(destination)
             }
         })
-        return
     }
 
     LaunchedEffect(pendingClickedTabFocusIndex, selectedTabIndex, currentTab) {
@@ -298,8 +319,8 @@ internal fun TvLibraryScreen(
             TvLibraryTab.REQUESTS -> "Requests & downloads"
             TvLibraryTab.VOD -> stringResource(R.string.tv_library_tab_vod)
             TvLibraryTab.DOWNLOADS -> stringResource(R.string.tv_library_tab_downloads)
-            TvLibraryTab.CONTINUE -> "Continue watching"
-            TvLibraryTab.HISTORY -> "History"
+            TvLibraryTab.CONTINUE -> localizedUiText("Continue watching")
+            TvLibraryTab.HISTORY -> localizedUiText("History")
         }
     }
 
@@ -316,7 +337,11 @@ internal fun TvLibraryScreen(
             onCalendar = onOpenCalendar,
             yourShowsRequester = yourShowsRequester.takeIf { onOpenWatchingHub != null },
             onYourShows = { yourShowsSelected = true; pendingClickedTabFocusIndex = null; onContentFocused(yourShowsRequester) },
-            filesRequester = filesRequester.takeIf { onOpenFiles != null }, onFiles = onOpenFiles,
+            searchRequester = searchButton, searchActive = searchOpen && !vod,
+            onSearch = {
+                if (vod) runCatching { vodSearchRequester.requestFocus() }
+                else if (searchOpen) closeSearch() else searchOpen = true
+            },
             yourShowsSelected = yourShowsSelected,
             selectedTabDownRequester = vodSearchRequester.takeIf { currentTab == TvLibraryTab.VOD && !yourShowsSelected })
     }
@@ -375,11 +400,11 @@ internal fun TvLibraryScreen(
             TvLibraryTab.CONTINUE -> FavoritesContent(
                 favoriteMediaItems = continuing.map { it.item },
                 railFocusRequester = railFocusRequester, headerFocusRequester = selectedTabRequester,
-                onMediaClick = { item -> val entry = continuing.firstOrNull { it.item.id == item.id }; onOpenEpisode(item, entry?.season, entry?.episode) },
+                onMediaClick = { item -> val entry = continuing.firstOrNull { it.item.id == item.id && it.item.type == item.type }; onOpenEpisode(item, entry?.season, entry?.episode) },
                 onFirstContentRequester = {}, onContentFocused = onContentFocused, onMediaFocused = onMediaFocused,
                 onSeeAll = null, heroOverlay = heroOverlay, shouldAutoFocus = false,
                 contextMenuActionsForItem = contextMenuActionsForItem, onContextMenuAction = onContextMenuAction,
-                progressResolver = { item, _ -> continuing.firstOrNull { it.item.id == item.id }?.let { it.progressPercent ?: 0f } }, registerFocusHandle = registerFocusHandle,
+                progressResolver = { item, _ -> continuing.firstOrNull { it.item.id == item.id && it.item.type == item.type }?.let { it.progressPercent ?: 0f } }, registerFocusHandle = registerFocusHandle,
                 titlePrefix = "Continue watching")
             TvLibraryTab.HISTORY -> HistoryContent(
                 railFocusRequester, selectedTabRequester, onMediaClick, onOpenEpisode,
@@ -388,6 +413,8 @@ internal fun TvLibraryScreen(
             )
             TvLibraryTab.DOWNLOADS -> { /* Downloads removed from TV — stream-only */ }
             TvLibraryTab.VOD -> TvVodLibraryContent(
+                previewEnabled = com.torve.android.tv.settings.rememberTvFocusPreviewPolicy(featureState.personalDataUserId)
+                    .enabled("library", "vod"),
                 railFocusRequester = railFocusRequester,
                 headerFocusRequester = selectedTabRequester,
                 onVodItemPlay = onVodItemPlay,
@@ -406,7 +433,73 @@ internal fun TvLibraryScreen(
     // The menu owns its space. Every collection scrolls inside the same clipped
     // body, so a row heading or focused card cannot draw through the tabs.
     com.torve.android.tv.components.TvLibraryPage(
-        header = { LibraryTabsRow(Modifier.zIndex(20f)) }, content = { LibraryTabContent() })
+        header = {
+            LibraryTabsRow(Modifier.zIndex(20f))
+            if (searchOpen && !vod) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+                    com.torve.android.tv.components.TvClickToEditOutlinedTextField(
+                        value = query, onValueChange = { query = it }, singleLine = true,
+                        label = { Text(localizedUiText("Search")) }, modifier = Modifier.weight(1f).focusRequester(queryField))
+                    androidx.compose.material3.TextButton(onClick = ::closeSearch) { Text(localizedUiText("Clear search")) }
+                }
+            }
+        }, content = {
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalLibraryQuery provides query.trim(),
+                LocalLibraryAction provides if (query.isBlank()) onFindTitle else ::closeSearch,
+            ) {
+                androidx.compose.runtime.key(featureState.personalDataUserId) { LibraryTabContent() }
+            }
+        })
+}
+
+private val LocalLibraryAction = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { error("Missing Library actions") }
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+private fun LibraryEmpty(section: String, header: FocusRequester?, onFocused: (FocusRequester) -> Unit) {
+    val filtered = LocalLibraryQuery.current.isNotEmpty()
+    val action = LocalLibraryAction.current
+    val requester = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    val (icon, title, hint) = when (section) {
+        "History" -> Triple(Icons.Outlined.History, R.string.tv_library_blank_history, R.string.tv_library_blank_history_hint)
+        "Continue watching" -> Triple(Icons.Outlined.PlayCircleOutline, R.string.tv_library_blank_continue, R.string.tv_library_blank_continue_hint)
+        "Up Next" -> Triple(Icons.Outlined.Tv, R.string.tv_library_blank_shows, R.string.tv_library_blank_shows_hint)
+        "Favorite" -> Triple(Icons.Outlined.FavoriteBorder, R.string.tv_library_blank_favorites, R.string.tv_library_blank_favorites_hint)
+        else -> Triple(Icons.Outlined.BookmarkBorder, R.string.tv_library_blank_save, R.string.tv_library_blank_save_hint)
+    }
+    val gold = Color(0xFFFFCE5B)
+    Column(Modifier.fillMaxSize().padding(horizontal = TV_PAGE_CONTENT_GUTTER, vertical = 48.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(if (filtered) Icons.Outlined.Search else icon, null, tint = gold, modifier = Modifier.size(36.dp))
+        Text(stringResource(if (filtered) R.string.tv_browse_no_matching_titles else title),
+            style = MaterialTheme.typography.headlineSmall, color = Color.White)
+        if (!filtered) Text(stringResource(hint), color = Color(0xFFC0C2CC),
+            modifier = Modifier.widthIn(max = 535.dp), style = MaterialTheme.typography.bodyLarge)
+        val shape = RoundedCornerShape(24.dp)
+        Row(Modifier.padding(top = 6.dp).focusRequester(requester)
+            .focusProperties { if (header != null) up = header; left = FocusRequester.Cancel }
+            .onFocusChanged { focused = it.isFocused; if (focused) onFocused(requester) }
+            .background(if (focused) Color.White else gold, shape)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = action)
+            .padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(if (filtered) Icons.Outlined.Close else Icons.Outlined.Search, null, tint = Color.Black, modifier = Modifier.size(18.dp))
+            Text(stringResource(if (filtered) R.string.tv_browse_clear_search else R.string.tv_library_blank_find),
+                style = MaterialTheme.typography.titleSmall, color = Color.Black)
+        }
+    }
+}
+
+private val LocalLibraryQuery = androidx.compose.runtime.compositionLocalOf { "" }
+
+@Composable
+private fun matchingTitles(items: List<MediaItem>): List<MediaItem> {
+    val term = LocalLibraryQuery.current
+    return remember(items, term) {
+        if (term.isEmpty()) items else items.filter { it.title.contains(term, ignoreCase = true) }
+    }
 }
 
 @Composable
@@ -432,7 +525,7 @@ private fun WatchingLibraryContent(
         onSeeAll = onOpenCalendar?.let { open -> { _, _ -> open() } }, heroOverlay,
         shouldAutoFocus = false, contextMenuActionsForItem, onContextMenuAction, progressResolver,
         registerFocusHandle, titlePrefix = "Up Next", loading = state.loading,
-        emptyMessage = localizedUiText(state.error ?: "You’re caught up\nWatch or save a show to add it to your library."))
+        emptyMessage = state.error)
 }
 
 @Composable
@@ -450,11 +543,12 @@ private fun HistoryContent(
     var page by remember { mutableStateOf<com.torve.presentation.apple.AppleBrowsePage?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    val historyError = stringResource(R.string.tv_library_blank_history_error)
     LaunchedEffect(browser) {
         try {
             page = kotlinx.serialization.json.Json.decodeFromString(browser.load("history", "", "", 30, "RECENT", "", "REAL_DEBRID"))
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (_: Exception) { error = "Couldn’t load viewing history. Open History again to retry." }
+        catch (_: Exception) { error = historyError }
         finally { loading = false }
     }
     val rows = page?.items.orEmpty()
@@ -470,7 +564,10 @@ private fun HistoryContent(
         }, onFirstContentRequester = {}, onContentFocused, onMediaFocused, onSeeAll = null,
         heroOverlay, shouldAutoFocus = false, contextMenuActionsForItem, onContextMenuAction,
         progressResolver, registerFocusHandle, titlePrefix = "History", loading = loading,
-        emptyMessage = localizedUiText(error ?: page?.error ?: "No viewing history yet\nTitles you watch will appear here."))
+        emptyMessage = error ?: page?.error,
+        watchedAt = remember(rows) { rows.associate {
+            (it.mediaId to if (it.mediaType == "tv") MediaType.SERIES else MediaType.MOVIE) to it.time
+        } })
 }
 
 @Composable
@@ -499,10 +596,10 @@ private fun WatchlistContent(
     val baseItems = remember(watchlistState.items) {
         TvWatchlistRail.ALL.cards(watchlistState.items).toList()
     }
-    val enrichedItems = rememberLibraryEnrichedItems(
+    val enrichedItems = matchingTitles(rememberLibraryEnrichedItems(
         baseItems = baseItems,
         cacheKey = "library_watchlist",
-    )
+    ))
 
     val rails = remember(enrichedItems, watchlistMoviesLabel, watchlistShowsLabel) {
         val movieItems = enrichedItems.filter { it.type == MediaType.MOVIE }
@@ -529,7 +626,12 @@ private fun WatchlistContent(
         }
     }
 
-    val emptyMessage = watchlistState.error ?: stringResource(R.string.tv_library_empty)
+    if (rails.isEmpty() && !watchlistState.isLoading && watchlistState.error.isNullOrBlank()) {
+        LibraryEmpty("Watchlist", headerFocusRequester, onContentFocused)
+        return
+    }
+    val emptyMessage = watchlistState.error ?: if (LocalLibraryQuery.current.isNotEmpty())
+        localizedUiText("No matching titles") else stringResource(R.string.tv_library_empty)
     TvMediaRails(
         rails = rails,
         railFocusRequester = railFocusRequester,
@@ -574,15 +676,33 @@ private fun FavoritesContent(
     titlePrefix: String = "Favorite",
     loading: Boolean = false,
     emptyMessage: String? = null,
+    watchedAt: Map<Pair<String, MediaType>, Long> = emptyMap(),
 ) {
     val focusMemory = androidx.compose.runtime.key(titlePrefix) { rememberTvFocusMemory() }
-    val favoriteMoviesLabel = "$titlePrefix Movies"
-    val favoriteShowsLabel = "$titlePrefix TV Shows"
-    val enrichedItems = rememberLibraryEnrichedItems(
+    val favoriteMoviesLabel = localizedUiText("Movies")
+    val favoriteShowsLabel = localizedUiText("TV shows")
+    val enrichedItems = matchingTitles(rememberLibraryEnrichedItems(
         baseItems = favoriteMediaItems,
         cacheKey = "library_$titlePrefix",
-    )
-    val uiState = remember(enrichedItems, favoriteMoviesLabel, favoriteShowsLabel, loading) {
+    ))
+    if (enrichedItems.isEmpty() && !loading && emptyMessage.isNullOrBlank()) {
+        LibraryEmpty(titlePrefix, headerFocusRequester, onContentFocused)
+        return
+    }
+    val locale = androidx.core.os.ConfigurationCompat.getLocales(androidx.compose.ui.platform.LocalConfiguration.current)[0]
+        ?: java.util.Locale.getDefault()
+    val uiState = remember(enrichedItems, favoriteMoviesLabel, favoriteShowsLabel, loading, watchedAt, locale) {
+        if (watchedAt.isNotEmpty()) {
+            // Preserve recent-first order, grouping only after filtering and enrichment.
+            val day = java.text.DateFormat.getDateInstance(java.text.DateFormat.LONG, locale)
+            val dated = enrichedItems.groupBy { item ->
+                watchedAt[item.id to item.type]?.takeIf { it > 0 }?.let { day.format(java.util.Date(it)) }.orEmpty()
+            }
+            return@remember TvLibraryUiState(loading = loading, rails = dated.map { (date, entries) ->
+                TvContentRail(key = "history_$date", title = date, items = entries,
+                    cardStyle = com.torve.android.tv.components.TvCardStyle.BACKDROP, showSeeAllCard = false)
+            })
+        }
         val movieItems = enrichedItems.filter { it.type == MediaType.MOVIE }
         val showItems = enrichedItems.filter { it.type == MediaType.SERIES }
         TvLibraryUiState(
@@ -608,7 +728,7 @@ private fun FavoritesContent(
         screenId = "library_$titlePrefix",
         focusMemory = focusMemory,
         loading = uiState.loading,
-        emptyMessage = localizedUiText(emptyMessage ?: uiState.error ?: if (titlePrefix == "Favorite") "No favorites yet\nMark titles as favorites to collect them here." else "Nothing in progress\nTitles you start watching will appear here."),
+        emptyMessage = emptyMessage ?: uiState.error.orEmpty(),
         onMediaFocused = onMediaFocused,
         onSeeAll = onSeeAll,
         heroOverlay = heroOverlay,

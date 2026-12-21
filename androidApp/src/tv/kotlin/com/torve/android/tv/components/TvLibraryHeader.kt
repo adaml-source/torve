@@ -50,6 +50,7 @@ internal fun TvLibraryPage(header: @Composable () -> Unit, content: @Composable 
 
 /** Library actions share the same baseline and focus treatment as the tabs. */
 @Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 internal fun TvLibraryHeader(
     labels: List<String>, selectedIndex: Int, toolsRequester: FocusRequester,
     tabRequesters: List<FocusRequester>, railRequester: FocusRequester,
@@ -57,143 +58,72 @@ internal fun TvLibraryHeader(
     onFocused: (FocusRequester) -> Unit, modifier: Modifier = Modifier,
     onFirstRequester: (FocusRequester) -> Unit = {},
     yourShowsRequester: FocusRequester? = null, onYourShows: (() -> Unit)? = null,
-    filesRequester: FocusRequester? = null, onFiles: (() -> Unit)? = null,
+    onSearch: () -> Unit, searchRequester: FocusRequester, searchActive: Boolean,
     yourShowsSelected: Boolean = false,
     selectedTabDownRequester: FocusRequester? = null,
     onCalendar: (() -> Unit)? = null,
 ) {
     val calendarRequester = androidx.compose.runtime.remember { FocusRequester() }.takeIf { onCalendar != null }
-    LazyRow(modifier.testTag("library_header"),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
-        contentPadding = PaddingValues(start = TV_PAGE_CONTENT_GUTTER, end = TV_PAGE_END_GUTTER,
-            top = TV_PAGE_TOP_GUTTER, bottom = 8.dp)) {
-        item("library_workflows") {
-            LibraryHeaderChip(localizedUiText("Tools"), false, toolsRequester,
-                Modifier.testTag("library_tools_button").focusProperties { left = railRequester; right = filesRequester ?: tabRequesters.first() },
-                { onFocused(toolsRequester) }, onTools, Icons.Filled.Tune)
-        }
-        if (filesRequester != null && onFiles != null) item("library_files") {
-            LibraryHeaderChip(androidx.compose.ui.res.stringResource(com.torve.android.R.string.gap_files_title), false, filesRequester,
-                Modifier.testTag("library_files_button").focusProperties { left = toolsRequester; right = tabRequesters.first() },
-                { onFocused(filesRequester) }, onFiles, Icons.Filled.FolderOpen)
-        }
-        labels.forEachIndexed { index, label ->
-            val requester = tabRequesters[index]
-            item("tab_$index") {
-            if (index == 0) onFirstRequester(requester)
-            LibraryHeaderChip(label, index == selectedIndex, requester,
-                Modifier.testTag("library_tab_$index").onPreviewKeyEvent { event ->
-                    index == selectedIndex && selectedTabDownRequester != null &&
-                        event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown &&
-                        runCatching { selectedTabDownRequester.requestFocus() }.isSuccess
-                }.focusProperties {
-                    if (index == 0) { left = filesRequester ?: toolsRequester; right = calendarRequester ?: yourShowsRequester ?: FocusRequester.Default }
-                    if (index == 1 && yourShowsRequester != null) left = yourShowsRequester
-                },
-                { onFocused(requester) }, { onTab(index) })
-            }
-            if (index == 0 && calendarRequester != null && onCalendar != null) item("calendar") {
-                LibraryHeaderChip(androidx.compose.ui.res.stringResource(com.torve.android.R.string.nav_calendar),
-                    false, calendarRequester, Modifier.testTag("library_calendar").focusProperties {
-                        left = requester
-                        right = yourShowsRequester ?: tabRequesters.getOrElse(1) { requester }
-                    }, { onFocused(calendarRequester) }, onCalendar)
-            }
-            if (index == 0 && yourShowsRequester != null && onYourShows != null) item("your_shows") {
-                LibraryHeaderChip(localizedUiText("Your shows"), yourShowsSelected, yourShowsRequester,
-                    Modifier.testTag("library_your_shows").focusProperties {
-                        left = calendarRequester ?: requester; right = tabRequesters.getOrElse(1) { requester }
-                    }, { onFocused(yourShowsRequester) }, onYourShows)
+    Row(modifier.fillMaxWidth().testTag("library_header")
+        .padding(start = TV_PAGE_CONTENT_GUTTER, end = TV_PAGE_END_GUTTER, top = TV_PAGE_TOP_GUTTER),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyRow(Modifier.weight(1f).focusGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically, contentPadding = PaddingValues(vertical = 4.dp)) {
+            labels.forEachIndexed { index, label ->
+                val requester = tabRequesters[index]
+                // VOD follows Your shows. Screen state still uses canonical tab IDs.
+                if (index == labels.lastIndex && yourShowsRequester != null && onYourShows != null) item("your_shows") {
+                    LibraryHeaderChip(localizedUiText("Your shows"), yourShowsSelected, yourShowsRequester,
+                        Modifier.testTag("library_your_shows"), { onFocused(yourShowsRequester) }, onYourShows)
+                }
+                if (index == labels.lastIndex && calendarRequester != null && onCalendar != null) item("calendar") {
+                    LibraryHeaderChip(androidx.compose.ui.res.stringResource(com.torve.android.R.string.nav_calendar),
+                        false, calendarRequester, Modifier.testTag("library_calendar"),
+                        { onFocused(calendarRequester) }, onCalendar, Icons.Filled.DateRange, iconOnly = true)
+                }
+                item("tab_$index") {
+                    if (index == 0) SideEffect { onFirstRequester(requester) }
+                    LibraryHeaderChip(label, index == selectedIndex, requester,
+                        Modifier.testTag("library_tab_$index").onPreviewKeyEvent { event ->
+                            index == selectedIndex && selectedTabDownRequester != null &&
+                                event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown &&
+                                runCatching { selectedTabDownRequester.requestFocus() }.isSuccess
+                        }.focusProperties {
+                            if (index == 0) left = FocusRequester.Cancel
+                            if (index == labels.lastIndex) right = searchRequester
+                            up = railRequester
+                        }, { onFocused(requester) }, { onTab(index) })
+                }
             }
         }
+        LibraryHeaderChip(localizedUiText("Search"), searchActive, searchRequester,
+            Modifier.testTag("library_search_button").focusProperties { right = toolsRequester },
+            { onFocused(searchRequester) }, onSearch, Icons.Filled.Search)
+        LibraryHeaderChip(localizedUiText("More"), false, toolsRequester,
+            Modifier.testTag("library_tools_button").focusProperties { left = searchRequester; right = FocusRequester.Cancel },
+            { onFocused(toolsRequester) }, onTools, Icons.Filled.MoreHoriz)
     }
+    androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal = TV_PAGE_CONTENT_GUTTER),
+        color = Color.White.copy(alpha = .11f))
 }
 
 @Composable
 private fun LibraryHeaderChip(label: String, selected: Boolean, requester: FocusRequester,
-    modifier: Modifier, onFocused: () -> Unit, onClick: () -> Unit, icon: ImageVector? = null) {
+    modifier: Modifier, onFocused: () -> Unit, onClick: () -> Unit, icon: ImageVector? = null, iconOnly: Boolean = false) {
     var focused by remember { mutableStateOf(false) }
-    Row(modifier.height(36.dp).focusRequester(requester).onFocusChanged {
+    val tint = when { focused -> Color(0xFFFFDE8A); selected -> Color(0xFFFFCE5B); else -> Snow }
+    val shape = RoundedCornerShape(6.dp)
+    Box(modifier.height(36.dp).focusRequester(requester).onFocusChanged {
         focused = it.isFocused; if (it.isFocused) onFocused()
-    }.tvGlassControl(focused, selected, cornerRadius = 18.dp).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-        .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (icon != null) Icon(icon, null, tint = if (focused) AmberLight else Silver, modifier = Modifier.size(17.dp))
-        Text(localizedUiText(label), color = if (selected || focused) Snow else Silver, style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
-    }
-}
-
-internal enum class TvLibraryTool(val title: String, val description: String, val icon: ImageVector) {
-    CATALOGS("Catalog groups", "Combine catalogs & pin collections", Icons.Filled.Folder),
-    TRAKT("Trakt lists", "Browse & manage your personal lists", Icons.Filled.BookmarkBorder),
-    PROFILES("Household profiles", "Separate watchlists & progress", Icons.Filled.PeopleAlt),
-}
-
-/** A focused, compact menu instead of a full-width form dialog. */
-@Composable
-internal fun TvLibraryToolsMenu(available: List<TvLibraryTool>, onSelect: (TvLibraryTool) -> Unit, onDismiss: () -> Unit) {
-    val first = remember { FocusRequester() }
-    var hasFocus by remember { mutableStateOf(false) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        LaunchedEffect(Unit) {
-            repeat(16) {
-                withFrameNanos { }
-                if (hasFocus) return@LaunchedEffect
-                runCatching { first.requestFocus() }
-                withFrameNanos { }
-                if (hasFocus) return@LaunchedEffect
-            }
-        }
-        val shape = RoundedCornerShape(18.dp)
-        Column(Modifier.testTag("library_tools_menu").width(440.dp).onFocusChanged { hasFocus = it.hasFocus }.focusGroup()
-            .background(Charcoal, shape).border(1.dp, Steel.copy(alpha = .3f), shape).padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(localizedUiText("Library tools"), color = Snow, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text(localizedUiText("Explore & organize"), color = Silver, style = MaterialTheme.typography.bodySmall)
-                }
-                LibraryMenuClose(if (available.isEmpty()) Modifier.focusRequester(first) else Modifier, onDismiss)
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                available.forEachIndexed { index, tool -> key(tool) {
-                    LibraryMenuRow(tool, if (index == 0) Modifier.focusRequester(first) else Modifier) { onSelect(tool) }
-                } }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LibraryMenuRow(tool: TvLibraryTool, modifier: Modifier, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(10.dp)
-    Row(modifier.testTag("library_tool_${tool.name.lowercase()}").fillMaxWidth().height(64.dp)
-        .onFocusChanged { focused = it.isFocused }
-        .border(if (focused) 2.dp else 1.dp, if (focused) AmberLight else Color.Transparent, shape)
-        .background(if (focused) AmberLight.copy(alpha = .10f) else Color.Transparent, shape)
+    }.then(if (focused) Modifier.background(Color(0xFF302A1D), shape).border(1.5.dp, tint, shape) else Modifier)
         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-        .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Icon(tool.icon, null, tint = if (focused) AmberLight else Silver, modifier = Modifier.size(23.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(localizedUiText(tool.title), color = Snow, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Text(localizedUiText(tool.description), color = Silver, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        .width(IntrinsicSize.Max)) {
+        Row(Modifier.align(Alignment.Center).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (icon != null) Icon(icon, if (iconOnly) label else null, tint = tint, modifier = Modifier.size(16.dp))
+            if (!iconOnly) Text(label, color = tint, style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
         }
-        Icon(Icons.Filled.ChevronRight, null, tint = if (focused) AmberLight else Steel, modifier = Modifier.size(18.dp))
-    }
-}
-
-@Composable
-private fun LibraryMenuClose(modifier: Modifier, onDismiss: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(18.dp)
-    Box(modifier.size(36.dp).onFocusChanged { focused = it.isFocused }
-        .border(1.5.dp, if (focused) AmberLight else Color.Transparent, shape)
-        .background(if (focused) AmberLight.copy(alpha = .10f) else Color.Transparent, shape)
-        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
-        contentAlignment = Alignment.Center) {
-        Icon(Icons.Filled.Close, localizedUiText("Close library tools"), tint = if (focused) AmberLight else Silver, modifier = Modifier.size(20.dp))
+        if (selected && !focused) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).background(tint))
     }
 }

@@ -157,7 +157,6 @@ private const val LIVE_WATCHDOG_RUBBERBAND_SAMPLES = 2
 private const val LIVE_WATCHDOG_MIN_ENDED_POSITION_MS = 5_000L
 private const val LIVE_WATCHDOG_AUDIO_SINK_ERROR_THRESHOLD = 3
 private const val LIVE_WATCHDOG_AUDIO_SINK_ERROR_RECENT_MS = 15_000L
-private const val LIVE_PLAYER_EPG_CHANNEL_LIMIT = 260
 
 private data class LivePlayerEngineSession(
     val id: LivePlayerEngineId,
@@ -299,8 +298,11 @@ fun TvLivePlayerScreen(
     var multiviewChannel by remember { mutableStateOf<Channel?>(null) }
     var currentGroupName by remember { mutableStateOf(groupName) }
     var channelNumber by remember { mutableIntStateOf(1) }
-    var playbackGroupChannels by remember { mutableStateOf<List<EnrichedChannel>>(emptyList()) }
-    var playbackGuideProgrammes by remember { mutableStateOf<Map<String, List<EpgProgramme>>>(emptyMap()) }
+    var playbackGroupChannels by remember(state.selectedPlaylistId,currentGroupName,state.xxxEnabled) { mutableStateOf<List<EnrichedChannel>>(emptyList()) }
+    val playerNow = playerClock()
+    val epgUpdates by com.torve.android.epg.EpgWarmupWorker.liveUpdates.collectAsState()
+    var checkingStation by remember(currentChannel?.url) { mutableStateOf(false) }
+    var playbackGuideProgrammes by remember(currentChannel?.url, state.selectedPlaylistId) { mutableStateOf<Map<String, List<EpgProgramme>>>(emptyMap()) }
     var activeReplayProgramme by remember(
         channelUrl,
         initialReplayUrl,
@@ -387,6 +389,8 @@ fun TvLivePlayerScreen(
     var audioCodec by remember { mutableStateOf("") }
 
     // ── Long-press detection ──
+    var controlsLocked by remember { mutableStateOf(false) }
+    var lockHint by remember { mutableLongStateOf(0L) }
     var centerKeyDownTime by remember { mutableLongStateOf(0L) }
     val playerRootFocusRequester = remember { FocusRequester() }
     val fullScreenPlaybackMenuOwner = remember { Any() }
@@ -822,49 +826,29 @@ fun TvLivePlayerScreen(
     // are reserved for explicit recovery/fallback paths — never during a normal
     // zap.  This keeps the surface alive and avoids the black-flash / race
     // conditions that come with tearing down and rebuilding the player.
-    LaunchedEffect(currentGroupName, currentChannel?.playlistId, state.selectedPlaylistId) {
-        val ch = currentChannel ?: return@LaunchedEffect
-        val playlistId = ch.playlistId.takeIf { it.isNotBlank() }
-            ?: state.selectedPlaylistId
-            ?: return@LaunchedEffect
-        val group = currentGroupName.takeIf { it.isNotBlank() }
-            ?: ch.groupTitle?.takeIf { it.isNotBlank() }
-            ?: return@LaunchedEffect
-
-        val categoryChannels = state.categories
-            .firstOrNull { categoryMatchesGroup(it, group) }
-            ?.channels
-            .orEmpty()
-        val containingCategoryChannels = state.categories
-            .firstOrNull { category ->
-                category.channels.any { it.channel.url == ch.url }
-            }
-            ?.channels
-            .orEmpty()
-        val groupChannels = sequenceOf(categoryChannels, containingCategoryChannels)
-            .firstOrNull { channels -> channels.any { it.channel.url == ch.url } && channels.isNotEmpty() }
-            ?: listOf(EnrichedChannel(channel = ch))
-
-        playbackGroupChannels = groupChannels
-        playbackGuideProgrammes = emptyMap()
-        if (state.epgState is EpgState.NotConfigured) return@LaunchedEffect
-
-        val queryChannels = (listOf(EnrichedChannel(channel = ch)) + groupChannels)
-            .distinctBy { it.channel.url }
-            .take(LIVE_PLAYER_EPG_CHANNEL_LIMIT)
-        playbackGuideProgrammes = withContext(Dispatchers.Default) {
-            runCatching {
-                viewModel.getProgrammesForChannelsDirect(
-                    playlistId = playlistId,
-                    channels = queryChannels,
-                )
-            }.getOrDefault(emptyMap())
+    val stationPlaylist = currentChannel?.playlistId?.takeIf { it.isNotBlank() } ?: state.selectedPlaylistId.orEmpty()
+    LaunchedEffect(stationPlaylist,currentGroupName,state.xxxEnabled,epgUpdates[stationPlaylist],state.categories) {
+        val station = currentChannel ?: return@LaunchedEffect
+        val group = currentGroupName.ifBlank { station.groupTitle.orEmpty() }
+        val category = state.categories.firstOrNull { categoryMatchesGroup(it,group) }
+        playbackGroupChannels = category?.channels.orEmpty().ifEmpty { listOf(EnrichedChannel(station)) }
+        if (stationPlaylist.isBlank() || group.isBlank() || category?.channels?.isNotEmpty()==true) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            try { viewModel.getChannelsForCategoryDirect(stationPlaylist,category?.name ?: group) }
+            catch(e: kotlinx.coroutines.CancellationException) { throw e }
+            catch(_: Exception) { emptyList() }
         }
-        Log.i(
-            "TvLivePlayerScreen",
-            "Loaded player EPG programmes group=$group channels=${groupChannels.size} " +
-                "queried=${queryChannels.size} keys=${playbackGuideProgrammes.size} channel=${ch.name}",
-        )
+        if (loaded.any { it.channel.url==station.url }) playbackGroupChannels=loaded
+    }
+    // A zap within the same group still needs a fresh, playlist-scoped lookup.
+    LaunchedEffect(stationPlaylist,currentChannel?.url,epgUpdates[stationPlaylist],state.epgState) {
+        val station=currentChannel ?: return@LaunchedEffect
+        if(stationPlaylist.isBlank()) return@LaunchedEffect
+        checkingStation=true
+        try {
+            delay(85)
+            playbackGuideProgrammes=viewModel.getProgrammesForChannelsDirect(stationPlaylist,listOf(EnrichedChannel(station)))
+        } finally { checkingStation=false }
     }
 
     LaunchedEffect(currentChannel?.url, playbackUrlOverride, reloadNonce) {
@@ -1491,6 +1475,12 @@ fun TvLivePlayerScreen(
 
     // ── Back handler ──
     BackHandler(enabled = true) {
+        if (controlsLocked) {
+            controlsLocked=false
+            lockHint=0L
+            openOverlay(LivePlayerOverlay.PLAYBACK_MENU)
+            return@BackHandler
+        }
         val closed = closeOverlayOrReturnToPrevious()
         Log.w("TvLivePlayer", "BackHandler: overlayClosed=$closed activeOverlay=$activeOverlay")
         if (!closed) {
@@ -1527,9 +1517,10 @@ fun TvLivePlayerScreen(
     val cachedLiveShelves = TvScreenCache
         .get<Map<String, LiveShelfLoad>>(liveShelvesCacheKey(state.selectedPlaylistId, state.xxxEnabled))
         .orEmpty()
-    val cachedLiveProgrammes = remember(cachedLiveShelves) {
-        cachedLiveShelves.values.fold(emptyMap<String, List<EpgProgramme>>()) { merged, shelf ->
-            merged + shelf.programmes
+    val cachedLiveProgrammes = remember(cachedLiveShelves,currentChannel?.url,currentGroupName) {
+        cachedLiveShelves[currentGroupName]?.programmes.orEmpty().ifEmpty {
+            cachedLiveShelves.values.firstOrNull { shelf -> shelf.channels.any { it.channel.url==currentChannel?.url } }
+                ?.programmes.orEmpty()
         }
     }
     val zapChannels = remember(
@@ -1574,11 +1565,11 @@ fun TvLivePlayerScreen(
             containingCategoryChannels,
             cachedSelectedCategoryChannels,
             cachedContainingCategoryChannels,
-            state.guideChannels,
             playbackGroupChannels,
+            state.guideChannels,
         )
             .firstOrNull { channels ->
-                channels.count { isPlayableLiveChannel(it.channel) } > 1
+                channels.any { it.channel.url == currentUrl } && channels.count { isPlayableLiveChannel(it.channel) } > 1
             }
             .orEmpty()
             .filter { isPlayableLiveChannel(it.channel) }
@@ -1935,55 +1926,14 @@ fun TvLivePlayerScreen(
     }
 
     // ── Build enriched current channel for overlays ──
-    val enrichedCurrentChannel: EnrichedChannel? = remember(
-        currentChannel?.url,
-        playbackGroupChannels,
-        playbackGuideProgrammes,
-        cachedLiveShelves,
-        cachedLiveProgrammes,
-        state.guideProgrammes,
-        state.categories,
-    ) {
+    val currentChannelProgrammes = remember(currentChannel,stationPlaylist,playbackGuideProgrammes,state.guideProgrammes,cachedLiveProgrammes) {
+        currentChannel?.let { playingSchedule(it,stationPlaylist,playbackGuideProgrammes,state.guideProgrammes,cachedLiveProgrammes) }.orEmpty()
+    }
+    val enrichedCurrentChannel = remember(currentChannel,playbackGroupChannels,currentChannelProgrammes,playerNow,cachedLiveShelves,currentGroupName) {
         currentChannel?.let { ch ->
-            val base = cachedLiveShelves.values
-                .asSequence()
-                .flatMap { shelf -> shelf.channels.asSequence() }
-                .firstOrNull { it.channel.url == ch.url }
-                ?: findChannelByUrl(ch.url, state.categories.flatMap { it.channels })
-                ?: findChannelByUrl(ch.url, playbackGroupChannels)
-                ?: EnrichedChannel(channel = ch, currentProgramme = null, nextProgramme = null)
-            val lookupChannel = base.channel
-            val lookupPlaylistId = lookupChannel.playlistId.takeIf { it.isNotBlank() } ?: ch.playlistId
-                .takeIf { it.isNotBlank() }
-                ?: state.selectedPlaylistId.orEmpty()
-            val programmes = programmesForEpgChannel(
-                programmesByChannelKey = playbackGuideProgrammes,
-                playlistId = lookupPlaylistId,
-                channel = lookupChannel,
-            ).ifEmpty {
-                programmesForEpgChannel(
-                    programmesByChannelKey = state.guideProgrammes,
-                    playlistId = lookupPlaylistId,
-                    channel = lookupChannel,
-                )
-            }.ifEmpty {
-                programmesForEpgChannel(
-                    programmesByChannelKey = cachedLiveProgrammes,
-                    playlistId = lookupPlaylistId,
-                    channel = lookupChannel,
-                )
-            }
-            if (programmes.isEmpty()) {
-                base
-            } else {
-                val now = System.currentTimeMillis()
-                base.copy(
-                    currentProgramme = programmes.firstOrNull { it.startTime <= now && it.endTime > now }
-                        ?: base.currentProgramme,
-                    nextProgramme = programmes.firstOrNull { it.startTime > now }
-                        ?: base.nextProgramme,
-                )
-            }
+            val base = findChannelByUrl(ch.url, cachedLiveShelves[currentGroupName]?.channels.orEmpty())
+                ?: findChannelByUrl(ch.url, playbackGroupChannels) ?: EnrichedChannel(ch)
+            base.atTime(currentChannelProgrammes,playerNow)
         }
     }
     val displayCurrentChannel = remember(enrichedCurrentChannel, activeReplayProgramme) {
@@ -1997,36 +1947,6 @@ fun TvLivePlayerScreen(
             )
         }
     }
-    val currentChannelProgrammes = remember(
-        enrichedCurrentChannel,
-        playbackGuideProgrammes,
-        cachedLiveProgrammes,
-        state.guideProgrammes,
-    ) {
-        val enriched = enrichedCurrentChannel ?: return@remember emptyList()
-        val lookupPlaylistId = enriched.channel.playlistId
-            .takeIf { it.isNotBlank() }
-            ?: state.selectedPlaylistId.orEmpty()
-        programmesForEpgChannel(
-            programmesByChannelKey = playbackGuideProgrammes,
-            playlistId = lookupPlaylistId,
-            channel = enriched.channel,
-        ).ifEmpty {
-            programmesForEpgChannel(
-                programmesByChannelKey = state.guideProgrammes,
-                playlistId = lookupPlaylistId,
-                channel = enriched.channel,
-            )
-        }.ifEmpty {
-            programmesForEpgChannel(
-                programmesByChannelKey = cachedLiveProgrammes,
-                playlistId = lookupPlaylistId,
-                channel = enriched.channel,
-            )
-        }
-            .sortedBy(EpgProgramme::startTime)
-    }
-
     val canStartFromBeginning = remember(currentChannel, activeReplayProgramme) {
         if (activeReplayProgramme != null) return@remember false
         val ch = currentChannel ?: return@remember false
@@ -2200,32 +2120,7 @@ fun TvLivePlayerScreen(
             }
         }
     }
-    val playbackGuideChannels = remember(playbackGroupChannels, state.guideChannels) {
-        playbackGroupChannels.ifEmpty { state.guideChannels }
-    }
-    val playbackProgrammes = remember(state.guideProgrammes, playbackGuideProgrammes, cachedLiveProgrammes) {
-        state.guideProgrammes + cachedLiveProgrammes + playbackGuideProgrammes
-    }
-
-    fun withPlaybackGuide(enriched: EnrichedChannel): EnrichedChannel {
-        val lookupPlaylistId = enriched.channel.playlistId
-            .takeIf { it.isNotBlank() }
-            ?: state.selectedPlaylistId.orEmpty()
-        val programmes = programmesForEpgChannel(
-            programmesByChannelKey = playbackProgrammes,
-            playlistId = lookupPlaylistId,
-            channel = enriched.channel,
-        ).sortedBy(EpgProgramme::startTime)
-        if (programmes.isEmpty()) return enriched
-        val now = System.currentTimeMillis()
-        return enriched.copy(
-            currentProgramme = programmes.firstOrNull { it.startTime <= now && it.endTime > now }
-                ?: enriched.currentProgramme,
-            nextProgramme = programmes.firstOrNull { it.startTime > now }
-                ?: enriched.nextProgramme,
-        )
-    }
-
+    val browsing = activeOverlay == LivePlayerOverlay.CHANNEL_LIST || activeOverlay == LivePlayerOverlay.EPG_GUIDE
     fun tuneToPlaybackChannel(channel: Channel, preferredGroupName: String? = null) {
         val group = preferredGroupName?.takeIf { it.isNotBlank() }
             ?: playbackCategories.firstOrNull { category ->
@@ -2253,13 +2148,21 @@ fun TvLivePlayerScreen(
             .focusRequester(playerRootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
+                if (controlsLocked && event.key != Key.Back) {
+                    if (event.type == KeyEventType.KeyDown) lockHint=System.currentTimeMillis()
+                    return@onPreviewKeyEvent event.key in listOf(
+                        Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown, Key.Enter,
+                        Key.DirectionCenter, Key.NumPadEnter, Key.Menu, Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause,
+                    )
+                }
+                if (controlsLocked) return@onPreviewKeyEvent false
                 when {
                     // ── Center/Confirm key ──
                     event.key == Key.Enter || event.key == Key.DirectionCenter ||
                         event.key == Key.NumPadEnter -> {
                         when (event.type) {
                             KeyEventType.KeyDown -> {
-                                if (activeOverlay != LivePlayerOverlay.NONE) {
+                                if (activeOverlay != LivePlayerOverlay.NONE && activeOverlay != LivePlayerOverlay.CHANNEL_INFO) {
                                     false
                                 } else {
                                     if (centerKeyDownTime == 0L) {
@@ -2269,7 +2172,7 @@ fun TvLivePlayerScreen(
                                 }
                             }
                             KeyEventType.KeyUp -> {
-                                if (activeOverlay != LivePlayerOverlay.NONE) {
+                                if (activeOverlay != LivePlayerOverlay.NONE && activeOverlay != LivePlayerOverlay.CHANNEL_INFO) {
                                     return@onPreviewKeyEvent false
                                 }
                                 val downTime = centerKeyDownTime
@@ -2277,6 +2180,7 @@ fun TvLivePlayerScreen(
                                 if (downTime == 0L) {
                                     return@onPreviewKeyEvent false
                                 }
+                                if (activeOverlay==LivePlayerOverlay.CHANNEL_INFO) closeAllOverlays()
                                 val held = System.currentTimeMillis() - downTime
                                 if (held >= LONG_PRESS_THRESHOLD_MS) {
                                     // Keep the channel browser available without making it the primary OSD.
@@ -2292,7 +2196,7 @@ fun TvLivePlayerScreen(
                     }
 
                     // ── Menu key → Playback Menu ──
-                    event.key == Key.Menu && event.type == KeyEventType.KeyDown -> {
+                    event.key == Key.Menu && event.type == KeyEventType.KeyDown && !browsing -> {
                         if (activeOverlay == LivePlayerOverlay.PLAYBACK_MENU) {
                             closeOverlayOrReturnToPrevious()
                         } else {
@@ -2345,12 +2249,16 @@ fun TvLivePlayerScreen(
                         event.type == KeyEventType.KeyDown &&
                         activeOverlay == LivePlayerOverlay.CHANNEL_INFO -> {
                         overlayTimestamp = System.currentTimeMillis()
-                        false // let event propagate to bottom row
+                        if (event.nativeKeyEvent.repeatCount==0) {
+                            closeAllOverlays()
+                            openOverlay(if (event.key==Key.DirectionRight) LivePlayerOverlay.EPG_GUIDE else LivePlayerOverlay.CHANNEL_LIST)
+                        }
+                        true
                     }
 
                     // ── Back key during CHANNEL_INFO → dismiss overlay ──
                     event.key == Key.Back && event.type == KeyEventType.KeyDown -> {
-                        if (activeOverlay == LivePlayerOverlay.PLAYBACK_MENU) {
+                        if (activeOverlay == LivePlayerOverlay.PLAYBACK_MENU || browsing) {
                             // The OSD handles panel-first Back navigation and focus restoration.
                             return@onPreviewKeyEvent false
                         }
@@ -2415,7 +2323,11 @@ fun TvLivePlayerScreen(
                 .aspectRatio(ratio)
                 .align(Alignment.Center)
         } ?: Modifier.fillMaxSize()
-        val videoSurfaceModifier = if (multiviewChannel == null) {
+        val videoSurfaceModifier = if (browsing && multiviewChannel == null) {
+            if (activeOverlay == LivePlayerOverlay.CHANNEL_LIST)
+                Modifier.align(Alignment.TopEnd).padding(top=78.dp,end=32.dp).fillMaxWidth(.465f).aspectRatio(16f/9f)
+            else Modifier.align(Alignment.TopEnd).fillMaxWidth(.52f).aspectRatio(16f/9f)
+        } else if (multiviewChannel == null) {
             fullScreenVideoSurfaceModifier
         } else {
             Modifier
@@ -2591,32 +2503,23 @@ fun TvLivePlayerScreen(
             exit = fadeOut(),
         ) {
             displayCurrentChannel?.let { ec ->
-                LiveChannelInfoOverlay(
-                    currentChannel = ec,
-                    groupName = currentGroupName,
-                    channelNumber = channelNumber,
-                    recentChannels = state.recentlyViewedChannels,
-                    favoriteChannels = state.favorites,
-                    onOpenEpgGuide = {
-                        openOverlay(LivePlayerOverlay.CURRENT_CHANNEL_GUIDE)
-                    },
-                    onOpenHistory = {
-                        openOverlay(LivePlayerOverlay.CHANNEL_LIST)
-                    },
-                    onTuneChannel = { ch ->
-                        tuneToPlaybackChannel(ch)
-                    },
-                    onClearRecent = {
-                        viewModel.clearRecentlyViewed()
-                    },
-                    onDismiss = {
-                        closeOverlayOrReturnToPrevious()
-                    },
-                )
+                PlayerStationBanner(ec,channelNumber,playerNow,replayTimeshiftActive,checkingStation)
             }
         }
 
         val iptvPipEnabled = false
+        LaunchedEffect(lockHint) {
+            if (lockHint != 0L) { delay(3000); lockHint=0L }
+        }
+        if (controlsLocked && lockHint != 0L) {
+            androidx.compose.material3.Text(
+                androidx.compose.ui.res.stringResource(com.torve.android.R.string.tv_browse_unlock_hint),
+                color=androidx.compose.ui.graphics.Color.White,
+                modifier=Modifier.align(Alignment.TopCenter).padding(36.dp)
+                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha=.78f), androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                    .padding(horizontal=20.dp, vertical=12.dp),
+            )
+        }
         fun enterPipMode(): Boolean = false
 
         val pipSupported = remember(iptvPipEnabled) {
@@ -2629,6 +2532,11 @@ fun TvLivePlayerScreen(
             exit = fadeOut(),
         ) {
             LivePlaybackMenuOverlay(
+                onLock = {
+                    closeAllOverlays()
+                    controlsLocked=true
+                    lockHint=System.currentTimeMillis()
+                },
                 currentChannel = currentChannel,
                 channelNumber = channelNumber,
                 currentProgramme = displayCurrentChannel?.currentProgramme,
@@ -2662,7 +2570,7 @@ fun TvLivePlayerScreen(
                 externalInteractionId = fullScreenPlaybackMenuRequestId,
                 onDismiss = { closeOverlayOrReturnToPrevious() },
                 onOpenChannelList = { openOverlay(LivePlayerOverlay.CHANNEL_LIST) },
-                onOpenGuide = { openOverlay(LivePlayerOverlay.CURRENT_CHANNEL_GUIDE) },
+                onOpenGuide = { openOverlay(LivePlayerOverlay.EPG_GUIDE) },
                 onOpenChannelInfo = { openOverlay(LivePlayerOverlay.CHANNEL_INFO) },
                 onToggleFavorite = { currentChannel?.let(viewModel::toggleFavorite) },
                 onReloadStream = { reloadCurrentChannel() },
@@ -2759,87 +2667,15 @@ fun TvLivePlayerScreen(
             }
         }
 
-        // ── EPG Guide Overlay ──
-        AnimatedVisibility(
-            visible = activeOverlay == LivePlayerOverlay.EPG_GUIDE,
-            enter = fadeIn(),
-            exit = fadeOut(),
-        ) {
-            LiveEpgGuideOverlay(
-                guideChannels = playbackGuideChannels,
-                guideProgrammes = playbackProgrammes,
-                playlistId = state.selectedPlaylistId,
-                currentChannelUrl = currentChannel?.url ?: "",
-                onTuneChannel = { ch ->
-                    tuneToPlaybackChannel(ch)
-                },
-                canReplayProgramme = ::canReplayProgramme,
-                onReplayProgramme = ::replayProgramme,
-                onShowChannelList = {
-                    openOverlay(LivePlayerOverlay.CHANNEL_LIST)
-                },
-            )
-        }
-
-        // ── Channel List Overlay ──
-        AnimatedVisibility(
-            visible = activeOverlay == LivePlayerOverlay.CHANNEL_LIST,
-            enter = fadeIn(),
-            exit = fadeOut(),
-        ) {
-            // Reuse the shelves that the channels screen already loaded into TvScreenCache.
-            // Same key format/lookup as TvIptvScreen — pre-populates the overlay so most
-            // categories render without a fresh DB query and no main-thread allocation churn.
-            val preloadedShelfMap = remember(state.selectedPlaylistId, state.xxxEnabled, playbackProgrammes) {
-                val key = liveShelvesCacheKey(state.selectedPlaylistId, state.xxxEnabled)
-                TvScreenCache.get<Map<String, LiveShelfLoad>>(key)
-                    ?.mapValues { (_, shelf) -> shelf.channels.map(::withPlaybackGuide) }
-                    .orEmpty()
-            }
-            LiveChannelListOverlay(
-                categories = playbackCategories,
-                currentChannelUrl = currentChannel?.url ?: "",
-                currentGroupName = currentGroupName,
-                favoriteChannels = state.favorites,
-                onTuneChannel = { ch, selectedGroupName ->
-                    tuneToPlaybackChannel(ch, selectedGroupName)
-                },
-                onToggleFavorite = { viewModel.toggleFavorite(it) },
-                // Local-cache-only restore for categories that were warmed by
-                // CatalogWarmupWorker but not yet touched on the Channels page.
-                // This deliberately avoids the old getChannelsForCategoryDirect()
-                // DB/full-catalog path that caused playback overlay ANRs/OOMs.
-                onLoadCategoryChannels = { categoryName ->
-                    val playlistId = currentChannel?.playlistId?.takeIf { it.isNotBlank() }
-                        ?: state.selectedPlaylistId
-                    if (playlistId.isNullOrBlank()) {
-                        emptyList()
-                    } else {
-                        val restored = withContext(Dispatchers.IO) {
-                            val userId = localSettingsRepo.getString(AuthClient.KEY_AUTH_USER_ID)
-                            userId?.let {
-                                readLiveBootstrapShelf(
-                                    localSettingsRepo = localSettingsRepo,
-                                    userId = it,
-                                    playlistId = playlistId,
-                                    categoryName = categoryName,
-                                )
-                            }
-                        }?.filterAdult(allowAdult = state.xxxEnabled)
-                        val channels = restored?.channels.orEmpty().map(::withPlaybackGuide)
-                        if (channels.isNotEmpty()) {
-                            val key = liveShelvesCacheKey(state.selectedPlaylistId, state.xxxEnabled)
-                            val existing = TvScreenCache.get<Map<String, LiveShelfLoad>>(key).orEmpty()
-                            TvScreenCache.put(key, existing + (categoryName to restored!!))
-                        }
-                        channels
-                    }
-                },
-                preloadedChannelsByCategory = preloadedShelfMap,
-                onDismiss = {
-                    closeOverlayOrReturnToPrevious()
-                },
-            )
+        if (browsing && displayCurrentChannel != null) {
+            PlayerBrowser(viewModel,state,displayCurrentChannel,currentGroupName,zapChannels.ifEmpty { playbackGroupChannels },
+                cachedLiveShelves,playerNow,activeOverlay==LivePlayerOverlay.EPG_GUIDE,
+                changePage={ activeOverlay=if(it) LivePlayerOverlay.EPG_GUIDE else LivePlayerOverlay.CHANNEL_LIST },
+                close=::closeAllOverlays,tune={ station,group -> tuneToPlaybackChannel(station,group) },
+                replay={ station,show ->
+                    if (station.url!=currentChannel?.url) tuneToPlaybackChannel(station)
+                    replayProgramme(station,show)
+                },canReplay=::canReplayProgramme,singleStation={openOverlay(LivePlayerOverlay.CURRENT_CHANNEL_GUIDE)})
         }
 
         // ── Settings Overlay ──
@@ -3166,12 +3002,12 @@ private fun findChannelByUrl(
     enrichedChannels: List<EnrichedChannel>,
 ): EnrichedChannel? = enrichedChannels.firstOrNull { it.channel.url == url }
 
-private data class LivePlaybackRequest(
+internal data class LivePlaybackRequest(
     val url: String,
     val headers: Map<String, String>,
 )
 
-private fun Channel.toLivePlaybackRequest(overrideUrl: String?): LivePlaybackRequest {
+internal fun Channel.toLivePlaybackRequest(overrideUrl: String?): LivePlaybackRequest {
     val raw = overrideUrl?.takeIf { it.isNotBlank() } ?: url
     val sanitizedRaw = raw.trim()
     val streamUrl = sanitizedRaw.substringBefore('|').trim()
@@ -3226,7 +3062,7 @@ private fun parseLiveHeaderPairs(raw: String): Map<String, String> {
     return headers
 }
 
-private fun isPlayableLiveChannel(channel: Channel): Boolean {
+internal fun isPlayableLiveChannel(channel: Channel): Boolean {
     val url = channel.url.trim()
     if (url.isBlank()) return false
     if (url == "#" || url.equals("about:blank", ignoreCase = true)) return false

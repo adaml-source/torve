@@ -1099,15 +1099,7 @@ private fun buildCurrentChannelProgrammeList(
     currentProgramme: EpgProgramme?,
     nextProgramme: EpgProgramme?,
 ): List<EpgProgramme> {
-    val key = canonicalEpgChannelKey(
-        playlistId = channel.playlistId,
-        channel = channel,
-    )
-    val directProgrammes = if (key.isNullOrBlank()) {
-        emptyList()
-    } else {
-        guideProgrammes[key].orEmpty()
-    }
+    val directProgrammes = com.torve.domain.model.programmesForEpgChannel(guideProgrammes,channel.playlistId,channel)
     if (directProgrammes.isNotEmpty()) {
         return directProgrammes
     }

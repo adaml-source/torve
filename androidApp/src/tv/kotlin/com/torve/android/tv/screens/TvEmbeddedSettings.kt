@@ -69,7 +69,9 @@ internal fun TvMediaServerSettingsDialog(title: String, entry: FocusRequester, o
 private class TvEmbeddedSettingsControls(private val entry: FocusRequester) : EmbeddedSettingsControls {
     @Composable
     override fun Action(title: String, detail: String?, enabled: Boolean, modifier: Modifier, navigates: Boolean, onClick: () -> Unit) {
-        TvSettingsActionRow(title, detail, enabled, modifier, navigates = navigates, onClick = onClick)
+        TvSettingsActionRow(title, detail, enabled, modifier, navigates = navigates,
+            checked = if (navigates) null else when (detail) { "On" -> true; "Off" -> false; else -> null },
+            onClick = onClick)
     }
 
     @Composable

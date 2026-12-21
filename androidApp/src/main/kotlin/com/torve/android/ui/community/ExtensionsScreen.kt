@@ -19,6 +19,8 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.input.key.*
@@ -72,7 +74,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
     client: HttpClient = koinInject(), repository: AddonRepository = koinInject(),
     ownerProvider: UserIdProvider = koinInject(), credentials: TmdbUserCredentials = koinInject(),
     notifier: com.torve.presentation.settings.SettingsRefreshNotifier = koinInject(),
-    embedded: Boolean = false, embeddedEntry: FocusRequester? = null,
+    embedded: Boolean = false, embeddedEntry: FocusRequester? = null, fixedSection: Int? = null,
     onEmbeddedFocus: ((FocusRequester) -> Unit)? = null,
 ) {
     val settingsState by settings.state.collectAsState()
@@ -105,11 +107,11 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
         val installedFocus = remember { FocusRequester() }
         val sectionFocus = remember { List(4) { FocusRequester() } }
         val sectionLabels = listOf("Add extension", "Built-in catalogue", "Metadata", "Installed")
-        var tvSection by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+        var tvSection by androidx.compose.runtime.saveable.rememberSaveable(fixedSection) { mutableIntStateOf(fixedSection ?: 0) }
         var enterSection by remember { mutableStateOf(false) }
         val scroll = rememberLazyListState()
         LaunchedEffect(removeUrl, extensionDetails, dialogOrigin) {
-            if (removeUrl == null && extensionDetails == null) dialogOrigin?.let { origin ->
+            if (fixedSection == null && removeUrl == null && extensionDetails == null) dialogOrigin?.let { origin ->
                 snapshotFlow { window.isWindowFocused }.first { it }
                 withFrameNanos { }
                 runCatching { origin.requestFocus() }.onFailure { sectionFocus[3].requestFocus() }
@@ -128,7 +130,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                 enterSection = false
             }
         }
-        fun Modifier.nextSectionOnDown(index: Int) = if (!isTv) this else onPreviewKeyEvent {
+        fun Modifier.nextSectionOnDown(index: Int) = if (!isTv || fixedSection != null) this else onPreviewKeyEvent {
             if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) {
                 showSection(index); true
             } else false
@@ -165,7 +167,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
             Modifier.focusRequester(embeddedEntry)
                 .onFocusChanged { if (it.hasFocus) onEmbeddedFocus?.invoke(embeddedEntry) }.focusGroup()
             else Modifier).testTag("extensions.screen")) {
-        if (isTv) {
+        if (isTv && fixedSection == null) {
             if (!embedded) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(localizedUiText("Extensions"), style = MaterialTheme.typography.headlineMedium)
@@ -188,7 +190,33 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                 }
             }
         }
-        LazyColumn(Modifier.fillMaxSize(), state = scroll,
+        @Composable fun CatalogueFields() {
+                ExtensionSection(localizedUiText("Built-in catalogue")) {
+                    Text(localizedUiText("TMDB catalogue"), style = MaterialTheme.typography.titleMedium)
+                    Text(localizedUiText("Optional movie and TV discovery, search and title details. Playback sources are not included."))
+                    ExtensionToggle("Browse with TMDB", settingsState.tmdbCatalogueEnabled, settings::setTmdbCatalogueEnabled,
+                        Modifier.focusRequester(catalogueFocus).focusProperties { if (isTv && fixedSection == null) up = sectionFocus[1] }.testTag("extensions.tmdb.catalogue"))
+                    ExtensionAction("Personal TMDB API key", secondary = true,
+                        modifier = if (!showKey) Modifier.nextSectionOnDown(2) else Modifier) { showKey = !showKey }
+                    if (showKey) {
+                        if (isTv) com.torve.android.tv.components.TvClickToEditOutlinedTextField(key, { key = it }, label = { Text(localizedUiText("TMDB API key (v3)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        else OutlinedTextField(key, { key = it }, label = { Text(localizedUiText("TMDB API key (v3)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        ExtensionAction("Save key & enable browsing", enabled = !busy && key.isNotBlank()) {
+                            action { credentials.save(key); settings.setTmdbCatalogueEnabled(true); key = ""; personalKey = true; message = "Key saved. TMDB browsing is enabled." }
+                        }
+                        if (personalKey) ExtensionAction("Remove personal key", enabled = !busy, secondary = true) {
+                            action { credentials.clear(); personalKey = false; message = "Personal key removed." }
+                        }
+                    }
+                }
+        }
+        // The small, fixed Fire TV catalogue editor has no lazy focus pins. Enabling
+        // metadata may replace Home data while this control still owns focus.
+        if (fixedSection == 1) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                CatalogueFields()
+            }
+        } else LazyColumn(Modifier.fillMaxSize(), state = scroll,
             contentPadding = PaddingValues(horizontal = if (isTv && embedded) 4.dp else if (isTv) 48.dp else 20.dp, vertical = if (isTv && embedded) 12.dp else 24.dp),
             verticalArrangement = Arrangement.spacedBy(if (isTv && embedded) 12.dp else 18.dp)) {
             if (!isTv) item {
@@ -203,7 +231,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                     if (isTv) com.torve.android.tv.components.TvClickToEditOutlinedTextField(
                         link, { link = it; document = null }, label = { Text(localizedUiText("JSON or manifest URL")) },
                         singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(urlFocus)
-                            .focusProperties { up = sectionFocus[0]; if (link.isNotBlank() && !busy) down = previewFocus }
+                            .focusProperties { up = if (fixedSection == null) sectionFocus[0] else FocusRequester.Cancel; if (link.isNotBlank() && !busy) down = previewFocus }
                             .then(if (link.isBlank() || busy) Modifier.nextSectionOnDown(1) else Modifier).testTag("extensions.url"))
                     else OutlinedTextField(link, { link = it; document = null }, label = { Text(localizedUiText("JSON or manifest URL")) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -265,24 +293,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                 }
             }
             if (!isTv || tvSection == 1) item {
-                ExtensionSection(localizedUiText("Built-in catalogue")) {
-                    Text(localizedUiText("TMDB catalogue"), style = MaterialTheme.typography.titleMedium)
-                    Text(localizedUiText("Optional movie and TV discovery, search and title details. Playback sources are not included."))
-                    ExtensionToggle("Browse with TMDB", settingsState.tmdbCatalogueEnabled, settings::setTmdbCatalogueEnabled,
-                        Modifier.focusRequester(catalogueFocus).focusProperties { if (isTv) up = sectionFocus[1] }.testTag("extensions.tmdb.catalogue"))
-                    ExtensionAction("Personal TMDB API key", secondary = true,
-                        modifier = if (!showKey) Modifier.nextSectionOnDown(2) else Modifier) { showKey = !showKey }
-                    if (showKey) {
-                        if (isTv) com.torve.android.tv.components.TvClickToEditOutlinedTextField(key, { key = it }, label = { Text(localizedUiText("TMDB API key (v3)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                        else OutlinedTextField(key, { key = it }, label = { Text(localizedUiText("TMDB API key (v3)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                        ExtensionAction("Save key & enable browsing", enabled = !busy && key.isNotBlank()) {
-                            action { credentials.save(key); settings.setTmdbCatalogueEnabled(true); key = ""; personalKey = true; message = "Key saved. TMDB browsing is enabled." }
-                        }
-                        if (personalKey) ExtensionAction("Remove personal key", enabled = !busy, secondary = true) {
-                            action { credentials.clear(); personalKey = false; message = "Personal key removed." }
-                        }
-                    }
-                }
+                CatalogueFields()
             }
             if (!isTv || tvSection == 2) item {
                 ExtensionSection(localizedUiText("Built-in metadata enrichment")) {
@@ -294,6 +305,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
             if (isTv && tvSection == 3) {
                 if (state.isLoading || state.addons.isEmpty()) item {
                     if (state.isLoading) CircularProgressIndicator()
+                    else if (fixedSection != null) SettingsPaneAction("No extensions installed", "Back to Extensions", onClick = onBack)
                     else Text(localizedUiText("No extensions installed. Add a link above to get started."))
                 }
                 state.addons.forEachIndexed { index, addon ->
@@ -306,7 +318,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                             isEnabled = addon.isEnabled,
                             canToggle = addons.isInstallAllowed(addon.manifestUrl),
                             detailsModifier = Modifier.focusRequester(details)
-                                .focusProperties { if (index == 0) up = sectionFocus[3] },
+                                .focusProperties { if (index == 0 && fixedSection == null) up = sectionFocus[3] },
                             removeModifier = Modifier.focusRequester(remove),
                             onDetails = {
                                 dialogOrigin = details

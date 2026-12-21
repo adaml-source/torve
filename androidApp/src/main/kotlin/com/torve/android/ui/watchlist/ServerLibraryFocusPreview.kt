@@ -71,8 +71,8 @@ import kotlinx.coroutines.launch
             MaterialTheme.typography.labelMedium.lineHeight.toDp()
     } + 32.dp
     BoxWithConstraints(modifier.onFocusChanged { if (!it.hasFocus) active = null }) {
-        val gap = 18.dp
-        val available = (maxWidth - 40.dp - gap * (columns - 1)).coerceAtLeast(80.dp)
+        val gap = 14.dp
+        val available = (maxWidth - 60.dp - gap * (columns - 1)).coerceAtLeast(80.dp)
         val imageHeight = (available / (16f / 9f + (columns - 1) * 2f / 3f))
             .coerceIn(80.dp, (maxHeight - captionHeight - 28.dp).coerceAtLeast(80.dp))
         val posterWidth = imageHeight * 2f / 3f
@@ -87,7 +87,7 @@ import kotlinx.coroutines.launch
                 val anchored = rowEntries.indexOfFirst { it.id == (pending ?: active) }.takeIf { it >= 0 }
                 remember(anchored) { anchored?.let { horizontal.requestScrollToItem(it) }; Unit }
                 LazyRow(state = horizontal, horizontalArrangement = Arrangement.spacedBy(gap),
-                    contentPadding = PaddingValues(start = 20.dp, end = (maxWidth - previewWidth - 20.dp).coerceAtLeast(20.dp)),
+                    contentPadding = PaddingValues(start = 30.dp, end = (maxWidth - previewWidth - 30.dp).coerceAtLeast(30.dp)),
                     modifier = Modifier.fillMaxWidth().height(imageHeight + captionHeight + 12.dp)) {
                     itemsIndexed(rowEntries, key = { _, item -> item.id }) { column, item ->
                         val index = start + column
@@ -98,7 +98,7 @@ import kotlinx.coroutines.launch
                             Modifier.width(if (expanded) previewWidth else posterWidth).focusRequester(focus)
                                 .onPreviewKeyEvent { event ->
                                     if (event.type != KeyEventType.KeyDown) false else when (event.key) {
-                                        Key.DirectionLeft -> { if (column == 0) rail?.requestFocus() else move(index - 1); true }
+                                        Key.DirectionLeft -> { if (column > 0) move(index - 1); true }
                                         Key.DirectionRight -> { if (column < rowEntries.lastIndex) move(index + 1); true }
                                         Key.DirectionUp -> { if (row == 0) header.requestFocus() else move(index - columns); true }
                                         Key.DirectionDown -> if (start + columns < entries.size) {
@@ -155,6 +155,28 @@ import kotlinx.coroutines.launch
                 modifier = Modifier.testTag("library.server.preview.synopsis.${item.id}"))
             Text(seed?.cast.orEmpty().take(6).joinToString(", ") { it.name }, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+internal fun ServerLibraryBanner(entry: ServerLibraryEntry, scope: String) {
+    val seed = entry.presentation?.mediaItem
+    val background = MaterialTheme.colorScheme.background
+    Box(Modifier.fillMaxWidth().height(116.dp).testTag("library.server.banner")) {
+        ServerArtwork(entry.backdrop ?: entry.poster, scope, Modifier.fillMaxHeight().fillMaxWidth(.7f)
+            .align(Alignment.CenterEnd), publicUrl = seed?.titlelessBackdropUrl ?: seed?.backdropUrl)
+        Box(Modifier.fillMaxSize()
+            .background(Brush.horizontalGradient(listOf(background, background, Color.Transparent)))
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent, background))))
+        Column(Modifier.fillMaxHeight().fillMaxWidth(.63f).padding(start = 30.dp, top = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ServerLibraryTitleArtwork(entry.title, entry.presentation?.logo, seed?.logoUrl, scope,
+                Modifier.fillMaxWidth().height(40.dp), textStyle = MaterialTheme.typography.titleLarge)
+            Text(listOfNotNull(entry.year?.toString(), entry.quality, entry.presentation?.contentRating)
+                .joinToString(" · "), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+            Text(seed?.overview?.takeIf { it.isNotBlank() } ?: entry.summary, maxLines = 2,
+                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

@@ -315,6 +315,7 @@ internal fun TvSettingsScreen(
     onContentFocused: (FocusRequester) -> Unit,
     onMoveFocusToRail: () -> Unit = {},
     embeddedCategory: TvSettingsCategory? = null,
+    embeddedAction: String? = null,
     entryAction: String? = null, entryNonce: Int = 0, onEntryConsumed: () -> Unit = {},
     mainEntryFocusRequester: FocusRequester? = null,
     homeLayoutFocusRequester: FocusRequester? = null,
@@ -359,6 +360,7 @@ internal fun TvSettingsScreen(
     onCollectionMediaClick: (com.torve.domain.model.MediaItem) -> Unit = {},
     onCloudBackupClick: () -> Unit = {},
     onProfilesClick: () -> Unit = {},
+    onProfileChanged: () -> Unit = {},
     onJellyfinClick: () -> Unit = {},
     mdbListViewModel: MdbListViewModel = koinInject(),
     subscriptionViewModel: SubscriptionViewModel = koinInject(),
@@ -386,12 +388,13 @@ internal fun TvSettingsScreen(
             onFirstContentRequester, onContentFocused, onMoveFocusToRail,
             onNavigateToHomeLayout, onNavigateToRatings, onProfilesClick, onNavigateToReceiveCredentials,
             onCollectionMediaClick = onCollectionMediaClick, signIn = onNavigateToPairingSignIn,
+            report = onNavigateToReportIssue, watchStats = onNavigateToWatchStats, onProfileChanged = onProfileChanged,
             channels = channelsViewModel,
-            legacyForm = { category, first, categoryFocus, focused ->
+            legacyForm = { category, selection, first, categoryFocus, focused ->
                 val controller = rememberTvSettingsFocusStateMachine("settings_detail_${category.name}", category)
                 TvSettingsScreen(railFocusRequester = categoryFocus,
                     onFirstContentRequester = {}, onContentFocused = focused, onMoveFocusToRail = onMoveFocusToRail,
-                    embeddedCategory = category, mainEntryFocusRequester = first,
+                    embeddedCategory = category, embeddedAction = selection, mainEntryFocusRequester = first,
                     settingsFocusController = controller, isActive = isActive, isRailFocused = isRailFocused,
                     onNavigateToPandaSetup = onNavigateToPandaSetup, onNavigateToAutomationAdmin = onNavigateToAutomationAdmin,
                     onNavigateToAutomationConnections = onNavigateToAutomationConnections,
@@ -472,6 +475,7 @@ internal fun TvSettingsScreen(
     var authError by remember { mutableStateOf<String?>(null) }
     var authUser by remember { mutableStateOf<com.torve.data.auth.AuthUser?>(null) }
     var authShowRegister by remember { mutableStateOf(false) }
+    var resetEmailDialog by remember { mutableStateOf(false) }
     var authEntryStep by remember { mutableStateOf<TvAccountEntryStep?>(null) }
     var importedSetupRefreshRunning by remember { mutableStateOf(false) }
     val accountRefreshProgress by accountSessionCoordinator.restoreProgress.collectAsState()
@@ -626,7 +630,8 @@ internal fun TvSettingsScreen(
     var kodiPort by remember { mutableStateOf("8080") }
 
     // Channel manager
-    var showChannelManager by remember { mutableStateOf(false) }
+    val groupsOnly = fireSettings && embeddedAction == "channel_groups"
+    var showChannelManager by remember { mutableStateOf(groupsOnly) }
     var expandedCountry by remember(channelsState.selectedPlaylistId) { mutableStateOf<String?>(null) }
     val managedCountries = remember(channelsState.allCategories) {
         channelsState.allCategories.groupBy { it.countryCode?.uppercase() ?: "OTHER" }
@@ -2120,6 +2125,34 @@ internal fun TvSettingsScreen(
             }
         }
     }
+    if (resetEmailDialog) {
+        TvAccountEntryDialog(TvAccountEntryStep.EMAIL, authEmail, false, reset = true, onConfirm = { email ->
+            authEmail = email.trim()
+            resetEmailDialog = false
+            if (!authIsLoading && authEmail.isNotBlank()) {
+                authError = null
+                authIsLoading = true
+                authScope.launch {
+                    val result = authClient.requestPasswordReset(authEmail)
+                    authIsLoading = false
+                    if (result.success) {
+                        TvNotificationQueue.post(
+                            context.getString(R.string.login_reset_sent),
+                            NotificationType.INFO,
+                        )
+                    } else {
+                        authError = result.error
+                        TvNotificationQueue.post(
+                            result.error ?: context.getString(R.string.tv_auth_failed),
+                            NotificationType.ERROR,
+                        )
+                    }
+                }
+            } else if (authEmail.isBlank()) {
+                authError = context.getString(R.string.tv_auth_email_required)
+            }
+        }, onDismiss = { resetEmailDialog = false })
+    }
     authEntryStep?.let { step ->
         TvAccountEntryDialog(step, when (step) {
             TvAccountEntryStep.EMAIL -> authEmail
@@ -2735,7 +2768,7 @@ internal fun TvSettingsScreen(
     fun handleSettingsBack() {
         when {
             confirmHideAllChannelGroups -> confirmHideAllChannelGroups = false
-            showChannelManager -> {
+            showChannelManager && !groupsOnly -> {
                 showChannelManager = false
                 focusMoveNonce += 1
                 pendingFocusMove = TvSettingsFocusMoveRequest(focusMoveNonce, TvSettingsFocusMoveTarget.PROVIDER_ITEM,
@@ -2746,7 +2779,7 @@ internal fun TvSettingsScreen(
         }
     }
     BackHandler(
-        enabled = (embeddedCategory == null || showChannelManager) && isActive &&
+        enabled = (embeddedCategory == null || (showChannelManager && !groupsOnly)) && isActive &&
             !isRailFocused &&
             !hasPendingExactSettingsRestore &&
             settingsOverlayState == null &&
@@ -3229,7 +3262,7 @@ internal fun TvSettingsScreen(
 
         // Account section
         if (selectedCategory == TvSettingsCategory.ACCOUNT) {
-        item(key = "section_account") {
+        if (!fireSettings || authUser != null) item(key = "section_account") {
             TvSectionHeader(
                 text = stringResource(R.string.tv_settings_section_profile_signin),
                 description = stringResource(if (authUser == null) R.string.tv_settings_sign_in_share else R.string.tv_settings_account_manage_desc),
@@ -3518,6 +3551,32 @@ internal fun TvSettingsScreen(
                     rowType = TvSettingRowType.NAVIGATION,
                 )
             }
+            if (fireSettings) {
+                item(key = "sign_in") {
+                    FireSettingsRow(localizedUiText("Sign in with email"), null, !authIsLoading, navigates = true) {
+                        authShowRegister = false
+                        authPassword = ""
+                        authError = null
+                        authEntryStep = TvAccountEntryStep.EMAIL
+                    }
+                }
+                item(key = "create") {
+                    FireSettingsRow(stringResource(R.string.tv_auth_create_account), null, !authIsLoading, navigates = true) {
+                        authShowRegister = true
+                        authPassword = ""
+                        authConfirmPassword = ""
+                        authError = null
+                        authEntryStep = TvAccountEntryStep.EMAIL
+                    }
+                }
+                item(key = "reset") {
+                    FireSettingsRow(stringResource(R.string.tv_settings_forgot_password), null, !authIsLoading, navigates = true) {
+                        resetEmailDialog = true
+                    }
+                    FireSettingsRow(localizedUiText("Devices"), localizedUiText("Sign in required"), false) {}
+                    FireSettingsRow(localizedUiText("Import a setup"), localizedUiText("Sign in required"), false) {}
+                }
+            } else {
             item(key = "auth_email") {
                 val requester = rememberRegisteredTvSettingsFocusRequester(
                     controller = settingsFocusController,
@@ -3665,6 +3724,7 @@ internal fun TvSettingsScreen(
                     )
                 }
             }
+            }
             authError?.let { error ->
                 item(key = "auth_error") {
                     Text(
@@ -3678,7 +3738,7 @@ internal fun TvSettingsScreen(
         }
         }
 
-        if (selectedCategory == TvSettingsCategory.ACCOUNT && !com.torve.android.BuildConfig.HAS_BILLING) {
+        if (!fireSettings && selectedCategory == TvSettingsCategory.ACCOUNT && !com.torve.android.BuildConfig.HAS_BILLING) {
             item(key = "account_access_free") {
                 TvStatusSummaryCard(
                     title = localizedUiText("Product access: Free"),
@@ -5219,6 +5279,7 @@ internal fun TvSettingsScreen(
 
         // ── Channels section (all modes) ──
         if (selectedCategory == TvSettingsCategory.LIBRARY && !libraryLocked) {
+        if (!groupsOnly) {
         item(key = "active_playlist") {
             val requester = rememberSettingsRowRequester(
                 target = libraryTopTarget,
@@ -5417,6 +5478,8 @@ internal fun TvSettingsScreen(
             }
         }
 
+        }
+        if (!fireSettings || groupsOnly || embeddedAction == "Channels") {
         item(key = "section_library_visibility") {
             TvSectionHeader(text = stringResource(R.string.tv_settings_channel_visibility))
         }
@@ -5439,7 +5502,7 @@ internal fun TvSettingsScreen(
                 modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
                 focusRequester = requester,
                 onFocused = { onSettingsRowFocused(libraryManageChannelsTarget, requester) },
-                onClick = { showChannelManager = !showChannelManager },
+                onClick = { if (groupsOnly) runCatching { channelManagerShowAllRequester.requestFocus() } else showChannelManager = !showChannelManager },
                 rowType = TvSettingRowType.NAVIGATION,
             )
         }
@@ -5659,6 +5722,7 @@ internal fun TvSettingsScreen(
             }
         }
 
+        }
         // Inline playlist add form
         if (showAddPlaylist) {
             item(key = "playlist_form") {
@@ -8195,6 +8259,15 @@ internal fun TvSettingCard(
     }
     val isDanger = rowType == TvSettingRowType.DANGEROUS
     val settingsChrome = com.torve.android.tv.components.LocalTvSettingsStyle.current
+    if (fireSettings && settingsChrome && !isDanger && !premiumLocked) {
+        FireSettingsRow(title, subtitle, true, modifier.focusRequester(focusRequester).onFocusChanged {
+            val wasFocused = focused
+            focused = it.isFocused
+            if (focused) onFocused() else if (wasFocused) onFocusLost?.invoke()
+        }, navigates = rowType == TvSettingRowType.NAVIGATION || rowType == TvSettingRowType.SELECTOR,
+            checked = when (subtitle) { "On" -> true; "Off" -> false; else -> null }, onClick = onClick)
+        return
+    }
     val scale = 1f
     val borderColor by animateColorAsState(
         targetValue = when {

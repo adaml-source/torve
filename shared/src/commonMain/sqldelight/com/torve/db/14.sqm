@@ -1,0 +1,2 @@
+-- The existing guide remains usable until the next successful XMLTV refresh.
+ALTER TABLE iptv_epg_programme ADD COLUMN icon_url TEXT;

@@ -5,6 +5,8 @@ import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import com.torve.android.tv.screens.fireSettings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Row
@@ -172,7 +174,11 @@ fun TvNavRail(
                                 up = FocusRequester.Cancel
                             },
                         onMoveDown = { onMoveToContent(destination.route) },
-                        onClick = { onMoveToContent(destination.route) },
+                        onClick = {
+                            if (fireSettings && settingsNeedAttention && destination.route == TvRoutes.SETTINGS)
+                                onConfirm(destination.route)
+                            else onMoveToContent(destination.route)
+                        },
                         onItemFocused = {
                             if (!enabled) return@TvNavRailItem
                             lastFocusedRoute = destination.route
@@ -193,7 +199,10 @@ fun TvNavRail(
                 }
             }
         }
-        androidx.compose.ui.viewinterop.AndroidView(
+        val guideDate = if (activeRoute == TvRoutes.IPTV)
+            com.torve.android.tv.screens.TvIptvRailState.guideDate.value else null
+        if (guideDate != null) Text(guideDate, color = Snow, fontSize = 12.sp, maxLines = 1)
+        else androidx.compose.ui.viewinterop.AndroidView(
             factory = { context -> android.widget.TextClock(context).apply {
                 format24Hour = "HH:mm"
                 format12Hour = "h:mm a"
@@ -256,10 +265,12 @@ private fun TvNavRailItem(
     var keyDownReceivedHere by remember { mutableStateOf(false) }
     val label = shortNavLabel(destination)
     val color = if (focused) Obsidian else if (selected) Snow else Snow.copy(alpha = .8f)
-    val accessibleLabel = stringResource(destination.labelResId)
+    val alert = fireSettings && needsAttention
+    val accessibleLabel = stringResource(destination.labelResId) +
+        if (alert) " · " + localizedUiText("Connection tests") + " · " + localizedUiText("Needs attention") else ""
     Box(
         modifier = modifier
-            .width(if (destination.route == TvRoutes.SETTINGS) 40.dp else 82.dp)
+            .width(if (destination.route == TvRoutes.SETTINGS) 40.dp else if (destination.route == TvRoutes.JELLYFIN) 104.dp else 82.dp)
             .zIndex(if (focused) 2f else 0f)
             .testTag("tv_nav_item_${destination.route}")
             .semantics { contentDescription = accessibleLabel }
@@ -286,7 +297,7 @@ private fun TvNavRailItem(
                         event.type == KeyEventType.KeyUp -> {
                         if (keyDownReceivedHere) {
                             keyDownReceivedHere = false
-                            onMoveDown()
+                            if (alert) onClick() else onMoveDown()
                         }
                         true
                     }
@@ -302,11 +313,12 @@ private fun TvNavRailItem(
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.fillMaxSize().testTag("tv_nav_bubble_${destination.route}")
-            .background(if (focused) Amber else Color.Transparent, CircleShape),
+            .then(if (alert && focused) Modifier.border(2.dp, Amber, CircleShape) else Modifier)
+            .background(if (focused && !alert) Amber else Color.Transparent, CircleShape),
             contentAlignment = Alignment.Center) {
             if (destination.route == TvRoutes.SETTINGS) {
-                Icon(destination.icon, null, tint = color, modifier = Modifier.size(21.dp))
-                if (needsAttention) Box(Modifier.align(Alignment.TopEnd).size(7.dp).background(Color.Red, CircleShape))
+                Icon(destination.icon, null, tint = if (alert) Color(0xFFFF555B) else color, modifier = Modifier.size(21.dp))
+                if (needsAttention && !fireSettings) Box(Modifier.align(Alignment.TopEnd).size(7.dp).background(Color.Red, CircleShape))
             } else {
                 Text(label, color = color, fontSize = 14.sp, lineHeight = 18.sp,
                     fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
