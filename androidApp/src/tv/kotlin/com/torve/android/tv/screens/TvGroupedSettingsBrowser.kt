@@ -37,7 +37,16 @@ internal val tvSettingsGroups = listOf(
     SettingsMenuEntry("account", "Account", "Sign-in, profiles and devices", children = listOf(
         SettingsMenuEntry("account_devices", "Account & devices", "Sign-in and paired devices", "account"),
         SettingsMenuEntry("profiles", "Profiles", "Manage your household", "profiles"))),
-    SettingsMenuEntry("connections", "Sources", "Playback, tracking and connected libraries", children = SettingsMenus.sources(tv = true).filterNot { it.id == "lists" } + listOf(
+    SettingsMenuEntry("connections", "Sources", "Playback, tracking and connected libraries", children = SettingsMenus.sources(tv = true).filterNot { it.id == "lists" }.map { group ->
+        // The regular Extensions page keeps all its tabs. Home can enter either
+        // editor directly, using the same fixed sections as the Fire menu.
+        if (group.id != "streaming") group else group.copy(children = group.children.map { item ->
+            if (item.id != "extensions") item else item.copy(children = listOf(
+                SettingsMenuEntry("manifest", "Add extension", action = "manifest"),
+                SettingsMenuEntry("catalogue", "Built-in catalogue", action = "catalogue"),
+            ))
+        })
+    } + listOf(
         SettingsMenuEntry("source_tools", "Additional sources", "Ratings and Kodi devices", children = listOf(
             SettingsMenuEntry("omdb", "OMDb", "Additional ratings and full plots", "OMDb"),
             SettingsMenuEntry("kodi", "Kodi devices", "Connect a Kodi player", "Kodi"))))),
@@ -68,6 +77,9 @@ internal val tvSettingsGroups = listOf(
         SettingsMenuEntry("about", "About & help", "App version and support", "about"))),
 )
 
+internal fun tvSettingsEntry(menu: List<SettingsMenuEntry>, action: String?): SettingsMenuEntry? =
+    if (action == "servers") SettingsMenus.find(menu, action) else SettingsMenus.leafForAction(menu, action)
+
 /** Menu focus previews its section; Right enters it and Back restores the clicked row. */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -84,7 +96,7 @@ internal fun TvGroupedSettingsBrowser(
         focused: (FocusRequester) -> Unit, openSetting: (String) -> Unit, back: () -> Unit) -> Unit,
 ) {
     val menu = remember { if (fireSettings) fireSettingsGroups.withFireForms() else tvSettingsGroups }
-    var pageId by rememberSaveable { mutableStateOf(SettingsMenus.leafForAction(menu, initialAction)?.id ?: "account") }
+    var pageId by rememberSaveable { mutableStateOf(tvSettingsEntry(menu, initialAction)?.id ?: "account") }
     var lastFocusId by rememberSaveable { mutableStateOf("root:account") }
     var focusByPage by rememberSaveable { mutableStateOf<Map<String, String>>(emptyMap()) }
     var history by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
@@ -105,7 +117,7 @@ internal fun TvGroupedSettingsBrowser(
     var pendingFocus by remember { mutableStateOf(!railFocused && (leaf || lastFocusId in rows)) }
     val validEntry = if (leaf) lastFormRequester ?: first else rows[lastFocusId] ?: roots[group.id]!!
     LaunchedEffect(initialAction, entryNonce) {
-        SettingsMenus.leafForAction(menu, initialAction)?.let {
+        tvSettingsEntry(menu, initialAction)?.let {
             history = emptyList(); pageId = it.id; lastFocusId = ""; pendingFocus = true
             lastFormRequester = null
             linkedPageId = it.id.takeIf { onInitialBack != null }

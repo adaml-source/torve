@@ -58,6 +58,7 @@ internal fun AccountEntry(auth: AuthClient, onEmail: (Boolean) -> Unit, onSkip: 
         onCancel = { provider = null; pairing.cancel() }, onEmail, onSkip)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AccountEntryContent(providers: List<String>, recent: String?, waiting: Boolean, code: String?,
                                  issue: Boolean, onProvider: (String) -> Unit, onCancel: () -> Unit,
@@ -74,11 +75,11 @@ internal fun AccountEntryContent(providers: List<String>, recent: String?, waiti
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Image(painterResource(R.drawable.torve_wordmark), "Torve", modifier = Modifier.width(176.dp).height(66.dp))
             if (waiting) {
-                Text("Check the code in your browser and return to Torve.", color = Color.White)
+                Text(stringResource(R.string.phone_verify), color = Color.White)
                 if (code != null) Text(code, style = MaterialTheme.typography.headlineMedium, color = gold)
                 TextButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel), color = gold) }
             } else {
-                if (issue) Text("Couldn’t finish sign-in. Try again or use email.", color = Color.White)
+                if (issue) Text(stringResource(R.string.phone_failure), color = Color.White)
                 providers.forEach { method ->
                     val apple = method == "apple"
                     Button(onClick = { onProvider(method) }, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
@@ -86,22 +87,26 @@ internal fun AccountEntryContent(providers: List<String>, recent: String?, waiti
                         Image(painterResource(if (apple) R.drawable.signin_apple else R.drawable.signin_google),
                             null, Modifier.size(if (apple) 32.dp else 20.dp))
                         Spacer(Modifier.width(10.dp))
-                        Text(if (apple) "Continue with Apple" else "Continue with Google")
-                        if (recent == method) Text("  · Last used", style = MaterialTheme.typography.labelSmall)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(stringResource(if (apple) R.string.phone_apple else R.string.phone_google),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            if (recent == method) Text(stringResource(R.string.phone_recent),
+                                style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
                 Button(onClick = { onEmail(false) }, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = gold, contentColor = Color.Black)) {
-                    Text("Continue with email")
+                    Text(stringResource(R.string.phone_email))
                 }
                 FilledTonalButton(onClick = { onEmail(true) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                     Text(stringResource(R.string.login_create_account))
                 }
                 TextButton(onClick = onSkip) { Text(stringResource(R.string.login_skip), color = Color.White) }
-                Row {
-                    for ((name, page) in listOf("Privacy policy" to "privacy", "Terms of use" to "terms")) {
+                FlowRow(horizontalArrangement = Arrangement.Center) {
+                    for ((name, page) in listOf(R.string.settings_privacy_policy to "privacy", R.string.phone_terms to "terms")) {
                         TextButton(onClick = { runCatching { uri.openUri("https://www.torve.app/$page.html") } }) {
-                            Text(name, color = Color.LightGray)
+                            Text(stringResource(name), color = Color.LightGray)
                         }
                     }
                 }

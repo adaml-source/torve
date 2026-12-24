@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
@@ -43,10 +44,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import com.torve.android.R
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Charcoal
-import com.torve.android.ui.theme.Ruby
-import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.theme.Torve
 import com.torve.domain.providerhealth.ProviderHealthCategory
 import com.torve.domain.providerhealth.ProviderHealthEntry
@@ -166,7 +163,7 @@ private fun ProviderStatusCard(
     }
     Card(
         modifier = Modifier.fillMaxWidth().testTag("repair_${view.entry.providerKey}"),
-        colors = CardDefaults.cardColors(containerColor = Charcoal),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -193,7 +190,7 @@ private fun ProviderStatusCard(
                     }
                 }
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null,
-                    modifier = Modifier.size(20.dp), tint = Torve.colors.textTertiary)
+                    modifier = Modifier.size(20.dp), tint = Torve.colors.textSecondary)
             }
             providerDetail(view)?.let { detail ->
                 Text(
@@ -255,13 +252,7 @@ private fun providerActionLabel(view: ProviderStatusView): String = stringResour
 
 @Composable
 private fun StatusDot(kind: ProviderStatusKind) {
-    val color = when (kind) {
-        ProviderStatusKind.CONNECTED -> Color(0xFF4CAF50)
-        ProviderStatusKind.CONFIGURED_NOT_VERIFIED -> Amber
-        ProviderStatusKind.NEEDS_CREDENTIALS -> Torve.colors.textTertiary
-        ProviderStatusKind.LAST_CHECK_FAILED -> Ruby
-        ProviderStatusKind.CHECKING -> Torve.colors.textSecondary
-    }
+    val color = kind.headlineColor()
     androidx.compose.foundation.layout.Box(
         modifier = Modifier
             .size(10.dp)
@@ -283,10 +274,10 @@ private val ProviderStatusKind.sortPriority: Int
 
 @Composable
 private fun ProviderStatusKind.headlineColor(): Color = when (this) {
-    ProviderStatusKind.CONNECTED -> Color(0xFF4CAF50)
-    ProviderStatusKind.CONFIGURED_NOT_VERIFIED -> Amber
-    ProviderStatusKind.NEEDS_CREDENTIALS -> Torve.colors.textTertiary
-    ProviderStatusKind.LAST_CHECK_FAILED -> Ruby
+    ProviderStatusKind.CONNECTED -> if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) Color(0xFF176B36) else Color(0xFF4CAF50)
+    ProviderStatusKind.CONFIGURED_NOT_VERIFIED -> MaterialTheme.colorScheme.primary
+    ProviderStatusKind.NEEDS_CREDENTIALS -> Torve.colors.textSecondary
+    ProviderStatusKind.LAST_CHECK_FAILED -> MaterialTheme.colorScheme.error
     ProviderStatusKind.CHECKING -> Torve.colors.textSecondary
 }
 
@@ -337,7 +328,7 @@ fun ProviderStatusSummaryCard(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Charcoal),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(

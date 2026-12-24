@@ -33,6 +33,7 @@ import com.torve.android.R
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.torve.android.ui.community.parityLabel
+import com.torve.android.ui.components.BackButton
 import com.torve.data.auth.UserIdProvider
 import com.torve.data.integrations.*
 import com.torve.data.profile.FamilyControls
@@ -60,6 +61,10 @@ fun ServerLibraryScreen(provider: String = "", fixedServer: String? = null, pare
     shouldAutoFocus: Boolean = false, settings: SettingsViewModel = koinInject(), family: FamilyControls = koinInject(),
     users: UserIdProvider = koinInject()) {
     val prefs by settings.state.collectAsState()
+    // The embedded Library tab already consumes the status bar, including its nested pages.
+    val pageModifier = if (showBack && !tv) {
+        modifier.windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+    } else modifier
     val policy by family.state.collectAsState()
     val preview = com.torve.android.tv.settings.rememberTvFocusPreviewPolicy(prefs.personalDataUserId)
     val owner = "${users.currentDataUserIdOrNull()}|${family.contentSessionKey()}|${prefs.plexServerRevision}|${prefs.jellyfinServerRevision}|${prefs.embyConnectionRevision}"
@@ -82,9 +87,12 @@ fun ServerLibraryScreen(provider: String = "", fixedServer: String? = null, pare
         }
         BackHandler(enabled = pages.size > 1 || showBack, onBack = ::back)
         if (!policy.loaded || !prefs.playbackSettingsLoaded) {
-            Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            Box(pageModifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         } else if (policy.needsUnlock || policy.isKids) {
-            Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(parityLabel("Server libraries are unavailable for this profile.")) }
+            Box(pageModifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (showBack && !tv) BackButton(::back, Modifier.align(Alignment.TopStart).padding(12.dp))
+                Text(parityLabel("Server libraries are unavailable for this profile."))
+            }
         } else states.SaveableStateProvider(current.id) { key(current.id, owner) {
             val connection = prefs.serverLibraries.firstOrNull { it.provider == current.provider && it.url == current.server }
             if (current.detail != null && connection != null) {
@@ -92,7 +100,7 @@ fun ServerLibraryScreen(provider: String = "", fixedServer: String? = null, pare
                     onBrowse = { session.pages = pages + ServerLocation(provider = connection.provider, server = connection.url, parent = current.detail) },
                     onActor = { person -> session.pages = pages + ServerLocation(provider = connection.provider, server = connection.url, person = person) },
                     onRelated = { item -> session.pages = pages + ServerLocation(provider = connection.provider, server = connection.url, detail = item) },
-                    onPlay = onPlay, onPerson = onPerson, modifier = modifier, rail = railFocusRequester, onSwitchServer = ::switchServer,
+                    onPlay = onPlay, onPerson = onPerson, modifier = pageModifier, rail = railFocusRequester, onSwitchServer = ::switchServer,
                     onReplace = { item ->
                         val existing = if (item.type == "show") pages.indexOfLast { it.provider == connection.provider && it.server == connection.url && it.detail?.id == item.id && it.detail.type == "show" } else -1
                         session.pages = if (existing >= 0) pages.take(existing + 1)
@@ -104,7 +112,7 @@ fun ServerLibraryScreen(provider: String = "", fixedServer: String? = null, pare
                 var restoreOptionsFocus by remember { mutableStateOf<() -> Unit>({}) }
                 ServerLibraryBrowse(current, controller, owner, tv, showBack || pages.size > 1, ::back, onSetup,
                     onOpen = { item, server -> session.pages = pages + ServerLocation(provider = server.provider, server = server.url, detail = item) },
-                    railFocusRequester, onFirstContentRequester, onContentFocused, shouldAutoFocus || pages.size > 1, modifier, onSwitchServer = ::switchServer, focusPreview = tv && preview.enabled("mediaServers"),
+                    railFocusRequester, onFirstContentRequester, onContentFocused, shouldAutoFocus || pages.size > 1, pageModifier, onSwitchServer = ::switchServer, focusPreview = tv && preview.enabled("mediaServers"),
                     onOptions = { item, server, restore -> optionsTarget = item to server; restoreOptionsFocus = restore },
                     posterPresentation = { item, server -> rememberServerLibraryPoster(item, server, owner) })
                 optionsTarget?.let { (item, server) -> ServerLibraryQuickActions(item, server, owner,
@@ -210,7 +218,11 @@ internal fun ServerLibraryBrowse(location: ServerLocation, controller: ServerLib
                 } else false
             },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 4.dp)) {
-            if (showBack && !tv) ServerLibraryAction("Back", { onBack() }, tv, modifier = Modifier.focusRequester(first).focusProperties { if (state.entries.isNotEmpty()) down = entryPoster }.onFocusChanged { if (it.isFocused) onFocus(first) })
+            if (showBack && !tv) BackButton(
+                onClick = onBack,
+                modifier = Modifier.focusRequester(first).focusProperties { if (state.entries.isNotEmpty()) down = entryPoster },
+                onFocused = { onFocus(first) },
+            )
             Box(Modifier.weight(1f)) {
                 val title = location.parent?.title ?: if (location.person != null) parityLabel("On this server")
                     else state.sections.firstOrNull { it.key == state.section }?.title ?: state.connection?.title ?: parityLabel("Media servers")
@@ -354,12 +366,21 @@ internal fun ServerLibraryBrowse(location: ServerLocation, controller: ServerLib
                 }
             }
             if (state.isLoading) item(span = { GridItemSpan(maxLineSpan) }) { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
-            if (state.error != null) item(span = { GridItemSpan(maxLineSpan) }) {
+            val needsSetup = !tv && showBack && !state.isLoading && state.connection == null && state.entries.isEmpty()
+            if (needsSetup) item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    state.error?.let { Text(parityLabel(it), color = MaterialTheme.colorScheme.onSurface) }
+                    Button(onClick = onSetup) { Text(parityLabel("Connection settings")) }
+                    if (state.error != null) {
+                        TextButton(onClick = { controller.reload() }) { Text(parityLabel("Try again")) }
+                    }
+                }
+            } else if (state.error != null) item(span = { GridItemSpan(maxLineSpan) }) {
                 Column { Text(parityLabel(state.error.orEmpty())); ServerLibraryAction(parityLabel("Try again"), controller::reload, tv) }
             }
-            if (!state.isLoading && state.entries.isEmpty() && state.error == null) item(span = { GridItemSpan(maxLineSpan) }) { Text(if (imdbFiltering && state.nextOffset != null) stringResource(R.string.server_library_imdb_continue) else parityLabel("No matching titles. Try another search or filter.")) }
+            if (!needsSetup && !state.isLoading && state.entries.isEmpty() && state.error == null) item(span = { GridItemSpan(maxLineSpan) }) { Text(if (imdbFiltering && state.nextOffset != null) stringResource(R.string.server_library_imdb_continue) else parityLabel("No matching titles. Try another search or filter.")) }
             if (state.nextOffset != null && (!tv || (state.entries.isEmpty() && state.error == null && !state.isLoading))) item(span = { GridItemSpan(maxLineSpan) }) { ServerLibraryAction(parityLabel("Load more"), controller::loadMore, tv, enabled = !state.isLoading, tag = "library.server.more") }
-            if (state.connection == null && !state.isLoading) item(span = { GridItemSpan(maxLineSpan) }) { ServerLibraryAction(parityLabel("Connection settings"), onSetup, tv) }
+            if (!needsSetup && state.connection == null && !state.isLoading) item(span = { GridItemSpan(maxLineSpan) }) { ServerLibraryAction(parityLabel("Connection settings"), onSetup, tv) }
         }
         }
         if (tv) Row(Modifier.fillMaxWidth().padding(horizontal = 30.dp, vertical = 6.dp),

@@ -1,0 +1,12 @@
+<resources>
+    <string name="phone_verify">Check the code in your browser, then return to Torve.</string>
+    <string name="phone_failure">Sign-in failed. Try again or use email.</string>
+    <string name="phone_apple">Continue with Apple</string>
+    <string name="phone_google">Continue with Google</string>
+    <string name="phone_recent">Last used</string>
+    <string name="phone_email">Continue with email</string>
+    <string name="phone_terms">Terms of use</string>
+    <string name="phone_original">Original</string>
+    <string name="phone_fill">Fill screen</string>
+    <string name="phone_saved_titles">Saved</string>
+</resources>

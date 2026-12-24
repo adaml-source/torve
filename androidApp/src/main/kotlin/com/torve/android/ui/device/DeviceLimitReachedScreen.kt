@@ -3,6 +3,7 @@ package com.torve.android.ui.device
 import com.torve.android.ui.community.parityLabel as localizedUiText
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,8 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.torve.android.R
 import com.torve.android.error.resolveErrorKey
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Snow
+import com.torve.presentation.error.UserFacingError
 import com.torve.data.device.ManagedDeviceDto
 import com.torve.presentation.device.DeviceGovernanceViewModel
 import org.koin.compose.koinInject
@@ -62,6 +62,7 @@ fun DeviceLimitReachedScreen(
     onBack: () -> Unit,
     onActivated: () -> Unit,
     viewModel: DeviceGovernanceViewModel = koinInject(),
+    onSignIn: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
@@ -77,9 +78,12 @@ fun DeviceLimitReachedScreen(
         }
     }
 
+    val signInRequired = state.errorKey == UserFacingError.NOT_LOGGED_IN.messageKey
+    val activeDevices = state.devices.filter { it.is_active }
+    val canRemove = activeDevices.any { !it.is_current }
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text(stringResource(R.string.device_limit_title)) },
+            title = { Text(stringResource(if (signInRequired) R.string.manage_devices_title else R.string.device_limit_title)) },
             navigationIcon = {
                 com.torve.android.ui.components.BackButton(onClick = onBack)
             },
@@ -91,44 +95,61 @@ fun DeviceLimitReachedScreen(
         ) {
             item {
                 Spacer(Modifier.height(8.dp))
-                Icon(
-                    Icons.Default.DevicesOther,
-                    contentDescription = null,
-                    tint = Amber,
-                    modifier = Modifier.size(48.dp).fillMaxWidth(),
-                )
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Default.DevicesOther,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(48.dp),
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
-                Text(
-                    text = if (state.deviceLimitKnown) {
+                val message = when {
+                    signInRequired -> stringResource(R.string.error_not_logged_in)
+                    state.isLoading -> stringResource(R.string.manage_devices_limit_loading)
+                    state.deviceLimitKnown && state.effectiveCapReached && canRemove ->
                         stringResource(R.string.device_limit_message, state.maxActiveDevices)
-                    } else {
-                        stringResource(R.string.device_limit_message_loading)
-                    },
-                    style = MaterialTheme.typography.bodyLarge,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                    state.deviceLimitKnown && state.effectiveCapReached ->
+                        stringResource(R.string.manage_devices_limit_reached_warning, state.maxActiveDevices)
+                    state.deviceLimitKnown -> stringResource(R.string.manage_devices_limit_info, state.maxActiveDevices)
+                    else -> null
+                }
+                if (message != null) {
+                    Text(message, style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                }
+            }
+            // A signed-out response can retain an earlier device list in the view model.
+            if (signInRequired && onSignIn != null) item {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.Button(onClick = onSignIn) { Text(stringResource(R.string.login_sign_in)) }
+                }
+            }
+            if (signInRequired || state.isLoading) return@LazyColumn
+            item {
                 if (state.activeDeviceCountKnown && state.deviceLimitKnown) {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = stringResource(R.string.manage_devices_count, state.activeDeviceCount, state.maxActiveDevices),
                         style = MaterialTheme.typography.titleMedium,
-                        color = Amber,
+                        color = MaterialTheme.colorScheme.primary,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Spacer(Modifier.height(24.dp))
-                Text(
-                    text = stringResource(R.string.device_limit_active_devices),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(8.dp))
+                if (activeDevices.isNotEmpty() || (state.activeDeviceCountKnown && !state.deviceLimitKnown)) {
+                    Spacer(Modifier.height(16.dp))
+                    val heading = stringResource(R.string.device_limit_active_devices)
+                    Text(
+                        text = if (state.activeDeviceCountKnown && !state.deviceLimitKnown) "$heading · ${state.activeDeviceCount}" else heading,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
 
             items(
-                state.devices.filter { it.is_active },
+                activeDevices,
                 key = { it.id },
             ) { device ->
                 DeviceLimitRow(
@@ -151,7 +172,7 @@ fun DeviceLimitReachedScreen(
                 }
             }
 
-            item {
+            if (canRemove && !state.deviceLimitKnown && state.errorKey == null) item {
                 Spacer(Modifier.height(16.dp))
                 Text(
                     text = stringResource(R.string.device_limit_activate_hint),
@@ -187,7 +208,7 @@ private fun DeviceLimitRow(
             modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, contentDescription = null, tint = Amber, modifier = Modifier.size(28.dp))
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -195,11 +216,11 @@ private fun DeviceLimitRow(
                         text = device.device_name,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
-                        color = Snow,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     if (device.is_current) {
                         Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.manage_devices_this_device), style = MaterialTheme.typography.labelSmall, color = Amber, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.manage_devices_this_device), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                     }
                 }
                 Text(

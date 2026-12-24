@@ -1,0 +1,7 @@
+<!-- Outline adapted from bacinger/f1-circuits. MIT license in assets/replay-tracks-license.txt. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp" android:height="96dp"
+    android:viewportWidth="200" android:viewportHeight="200">
+    <path android:strokeColor="#F4F7FF" android:strokeWidth="4"
+        android:strokeLineJoin="round" android:pathData="M120.0,140.8 L122.2,151.2 L123.9,158.9 L124.8,164.5 L124.9,169.2 L123.5,181.7 L124.7,184.2 L128.5,185.8 L129.6,187.5 L128.9,189.7 L126.6,191.0 L123.1,190.6 L118.7,189.4 L115.8,188.4 L112.9,186.8 L110.2,185.0 L103.9,179.7 L100.2,176.2 L99.3,174.2 L100.0,171.3 L100.1,169.0 L92.6,159.5 L88.9,156.7 L85.9,153.4 L85.0,151.2 L84.4,148.9 L84.2,133.5 L83.7,131.4 L81.3,130.4 L79.2,130.9 L76.6,130.6 L74.5,129.0 L73.2,127.0 L72.0,122.8 L71.4,119.9 L71.3,117.4 L70.4,107.0 L70.5,101.4 L70.7,96.9 L71.0,91.9 L71.6,88.0 L72.1,84.9 L75.8,70.1 L77.3,68.2 L79.5,67.9 L81.6,66.9 L83.5,64.4 L87.9,47.8 L89.4,39.8 L89.8,34.2 L90.1,28.4 L89.8,24.5 L87.1,11.4 L87.7,9.2 L89.7,9.3 L90.7,13.3 L91.1,17.8 L91.9,20.9 L93.8,24.8 L95.5,28.3 L104.1,50.6 L105.1,53.5 L117.9,114.7 L118.4,117.2 L116.7,119.1 L115.9,121.5 L118.2,132.1 L120.0,140.8 Z"/>
+</vector>

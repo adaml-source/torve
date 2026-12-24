@@ -528,12 +528,15 @@ fun HomeScreen(
                             }
                         }
                     }
-                    if (!settingsState.tmdbCatalogueEnabled && !showSportsReplays && lead == null) item(key = "extensions_setup") {
-                        Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                            Text(localizedUiText("Your catalogues"), style = MaterialTheme.typography.titleLarge)
-                            Text(localizedUiText("Add an extension or choose the optional TMDB catalogue."), color = Torve.colors.textSecondary)
-                            TextButton(onClick = onExtensionsClick) { Text(localizedUiText("Manage extensions")) }
-                        }
+                    if (settingsState.tmdbExtensionsLoaded && !settingsState.tmdbCatalogueEnabled && !showSportsReplays && lead == null) item(key = "extensions_setup") {
+                        if (enabledItems.any { it is AddonShelfItem && it.shelf.items.isNotEmpty() }) {
+                            TextButton(onClick = onExtensionsClick, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                Text(localizedUiText("Manage extensions"))
+                            }
+                        } else com.torve.android.ui.community.PhoneCataloguePrompt(
+                            settingsViewModel, mediaType, isActive, onExtensionsClick,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
+                        )
                     }
                     if ((!combineQueue || onResumeEntry == null) && showPhoneResumeBar && (quickResume != null || quickNext != null)) {
                         item(key = "playback_shortcut") {

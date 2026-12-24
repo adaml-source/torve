@@ -10,6 +10,9 @@ internal data class LiveTuneSnapshot(
     val audioExpected: Boolean = false,
     val audioReady: Boolean = false,
     val videoReady: Boolean = false,
+    val videoExpected: Boolean = true,
+    val videoSelected: Boolean = false,
+    val videoSupported: Boolean = false,
     val fallbackAllowed: Boolean = false,
 )
 
@@ -17,12 +20,16 @@ internal class LiveTuneStateMachine(
     private val readinessTimeoutMs: Long,
 ) {
     private var snapshot = LiveTuneSnapshot()
+    private var selectedAudioId: String? = null
+    private var videoObserved = false
     private var audioDeadlineElapsedMs: Long? = null
 
     fun snapshot(): LiveTuneSnapshot = snapshot
 
     fun begin(nowElapsedMs: Long): LiveTuneSnapshot {
         audioDeadlineElapsedMs = null
+        selectedAudioId = null
+        videoObserved = false
         snapshot = LiveTuneSnapshot(
             state = LiveTuneState.OPENING_MEDIA,
         )
@@ -33,13 +40,29 @@ internal class LiveTuneStateMachine(
         audioTrackCount: Int,
         selectedAudioTrack: Boolean,
         nowElapsedMs: Long,
+        audioId: String? = if (selectedAudioTrack) "selected" else null,
+        videoPresent: Boolean = true,
+        videoSelected: Boolean = true,
+        videoSupported: Boolean = true,
     ): LiveTuneSnapshot {
         if (snapshot.fallbackAllowed) return snapshot
         val audioExpected = audioTrackCount > 0
+        val selected = audioId.takeIf { audioExpected && selectedAudioTrack }
+        val sameTrack = selected != null && selected == selectedAudioId
+        if (selected != selectedAudioId) audioDeadlineElapsedMs = null
+        selectedAudioId = selected
+        // Empty inventories during prepare are not evidence of radio playback.
+        // A temporary track list change must not turn a known video into radio.
+        videoObserved = videoObserved || videoPresent
+        val videoExpected = videoObserved || !audioExpected
         snapshot = snapshot.copy(
             state = if (audioExpected) LiveTuneState.ANALYZING_TRACKS else LiveTuneState.BUFFERING_AV,
             audioExpected = audioExpected,
-            audioReady = if (audioExpected) snapshot.audioReady && selectedAudioTrack else true,
+            audioReady = !audioExpected || (sameTrack && snapshot.audioReady),
+            videoExpected = videoExpected,
+            videoSelected = videoSelected && videoPresent,
+            videoSupported = videoSupported && videoPresent,
+            videoReady = videoPresent && videoSelected && snapshot.videoReady,
             fallbackAllowed = false,
         )
         refreshDeadline(nowElapsedMs)
@@ -65,7 +88,7 @@ internal class LiveTuneStateMachine(
     }
 
     fun onAudioReady(): LiveTuneSnapshot {
-        if (snapshot.fallbackAllowed) return snapshot
+        if (snapshot.fallbackAllowed || selectedAudioId == null) return snapshot
         audioDeadlineElapsedMs = null
         snapshot = snapshot.copy(audioReady = true)
         return snapshot
@@ -101,6 +124,7 @@ internal class LiveTuneStateMachine(
         nowElapsedMs: Long,
     ): LiveTuneSnapshot {
         if (snapshot.fallbackAllowed) return snapshot
+        audioDeadlineElapsedMs = null
         snapshot = snapshot.copy(
             state = LiveTuneState.AUDIO_RECOVERY_RETRY,
             recoveryMode = recoveryMode,
@@ -120,6 +144,9 @@ internal class LiveTuneStateMachine(
         return snapshot
     }
 
+    fun remainingAudioMs(nowElapsedMs: Long): Long? =
+        audioDeadlineElapsedMs?.let { (it - nowElapsedMs).coerceAtLeast(0L) }
+
     fun isAudioReadinessTimedOut(nowElapsedMs: Long): Boolean {
         val deadline = audioDeadlineElapsedMs ?: return false
         if (!snapshot.audioExpected || snapshot.audioReady || !snapshot.videoReady) {
@@ -130,15 +157,14 @@ internal class LiveTuneStateMachine(
 
     private fun refreshDeadline(nowElapsedMs: Long) {
         audioDeadlineElapsedMs = if (snapshot.audioExpected && !snapshot.audioReady && snapshot.videoReady) {
-            nowElapsedMs + readinessTimeoutMs
+            audioDeadlineElapsedMs ?: (nowElapsedMs + readinessTimeoutMs)
         } else {
             null
         }
     }
 
-    private fun isConfirmed(): Boolean {
-        return snapshot.videoReady && (!snapshot.audioExpected || snapshot.audioReady)
-    }
+    fun isConfirmed(): Boolean =
+        (!snapshot.videoExpected || snapshot.videoReady) && (!snapshot.audioExpected || snapshot.audioReady)
 }
 
 internal data class LiveAudioTrackCandidate(

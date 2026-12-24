@@ -328,9 +328,11 @@ private fun EpgChannelRow(
     val ch = enrichedChannel.channel
     val rowHeight = 56.dp
     val bgColor = if (isCurrentChannel) AmberSubtle else Charcoal.copy(alpha = 0.6f)
+    var rowFocused by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
+            .onFocusChanged { rowFocused = it.hasFocus }
             .fillMaxWidth()
             .height(rowHeight)
             .background(bgColor),
@@ -379,14 +381,7 @@ private fun EpgChannelRow(
                     )
                     Spacer(Modifier.width(8.dp))
                 }
-                Text(
-                    text = ch.name,
-                    color = if (isCurrentChannel) Amber else Snow,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                LiveName(ch.name, 13, if (isCurrentChannel) Amber else Snow, rowFocused)
             }
         }
 

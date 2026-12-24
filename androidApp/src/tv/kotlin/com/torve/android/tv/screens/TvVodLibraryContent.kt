@@ -154,6 +154,9 @@ private data class TvVodCategory(
     val pinned: Boolean = false,
     val movieCount: Long = count,
     val showCount: Long = count,
+    /** Provider groups whose contents load when opened, so they have no count yet. */
+    val unopenedMovies: Boolean = false,
+    val unopenedShows: Boolean = false,
 )
 
 private enum class VodCategoryType {
@@ -424,7 +427,7 @@ internal fun TvVodLibraryContent(
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (_: Throwable) {
-            loadedEntriesByCategoryId = loadedEntriesByCategoryId + (cacheKey to emptyList())
+            // Not remembered, so selecting the group again retries.
         } finally {
             loadingCategoryKeys = loadingCategoryKeys - cacheKey
         }
@@ -2095,6 +2098,8 @@ private data class TvVodCounts(
     val rawNames: Set<String> = emptySet(),
     val movieCount: Long = 0,
     val showCount: Long = 0,
+    val unopenedMovies: Boolean = false,
+    val unopenedShows: Boolean = false,
 )
 
 private fun buildTvVodCategories(typeCounts: List<VodCategoryTypeCount>): List<TvVodCategory> {
@@ -2107,10 +2112,12 @@ private fun buildTvVodCategories(typeCounts: List<VodCategoryTypeCount>): List<T
             ChannelContentType.VOD_MOVIE -> existing.copy(
                 rawNames = existing.rawNames + rawName,
                 movieCount = existing.movieCount + row.count,
+                unopenedMovies = existing.unopenedMovies || !row.opened,
             )
             ChannelContentType.VOD_SERIES -> existing.copy(
                 rawNames = existing.rawNames + rawName,
                 showCount = existing.showCount + row.count,
+                unopenedShows = existing.unopenedShows || !row.opened,
             )
             else -> existing
         }
@@ -2130,7 +2137,7 @@ private fun buildTvVodCategories(typeCounts: List<VodCategoryTypeCount>): List<T
                 showCount = 0,
             ),
         )
-        if (movieTotal > 0) {
+        if (movieTotal > 0 && grouped.values.none { it.unopenedMovies }) {
             add(
                 TvVodCategory(
                     id = "all_movies",
@@ -2144,7 +2151,7 @@ private fun buildTvVodCategories(typeCounts: List<VodCategoryTypeCount>): List<T
                 ),
             )
         }
-        if (showTotal > 0) {
+        if (showTotal > 0 && grouped.values.none { it.unopenedShows }) {
             add(
                 TvVodCategory(
                     id = "all_shows",
@@ -2168,8 +2175,10 @@ private fun buildTvVodCategories(typeCounts: List<VodCategoryTypeCount>): List<T
                     type = VodCategoryType.PROVIDER,
                     movieCount = counts.movieCount,
                     showCount = counts.showCount,
+                    unopenedMovies = counts.unopenedMovies,
+                    unopenedShows = counts.unopenedShows,
                 )
-            }.filter { it.count > 0 }
+            }.filter { it.count > 0 || it.unopenedMovies || it.unopenedShows }
                 .sortedBy { it.label.lowercase() },
         )
     }
@@ -2288,7 +2297,8 @@ private fun filterVodCategoriesForSection(
             VodCategoryType.ALL_SHOWS -> category.takeIf { category.type == allCategoryType }
             VodCategoryType.PROVIDER -> {
                 val count = category.countForSection(section)
-                category.copy(count = count).takeIf { count > 0 }
+                val unopened = if (section == VodMediaSection.MOVIES) category.unopenedMovies else category.unopenedShows
+                category.copy(count = count).takeIf { count > 0 || unopened }
             }
         }
     }.ifEmpty {

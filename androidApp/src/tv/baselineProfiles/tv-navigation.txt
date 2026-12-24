@@ -1,0 +1,16 @@
+# TV boxes are slow, and a sideloaded or self-updated app gets no cloud profile. Whatever is missing here is
+# interpreted while somebody presses the remote, so compile the whole interface and the libraries that draw it.
+HLcom/torve/**;->**(**)**
+HLandroidx/activity/**;->**(**)**
+HLandroidx/collection/**;->**(**)**
+HLandroidx/compose/**;->**(**)**
+HLandroidx/lifecycle/**;->**(**)**
+HLandroidx/navigation/**;->**(**)**
+HLandroidx/savedstate/**;->**(**)**
+HLapp/cash/sqldelight/**;->**(**)**
+HLcoil/**;->**(**)**
+HLcoil3/**;->**(**)**
+HLkotlin/**;->**(**)**
+HLkotlinx/coroutines/**;->**(**)**
+HLkotlinx/serialization/**;->**(**)**
+HLorg/koin/**;->**(**)**

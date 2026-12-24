@@ -31,7 +31,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,13 +47,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.torve.android.R
 import com.torve.android.ui.components.BackButton
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.AmberSubtle
-import com.torve.android.ui.theme.Gunmetal
-import com.torve.android.ui.theme.Ruby
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Snow
-import com.torve.android.ui.theme.Steel
 import com.torve.domain.model.StreamGroup
 import com.torve.domain.streams.StreamRulePatternValidator
 import com.torve.presentation.settings.SettingsViewModel
@@ -130,7 +122,7 @@ fun StreamGroupsScreen(
                 modifier = Modifier.weight(1f),
             )
             IconButton(onClick = { viewModel.addStreamGroup() }) {
-                Icon(Icons.Default.Add, stringResource(R.string.common_add), tint = Amber)
+                Icon(Icons.Default.Add, stringResource(R.string.common_add), tint = MaterialTheme.colorScheme.primary)
             }
         }
 
@@ -151,7 +143,7 @@ fun StreamGroupsScreen(
                 onClick = { importLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
                 modifier = Modifier.weight(1f),
             ) {
-                Text(stringResource(R.string.stream_groups_import_json), color = Amber)
+                Text(stringResource(R.string.stream_groups_import_json), color = MaterialTheme.colorScheme.primary)
             }
             OutlinedButton(
                 onClick = {
@@ -160,7 +152,7 @@ fun StreamGroupsScreen(
                 },
                 modifier = Modifier.weight(1f),
             ) {
-                Text(stringResource(R.string.stream_groups_export_json), color = Amber)
+                Text(stringResource(R.string.stream_groups_export_json), color = MaterialTheme.colorScheme.primary)
             }
         }
 
@@ -168,7 +160,7 @@ fun StreamGroupsScreen(
             Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
         ) {
             TextButton(onClick = { viewModel.resetStreamGroups() }) {
-                Text(stringResource(R.string.ratings_reset_defaults), color = Amber)
+                Text(stringResource(R.string.ratings_reset_defaults), color = MaterialTheme.colorScheme.primary)
             }
         }
 
@@ -216,9 +208,9 @@ private fun StreamGroupRow(
                 textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
                 shape = RoundedCornerShape(8.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Amber,
-                    unfocusedBorderColor = Steel.copy(alpha = 0.3f),
-                    cursorColor = Amber,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    cursorColor = MaterialTheme.colorScheme.primary,
                 ),
             )
             Spacer(Modifier.width(8.dp))
@@ -234,24 +226,18 @@ private fun StreamGroupRow(
                 textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
                 shape = RoundedCornerShape(8.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Amber,
-                    unfocusedBorderColor = Steel.copy(alpha = 0.3f),
-                    cursorColor = Amber,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    cursorColor = MaterialTheme.colorScheme.primary,
                 ),
             )
             Switch(
                 checked = group.enabled && canEnablePattern,
                 onCheckedChange = { onToggle() },
                 enabled = canEnablePattern,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Amber,
-                    checkedTrackColor = AmberSubtle,
-                    uncheckedThumbColor = Steel,
-                    uncheckedTrackColor = Gunmetal,
-                ),
             )
             IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.Delete, stringResource(R.string.common_delete), tint = Ruby, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Delete, stringResource(R.string.common_delete), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -266,16 +252,16 @@ private fun StreamGroupRow(
             singleLine = true,
             isError = patternError != null,
             supportingText = patternError?.let { message ->
-                { Text(localizedUiText(message), color = Ruby, style = MaterialTheme.typography.labelSmall) }
+                { Text(localizedUiText(message), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
             },
             textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
             shape = RoundedCornerShape(8.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Amber,
-                unfocusedBorderColor = Steel.copy(alpha = 0.3f),
-                errorBorderColor = Ruby,
-                errorCursorColor = Ruby,
-                cursorColor = Amber,
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                errorBorderColor = MaterialTheme.colorScheme.error,
+                errorCursorColor = MaterialTheme.colorScheme.error,
+                cursorColor = MaterialTheme.colorScheme.primary,
             ),
         )
     }

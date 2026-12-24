@@ -8,6 +8,10 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.torve.android.test.TorveTestHostActivity
 import com.torve.domain.model.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import com.torve.android.ui.theme.TorveTheme
+import com.torve.presentation.settings.ThemeMode
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -15,7 +19,11 @@ import org.junit.Test
 class MobileLiveBrowserTest {
     @get:Rule val compose = createAndroidComposeRule<TorveTestHostActivity>()
 
-    @Test fun guideAndListKeepPlaybackAndOnlyTuneOnChoice() {
+    @Test fun guideAndListKeepPlaybackAndOnlyTuneOnChoice() = exerciseGuide(ThemeMode.DARK)
+
+    @Test fun lightThemeGuideHasReadableChannelNames() = exerciseGuide(ThemeMode.LIGHT)
+
+    private fun exerciseGuide(theme: ThemeMode) {
         val now = System.currentTimeMillis()
         val names = listOf("Das Erste", "ZDF RAW", "ZDF HD", "ZDFneo", "ZDFinfo", "RTL", "RTL UHD")
         val rows = names.mapIndexed { i,name ->
@@ -33,11 +41,13 @@ class MobileLiveBrowserTest {
         var playing by mutableStateOf(true)
         var mounts=0
         compose.setContent {
-            Box(Modifier.fillMaxSize()) {
-                MobileLiveViewport(true,grid) { DisposableEffect(Unit) { mounts++; onDispose {} } }
-                MobileLiveBrowser(grid,listOf("General"),"General","fixture",{},rows.first().channel,
-                    programs.values.first()[0],programs.values.first()[1],now,playing,rows,programs,false,null,
-                    {grid=it},{},{playing=!playing},{},{tuned=it},{},{_,_->false},{_,_->})
+            TorveTheme(theme) {
+                Box(Modifier.fillMaxSize()) {
+                    MobileLiveViewport(true,grid) { DisposableEffect(Unit) { mounts++; onDispose {} } }
+                    MobileLiveBrowser(grid,listOf("General"),"General","fixture",{},rows.first().channel,
+                        programs.values.first()[0],programs.values.first()[1],now,playing,rows,programs,false,null,
+                        {grid=it},{},{playing=!playing},{},{tuned=it},{},{_,_->false},{_,_->})
+                }
             }
         }
         fun capture(label:String) {
@@ -53,6 +63,16 @@ class MobileLiveBrowserTest {
         compose.waitForIdle()
         assertTrue(grid)
         capture("guide")
+        // The player surface remains dark, even when the surrounding app uses light mode.
+        val pixels = compose.onNodeWithText("ZDF RAW", useUnmergedTree = true)
+            .assertIsDisplayed().captureToImage().asAndroidBitmap()
+            .copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+        val background = Color(0xFF0B0D12).luminance()
+        val brightest = (0 until pixels.height).maxOf { y ->
+            (0 until pixels.width).maxOf { x -> Color(pixels.getPixel(x, y)).luminance() }
+        }
+        val contrast = (brightest + .05f) / (background + .05f)
+        assertTrue("Programme guide station contrast $contrast", contrast >= 4.5f)
         compose.onNodeWithContentDescription("Pause").performClick()
         compose.waitForIdle()
         assertFalse(playing)

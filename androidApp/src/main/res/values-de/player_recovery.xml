@@ -1,0 +1,7 @@
+<resources>
+    <string name="player_video_source">Video</string>
+    <string name="player_playback_failed">%1$s konnte nicht starten. Versuche es erneut oder wähle eine andere Quelle.</string>
+    <string name="player_format_unsupported">Das Format von %1$s wird nicht unterstützt. Wähle eine andere Quelle.</string>
+    <string name="player_output_stalled">%1$s reagiert nicht. Versuche es erneut oder wähle eine andere Quelle.</string>
+    <string name="player_network_unavailable">%1$s ist nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.</string>
+</resources>

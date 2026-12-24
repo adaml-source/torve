@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_setup_title">Trova film e serie TV</string>
+    <string name="phone_setup_body">TMDB aggiunge locandine, trame e ricerca. Per la riproduzione serve una fonte.</string>
+    <string name="phone_setup_enable">Attiva il catalogo TMDB</string>
+    <string name="phone_setup_search_hint">La tua estensione supporta la ricerca. Prova un titolo in Cerca.</string>
+    <string name="phone_setup_minimum">Inserisci almeno 2 caratteri per cercare.</string>
+    <string name="phone_setup_details">Dettagli delle estensioni</string>
+    <string name="phone_setup_extra">TMDB può aggiungere immagini, trame e cast mancanti anche con il catalogo disattivato.</string>
+    <string name="phone_setup_key">Chiave TMDB personale (facoltativa)</string>
+    <string name="phone_setup_link">Incolla il link del fornitore per vedere in anteprima una raccolta o un’estensione.</string>
+</resources>

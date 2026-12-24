@@ -41,7 +41,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,16 +65,6 @@ import com.torve.android.ui.components.getRatingSourceColor
 import com.torve.android.R
 import com.torve.android.ui.components.getRatingSourceExample
 import com.torve.android.ui.components.ratingSourceIconRes
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.AmberSubtle
-import com.torve.android.ui.theme.Ash
-import com.torve.android.ui.theme.Charcoal
-import com.torve.android.ui.theme.Graphite
-import com.torve.android.ui.theme.Gunmetal
-import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Snow
-import com.torve.android.ui.theme.Steel
 import com.torve.domain.model.RatingDisplayPrefs
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaRatings
@@ -85,6 +74,9 @@ import com.torve.domain.model.RatingPillStyle
 import com.torve.domain.model.RatingSource
 import com.torve.domain.model.resolveCardStyle
 import com.torve.domain.model.CardStyle
+import com.torve.android.ui.detail.phoneDetailScoreEnabled
+import com.torve.android.ui.detail.withPhoneDetailScore
+import com.torve.android.ui.detail.withPhoneCardScore
 import com.torve.domain.model.defaultTorveWeights
 import com.torve.presentation.settings.SettingsViewModel
 import org.koin.compose.koinInject
@@ -136,7 +128,7 @@ fun RatingSettingsScreen(
                 Spacer(Modifier.height(4.dp))
                 Card(
                     Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Charcoal),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -158,10 +150,6 @@ fun RatingSettingsScreen(
                             Switch(
                                 checked = prefs.showRatingsOnDetailPage,
                                 onCheckedChange = { viewModel.updateRatingPrefs(prefs.copy(showRatingsOnDetailPage = it)) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Amber, checkedTrackColor = AmberSubtle,
-                                    uncheckedThumbColor = Steel, uncheckedTrackColor = Gunmetal,
-                                ),
                             )
                         }
                         Spacer(Modifier.height(8.dp))
@@ -174,12 +162,9 @@ fun RatingSettingsScreen(
                                 Text(stringResource(R.string.ratings_torve_detail_desc), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                             }
                             Switch(
-                                checked = prefs.showTorveScoreOnDetailPage,
-                                onCheckedChange = { viewModel.updateRatingPrefs(prefs.copy(showTorveScoreOnDetailPage = it)) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Amber, checkedTrackColor = AmberSubtle,
-                                    uncheckedThumbColor = Steel, uncheckedTrackColor = Gunmetal,
-                                ),
+                                checked = prefs.phoneDetailScoreEnabled,
+                                enabled = prefs.showRatingsOnDetailPage,
+                                onCheckedChange = { viewModel.updateRatingPrefs(prefs.withPhoneDetailScore(it)) },
                             )
                         }
                         Spacer(Modifier.height(8.dp))
@@ -192,12 +177,8 @@ fun RatingSettingsScreen(
                                 Text(stringResource(R.string.ratings_torve_cards_desc), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                             }
                             Switch(
-                                checked = prefs.showTorveScoreOnCards,
-                                onCheckedChange = { viewModel.updateRatingPrefs(prefs.copy(showTorveScoreOnCards = it)) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Amber, checkedTrackColor = AmberSubtle,
-                                    uncheckedThumbColor = Steel, uncheckedTrackColor = Gunmetal,
-                                ),
+                                checked = prefs.showTorveScoreOnCards && RatingSource.TORVE in prefs.enabledProviders,
+                                onCheckedChange = { viewModel.updateRatingPrefs(prefs.withPhoneCardScore(it)) },
                             )
                         }
                         Spacer(Modifier.height(8.dp))
@@ -216,10 +197,6 @@ fun RatingSettingsScreen(
                                         prefs.copy(allowRatingsOnLandscapeCards = it),
                                     )
                                 },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Amber, checkedTrackColor = AmberSubtle,
-                                    uncheckedThumbColor = Steel, uncheckedTrackColor = Gunmetal,
-                                ),
                             )
                         }
                     }
@@ -230,7 +207,7 @@ fun RatingSettingsScreen(
             item {
                 Card(
                     Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Charcoal),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Text(stringResource(R.string.ratings_torve_weights), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
@@ -244,7 +221,7 @@ fun RatingSettingsScreen(
                             ) {
                                 Text(source.displayName, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("$weight", color = Amber, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text("$weight", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                     IconButton(
                                         onClick = {
                                             viewModel.updateRatingPrefs(
@@ -256,7 +233,7 @@ fun RatingSettingsScreen(
                                         Icon(
                                             Icons.Rounded.Close,
                                             contentDescription = localizedUiText("Remove ${source.displayName}"),
-                                            tint = Steel,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
@@ -271,9 +248,9 @@ fun RatingSettingsScreen(
                                 },
                                 valueRange = 0f..100f,
                                 colors = SliderDefaults.colors(
-                                    thumbColor = Amber,
-                                    activeTrackColor = Amber,
-                                    inactiveTrackColor = Graphite,
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
                                 ),
                             )
                         }
@@ -288,9 +265,9 @@ fun RatingSettingsScreen(
                                     onClick = { addMenuExpanded = true },
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = null, tint = Amber, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.ratings_add_provider), color = Amber)
+                                    Text(stringResource(R.string.ratings_add_provider), color = MaterialTheme.colorScheme.primary)
                                 }
                                 DropdownMenu(
                                     expanded = addMenuExpanded,
@@ -315,7 +292,7 @@ fun RatingSettingsScreen(
                             onClick = { viewModel.updateRatingPrefs(prefs.copy(torveWeights = defaultTorveWeights())) },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(stringResource(R.string.ratings_reset_weights), color = Amber)
+                            Text(stringResource(R.string.ratings_reset_weights), color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -325,7 +302,7 @@ fun RatingSettingsScreen(
             item {
                 Card(
                     Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Charcoal),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Text(stringResource(R.string.ratings_pill_position), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
@@ -343,7 +320,7 @@ fun RatingSettingsScreen(
             item {
                 Card(
                     Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Charcoal),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Row(
@@ -354,7 +331,7 @@ fun RatingSettingsScreen(
                             Text(stringResource(R.string.ratings_max_on_card), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
                             Text(
                                 "${prefs.maxRatingsOnCard}",
-                                color = Amber,
+                                color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
                             )
@@ -369,9 +346,9 @@ fun RatingSettingsScreen(
                             valueRange = 1f..9f,
                             steps = 7,
                             colors = SliderDefaults.colors(
-                                thumbColor = Amber,
-                                activeTrackColor = Amber,
-                                inactiveTrackColor = Graphite,
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
                             ),
                         )
                         Row(
@@ -389,7 +366,7 @@ fun RatingSettingsScreen(
             item {
                 Card(
                     Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Charcoal),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Text(stringResource(R.string.ratings_pill_style), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
@@ -406,10 +383,10 @@ fun RatingSettingsScreen(
                                         })
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = Amber,
-                                        selectedLabelColor = Obsidian,
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                                         containerColor = MaterialTheme.colorScheme.surface,
-                                        labelColor = Snow,
+                                        labelColor = MaterialTheme.colorScheme.onSurface,
                                     ),
                                 )
                             }
@@ -422,7 +399,7 @@ fun RatingSettingsScreen(
             item {
                 Card(
                     Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Charcoal),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Text(stringResource(R.string.ratings_preview), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
@@ -434,7 +411,7 @@ fun RatingSettingsScreen(
             // Per-source section header
             item {
                 Spacer(Modifier.height(4.dp))
-                Text(stringResource(R.string.ratings_sources), style = MaterialTheme.typography.labelLarge, color = Ash,
+                Text(stringResource(R.string.ratings_sources), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
                 Text(
                     stringResource(R.string.ratings_sources_desc),
@@ -452,7 +429,7 @@ fun RatingSettingsScreen(
                 Card(
                     Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (enabled) Charcoal else Charcoal.copy(alpha = 0.5f),
+                        containerColor = if (enabled) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
                     ),
                 ) {
                     Row(
@@ -475,12 +452,12 @@ fun RatingSettingsScreen(
                                     }
                                 },
                                 enabled = index > 0,
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     Icons.Rounded.KeyboardArrowUp,
                                     contentDescription = stringResource(R.string.home_move_up),
-                                    tint = if (index > 0) Amber else Steel,
+                                    tint = if (index > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -494,12 +471,12 @@ fun RatingSettingsScreen(
                                     }
                                 },
                                 enabled = index < sortedSources.size - 1,
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = stringResource(R.string.home_move_down),
-                                    tint = if (index < sortedSources.size - 1) Amber else Steel,
+                                    tint = if (index < sortedSources.size - 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -540,12 +517,12 @@ fun RatingSettingsScreen(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 source.displayName,
-                                color = if (enabled) Snow else Ash,
+                                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
                                 getRatingSourceExample(source),
-                                color = if (enabled) Silver else Steel,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 11.sp,
                             )
                         }
@@ -562,10 +539,6 @@ fun RatingSettingsScreen(
                                 }
                                 viewModel.updateRatingPrefs(prefs.copy(enabledProviders = updated))
                             },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Amber, checkedTrackColor = AmberSubtle,
-                                uncheckedThumbColor = Steel, uncheckedTrackColor = Gunmetal,
-                            ),
                         )
                     }
                 }
@@ -581,7 +554,7 @@ fun RatingSettingsScreen(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(stringResource(R.string.ratings_reset_defaults), color = Amber)
+                    Text(stringResource(R.string.ratings_reset_defaults), color = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(Modifier.height(32.dp))
             }
@@ -604,10 +577,10 @@ private fun PillPositionPicker(
                 onClick = { onSelect(position) },
                 label = { Text(localizedUiText(label)) },
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = Amber,
-                    selectedLabelColor = Obsidian,
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                     containerColor = MaterialTheme.colorScheme.surface,
-                    labelColor = Snow,
+                    labelColor = MaterialTheme.colorScheme.onSurface,
                 ),
             )
         }
@@ -681,7 +654,7 @@ private fun RatingPreviewCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, Amber) else null,
+        border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
     ) {
         Column(
             modifier = Modifier.padding(10.dp),
@@ -689,7 +662,7 @@ private fun RatingPreviewCard(
         ) {
             Text(
                 title,
-                color = if (selected) Snow else Silver,
+                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 10.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),

@@ -1,0 +1,12 @@
+<resources>
+    <string name="fire_video_version">Video sürümü</string>
+    <string name="fire_play_episode">Bölümü oynat</string>
+    <string name="fire_title">Başlık</string>
+    <string name="fire_return">Geri dön</string>
+    <string name="fire_watched">%1$d/%2$d izlendi</string>
+    <string name="fire_synopsis">Tam özet</string>
+    <string name="fire_not_plex">Plex kitaplığında yok</string>
+    <string name="fire_more_source">Kaynak bul</string>
+    <string name="fire_season_actions">Sezon seçenekleri</string>
+    <string name="fire_buffering_hint">4K takılıyorsa 1080p deneyin. Tercih ettiğiniz kalite değişmez.</string>
+</resources>

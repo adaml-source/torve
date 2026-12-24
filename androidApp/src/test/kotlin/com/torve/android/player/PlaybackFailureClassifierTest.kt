@@ -7,6 +7,15 @@ import org.junit.Test
 
 class PlaybackFailureClassifierTest {
     @Test
+    fun decoderAcquisitionIsDistinctFromUnsupportedFormatAndNetworkErrors() {
+        assertTrue(isDecoderAcquisitionFailure(PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED))
+        assertTrue(isDecoderAcquisitionFailure(PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED))
+        assertFalse(isDecoderAcquisitionFailure(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED))
+        assertFalse(isDecoderAcquisitionFailure(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT))
+        assertFalse(isDecoderAcquisitionFailure(PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED))
+    }
+
+    @Test
     fun `recognizes matroska varint failure even when media3 reports unspecified`() {
         assertTrue(
             isRecoverableContainerFailure(

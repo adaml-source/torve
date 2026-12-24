@@ -180,7 +180,6 @@ class MPVPlayerEngine(
         Log.i(
             TAG,
             "Starting live audio session engine=${LivePlayerEngineId.MPV.storageValue} " +
-                "channel=${currentPlaybackContext?.displayName ?: "unknown"} " +
                 "passthrough=$audioPassthroughEnabled " +
                 "audioMode=${liveAudioOutputMode.storageValue} " +
                 "preferSurround=$preferSurroundCodecs " +
@@ -466,7 +465,7 @@ class MPVPlayerEngine(
         if (hint != null) {
             Log.d(
                 TAG,
-                "Applying remembered live audio hint kind=${hint.recoveryKind} mode=${hint.outputMode} channel=${currentPlaybackContext?.displayName.orEmpty()}",
+                "Applying remembered live audio hint kind=${hint.recoveryKind} mode=${hint.outputMode}",
             )
             audioPassthroughEnabled = hint.passthroughEnabled
             preferSurroundCodecs = hint.preferSurround
@@ -546,7 +545,7 @@ class MPVPlayerEngine(
         setStringPropertySafely("vd-lavc-dr", if (phase == LiveTvPlaybackPhase.STEADY) "yes" else "no")
         Log.i(
             TAG,
-            "Applied live TV profile channel=${currentPlaybackContext?.displayName.orEmpty()} " +
+            "Applied live TV profile " +
                 "phase=${phase.name.lowercase(Locale.ROOT)} reason=$reason " +
                 "sync=${profile.videoSyncMode} deinterlace=${profile.deinterlaceMode} " +
                 "cache=${profile.cacheSecs(phase)}s readAhead=${profile.readaheadSecs(phase)}s " +
@@ -560,7 +559,7 @@ class MPVPlayerEngine(
         setBooleanPropertySafely("deinterlace", interlaceDetected)
         Log.d(
             TAG,
-            "Updated dynamic live TV video flags channel=${currentPlaybackContext?.displayName.orEmpty()} " +
+            "Updated dynamic live TV video flags " +
                 "reason=$reason interlaced=$interlaceDetected phase=${activePlaybackPhase.name.lowercase(Locale.ROOT)}",
         )
     }
@@ -580,7 +579,7 @@ class MPVPlayerEngine(
         channelProfileRemembered = true
         Log.i(
             TAG,
-            "Remembered live TV playback profile channel=${playbackContext.displayName} " +
+            "Remembered live TV playback profile " +
                 "trigger=$trigger sync=${activePlaybackProfile?.videoSyncMode ?: "unknown"} " +
                 "interlaced=${activePlaybackProfile?.interlacedSeen ?: false}",
         )
@@ -599,12 +598,12 @@ class MPVPlayerEngine(
 
     private fun setStringPropertySafely(name: String, value: String) {
         runCatching { MPVLib.setPropertyString(name, value) }
-            .onFailure { Log.w(TAG, "Unable to set mpv property $name=$value", it) }
+            .onFailure { Log.w(TAG, "Unable to set mpv property $name") }
     }
 
     private fun setBooleanPropertySafely(name: String, value: Boolean) {
         runCatching { MPVLib.setPropertyBoolean(name, value) }
-            .onFailure { Log.w(TAG, "Unable to set mpv property $name=$value", it) }
+            .onFailure { Log.w(TAG, "Unable to set mpv property $name") }
     }
 
     override fun release() {
@@ -771,7 +770,7 @@ class MPVPlayerEngine(
         Log.d(
             TAG,
             "Live audio inventory: engine=${LivePlayerEngineId.MPV.storageValue} " +
-                "event=$event channel=${currentPlaybackContext?.displayName.orEmpty()} " +
+                "event=$event " +
                 "passthrough=$audioPassthroughEnabled mode=${liveAudioOutputMode.storageValue} " +
                 "preferSurround=$preferSurroundCodecs inventory=${tracks.audioInventorySummary()}",
         )
@@ -783,7 +782,7 @@ class MPVPlayerEngine(
         val storedSignature = hint.audioSignature ?: return
         if (storedSignature == audioSignature) return
 
-        Log.i(TAG, "Invalidating remembered live audio hint for ${playbackContext.displayName} because mpv track metadata changed")
+        Log.i(TAG, "Invalidating remembered live audio hint because mpv track metadata changed")
         LiveAudioCompatibilityStore.invalidateHint(context, playbackContext)
         rememberedCompatibilityHint = null
         rememberedTrackHintApplied = false
@@ -814,7 +813,7 @@ class MPVPlayerEngine(
         rememberedTrackHintApplied = true
         Log.d(
             TAG,
-            "Applying remembered compatible mpv audio track ${candidate.codec ?: "unknown"} for ${currentPlaybackContext?.displayName.orEmpty()}",
+            "Applying remembered compatible mpv audio track ${candidate.codec ?: "unknown"}",
         )
         MPVLib.selectAudioTrack(candidate.id)
     }
@@ -839,7 +838,7 @@ class MPVPlayerEngine(
         Log.i(
             TAG,
             "Auto-selecting mpv audio track ${bestCandidate.codec ?: "unknown"} " +
-                "for ${currentPlaybackContext?.displayName.orEmpty()} selected=${selectedTrack?.codec ?: "none"} " +
+                "selected=${selectedTrack?.codec ?: "none"} " +
                 "bestScore=$bestScore selectedScore=$selectedScore inventory=${audioTracks.audioInventorySummary()}",
         )
         MPVLib.selectAudioTrack(bestCandidate.id)
@@ -872,8 +871,6 @@ class MPVPlayerEngine(
         return listOf(
             "id=$id",
             "codec=${codec ?: "unknown"}",
-            "lang=${language ?: "und"}",
-            "title=${title ?: "n/a"}",
             "default=$isDefault",
             "selected=$isSelected",
         ).joinToString(separator = ",")

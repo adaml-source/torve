@@ -231,7 +231,7 @@ private fun SectionConfigRow(
         Column {
             IconButton(
                 onClick = onMoveUp,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(48.dp),
                 enabled = !isFirst,
             ) {
                 Icon(
@@ -243,7 +243,7 @@ private fun SectionConfigRow(
             }
             IconButton(
                 onClick = onMoveDown,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(48.dp),
                 enabled = !isLast,
             ) {
                 Icon(

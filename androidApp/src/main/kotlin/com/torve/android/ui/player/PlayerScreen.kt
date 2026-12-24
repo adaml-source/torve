@@ -7,7 +7,6 @@ import com.torve.domain.model.extractImdbIdOrNull
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import android.app.Activity
 import android.util.Log
-import android.content.pm.ActivityInfo
 import android.os.SystemClock
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -123,6 +122,11 @@ import com.torve.android.device.DeviceFormFactor
 import com.torve.android.cast.CastService
 import com.torve.android.player.DeviceCodecProbe
 import com.torve.android.player.ExoPlayerEngine
+import com.torve.android.player.OutputRetryBudget
+import com.torve.android.player.PlaybackFailure
+import com.torve.android.player.isDecoderAcquisitionFailure
+import com.torve.android.player.hasConfirmedOutput
+import com.torve.android.ui.navigation.playerMediaType
 import com.torve.android.player.LiveAudioClientSurface
 import com.torve.android.player.LiveAudioPathSnapshot
 import com.torve.android.player.LivePlayerEngineId
@@ -141,11 +145,13 @@ import com.torve.android.voice.rememberVoiceInputController
 import com.torve.android.ui.sync.SyncDevicePickerDialog
 import com.torve.android.ui.system.configureTorveEdgeToEdge
 import com.torve.data.addon.ParsedStream
+import com.torve.data.addon.playbackFileKey
 import com.torve.data.addon.ContinuationPlaybackOutcome
 import com.torve.data.addon.ContinuationRetryPlan
 import com.torve.data.addon.ContinuationSelectionOrigin
 import com.torve.data.addon.RankedContinuationSource
 import com.torve.data.addon.SourceProfile
+import com.torve.data.addon.SourceContinuationSession
 import com.torve.data.addon.SourceContinuationSessionStore
 import com.torve.data.addon.StreamRuntimeTelemetry
 import com.torve.data.addon.StreamSelector
@@ -242,6 +248,8 @@ fun PlayerScreen(
     telemetry: TelemetryEmitter = koinInject(),
     watchSessionRecorder: WatchSessionRecorder = koinInject(),
     networkMonitor: NetworkMonitor = koinInject(),
+    guestExtension: Boolean = false,
+    detailMovieBookmarkOwner: String? = null,
 ) {
     // Titles/channels are restricted before source selection. FamilyAppGate
     // stops the active player when the profile or its restrictions change.
@@ -262,6 +270,43 @@ fun PlayerScreen(
     // SIGABRT inside vo_mediacodec_embed when the window surface disappears.
     // Prefer ExoPlayer on phones/tablets to avoid the native WinID crash class.
     val forceExoPlayerOnMobile = !isTv
+    // Wait for the Details bookmark choice before opening a movie. Starting the
+    // decoder here can leave a moving clock behind a black surface on re-entry.
+    val guestBookmark = guestExtension && !isTv && mediaType == "movie" &&
+        replayIds.currentUserIdOrNull() == null && startPositionMs > 0L
+    val detailMovieBookmark = detailMovieBookmarkOwner != null
+    val signedMovieBookmark = detailMovieBookmark && !guestExtension && !isTv && !isReplayPlayback &&
+        mediaType == "movie" && seasonNumber == null && episodeNumber == null && startPositionMs > 0L &&
+        detailMovieBookmarkOwner == replayOwner && replayIds.currentDataUserIdOrNull() == replayOwner
+    // A profile change during the prompt must never become an implicit Start Over.
+    if (detailMovieBookmark && !signedMovieBookmark) {
+        LaunchedEffect(Unit) { onBack() }
+        return
+    }
+    // TV VOD must wait for an explicit choice before creating the engine or a watch session.
+    val tvBookmark = isTv && !isReplayPlayback && startPositionMs >= 20_000L &&
+        (mediaType == "movie" || mediaType == "tv" || mediaType == "series")
+    val chooseBeforeOpen = guestBookmark || signedMovieBookmark || tvBookmark
+    var movieChoice by remember(url, mediaId, startPositionMs, replayOwner) {
+        mutableStateOf<Long?>(if (startPositionMs < 20_000L) startPositionMs else null)
+    }
+    if (chooseBeforeOpen && movieChoice == null) {
+        if (tvBookmark) {
+            // The retained card is hidden on this route. Do not leave its audio playing.
+            LaunchedEffect(url, mediaId) { ActivePlaybackState.stopAndClear() }
+        }
+        fun choose(positionMs: Long) {
+            if (tvBookmark && replayIds.currentDataUserId() != replayOwner) onBack()
+            else movieChoice = positionMs
+        }
+        ResumePlaybackPrompt(
+            isTv = isTv, title = title, resumeTargetMs = startPositionMs,
+            onResume = { choose(startPositionMs) },
+            onStartOver = { choose(0L) },
+            onDismiss = onBack,
+        )
+        return
+    }
     val isLiveChannelPlayback = mediaType.equals("live", ignoreCase = true)
 
     // Google Cast (injected; no-op on Amazon builds)
@@ -272,23 +317,16 @@ fun PlayerScreen(
     DisposableEffect(enablePhoneAutoRotation) {
         val activity = context as? Activity ?: return@DisposableEffect onDispose {}
         val window = activity.window
-        val originalOrientation = activity.requestedOrientation
         val controller = configureTorveEdgeToEdge(window, window.decorView)
 
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (enablePhoneAutoRotation) {
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
-        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         onDispose {
             controller.show(WindowInsetsCompat.Type.systemBars())
             WindowCompat.setDecorFitsSystemWindows(window, true)
-            if (enablePhoneAutoRotation) {
-                activity.requestedOrientation = originalOrientation
-            }
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
@@ -303,9 +341,9 @@ fun PlayerScreen(
     var activeItemIsSeekable by remember { mutableStateOf(false) }
     // isInPipMode is a Compose mutableStateOf — reads trigger recomposition automatically.
     val isInPip = ActivePlaybackState.isInPipMode
-    var showControls by remember { mutableStateOf(true) }
+    var showControls by remember { mutableStateOf(!tvBookmark) }
     val controlsReveal = remember { TvControlsReveal() }
-    var orientationRotateFrom by remember { mutableStateOf<Int?>(null) }
+    val mobileOrientation = rememberMobilePlaybackOrientation(isTv, enablePhoneAutoRotation)
     // Hide controls in PiP; restore when leaving PiP.
     LaunchedEffect(isInPip) {
         if (isInPip) {
@@ -345,6 +383,7 @@ fun PlayerScreen(
     var mpvView by remember { mutableStateOf<MPVView?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var codecFallbackUsed by remember { mutableStateOf(false) }
+    var automaticRetries by remember { mutableStateOf(OutputRetryBudget(2, 30_000)) }
     var codecFallbackInProgress by remember { mutableStateOf(false) }
     var playerExitInFlight by remember { mutableStateOf(false) }
     var retainPlaybackOnExit by remember { mutableStateOf(false) }
@@ -377,7 +416,7 @@ fun PlayerScreen(
     var tvSeekFeedbackCurrentMs by remember { mutableLongStateOf(0L) }
     var tvSeekFeedbackInteractionAtMs by remember { mutableLongStateOf(0L) }
     val resumePromptInitialPositionMs = remember(url, mediaId, startPositionMs) {
-        startPositionMs.coerceAtLeast(0L)
+        if (guestExtension || detailMovieBookmark || tvBookmark) 0L else startPositionMs.coerceAtLeast(0L)
     }
     var pendingStartPositionMs by remember(url, mediaId, startPositionMs) { mutableLongStateOf(0L) }
     var showResumePrompt by remember(url, mediaId, startPositionMs) {
@@ -400,7 +439,6 @@ fun PlayerScreen(
     val mobileActiveSheet = mobileSheetStack.lastOrNull()
     val inLiveBrowser = !isTv && (mobileActiveSheet == MobilePlaybackSheet.Guide || mobileActiveSheet == MobilePlaybackSheet.ChannelList)
     val inGuide = mobileActiveSheet == MobilePlaybackSheet.Guide
-    var touchLocked by remember(currentUrl) { mutableStateOf(false) }
     var autoFallbackInProgress by remember { mutableStateOf(false) }
     var currentStreamHostKey by remember { mutableStateOf(StreamRuntimeTelemetry.keyForUrl(url)) }
     // These holders must remain stable for the lifetime of the engine listener.
@@ -620,7 +658,13 @@ fun PlayerScreen(
     // Create the player engine once (not keyed on URL for in-place swaps).
     // On TV: always use ExoPlayer — MPV's vo_mediacodec_embed SIGABRTs when
     // the Compose AndroidView hasn't attached a surface yet (WinID == 0).
-    val retainedEngine = remember(url) { ActivePlaybackState.takeRetainedEngine(url) }
+    val retainedEngine = remember(url) {
+        if (chooseBeforeOpen) {
+            // An explicit choice from Details must also win for the same URL.
+            ActivePlaybackState.stopAndClear()
+            null
+        } else ActivePlaybackState.takeRetainedEngine(url)
+    }
     val restoredRetainedPlayback = retainedEngine != null
     val engine = remember(forceExoPlayerOnMobile, retainedEngine) {
         if (retainedEngine != null) {
@@ -773,7 +817,7 @@ fun PlayerScreen(
             }, reduce = { choosePlex(it, false, true) }, restore = { restorePlex() })
         }
     }
-    fun requestPlayback(url: String, reloadingSubtitles: Boolean = false) {
+    fun requestPlayback(url: String, reloadingSubtitles: Boolean = false, initialOffsetMs: Long = 0L) {
         if (url.isBlank()) return
         activeViewingSession.discontinuity()
         if (currentUrl != url) {
@@ -840,6 +884,7 @@ fun PlayerScreen(
         }
         when {
             reloadingSubtitles && engine is ExoPlayerEngine -> engine.reloadWithSubtitles(url, externalSubtitles)
+            initialOffsetMs > 0L && engine is ExoPlayerEngine -> engine.playAtBookmark(url, externalSubtitles, initialOffsetMs)
             !useMpv || mpvSurfaceReady -> engine.play(url, externalSubtitles)
         }
     }
@@ -871,14 +916,26 @@ fun PlayerScreen(
         }
     }
 
-    suspend fun trySwitchToStableSource(reason: String, force: Boolean = false): Boolean {
+    suspend fun trySwitchToStableSource(
+        reason: String,
+        force: Boolean = false,
+        failedStream: ParsedStream? = null,
+    ): Boolean {
         if ((!autoSourceSelection && !continuationAutoplayActive && !force) || autoFallbackInProgress) return false
         val imdbId = showImdbId?.trim().takeIf { !it.isNullOrBlank() } ?: return false
+        if (!force && (engine as? ExoPlayerEngine)?.getExoPlayer()?.playWhenReady == false) return false
+        if (!force && !automaticRetries.take(SystemClock.elapsedRealtime())) return false
+        if (failedStream != null && !force) {
+            attemptedAutoStreamKeys = includeFailedPlaybackSource(
+                failedStream, attemptedAutoStreamKeys, continuationRetryPlan,
+            )
+        }
+        val source = currentUrl
         Log.w("Player", "Auto stability fallback requested: $reason")
         autoFallbackInProgress = true
         try {
             val queuedCandidates = listOfNotNull(continuationRetryPlan?.nextCandidate())
-            val result = findContinuationFallback(
+            val result = withTimeoutOrNull(15_000L) { findContinuationFallback(
                 parsedMediaType = parsedMediaType,
                 imdbId = imdbId,
                 showTmdbId = showTmdbId,
@@ -894,7 +951,10 @@ fun PlayerScreen(
                 streamSelector = streamSelector,
                 addonRepo = addonRepo,
                 settingsViewModel = settingsViewModel,
-            )
+            ) } ?: return false
+            if (playerExitInFlight || currentUrl != source) return false
+            // A transport pause may arrive while the provider resolves.
+            if (!force && (engine as? ExoPlayerEngine)?.getExoPlayer()?.playWhenReady == false) return false
             attemptedAutoStreamKeys = result.attemptedKeys
             val winner = result.winner ?: return false
             stagePlayerCandidate(winner, ContinuationSelectionOrigin.RETRY)
@@ -902,7 +962,6 @@ fun PlayerScreen(
             currentStreamHostKey = StreamRuntimeTelemetry.keyForUrl(winner.playbackUrl)
             continuationAutoplayActive = true
             errorMessage = null
-            codecFallbackUsed = false
             currentUrl = winner.playbackUrl
             resetPlaybackHealthWindow()
             if (resumePositionMs > 0L) {
@@ -913,8 +972,7 @@ fun PlayerScreen(
             requestPlayback(winner.playbackUrl)
             Log.i(
                 "Player",
-                "continuation_retry_started key=${playerStreamKey(winner.stream)} " +
-                    "host=${StreamRuntimeTelemetry.keyForStream(winner.stream)}",
+                "continuation_retry_started",
             )
             Toast.makeText(context, context.getString(R.string.player_switched_source), Toast.LENGTH_SHORT).show()
             return true
@@ -1022,6 +1080,7 @@ fun PlayerScreen(
         val resumePositionMs = maxOf(engine.state.positionMs, currentPosition).coerceAtLeast(0L)
         errorMessage = null
         attemptedAutoStreamKeys = emptySet()
+        automaticRetries = OutputRetryBudget(2, 30_000)
         scope.launch {
             if (!playbackAuthentication.isPlex(failedUrl, replayIds.currentDataUserId()) &&
                 trySwitchToStableSource(reason = "user_retry", force = true)
@@ -1254,7 +1313,6 @@ fun PlayerScreen(
                 topMenuFocusTick++
                 true
             }
-            !isTv && touchLocked -> { touchLocked=false; showControls=true; true }
             !isTv && mobileActiveSheet != null -> {
                 when (val result = reduceMobilePlaybackBack(showControls, mobileSheetStack)) {
                     is MobilePlaybackBackResult.Update -> {
@@ -1284,6 +1342,10 @@ fun PlayerScreen(
         exitSnapshotDurationMs = duration.coerceAtLeast(0L)
         if (!useMpv && !isReplayPlayback) {
             (engine as? ExoPlayerEngine)?.let { exoEngine ->
+                if (errorMessage != null || !exoEngine.canRetain()) {
+                    retainPlaybackOnExit = false
+                    return@let
+                }
                 retainPlaybackOnExit = true
                 ActivePlaybackState.retain(
                     engine = exoEngine,
@@ -1335,9 +1397,17 @@ fun PlayerScreen(
         playPause = togglePlayback, stop = ::stopAndExitPlayer, seek = { delta -> seekBy(delta) },
     ))
 
-    fun recoverFromPlaybackFailure(reason: String, errorCode: Int) {
+    // The alternate belongs to the launch source, not a later in-place source or episode.
+    fun ownsLaunchBackup(): Boolean = currentUrl == url &&
+        currentSeasonNumber == seasonNumber && currentEpisodeNumber == episodeNumber
+
+    fun recoverFromPlaybackFailure(reason: String, errorCode: Int? = null, stalledAtMs: Long = 0L) {
         if (restorePlex()) return
         if (codecFallbackInProgress || playerExitInFlight) return
+        val failedSeason = currentSeasonNumber
+        val failedEpisode = currentEpisodeNumber
+        val failedUrl = currentUrl
+        val allowPlay = (engine as? ExoPlayerEngine)?.getExoPlayer()?.playWhenReady != false
         android.util.Log.w(
             "Player",
             "$reason error ($errorCode) - attempting silent source fallback",
@@ -1345,36 +1415,60 @@ fun PlayerScreen(
         currentStreamHostKey?.let { StreamRuntimeTelemetry.recordFatalError(it) }
         codecFallbackInProgress = true
         scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            if (playerExitInFlight || currentUrl != failedUrl ||
+                failedSeason != currentSeasonNumber || failedEpisode != currentEpisodeNumber
+            ) {
+                codecFallbackInProgress = false
+                return@launch
+            }
             errorMessage = null
-            val switched = if (fallbackUrl.isNotBlank() && !codecFallbackUsed) {
-                val resumePositionMs = maxOf(engine.state.positionMs, currentPosition)
-                    .coerceAtLeast(0L)
+            val switched = if (!allowPlay || (engine as? ExoPlayerEngine)?.getExoPlayer()?.playWhenReady == false) {
+                false
+            } else if (ownsLaunchBackup() && fallbackUrl.isNotBlank() && fallbackUrl != failedUrl && !codecFallbackUsed &&
+                automaticRetries.take(SystemClock.elapsedRealtime())
+            ) {
+                val resumePositionMs = stalledAtMs.takeIf { it > 0L }
+                    ?: maxOf(engine.state.positionMs, currentPosition, 0L)
                 codecFallbackUsed = true
                 currentUrl = fallbackUrl
                 resetPlaybackHealthWindow()
+                engine.stop()
                 if (resumePositionMs > 0L) {
                     pendingAutoFallbackResumePositionMs = resumePositionMs
                     pendingAutoFallbackResumeDeadlineMs =
                         SystemClock.elapsedRealtime() + 30_000L
                 }
-                engine.stop()
-                requestPlayback(fallbackUrl)
+                // Open a stalled VOD replacement at the saved position. A late seek alone
+                // can be lost when the old player reports its final state during handoff.
+                requestPlayback(fallbackUrl, initialOffsetMs = if (stalledAtMs > 0L) resumePositionMs else 0L)
                 true
-            } else if (autoSourceSelection) {
+            } else if (autoSourceSelection || continuationAutoplayActive) {
+                // A backup URL still belongs to the pending selection. Only abandon it on source change.
+                attemptedAutoStreamKeys = SourceContinuationSessionStore.session.abandonPlaybackSource(
+                    failedUrl, attemptedAutoStreamKeys, continuationRetryPlan,
+                )
                 trySwitchToStableSource(reason)
             } else {
                 false
             }
-            if (!switched) {
-                stopAndExitPlayer()
-            }
-            delay(3_000L)
             codecFallbackInProgress = false
+            if (!switched && !playerExitInFlight && currentUrl == failedUrl) {
+                errorMessage = when {
+                    errorCode == null -> PlaybackFailure.STALLED.name
+                    isDecoderAcquisitionFailure(errorCode) -> PlaybackFailure.PLAYBACK.name
+                    else -> PlaybackFailure.UNSUPPORTED.name
+                }
+            }
         }
     }
 
+    // The full-screen phone recovery view owns Back and touch. Keep a live
+    // browser available so the viewer can still switch away from a bad channel.
+    val mobileRecoveryVisible = !isTv && errorMessage != null && !inLiveBrowser
     BackHandler {
-        if (!handleBackAction()) {
+        if (mobileRecoveryVisible) {
+            stopAndExitPlayer()
+        } else if (!handleBackAction()) {
             requestExitPlayer()
         }
     }
@@ -1554,89 +1648,133 @@ fun PlayerScreen(
         networkMonitor = networkMonitor,
     )
 
+    // Capture the active programme before launching the asynchronous lookup.
+    // Back, a profile change, retune or seek can invalidate the pending transition.
+    fun nextEpisodeGate(trigger: EpisodeTrigger): () -> Boolean {
+        val source = currentUrl
+        val season = currentSeasonNumber
+        val episode = currentEpisodeNumber
+        val target = nextEpisodeInfo
+        val seekMark = seekSuppressionUntilMs
+        return {
+            val player = (engine as? ExoPlayerEngine)?.getExoPlayer()
+            val ended = if (useMpv) engine.state.isIdle && !engine.state.isBuffering &&
+                duration > 0 && currentPosition >= duration - 1_000 else player?.playbackState == Player.STATE_ENDED
+            trigger.permits(
+                sameItem = source == currentUrl && season == currentSeasonNumber &&
+                    episode == currentEpisodeNumber && nextEpisodeInfo == target &&
+                    seekMark == seekSuppressionUntilMs && replayIds.currentDataUserId() == replayOwner,
+                active = showNextEpisodeOverlay && !nextEpisodeCancelled && !playerExitInFlight && errorMessage == null,
+                playing = isPlaying && !waitingForOutput && player?.playWhenReady != false,
+                ended = ended && completionDetected,
+                mode = settingsViewModel.state.value.nextEpisodeMode,
+            )
+        }
+    }
+
+    fun ownsEpisode(target: NextEpisodeInfo, source: String): Boolean =
+        !playerExitInFlight && replayOwner == replayIds.currentDataUserId() && currentUrl == source &&
+            currentSeasonNumber == target.seasonNumber && currentEpisodeNumber == target.episodeNumber
+
+    fun attachEpisodeSession(target: NextEpisodeInfo, source: String, sessionId: String?) {
+        if (ownsEpisode(target, source)) currentWatchSessionId = sessionId
+    }
+
     // Countdown timer for next episode overlay
     val allowCreditsCountdown = allowDetectedCreditsCountdown(
         segmentAllowsCountdown = segmentUiState.allowNextCountdown,
         nextEpisodeMode = settingsState.nextEpisodeMode,
     )
-    LaunchedEffect(showNextEpisodeOverlay, allowCreditsCountdown) {
-        if (!showNextEpisodeOverlay || !allowCreditsCountdown) return@LaunchedEffect
+    val runningCountdown = allowCreditsCountdown && isPlaying && !waitingForOutput && errorMessage == null
+    LaunchedEffect(showNextEpisodeOverlay, runningCountdown) {
+        if (!showNextEpisodeOverlay || !runningCountdown) return@LaunchedEffect
         val initialCountdown = nextEpisodeCountdown.coerceIn(1, 15)
         for (i in initialCountdown downTo 1) {
             nextEpisodeCountdown = i
             delay(1000)
-            if (!showNextEpisodeOverlay) return@LaunchedEffect
+            if (!showNextEpisodeOverlay || !isPlaying || waitingForOutput || errorMessage != null) return@LaunchedEffect
         }
         nextEpisodeCountdown = 0
         val nextEpisodePrefs = settingsViewModel.buildStreamPreferences()
         // AT_END waits for ExoPlayer's ended state. Credits mode may advance at
         // the end of the short, bounded countdown once credits are detected.
-        if (nextEpisodePrefs.nextEpisodeMode != NextEpisodeMode.AT_CREDITS) {
+        if (nextEpisodePrefs.nextEpisodeMode != NextEpisodeMode.AT_CREDITS ||
+            isResolvingNextEpisode || playerExitInFlight || !isPlaying || waitingForOutput || errorMessage != null
+        ) {
             return@LaunchedEffect
         }
-        resolveAndPlayNextEpisode(
-            nextEpisodeInfo = nextEpisodeInfo,
-            showTmdbId = showTmdbId,
-            showImdbId = showImdbId,
-            seriesTitle = title,
-            engine = engine,
-            streamRepo = streamRepo,
-            streamSelector = streamSelector,
-            addonRepo = addonRepo,
-            settingsViewModel = settingsViewModel,
-            saveProgress = ::savePlayerProgress,
-            scrobbleStopProgress = { position, length -> activeViewingSession.scrobbleStopProgress(position, length) },
-            watchSessionRecorder = watchSessionRecorder,
-            currentWatchSessionId = currentWatchSessionId,
-            mediaId = mediaId,
-            mediaType = mediaType,
-            posterUrl = posterUrl,
-            backdropUrl = backdropUrl,
-            currentTitle = currentTitle,
-            currentPosition = currentPosition,
-            duration = duration,
-            activeAudioLanguage = audioTracks.firstOrNull { it.isSelected }?.language,
-            currentSeasonNumber = currentSeasonNumber,
-            currentEpisodeNumber = currentEpisodeNumber,
-            requestPlayback = ::requestPlayback,
-            onStateUpdate = { newSeason, newEpisode, newUrl, newTitle, newWatchSessionId ->
-                currentSeasonNumber = newSeason
-                currentEpisodeNumber = newEpisode
-                currentUrl = newUrl
-                currentTitle = newTitle
-                currentWatchSessionId = newWatchSessionId
-                currentPosition = 0L
-                duration = 0L
-                sliderPosition = 0f
-                showNextEpisodeOverlay = false
-                nextEpisodeCancelled = false
-                completionDetected = false
-                isResolvingNextEpisode = false
-                nextEpisodeInfo = null
-            },
-            onAutoplaySelection = { selected, rankedCandidates ->
-                continuationAutoplayActive = true
-                attemptedAutoStreamKeys = setOf(playerStreamKey(selected))
-                continuationRetryPlan = ContinuationRetryPlan(rankedCandidates).also {
-                    it.markAttempted(selected)
-                }
-            },
-            onResolvingChange = { isResolvingNextEpisode = it },
-            onFailed = {
-                isResolvingNextEpisode = false
-                showNextEpisodeOverlay = false
-            },
-            traktScrobbler = if (canScrobble) traktScrobbler else null,
-            traktAccessToken = traktAccessToken,
-            tmdbId = tmdbId,
-        )
+        isResolvingNextEpisode = true
+        val canAdvance = nextEpisodeGate(EpisodeTrigger.CREDITS)
+        // Resolving must survive the end of the credits countdown effect.
+        scope.launch {
+            resolveAndPlayNextEpisode(
+                canAdvance = canAdvance,
+                ownsEpisode = ::ownsEpisode,
+                attachSession = ::attachEpisodeSession,
+                nextEpisodeInfo = nextEpisodeInfo,
+                showTmdbId = showTmdbId,
+                showImdbId = showImdbId,
+                seriesTitle = title,
+                engine = engine,
+                streamRepo = streamRepo,
+                streamSelector = streamSelector,
+                addonRepo = addonRepo,
+                settingsViewModel = settingsViewModel,
+                saveProgress = ::savePlayerProgress,
+                scrobbleStopProgress = { position, length -> activeViewingSession.scrobbleStopProgress(position, length) },
+                watchSessionRecorder = watchSessionRecorder,
+                currentWatchSessionId = currentWatchSessionId,
+                mediaId = mediaId,
+                mediaType = mediaType,
+                posterUrl = posterUrl,
+                backdropUrl = backdropUrl,
+                currentTitle = currentTitle,
+                currentPosition = currentPosition,
+                duration = duration,
+                activeAudioLanguage = audioTracks.firstOrNull { it.isSelected }?.language,
+                currentSeasonNumber = currentSeasonNumber,
+                currentEpisodeNumber = currentEpisodeNumber,
+                requestPlayback = { source -> requestPlayback(source) },
+                onStateUpdate = { newSeason, newEpisode, newUrl, newTitle, newWatchSessionId ->
+                    currentSeasonNumber = newSeason
+                    currentEpisodeNumber = newEpisode
+                    currentUrl = newUrl
+                    currentTitle = newTitle
+                    currentWatchSessionId = newWatchSessionId
+                    currentPosition = 0L
+                    duration = 0L
+                    sliderPosition = 0f
+                    showNextEpisodeOverlay = false
+                    nextEpisodeCancelled = false
+                    completionDetected = false
+                    isResolvingNextEpisode = false
+                    nextEpisodeInfo = null
+                },
+                onAutoplaySelection = { selected, rankedCandidates ->
+                    continuationAutoplayActive = true
+                    attemptedAutoStreamKeys = setOf(playerStreamKey(selected))
+                    continuationRetryPlan = ContinuationRetryPlan(rankedCandidates).also {
+                        it.markAttempted(selected)
+                    }
+                },
+                onResolvingChange = { isResolvingNextEpisode = it },
+                onFailed = {
+                    isResolvingNextEpisode = false
+                    showNextEpisodeOverlay = false
+                },
+                traktScrobbler = if (canScrobble) traktScrobbler else null,
+                traktAccessToken = traktAccessToken,
+                tmdbId = tmdbId,
+            )
+        }
     }
 
     // MediaSession for notification bar / lock screen controls.
     // ID must be unique per instance — reusing "" crashes when re-entering player
     // before the previous session's onDispose has released it.
-    val mediaSession = remember(engine) {
-        val exo = (engine as? ExoPlayerEngine)?.getExoPlayer() ?: return@remember null
+    val sessionPlayer = (engine as? ExoPlayerEngine)?.getExoPlayer()
+    val mediaSession = remember(sessionPlayer) {
+        val exo = sessionPlayer ?: return@remember null
         MediaSession.Builder(context, exo)
             .setId("torve-${System.nanoTime()}")
             .build()
@@ -1652,10 +1790,11 @@ fun PlayerScreen(
     DisposableEffect(engine) {
         val listener = object : PlayerListener {
             override fun onStateChanged(state: PlayerState) {
-                isPlaying = state.isPlaying
-                waitingForOutput = state.isBuffering || state.isIdle
+                val outputConfirmed = useMpv || state.hasConfirmedOutput()
+                isPlaying = state.isPlaying && outputConfirmed
+                waitingForOutput = state.isBuffering || state.isIdle || !outputConfirmed
                 if ((state.isPlaying || plexQuality != null) && !waitingForOutput && state.isVideoReady) playedVideo = true
-                ActivePlaybackState.isPlaying = state.isPlaying
+                ActivePlaybackState.isPlaying = isPlaying
                 duration = state.durationMs
                 activeItemIsSeekable = state.isSeekable
                 if (!isSeeking) {
@@ -1666,7 +1805,7 @@ fun PlayerScreen(
                 }
 
                 val segmentPreferences = settingsViewModel.state.value
-                if (isReplayPlayback && (state.isVideoReady || state.isAudioReady)) replayOutputObserved = true
+                if (isReplayPlayback && (if (useMpv) state.isVideoReady || (state.isAudioExpected && state.isAudioReady) else outputConfirmed)) replayOutputObserved = true
                 if (!isReplayPlayback) segmentController.onPlaybackState(
                     input = playbackSegmentRuntimeInput(
                         durationMs = state.durationMs,
@@ -1742,7 +1881,7 @@ fun PlayerScreen(
                     bufferingAttributedToUserSeek = false
                 }
 
-                if (firstFrameAtMs == 0L && state.isPlaying && !state.isBuffering) {
+                if (firstFrameAtMs == 0L && state.isPlaying && !state.isBuffering && outputConfirmed) {
                     firstFrameAtMs = nowMs
                     val startupMs = (firstFrameAtMs - healthWindowStartedAtMs).coerceAtLeast(0L)
                     currentStreamHostKey?.let { host ->
@@ -1755,7 +1894,7 @@ fun PlayerScreen(
                         episodeNumber = currentEpisodeNumber,
                     )
                     if (BuildConfig.DEBUG && activeProfile != null) {
-                        Log.d("SourceContinuity", "playback_started ${activeProfile.debugSummary()}")
+                        Log.d("SourceContinuity", "playback_started")
                     }
                 }
 
@@ -1773,8 +1912,9 @@ fun PlayerScreen(
                         if (startupTimeout || unstableRebuffer) {
                             earlyFallbackTriggered = true
                             val reason = if (startupTimeout) "startup_timeout" else "early_rebuffer"
-                            SourceContinuationSessionStore.session.recordPlaybackFailure(
-                                currentUrl,
+                            val failedUrl = currentUrl
+                            val failedStream = SourceContinuationSessionStore.session.recordPlaybackFailure(
+                                failedUrl,
                                 if (startupTimeout) {
                                     ContinuationPlaybackOutcome.STARTUP_TIMEOUT
                                 } else {
@@ -1782,7 +1922,8 @@ fun PlayerScreen(
                                 },
                             )
                             scope.launch {
-                                val switched = trySwitchToStableSource(reason)
+                                if (playerExitInFlight || currentUrl != failedUrl) return@launch
+                                val switched = trySwitchToStableSource(reason, failedStream = failedStream)
                                 if (!switched && startupTimeout) {
                                     currentStreamHostKey?.let { host ->
                                         StreamRuntimeTelemetry.recordStartupTimeout(host, elapsedMs)
@@ -1794,11 +1935,20 @@ fun PlayerScreen(
                 }
 
                 // Content ended while countdown was active — trigger immediately
-                if (state.isIdle && !state.isBuffering && completionDetected &&
+                val player = (engine as? ExoPlayerEngine)?.getExoPlayer()
+                val ended = if (useMpv) state.isIdle && !state.isBuffering && duration > 0 &&
+                    currentPosition >= duration - 1_000 else player?.playbackState == Player.STATE_ENDED
+                if (ended && completionDetected && !playerExitInFlight && errorMessage == null &&
+                    segmentPreferences.nextEpisodeMode != NextEpisodeMode.OFF &&
                     showNextEpisodeOverlay && !isResolvingNextEpisode
                 ) {
+                    isResolvingNextEpisode = true
+                    val canAdvance = nextEpisodeGate(EpisodeTrigger.END)
                     scope.launch {
                         resolveAndPlayNextEpisode(
+                            canAdvance = canAdvance,
+                            ownsEpisode = ::ownsEpisode,
+                            attachSession = ::attachEpisodeSession,
                             nextEpisodeInfo = nextEpisodeInfo,
                             showTmdbId = showTmdbId,
                             showImdbId = showImdbId,
@@ -1822,7 +1972,7 @@ fun PlayerScreen(
                             activeAudioLanguage = audioTracks.firstOrNull { it.isSelected }?.language,
                             currentSeasonNumber = currentSeasonNumber,
                             currentEpisodeNumber = currentEpisodeNumber,
-                            requestPlayback = ::requestPlayback,
+                            requestPlayback = { source -> requestPlayback(source) },
                             onStateUpdate = { newSeason, newEpisode, newUrl, newTitle, newWatchSessionId ->
                                 currentSeasonNumber = newSeason
                                 currentEpisodeNumber = newEpisode
@@ -1864,38 +2014,46 @@ fun PlayerScreen(
             }
 
             override fun onError(message: String) {
-                val safeUrl = com.torve.domain.diagnostics.DiagnosticsRedactor.redact(currentUrl)
-                val safeMessage = com.torve.domain.diagnostics.DiagnosticsRedactor.redact(message)
-                if (safeMessage.isNonFatalRecoveryMessage()) {
-                    android.util.Log.i("Player", "Ignoring non-fatal playback recovery notice for URL: $safeUrl - $safeMessage")
+                if (playerExitInFlight || message.isNonFatalRecoveryMessage()) return
+                val failure = PlaybackFailure.from(message)
+                Log.e("Player", "Playback failed category=$failure")
+                // A frozen VOD picture can have a paired backup even with discovery disabled.
+                // Keep its saved position and consume the same retry budget as codec recovery.
+                if (!autoFallbackInProgress && ownsLaunchBackup() && shouldTryStalledVodBackup(
+                        failure, currentUrl, fallbackUrl, codecFallbackUsed, isLiveChannelPlayback || isReplayPlayback,
+                    )
+                ) {
+                    recoverFromPlaybackFailure(
+                        "output_stalled",
+                        stalledAtMs = stalledResumePositionMs(
+                            (engine as? ExoPlayerEngine)?.getExoPlayer()?.currentPosition,
+                            engine.state.positionMs,
+                            currentPosition,
+                        ),
+                    )
                     return
                 }
-                android.util.Log.e("Player", "Playback error for URL: $safeUrl - $safeMessage")
                 if (restorePlex()) return
-                val seekSuppressed = isSeekSuppressionActive()
-                if (!seekSuppressed) {
-                    currentStreamHostKey?.let { StreamRuntimeTelemetry.recordFatalError(it) }
-                }
-                if (seekSuppressed) {
-                    android.util.Log.i("Player", "Ignoring transient playback error during seek suppression window")
-                    return
-                }
-                SourceContinuationSessionStore.session.recordPlaybackFailure(
-                    currentUrl,
+                // Seek suppression is for rebuffer telemetry. A terminal engine
+                // failure must still provide a retry or exit during a seek.
+                val failedUrl = currentUrl
+                currentStreamHostKey?.let { StreamRuntimeTelemetry.recordFatalError(it) }
+                val failedStream = SourceContinuationSessionStore.session.recordPlaybackFailure(
+                    failedUrl,
                     ContinuationPlaybackOutcome.PLAYBACK_ERROR,
                 )
-                if ((autoSourceSelection || continuationAutoplayActive) && !codecFallbackInProgress && !autoFallbackInProgress) {
+                val allowPlay = (engine as? ExoPlayerEngine)?.getExoPlayer()?.playWhenReady != false
+                if (allowPlay && (autoSourceSelection || continuationAutoplayActive) &&
+                    !codecFallbackInProgress && !autoFallbackInProgress
+                ) {
                     scope.launch {
-                        val switched = trySwitchToStableSource("playback_error")
-                        if (!switched && !codecFallbackInProgress) {
-                            errorMessage = message
-                        }
+                        if (playerExitInFlight || currentUrl != failedUrl) return@launch
+                        if (!trySwitchToStableSource("playback_error", failedStream = failedStream) &&
+                            !playerExitInFlight && currentUrl == failedUrl
+                        ) errorMessage = failure.name
                     }
-                    return
-                }
-                // Suppress error overlay while codec fallback is in progress
-                if (!codecFallbackInProgress) {
-                    errorMessage = message
+                } else {
+                    errorMessage = failure.name
                 }
             }
         }
@@ -1909,7 +2067,16 @@ fun PlayerScreen(
         // source-level fallback path.
         if (engine is ExoPlayerEngine) {
             engine.onCodecError = { errorCode ->
-                recoverFromPlaybackFailure("codec_error", errorCode)
+                // Keep generic recovery for transient failures outside an explicit VOD backup.
+                if (isDecoderAcquisitionFailure(errorCode) &&
+                    (isLiveChannelPlayback || isReplayPlayback || !ownsLaunchBackup() || fallbackUrl.isBlank() ||
+                        fallbackUrl == currentUrl || codecFallbackUsed || autoFallbackInProgress ||
+                        engine.getExoPlayer()?.playWhenReady != true)
+                ) {
+                    listener.onError(PlaybackFailure.PLAYBACK.name)
+                } else {
+                    recoverFromPlaybackFailure("codec_error", errorCode)
+                }
             }
             engine.onRecoverableSourceError = { errorCode ->
                 recoverFromPlaybackFailure("container_error", errorCode)
@@ -1920,7 +2087,7 @@ fun PlayerScreen(
         if (currentUrl.isBlank()) {
             errorMessage = "No playback URL available"
         } else if (!useMpv && !restoredRetainedPlayback) {
-            requestPlayback(currentUrl)
+            requestPlayback(currentUrl, initialOffsetMs = if (chooseBeforeOpen) movieChoice ?: 0L else 0L)
         }
         // mpv playback is started by the LaunchedEffect(mpvSurfaceReady) below
         if (!initialStartPositionConsumed && !showResumePrompt && resumePromptInitialPositionMs > 0L) {
@@ -1961,7 +2128,6 @@ fun PlayerScreen(
                 mpvView?.releaseSurface("player_dispose")
             }
             // Save final progress on dispose
-            val finalContentId = mediaId.ifBlank { showTmdbId?.toString().orEmpty() }
             if (finalDuration > 0 && finalPosition >= (finalDuration * 0.9f).toLong()) {
                 currentStreamHostKey?.let { StreamRuntimeTelemetry.recordCompletion(it) }
             }
@@ -1987,14 +2153,9 @@ fun PlayerScreen(
                     )
                 }
             }
-            if (!isReplayPlayback && finalContentId.isNotBlank() && finalPosition > 0L) {
-                scope.launch {
-                    syncCoordinator.reportWatchState(
-                        contentId = finalContentId,
-                        provider = "torve",
-                        positionMs = finalPosition,
-                    )
-                }
+            if (!isReplayPlayback && !isLiveChannelPlayback && mediaId.isNotBlank() && finalPosition > 0L) {
+                val finalProgress = playerProgress(finalPosition, finalDuration)
+                scope.launch { syncCoordinator.reportWatchState(replayOwner, finalProgress) }
             }
             // Scrobble stop on dispose
             if (canScrobble) {
@@ -2064,7 +2225,8 @@ fun PlayerScreen(
             val position = exo?.currentPosition ?: state.positionMs
             val length = exo?.duration ?: state.durationMs
             val now = SystemClock.elapsedRealtime()
-            val playing = (exo?.isPlaying ?: state.isPlaying) && !isSeeking && !playerExitInFlight
+            val playing = (exo?.isPlaying ?: state.isPlaying) && !isSeeking && !playerExitInFlight &&
+                (useMpv || state.hasConfirmedOutput())
             if (isReplayPlayback) {
                 if (playing && length > 0 && now - lastSavedAt >= 10_000) {
                     replayStore.save(replayOwner, mediaId, position, length, replayOutputObserved)
@@ -2073,7 +2235,7 @@ fun PlayerScreen(
             } else {
                 val ready = !state.isIdle && !state.isBuffering && (
                     if (exo != null) {
-                        exo.playbackState == Player.STATE_READY && (state.isVideoReady || state.isAudioReady)
+                        exo.playbackState == Player.STATE_READY && state.hasConfirmedOutput()
                     } else {
                         useMpv
                     }
@@ -2107,16 +2269,11 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(mediaId, mediaType) {
-        val handoffContentId = mediaId.ifBlank { showTmdbId?.toString().orEmpty() }
-        if (isReplayPlayback || handoffContentId.isBlank()) return@LaunchedEffect
+        if (isReplayPlayback || isLiveChannelPlayback || mediaId.isBlank()) return@LaunchedEffect
         while (isActive) {
             delay(30_000)
             if (!isPlaying || currentPosition <= 0L) continue
-            syncCoordinator.reportWatchState(
-                contentId = handoffContentId,
-                provider = "torve",
-                positionMs = currentPosition,
-            )
+            syncCoordinator.reportWatchState(replayOwner, playerProgress(currentPosition, duration))
         }
     }
 
@@ -2129,12 +2286,15 @@ fun PlayerScreen(
     // Auto-hide controls after inactivity: 4s on TV, 5s on mobile.
     var controlsInteractionTick by remember { mutableLongStateOf(0L) }
     val accessibilityManager = LocalAccessibilityManager.current
-    LaunchedEffect(plexQuality?.visible, showControls, controlsInteractionTick, isTv, isPlaying, showTrackDialog, showAudioDelayDialog, showPictureFormatPicker, showEqualizerSheet, showDevicePicker, showResumePrompt, mobileActiveSheet, showSubtitleSearch) {
-        if (!showControls || !isPlaying || plexQuality?.visible == true) return@LaunchedEffect
+    // Removing the touch slider mid-drag can detach it before its completion callback.
+    val mobileSeekActive = !isTv && isSeeking
+    LaunchedEffect(plexQuality?.visible, showControls, controlsInteractionTick, mobileSeekActive, isTv, isPlaying, showTrackDialog, showAudioDelayDialog, showPictureFormatPicker, showEqualizerSheet, showDevicePicker, showResumePrompt, mobileActiveSheet, showSubtitleSearch) {
+        if (!showControls || !isPlaying || mobileSeekActive || plexQuality?.visible == true) return@LaunchedEffect
         if (showTrackDialog || showAudioDelayDialog || showPictureFormatPicker || showEqualizerSheet || showDevicePicker || showResumePrompt || mobileActiveSheet != null || showSubtitleSearch) return@LaunchedEffect
         val timeout = if (isTv) 4000L else 5000L
         delay(accessibilityManager?.calculateRecommendedTimeoutMillis(timeout, containsIcons = true, containsText = true, containsControls = true) ?: timeout)
-        showControls = false
+        // A gesture may start in the last frame before recomposition cancels this timer.
+        if (isTv || !isSeeking) showControls = false
     }
 
     // Hide controls when subtitle search opens.
@@ -2276,14 +2436,6 @@ fun PlayerScreen(
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     }
 
-    LaunchedEffect(configuration.orientation, orientationRotateFrom, enablePhoneAutoRotation) {
-        val rotateFrom = orientationRotateFrom ?: return@LaunchedEffect
-        if (!enablePhoneAutoRotation || configuration.orientation == rotateFrom) return@LaunchedEffect
-        val activity = context as? Activity ?: return@LaunchedEffect
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
-        orientationRotateFrom = null
-    }
-
     fun showMobileSheet(sheet: MobilePlaybackSheet) {
         mobileSheetStack = listOf(sheet)
         showControls = true
@@ -2299,21 +2451,8 @@ fun PlayerScreen(
         showControls = true
     }
 
-    fun rotatePlayerOrientation() {
-        if (!enablePhoneAutoRotation) return
-        val activity = context as? Activity ?: return
-        val currentOrientation = configuration.orientation
-        val targetOrientation = if (currentOrientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        }
-        orientationRotateFrom = currentOrientation
-        activity.requestedOrientation = targetOrientation
-    }
-
     fun switchToLiveChannel(channel: com.torve.domain.model.Channel) {
-        if (!isLiveChannelPlayback || channel.url.isBlank()) return
+        if (!isLiveChannelPlayback || channel.contentType.playerMediaType() != "live" || channel.url.isBlank()) return
         channelsViewModel.recordChannelViewed(channel)
         channelsViewModel.selectChannel(channel)
         currentUrl = channel.url
@@ -2420,6 +2559,7 @@ fun PlayerScreen(
                 val rows = if (categoryName.isBlank()) channelsViewModel.getDisplayChannels()
                     else channelsViewModel.getCategoryBrowseChannels(playlistId, categoryName)
                 rows.filter { it.channel.playlistId.isBlank() || it.channel.playlistId == playlistId }
+                    .filter { it.channel.contentType.playerMediaType() == "live" }
                     .distinctBy { it.channel.url }
             }.ifEmpty {
                 if (browsedGroup == null) listOfNotNull(livePlaybackContext.currentEnrichedChannel) else emptyList()
@@ -2493,6 +2633,7 @@ fun PlayerScreen(
             }
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
+                if (mobileRecoveryVisible) return@onPreviewKeyEvent false
                 // Subtitle search intercepts Back before the player's own handler.
                 if (showSubtitleSearch && keyEvent.key == Key.Back) {
                     if (keyEvent.type == KeyEventType.KeyUp) {
@@ -2738,7 +2879,7 @@ fun PlayerScreen(
             }
             .background(Color.Black)
             .then(
-                if (!isTv) {
+                if (!isTv && !mobileRecoveryVisible) {
                     Modifier.clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -2790,7 +2931,7 @@ fun PlayerScreen(
         PlaybackErrorOverlay(
             message = errorMessage,
             isTv = isTv,
-            currentUrl = currentUrl,
+            live = isLiveChannelPlayback,
             onRetry = ::retryPlaybackAfterError,
             onDismiss = {
                 errorMessage = null
@@ -2804,6 +2945,8 @@ fun PlayerScreen(
                 .align(Alignment.TopCenter)
                 .padding(top = 72.dp),
         )
+
+        if (mobileRecoveryVisible) return@PlayerSurfaceFrame
 
         // Subtitle search overlay (TV only)
         if (showSubtitleSearch && isTv) {
@@ -3143,67 +3286,74 @@ fun PlayerScreen(
             NextEpisodeOverlay(
                 nextEpisodeInfo = nextEpisodeInfo!!,
                 countdown = nextEpisodeCountdown,
-                countdownActive = allowCreditsCountdown,
+                countdownActive = runningCountdown,
                 extraSceneRemains = segmentUiState.extraSceneRemains,
                 isResolving = isResolvingNextEpisode,
                 onPlayNow = {
-                    scope.launch {
-                        resolveAndPlayNextEpisode(
-                            nextEpisodeInfo = nextEpisodeInfo,
-                            showTmdbId = showTmdbId,
-                            showImdbId = showImdbId,
-                            seriesTitle = title,
-                            engine = engine,
-                            streamRepo = streamRepo,
-                            streamSelector = streamSelector,
-                            addonRepo = addonRepo,
-                            settingsViewModel = settingsViewModel,
-                            saveProgress = ::savePlayerProgress,
-                            scrobbleStopProgress = { position, length -> activeViewingSession.scrobbleStopProgress(position, length) },
-                            watchSessionRecorder = watchSessionRecorder,
-                            currentWatchSessionId = currentWatchSessionId,
-                            mediaId = mediaId,
-                            mediaType = mediaType,
-                            posterUrl = posterUrl,
-                            backdropUrl = backdropUrl,
-                            currentTitle = currentTitle,
-                            currentPosition = currentPosition,
-                            duration = duration,
-                            activeAudioLanguage = audioTracks.firstOrNull { it.isSelected }?.language,
-                            currentSeasonNumber = currentSeasonNumber,
-                            currentEpisodeNumber = currentEpisodeNumber,
-                            requestPlayback = ::requestPlayback,
-                            onStateUpdate = { newSeason, newEpisode, newUrl, newTitle, newWatchSessionId ->
-                                currentSeasonNumber = newSeason
-                                currentEpisodeNumber = newEpisode
-                                currentUrl = newUrl
-                                currentTitle = newTitle
-                                currentWatchSessionId = newWatchSessionId
-                                currentPosition = 0L
-                                duration = 0L
-                                sliderPosition = 0f
-                                showNextEpisodeOverlay = false
-                                nextEpisodeCancelled = false
-                                completionDetected = false
-                                isResolvingNextEpisode = false
-                                nextEpisodeInfo = null
-                                            },
-                            onAutoplaySelection = { selected, rankedCandidates ->
-                                continuationAutoplayActive = true
-                                attemptedAutoStreamKeys = setOf(playerStreamKey(selected))
-                                continuationRetryPlan = ContinuationRetryPlan(rankedCandidates).also {
-                                    it.markAttempted(selected)
-                                }
-                            },
-                            onResolvingChange = { isResolvingNextEpisode = it },
-                            onFailed = {
-                                isResolvingNextEpisode = false
-                                showNextEpisodeOverlay = false
-                            },
-                            traktScrobbler = if (canScrobble) traktScrobbler else null,
-                            traktAccessToken = traktAccessToken,
-                            tmdbId = tmdbId,
-                        )
+                    if (!isResolvingNextEpisode && !playerExitInFlight) {
+                        isResolvingNextEpisode = true
+                        val canAdvance = nextEpisodeGate(EpisodeTrigger.MANUAL)
+                        scope.launch {
+                            resolveAndPlayNextEpisode(
+                                canAdvance = canAdvance,
+                                ownsEpisode = ::ownsEpisode,
+                                attachSession = ::attachEpisodeSession,
+                                nextEpisodeInfo = nextEpisodeInfo,
+                                showTmdbId = showTmdbId,
+                                showImdbId = showImdbId,
+                                seriesTitle = title,
+                                engine = engine,
+                                streamRepo = streamRepo,
+                                streamSelector = streamSelector,
+                                addonRepo = addonRepo,
+                                settingsViewModel = settingsViewModel,
+                                saveProgress = ::savePlayerProgress,
+                                scrobbleStopProgress = { position, length -> activeViewingSession.scrobbleStopProgress(position, length) },
+                                watchSessionRecorder = watchSessionRecorder,
+                                currentWatchSessionId = currentWatchSessionId,
+                                mediaId = mediaId,
+                                mediaType = mediaType,
+                                posterUrl = posterUrl,
+                                backdropUrl = backdropUrl,
+                                currentTitle = currentTitle,
+                                currentPosition = currentPosition,
+                                duration = duration,
+                                activeAudioLanguage = audioTracks.firstOrNull { it.isSelected }?.language,
+                                currentSeasonNumber = currentSeasonNumber,
+                                currentEpisodeNumber = currentEpisodeNumber,
+                                requestPlayback = { source -> requestPlayback(source) },
+                                onStateUpdate = { newSeason, newEpisode, newUrl, newTitle, newWatchSessionId ->
+                                    currentSeasonNumber = newSeason
+                                    currentEpisodeNumber = newEpisode
+                                    currentUrl = newUrl
+                                    currentTitle = newTitle
+                                    currentWatchSessionId = newWatchSessionId
+                                    currentPosition = 0L
+                                    duration = 0L
+                                    sliderPosition = 0f
+                                    showNextEpisodeOverlay = false
+                                    nextEpisodeCancelled = false
+                                    completionDetected = false
+                                    isResolvingNextEpisode = false
+                                    nextEpisodeInfo = null
+                                                },
+                                onAutoplaySelection = { selected, rankedCandidates ->
+                                    continuationAutoplayActive = true
+                                    attemptedAutoStreamKeys = setOf(playerStreamKey(selected))
+                                    continuationRetryPlan = ContinuationRetryPlan(rankedCandidates).also {
+                                        it.markAttempted(selected)
+                                    }
+                                },
+                                onResolvingChange = { isResolvingNextEpisode = it },
+                                onFailed = {
+                                    isResolvingNextEpisode = false
+                                    showNextEpisodeOverlay = false
+                                },
+                                traktScrobbler = if (canScrobble) traktScrobbler else null,
+                                traktAccessToken = traktAccessToken,
+                                tmdbId = tmdbId,
+                            )
+                        }
                     }
                 },
                 onCancel = {
@@ -3922,13 +4072,7 @@ fun PlayerScreen(
             }
         }
 
-        if (showControls && touchLocked && !isTv) {
-            androidx.compose.material3.Button(
-                onClick={touchLocked=false},
-                modifier=Modifier.align(Alignment.TopEnd).padding(24.dp)
-            ) { Text(com.torve.android.ui.community.parityLabel("Unlock")) }
-        }
-        if (showControls && !isTv && !touchLocked && mobileActiveSheet == null) {
+        if (showControls && !isTv && mobileActiveSheet == null) {
             val seekPreviewPositionMs = if (isSeeking && duration > 0L) {
                 (sliderPosition * duration).toLong().coerceIn(0L, duration)
             } else {
@@ -3956,7 +4100,6 @@ fun PlayerScreen(
 
             MobilePlayerControlsOverlay(
                 pausedStory = pausedStory,
-                onLock = { touchLocked=true;showControls=false },
                 currentShow = displayedCurrentProgramme,
                 nextShow = displayedNextProgramme,
                 guideClock = liveTime,
@@ -3968,7 +4111,7 @@ fun PlayerScreen(
                 ),
                 isLivePlayback = isLiveChannelPlayback && activeReplayProgramme == null,
                 isFavorite = livePlaybackContext.isFavorite,
-                pictureFormatLabel = pictureFormat.shortLabel,
+                pictureFormatLabel = pictureFormat.phoneLabel(),
                 showPictureFormatAction = true,
                 showOrientationAction = enablePhoneAutoRotation,
                 showGuideAction = showGuideAction,
@@ -3990,7 +4133,12 @@ fun PlayerScreen(
                 voiceOverlayMessage = voiceOverlayMessage,
                 onBack = ::requestExitPlayer,
                 onOpenPictureFormat = { showMobileSheet(MobilePlaybackSheet.Picker(MobilePlaybackPicker.PICTURE_FORMAT)) },
-                onRotateOrientation = { rotatePlayerOrientation() },
+                orientation = mobileOrientation,
+                onOrientationInteraction = { controlsInteractionTick++ },
+                onRotateOrientation = {
+                    mobileOrientation?.rotate(configuration.orientation)
+                    controlsInteractionTick++
+                },
                 onOpenGuide = { showMobileSheet(MobilePlaybackSheet.Guide) },
                 onOpenChannelList = { showMobileSheet(MobilePlaybackSheet.ChannelList) },
                 onOpenMenu = { showMobileSheet(MobilePlaybackSheet.QuickActions) },
@@ -4245,6 +4393,7 @@ private fun ResumePlaybackPrompt(
     resumeTargetMs: Long,
     onResume: () -> Unit,
     onStartOver: () -> Unit,
+    onDismiss: () -> Unit = onStartOver,
 ) {
     if (isTv) {
         TvResumePlaybackOverlay(
@@ -4252,11 +4401,12 @@ private fun ResumePlaybackPrompt(
             resumeFromMs = resumeTargetMs,
             onResume = onResume,
             onStartOver = onStartOver,
+            onDismiss = onDismiss,
         )
         return
     }
     AlertDialog(
-        onDismissRequest = onStartOver,
+        onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.player_resume_title)) },
         text = { Text(stringResource(R.string.player_resume_message, formatTime(resumeTargetMs))) },
         confirmButton = {
@@ -4347,6 +4497,7 @@ private fun FocusableIconButton(
     val reduceMotion = rememberTvReduceMotionPreference()
     var focused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
+    var activationKey by remember { mutableStateOf<Key?>(null) }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by androidx.compose.animation.core.animateFloatAsState(
         targetValue = when {
@@ -4377,8 +4528,25 @@ private fun FocusableIconButton(
             )
             .onFocusChanged {
                 focused = it.isFocused
+                if (!it.isFocused) activationKey = null
                 if (it.isFocused) {
                     onFocused?.invoke()
+                }
+            }
+            // Keep a focus target even after touch input. The focused node must
+            // also own Center, instead of relying on an inner clickable target.
+            .onPreviewKeyEvent { event ->
+                when (event.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+                            activationKey = event.key
+                        } else if (event.type == KeyEventType.KeyUp && activationKey == event.key) {
+                            activationKey = null
+                            onClick()
+                        }
+                        true
+                    }
+                    else -> false
                 }
             }
             .focusable(interactionSource = interactionSource)
@@ -4500,25 +4668,13 @@ private suspend fun discoverPlayerSubtitleState(
             ),
         )
     }.onFailure { error ->
-        Log.w("SubtitleMatch", "Source-aware subtitle discovery failed: ${error.message}")
+        Log.w("SubtitleMatch", "Source-aware subtitle discovery failed")
     }.getOrNull() ?: return SubtitleFetchState.Error
 
     Log.d(
         "SubtitleMatch",
-        "active=${discovery.fingerprint.debugSummary()} hash=${discovery.movieHashAvailable} " +
-            "candidates=${discovery.ranked.size} cached=${discovery.fromCache}",
+        "candidates=${discovery.ranked.size} cached=${discovery.fromCache}",
     )
-    discovery.ranked.forEach { ranked ->
-        Log.d(
-            "SubtitleMatch",
-            "candidate=${ranked.subtitle.subtitleFileId ?: ranked.subtitle.subtitleId ?: "unknown"} " +
-                "provider=${ranked.subtitle.provider} tier=${ranked.tier.displayLabel} " +
-                "content=${ranked.contentIdentityScore} release=${ranked.releaseMatchScore ?: "unknown"} " +
-                "sync=${ranked.syncConfidenceScore} quality=${ranked.subtitleQualityScore} " +
-                "label=${ranked.matchQuality.displayLabel} explanation=${ranked.matchExplanation} " +
-                "reasons=${ranked.reasons.joinToString { "${it.description}:${it.points}" }}",
-        )
-    }
     return SubtitleFetchState.Results(
         subtitles = discovery.ranked.map(::toPlayerSubtitleCandidate),
         matchingRelease = discovery.fingerprint.releaseName
@@ -4619,7 +4775,7 @@ private suspend fun resolveCandidateBatch(
             StreamRuntimeTelemetry.recordStartupTimeout(hostKey, 45_000L)
             SourceContinuationSessionStore.session.recordOutcome(candidate, ContinuationPlaybackOutcome.STARTUP_TIMEOUT)
             streamRepo.reportPlaybackOutcome(candidate, provider, success = false)
-            Log.w("Player", "continuation_candidate_failed context=$contextLabel key=$key reason=resolve_timeout")
+            Log.w("Player", "continuation_candidate_failed context=$contextLabel reason=resolve_timeout")
             continue
         }
         if (candidate.isAddonHostedUrl()) {
@@ -4627,7 +4783,7 @@ private suspend fun resolveCandidateBatch(
             if (readiness !is com.torve.domain.repository.StreamReadiness.Ready) {
                 SourceContinuationSessionStore.session.recordOutcome(candidate, ContinuationPlaybackOutcome.RESOLVE_FAILURE)
                 streamRepo.reportPlaybackOutcome(candidate, provider, success = false)
-                Log.i("Player", "continuation_candidate_failed context=$contextLabel key=$key reason=not_ready")
+                Log.i("Player", "continuation_candidate_failed context=$contextLabel reason=not_ready")
                 continue
             }
             resolved = resolved.copy(url = readiness.finalUrl)
@@ -4918,7 +5074,7 @@ private suspend fun List<ParsedStream>.firstResolvedOrNull(
                 )
                 android.util.Log.i(
                     "Player",
-                    "${eventLabel}_skip context=$contextLabel key=$key reason=${readiness::class.simpleName}",
+                    "${eventLabel}_skip context=$contextLabel reason=${readiness::class.simpleName}",
                 )
                 continue
             }
@@ -4927,7 +5083,7 @@ private suspend fun List<ParsedStream>.firstResolvedOrNull(
         if (resolved == null) {
             android.util.Log.w(
                 "Player",
-                "${eventLabel}_failed context=$contextLabel key=$key reason=resolve_failed",
+                "${eventLabel}_failed context=$contextLabel reason=resolve_failed",
             )
             StreamRuntimeTelemetry.recordStartupTimeout(hostKey, timeoutMs)
             SourceContinuationSessionStore.session.recordOutcome(
@@ -4944,7 +5100,7 @@ private suspend fun List<ParsedStream>.firstResolvedOrNull(
         if (nextUrl.isBlank()) {
             android.util.Log.w(
                 "Player",
-                "${eventLabel}_failed context=$contextLabel key=$key reason=blank_url",
+                "${eventLabel}_failed context=$contextLabel reason=blank_url",
             )
             streamRepo.reportPlaybackOutcome(candidate, provider, success = false)
             SourceContinuationSessionStore.session.recordOutcome(
@@ -4959,13 +5115,25 @@ private suspend fun List<ParsedStream>.firstResolvedOrNull(
     return null
 }
 
-private fun playerStreamKey(stream: ParsedStream): String {
-    return stream.accelerationMemoryId
-        ?: stream.accelerationSourceKey
-        ?: stream.directUrl
-        ?: stream.magnetUrl
-        ?: stream.infoHash
-        ?: "${stream.addonName}:${stream.title}"
+private fun playerStreamKey(stream: ParsedStream): String = stream.playbackFileKey()
+
+internal fun SourceContinuationSession.abandonPlaybackSource(
+    playbackUrl: String,
+    attemptedKeys: Set<String>,
+    retryPlan: ContinuationRetryPlan?,
+): Set<String> {
+    val failed = recordPlaybackFailure(playbackUrl, ContinuationPlaybackOutcome.PLAYBACK_ERROR)
+        ?: return attemptedKeys
+    return includeFailedPlaybackSource(failed, attemptedKeys, retryPlan)
+}
+
+internal fun includeFailedPlaybackSource(
+    failed: ParsedStream,
+    attemptedKeys: Set<String>,
+    retryPlan: ContinuationRetryPlan?,
+): Set<String> {
+    retryPlan?.markFailed(failed)
+    return attemptedKeys + playerStreamKey(failed)
 }
 
 private fun logContinuationRanking(
@@ -4974,20 +5142,13 @@ private fun logContinuationRanking(
     context: String,
 ) {
     if (!BuildConfig.DEBUG) return
-    Log.d("SourceContinuity", "event=$context reference={${reference.debugSummary()}} candidateCount=${ranked.size}")
-    ranked.forEachIndexed { index, decision ->
-        Log.d("SourceContinuity", "event=$context rank=${index + 1} ${decision.debugSummary()}")
-    }
-    ranked.firstOrNull()?.let { winner ->
-        Log.d(
-            "SourceContinuity",
-            "event=$context selected=${winner.profile.releaseName ?: winner.profile.provider ?: "unknown"} " +
-                "tier=${winner.tier} score=${winner.score}",
-        )
-    }
+    Log.d("SourceContinuity", "event=$context candidateCount=${ranked.size}")
 }
 
 private suspend fun resolveAndPlayNextEpisode(
+    canAdvance: () -> Boolean,
+    ownsEpisode: (NextEpisodeInfo, String) -> Boolean,
+    attachSession: (NextEpisodeInfo, String, String?) -> Unit,
     nextEpisodeInfo: NextEpisodeInfo?,
     showTmdbId: Int?,
     showImdbId: String?,
@@ -5020,8 +5181,21 @@ private suspend fun resolveAndPlayNextEpisode(
     traktAccessToken: String = "",
     tmdbId: Int = 0,
 ) {
-    val nextEp = nextEpisodeInfo ?: run { onFailed(); return }
-    val imdbId = showImdbId ?: run { onFailed(); return }
+    var handedOff = false
+    fun failIfCurrent() {
+        if (handedOff) return
+        if (canAdvance()) onFailed() else onResolvingChange(false)
+    }
+    suspend fun stillWanted(): Boolean {
+        if (!kotlinx.coroutines.currentCoroutineContext().isActive || !canAdvance()) {
+            onResolvingChange(false)
+            return false
+        }
+        return true
+    }
+    if (!stillWanted()) return
+    val nextEp = nextEpisodeInfo ?: run { failIfCurrent(); return }
+    val imdbId = showImdbId ?: run { failIfCurrent(); return }
 
     onResolvingChange(true)
     try {
@@ -5108,7 +5282,7 @@ private suspend fun resolveAndPlayNextEpisode(
                 fetchPolicy = StreamFetchPolicy.FULL,
             )
             if (fullStreams.isEmpty()) {
-                onFailed()
+                failIfCurrent()
                 return
             }
             val fullContinuationRanking = continuityReference?.let { reference ->
@@ -5139,7 +5313,7 @@ private suspend fun resolveAndPlayNextEpisode(
                 )
             }
             if (ranked.isEmpty()) {
-                onFailed()
+                failIfCurrent()
                 return
             }
             rankedCandidates = ranked
@@ -5153,36 +5327,23 @@ private suspend fun resolveAndPlayNextEpisode(
                 onCandidateUsed = { candidate -> selected = candidate },
             )
             if (resolved == null) {
-                onFailed()
+                failIfCurrent()
                 return
             }
             android.util.Log.i(
                 "Player",
-                "full_fetch_winner_used context=next_episode key=${playerStreamKey(selected!!)} host=${StreamRuntimeTelemetry.keyForStream(selected!!)}",
+                "full_fetch_winner_used context=next_episode",
             )
         }
 
         val selectedStream = selected ?: run {
-            onFailed()
+            failIfCurrent()
             return
         }
         val playUrl = resolved.transcodeUrls?.mp4
             ?: resolved.transcodeUrls?.hls
             ?: resolved.url
-        SourceContinuationSessionStore.session.stageResolvedSource(
-            stream = selectedStream,
-            playbackUrl = playUrl,
-            alternatePlaybackUrls = listOfNotNull(
-                resolved.url,
-                resolved.transcodeUrls?.mp4,
-                resolved.transcodeUrls?.hls,
-                resolved.transcodeUrls?.webm,
-            ),
-            resolvedFileName = resolved.fileName,
-            resolvedFileSize = resolved.fileSize,
-            origin = ContinuationSelectionOrigin.AUTOMATIC,
-        )
-        onAutoplaySelection(selectedStream, rankedCandidates)
+        if (!stillWanted()) return
 
         // Save progress for the current episode before switching
         if (mediaId.isNotBlank() && duration > 0) {
@@ -5199,6 +5360,7 @@ private suspend fun resolveAndPlayNextEpisode(
                 showTitle = seriesTitle.takeIf { it.isNotBlank() },
             )
             saveProgress(progress)
+            if (!stillWanted()) return
             val showLevelId = showTmdbId?.takeIf { it > 0 }?.toString()
                 ?: imdbId.takeIf { it.isNotBlank() }
                 ?: tmdbId.takeIf { it > 0 }?.toString()
@@ -5222,11 +5384,36 @@ private suspend fun resolveAndPlayNextEpisode(
         }
         val rolloverAt = System.currentTimeMillis()
 
-        // Scrobble stop for current episode before switching
-        if (traktScrobbler != null && traktAccessToken.isNotBlank() && tmdbId > 0) {
+        val stopProgress = if (traktScrobbler != null && traktAccessToken.isNotBlank() && tmdbId > 0)
+            scrobbleStopProgress(currentPosition, duration) else null
+        // No suspension between the final check and transfer. In particular,
+        // never create a zero-position next session for a rejected transition.
+        if (!stillWanted()) return
+        SourceContinuationSessionStore.session.stageResolvedSource(
+            stream = selectedStream,
+            playbackUrl = playUrl,
+            alternatePlaybackUrls = listOfNotNull(
+                resolved.url,
+                resolved.transcodeUrls?.mp4,
+                resolved.transcodeUrls?.hls,
+                resolved.transcodeUrls?.webm,
+            ),
+            resolvedFileName = resolved.fileName,
+            resolvedFileSize = resolved.fileSize,
+            origin = ContinuationSelectionOrigin.AUTOMATIC,
+        )
+        onAutoplaySelection(selectedStream, rankedCandidates)
+
+        engine.stop()
+        onStateUpdate(nextEp.seasonNumber, nextEp.episodeNumber, playUrl, newTitle, null)
+        handedOff = true
+        requestPlayback(playUrl)
+
+        // Finish the captured outgoing session after accepting the switch.
+        if (traktScrobbler != null && stopProgress != null) {
             try {
                 traktScrobbler.stop(
-                    traktAccessToken, tmdbId, MediaType.SERIES, scrobbleStopProgress(currentPosition, duration),
+                    traktAccessToken, tmdbId, MediaType.SERIES, stopProgress,
                     season = currentSeasonNumber, episode = currentEpisodeNumber,
                 )
             } catch (_: Exception) {}
@@ -5242,6 +5429,9 @@ private suspend fun resolveAndPlayNextEpisode(
         val nextShowId = showTmdbId?.takeIf { it > 0 }?.toString()
             ?: imdbId.takeIf { it.isNotBlank() }
             ?: mediaId.takeIf { it.isNotBlank() }
+        // The outgoing session may have suspended during a profile change.
+        // Never start the new episode under the owner that replaced it.
+        if (!kotlinx.coroutines.currentCoroutineContext().isActive || !ownsEpisode(nextEp, playUrl)) return
         val nextWatchSessionId = nextShowId?.let { showId ->
             runCatching {
                 watchSessionRecorder.startPlayerSession(
@@ -5263,14 +5453,12 @@ private suspend fun resolveAndPlayNextEpisode(
             }.getOrNull()
         }
 
-        // Stop current and play new
-        engine.stop()
-        onStateUpdate(nextEp.seasonNumber, nextEp.episodeNumber, playUrl, newTitle, nextWatchSessionId)
-        requestPlayback(playUrl)
+        if (!kotlinx.coroutines.currentCoroutineContext().isActive || !ownsEpisode(nextEp, playUrl)) return
+        attachSession(nextEp, playUrl, nextWatchSessionId)
         if (startupSelection.autoplayKeys.contains(playerStreamKey(selectedStream))) {
             android.util.Log.i(
                 "Player",
-                "startup_candidate_used context=next_episode key=${playerStreamKey(selectedStream)} host=${StreamRuntimeTelemetry.keyForStream(selectedStream)}",
+                "startup_candidate_used context=next_episode",
             )
         }
 
@@ -5283,8 +5471,11 @@ private suspend fun resolveAndPlayNextEpisode(
                 )
             } catch (_: Exception) {}
         }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        if (!handedOff) onResolvingChange(false)
+        throw cancelled
     } catch (_: Exception) {
-        onFailed()
+        failIfCurrent()
     }
 }
 
@@ -5447,7 +5638,24 @@ private fun formatSkipDeltaLabel(deltaMs: Long): String {
     }
 }
 
-private fun String.isNonFatalRecoveryMessage(): Boolean {
+internal fun stalledResumePositionMs(playerMs: Long?, stateMs: Long, controlsMs: Long): Long {
+    // The controls and published state can be many seconds behind a stalled picture.
+    // Prefer the actual media clock, including after a backward seek.
+    return playerMs?.takeIf { it > 0L } ?: maxOf(stateMs, controlsMs, 0L)
+}
+
+internal fun shouldTryStalledVodBackup(
+    failure: PlaybackFailure,
+    currentUrl: String,
+    fallbackUrl: String,
+    backupUsed: Boolean,
+    liveOrReplay: Boolean,
+): Boolean {
+    return failure == PlaybackFailure.STALLED && !liveOrReplay && !backupUsed &&
+        fallbackUrl.isNotBlank() && fallbackUrl != currentUrl
+}
+
+internal fun String.isNonFatalRecoveryMessage(): Boolean {
     return this == "Audio recovered by changing the audio mode." ||
         this == "Switched to a compatible audio track." ||
         this == "Audio recovered by changing the playback engine." ||
@@ -5773,17 +5981,26 @@ private fun AudioDelayDialog(
     )
 }
 
+internal fun PlaybackFailure.recoveryMessage(): Int = when (this) {
+    PlaybackFailure.UNSUPPORTED -> R.string.player_format_unsupported
+    PlaybackFailure.STALLED -> R.string.player_output_stalled
+    PlaybackFailure.NETWORK -> R.string.player_network_unavailable
+    PlaybackFailure.PLAYBACK -> R.string.player_playback_failed
+}
+
 @Composable
 private fun PlaybackErrorOverlay(
     message: String?,
     isTv: Boolean,
-    currentUrl: String,
+    live: Boolean,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val msg = message ?: return
+    val failure = PlaybackFailure.from(message ?: return)
+    val source = stringResource(if (live) R.string.nav_live_tv else R.string.player_video_source)
+    val msg = stringResource(failure.recoveryMessage(), source)
     if (isTv) {
         TvPlaybackErrorBanner(
             message = msg,
@@ -5821,15 +6038,6 @@ private fun PlaybackErrorOverlay(
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White.copy(alpha = 0.7f),
             )
-            if (currentUrl.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = currentUrl.take(80) + if (currentUrl.length > 80) "..." else "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.3f),
-                    maxLines = 2,
-                )
-            }
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
@@ -5930,8 +6138,9 @@ private fun TvResumePlaybackOverlay(
     resumeFromMs: Long,
     onResume: () -> Unit,
     onStartOver: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    BackHandler(onBack = onStartOver)
+    BackHandler(onBack = onDismiss)
     val resumeRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {

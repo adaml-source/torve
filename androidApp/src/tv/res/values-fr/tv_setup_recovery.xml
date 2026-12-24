@@ -1,0 +1,13 @@
+<resources>
+    <string name="tv_nav_servers_short">Serveurs</string>
+    <string name="tv_search_discovery_failed">Suggestions indisponibles</string>
+    <string name="tv_search_discovery_hint">Recherchez un titre ou rechargez les suggestions.</string>
+    <string name="tv_guest_playlist_hint">Ajoutez une liste sur ce téléviseur ou connectez-vous pour restaurer vos sources.</string>
+    <string name="tv_choose_source">Choisir une source</string>
+    <string name="tv_choose_source_hint">Ajoutez une liste pour la TV en direct ou connectez un serveur multimédia. Le catalogue facultatif de TMDB permet de parcourir les titres. La lecture nécessite une source.</string>
+    <string name="tv_catalogue_failed">Impossible de charger le catalogue.</string>
+    <string name="tv_browse_tmdb">Parcourir TMDB</string>
+    <string name="tv_add_extension">Ajouter une extension</string>
+    <string name="tv_setup_skip">Ignorer</string>
+    <string name="tv_refresh_catalogues">Actualiser les catalogues</string>
+</resources>

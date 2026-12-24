@@ -54,13 +54,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.torve.android.R
 import com.torve.android.ui.components.BackButton
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Gunmetal
-import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Ruby
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Snow
-import com.torve.android.ui.theme.Steel
 import com.torve.presentation.mdblist.MdbListTab
 import com.torve.presentation.mdblist.MdbListViewModel
 import com.torve.presentation.settings.SettingsViewModel
@@ -129,7 +122,7 @@ fun MdbListSettingsScreen(
                         value = apiKeyInput,
                         onValueChange = { apiKeyInput = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text(stringResource(R.string.mdblist_enter_key), color = Steel) },
+                        placeholder = { Text(stringResource(R.string.mdblist_enter_key), color = MaterialTheme.colorScheme.onSurfaceVariant) },
                         singleLine = true,
                         visualTransformation = if (apiKeyRevealed) VisualTransformation.None else apiKeyPeek,
                         trailingIcon = if (apiKeyInput.isNotEmpty()) {
@@ -144,11 +137,11 @@ fun MdbListSettingsScreen(
                             }
                         } else null,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Snow,
-                            unfocusedTextColor = Snow,
-                            focusedBorderColor = Amber,
-                            unfocusedBorderColor = Gunmetal,
-                            cursorColor = Amber,
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            cursorColor = MaterialTheme.colorScheme.primary,
                         ),
                     )
                     Spacer(Modifier.width(8.dp))
@@ -168,7 +161,7 @@ fun MdbListSettingsScreen(
                     }) {
                         Text(
                             if (showSaved) stringResource(R.string.mdblist_saved) else stringResource(R.string.mdblist_save),
-                            color = Amber,
+                            color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
                         )
                     }
@@ -196,10 +189,10 @@ fun MdbListSettingsScreen(
                         onClick = { mdbListViewModel.setActiveTab(MdbListTab.POPULAR) },
                         label = { Text(stringResource(R.string.mdblist_popular)) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Amber,
-                            selectedLabelColor = Obsidian,
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                             containerColor = MaterialTheme.colorScheme.surface,
-                            labelColor = Snow,
+                            labelColor = MaterialTheme.colorScheme.onSurface,
                         ),
                     )
                     FilterChip(
@@ -207,10 +200,10 @@ fun MdbListSettingsScreen(
                         onClick = { mdbListViewModel.setActiveTab(MdbListTab.SEARCH) },
                         label = { Text(stringResource(R.string.common_search)) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Amber,
-                            selectedLabelColor = Obsidian,
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                             containerColor = MaterialTheme.colorScheme.surface,
-                            labelColor = Snow,
+                            labelColor = MaterialTheme.colorScheme.onSurface,
                         ),
                     )
                 }
@@ -224,12 +217,12 @@ fun MdbListSettingsScreen(
                         if (mdbState.topLists.isEmpty() && !mdbState.isLoadingTop && mdbState.apiKey.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))
                             TextButton(onClick = { mdbListViewModel.loadTopLists() }) {
-                                Text(stringResource(R.string.mdblist_load_popular), color = Amber)
+                                Text(stringResource(R.string.mdblist_load_popular), color = MaterialTheme.colorScheme.primary)
                             }
                         }
                         if (mdbState.isLoadingTop) {
                             Spacer(Modifier.height(8.dp))
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Amber)
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.primary)
                         }
                     }
 
@@ -258,24 +251,24 @@ fun MdbListSettingsScreen(
                                     mdbListViewModel.setSearchQuery(it)
                                 },
                                 modifier = Modifier.weight(1f),
-                                placeholder = { Text(stringResource(R.string.mdblist_search_placeholder), color = Steel) },
+                                placeholder = { Text(stringResource(R.string.mdblist_search_placeholder), color = MaterialTheme.colorScheme.onSurfaceVariant) },
                                 singleLine = true,
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = Snow,
-                                    unfocusedTextColor = Snow,
-                                    focusedBorderColor = Amber,
-                                    unfocusedBorderColor = Gunmetal,
-                                    cursorColor = Amber,
+                                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    cursorColor = MaterialTheme.colorScheme.primary,
                                 ),
                             )
                             Spacer(Modifier.width(8.dp))
                             IconButton(onClick = { mdbListViewModel.search() }) {
-                                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.common_search), tint = Amber)
+                                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.common_search), tint = MaterialTheme.colorScheme.primary)
                             }
                         }
                         if (mdbState.isSearching) {
                             Spacer(Modifier.height(8.dp))
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Amber)
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.primary)
                         }
                     }
 
@@ -309,7 +302,7 @@ fun MdbListSettingsScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .background(Gunmetal, RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -320,13 +313,14 @@ fun MdbListSettingsScreen(
                         checked = config.enabled,
                         onCheckedChange = { mdbListViewModel.toggleList(config.listId, it) },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Snow,
-                            checkedTrackColor = Amber,
-                            uncheckedTrackColor = Gunmetal,
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         ),
                     )
                     IconButton(onClick = { mdbListViewModel.removeList(config.listId) }) {
-                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.common_remove), tint = Ruby)
+                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.common_remove), tint = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -334,7 +328,7 @@ fun MdbListSettingsScreen(
             // Error
             mdbState.error?.let { error ->
                 item {
-                    Text(localizedUiText(error), color = Ruby, style = MaterialTheme.typography.bodySmall)
+                    Text(localizedUiText(error), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
             }
 
@@ -352,7 +346,7 @@ private fun ListInfoRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Gunmetal, RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -370,27 +364,27 @@ private fun ListInfoRow(
                 Text(
                     stringResource(R.string.mdblist_items, listInfo.items),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Steel,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (listInfo.userName.isNotBlank()) {
                     Text(
                         stringResource(R.string.mdblist_by, listInfo.userName),
                         style = MaterialTheme.typography.bodySmall,
-                        color = Steel,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (listInfo.likes > 0) {
                     Text(
                         stringResource(R.string.mdblist_likes, listInfo.likes),
                         style = MaterialTheme.typography.bodySmall,
-                        color = Amber.copy(alpha = 0.7f),
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
         }
         if (!isAdded) {
             IconButton(onClick = onAdd) {
-                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.common_add), tint = Amber)
+                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.common_add), tint = MaterialTheme.colorScheme.primary)
             }
         } else {
             Text(stringResource(R.string.mdblist_added), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)

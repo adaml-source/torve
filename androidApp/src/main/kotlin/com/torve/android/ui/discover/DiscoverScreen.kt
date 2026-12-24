@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,10 +44,8 @@ import com.torve.android.ui.theme.Charcoal
 import com.torve.android.ui.theme.Coral
 import com.torve.android.ui.theme.Emerald
 import com.torve.android.ui.theme.Gunmetal
-import com.torve.android.ui.theme.Obsidian
 import com.torve.android.ui.theme.Ruby
 import com.torve.android.ui.theme.Sapphire
-import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.theme.Torve
 import com.torve.presentation.discover.DiscoverTab
 import com.torve.presentation.discover.DiscoverViewModel
@@ -66,14 +64,14 @@ fun DiscoverScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Obsidian)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
         // Header
         Text(
             text = stringResource(R.string.discover_title),
             style = MaterialTheme.typography.headlineLarge,
-            color = Snow,
+            color = MaterialTheme.colorScheme.onBackground,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
         )
@@ -93,12 +91,12 @@ fun DiscoverScreen(
                         count = DiscoverTab.entries.size,
                     ),
                     colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = Amber.copy(alpha = 0.2f),
-                        activeContentColor = Amber,
-                        inactiveContainerColor = Gunmetal,
-                        inactiveContentColor = Torve.colors.textSecondary,
-                        activeBorderColor = Amber.copy(alpha = 0.4f),
-                        inactiveBorderColor = Gunmetal,
+                        activeContainerColor = MaterialTheme.colorScheme.primary,
+                        activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                        inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        activeBorderColor = MaterialTheme.colorScheme.primary,
+                        inactiveBorderColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ),
                 ) {
                     Text(localizedUiText(tab.label), style = MaterialTheme.typography.labelLarge)
@@ -127,7 +125,7 @@ fun DiscoverScreen(
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(150.dp),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -137,7 +135,7 @@ fun DiscoverScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Brush.linearGradient(listOf(Amber, AmberDark)))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .clickable(onClick = onMoodClick)
                             .padding(20.dp),
                         contentAlignment = Alignment.CenterStart,
@@ -146,13 +144,13 @@ fun DiscoverScreen(
                             Text(
                                 localizedUiText("What should I watch?"),
                                 style = MaterialTheme.typography.titleLarge,
-                                color = Obsidian,
+                                color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
                                 localizedUiText("Pick a mood, get recommendations"),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Obsidian.copy(alpha = 0.7f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -163,7 +161,7 @@ fun DiscoverScreen(
                     Text(
                         localizedUiText("Browse by Genre"),
                         style = MaterialTheme.typography.titleMedium,
-                        color = Amber,
+                        color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(bottom = 4.dp, top = 8.dp),
                     )
@@ -185,34 +183,23 @@ private fun GenreCard(
     genre: GenreDisplay,
     onClick: () -> Unit,
 ) {
-    val gradient = genreGradient(genre.id)
-
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(1.6f)
             .clip(RoundedCornerShape(14.dp))
-            .background(Brush.linearGradient(gradient))
+            .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick),
-        contentAlignment = Alignment.BottomStart,
     ) {
-        // Subtle overlay for text readability
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.35f)),
-                    ),
-                ),
-        )
-        Text(
-            text = genre.name,
-            style = MaterialTheme.typography.titleMedium,
-            color = Snow,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(12.dp),
-        )
+        // Keep the genre colour outside the text area, including for wrapped captions.
+        Spacer(Modifier.fillMaxWidth().height(8.dp).background(Brush.linearGradient(genreGradient(genre.id))))
+        Box(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(16.dp), contentAlignment = Alignment.CenterStart) {
+            Text(
+                text = genre.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold,
+            )
+        }
     }
 }
 

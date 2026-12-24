@@ -127,6 +127,7 @@ import com.torve.presentation.catalog.RuntimeFilter
 import com.torve.presentation.catalog.SortOption
 import com.torve.presentation.settings.SettingsViewModel
 import com.torve.presentation.search.SearchFilter
+import com.torve.presentation.search.projectRatings
 import com.torve.presentation.search.SearchRenderPhase
 import com.torve.presentation.search.SearchViewModel
 import kotlinx.coroutines.CancellationException
@@ -155,22 +156,32 @@ fun SearchScreen(
     userIds: com.torve.data.auth.UserIdProvider = koinInject(),
 ) {
     val state by viewModel.state.collectAsState()
-    LaunchedEffect(viewModel, isActive) {
-        if (isActive) viewModel.ensureDiscovery()
-    }
     val syncState by syncCoordinator.state.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showDevicePicker by remember { mutableStateOf(false) }
     var voiceInputState by remember { mutableStateOf(VoiceInputUiState()) }
     val settingsState by settingsViewModel.state.collectAsState()
-    if (settingsState.tmdbExtensionsLoaded && !settingsState.tmdbCatalogueEnabled) {
-        var manage by rememberSaveable { mutableStateOf(false) }
-        if (manage) com.torve.android.ui.community.ExtensionsScreen(onBack = { manage = false })
-        else com.torve.android.ui.community.ExtensionBrowserScreen(searchMode = true, onMedia = onMediaClick, onManage = { manage = true })
+    val recentOwner = userIds.currentDataUserId()
+    val publicEnabled = settingsState.tmdbCatalogueEnabled
+    var useExtensions by rememberSaveable(recentOwner, publicEnabled) { mutableStateOf(false) }
+    if (!settingsState.tmdbExtensionsLoaded) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         return
     }
-    val recentOwner = userIds.currentDataUserId()
+    val draft = extensionSearchDraft(publicEnabled, useExtensions, state.query)
+    if (draft != null) {
+        var manage by rememberSaveable { mutableStateOf(false) }
+        if (manage) com.torve.android.ui.community.ExtensionsScreen(onBack = { manage = false })
+        else com.torve.android.ui.community.ExtensionBrowserScreen(
+            searchMode = true, searchDraft = draft, onMedia = onMediaClick, onManage = { manage = true },
+            onBack = if (publicEnabled) ({ useExtensions = false }) else null,
+        )
+        return
+    }
+    LaunchedEffect(viewModel, isActive) {
+        if (isActive) viewModel.ensureDiscovery()
+    }
     val recentStore = remember(context) { context.getSharedPreferences("torve_mobile_search", android.content.Context.MODE_PRIVATE) }
     var recentQueries by remember(recentOwner) { mutableStateOf(emptyList<String>()) }
     LaunchedEffect(recentOwner) {
@@ -260,6 +271,15 @@ fun SearchScreen(
 
 
         }
+        if (state.category in setOf("all", "movie", "tv") && !state.aiSearchEnabled) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.search_public_catalogue), modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium)
+                TextButton(onClick = { closeEditor(); useExtensions = true }, modifier = Modifier.testTag("search.extensions")) {
+                    Text(stringResource(R.string.search_in_extensions))
+                }
+            }
+        }
         when (voiceInputState.phase) {
             VoiceInputPhase.Listening -> {
                 Text(
@@ -344,7 +364,7 @@ fun SearchScreen(
                         // Keep the old grid visible while the newer search
                         // is in flight — avoids a blank flash when typing.
                         SearchResultsGrid(
-                            items = displayItems,
+                            items = displayItems, ratingFilter = state.filter,
                             onMediaClick = openMedia,
                             generationKey = "${state.query.trim()}|${state.filter}",
                             hasMore = if (state.query.length >= 2) state.searchHasMore else state.discoverHasMore,
@@ -367,7 +387,7 @@ fun SearchScreen(
 
                 SearchRenderPhase.RESULTS -> {
                     SearchResultsGrid(
-                        items = displayItems,
+                        items = displayItems, ratingFilter = state.filter,
                         onMediaClick = openMedia,
                         generationKey = "${state.query.trim()}|${state.filter}",
                         hasMore = if (state.query.length >= 2) state.searchHasMore else state.discoverHasMore,
@@ -380,8 +400,7 @@ fun SearchScreen(
                 }
 
                 SearchRenderPhase.ERROR -> {
-                    com.torve.android.ui.product.ProductFeedback(localizedUiText(state.error ?: "Search could not load. Check your connection and try again."),
-                        isError = true, onRetry = viewModel::retry, modifier = Modifier.padding(20.dp).align(Alignment.Center))
+                    PhoneSearchFeedback(state.error, viewModel::retry, Modifier.padding(20.dp).align(Alignment.Center))
                 }
                 SearchRenderPhase.EMPTY -> {
                     if (state.peopleResults.isNotEmpty() && onPersonClick != null) SearchResultsGrid(
@@ -583,6 +602,7 @@ private fun SearchResultsGrid(
     isLoadingMore: Boolean,
     onLoadMore: () -> Unit,
     ratingOwner: String,
+    ratingFilter: SearchFilter = SearchFilter(),
     groupMediaTypes: Boolean = false,
     people: List<com.torve.domain.model.PersonSummary> = emptyList(),
     onPersonClick: ((Int) -> Unit)? = null,
@@ -592,13 +612,17 @@ private fun SearchResultsGrid(
     val cardRatings = LocalCardStyle.current.ratingPrefs
     val imdbRatings = rememberVisibleSearchImdb(items, gridState, ratingOwner, generationKey,
         enabled = RatingSource.IMDB in cardRatings.enabledProviders && cardRatings.maxRatingsOnCard > 0)
-    val sections = remember(items, groupMediaTypes) {
+    val rated = ratingFilter.projectRatings(items.map { item ->
+        if (item.ratings?.hasValueFor(RatingSource.IMDB) == true) item
+        else item.withSelectedImdbRating(imdbRatings[mediaItemLazyKey(item, 0)])
+    })
+    val sections = remember(rated, groupMediaTypes) {
         if (groupMediaTypes) listOf(
-            "Movies" to items.filter { it.type == MediaType.MOVIE },
-            "TV Shows" to items.filter { it.type == MediaType.SERIES },
-        ).filter { it.second.isNotEmpty() } else listOf(null to items)
+            "Movies" to rated.filter { it.type == MediaType.MOVIE },
+            "TV Shows" to rated.filter { it.type == MediaType.SERIES },
+        ).filter { it.second.isNotEmpty() } else listOf(null to rated)
     }
-    val posterGridItemCount = items.size + sections.count { it.first != null }
+    val posterGridItemCount = rated.size + sections.count { it.first != null }
     var lastGenerationKey by rememberSaveable { mutableStateOf(generationKey) }
     LaunchedEffect(generationKey) {
         if (generationKey != lastGenerationKey) {
@@ -629,9 +653,7 @@ private fun SearchResultsGrid(
                 }
             }
             items(posters, key = { item -> mediaItemLazyKey(item, 0) }) { item ->
-                val ratedItem = if (item.ratings?.hasValueFor(RatingSource.IMDB) == true) item
-                    else item.withSelectedImdbRating(imdbRatings[mediaItemLazyKey(item, 0)])
-                PosterCard(item = ratedItem, sizeOverride = CardSize.MEDIUM, fillCell = true, onClick = { onMediaClick(ratedItem) })
+                PosterCard(item = item, sizeOverride = CardSize.MEDIUM, fillCell = true, onClick = { onMediaClick(item) })
             }
         }
         if (people.isNotEmpty() && onPersonClick != null) {
@@ -1070,4 +1092,17 @@ internal fun SearchFilterSheet(
             }
         }
     }
+}
+
+@Composable
+internal fun PhoneSearchFeedback(error: String?, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    // SearchViewModel sends a resource key for transport failures, and readable
+    // instructions for missing provider configuration.
+    val message = when {
+        error.isNullOrBlank() || error == "error_search_failed" -> stringResource(R.string.error_search_failed)
+        error.startsWith("error_") -> com.torve.android.error.resolveErrorKey(LocalContext.current, error)
+            ?: stringResource(R.string.error_search_failed)
+        else -> localizedUiText(error)
+    }
+    com.torve.android.ui.product.ProductFeedback(message, isError = true, onRetry = onRetry, modifier = modifier)
 }

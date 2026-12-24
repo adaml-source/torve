@@ -1,0 +1,16 @@
+<resources>
+    <string name="mdb_key_saved">Clé API enregistrée</string>
+    <string name="mdb_checking">Vérification de MDBList…</string>
+    <string name="mdb_key_rejected">MDBList a refusé la clé API. Remplacez-la et enregistrez la connexion.</string>
+    <string name="mdb_forbidden">Accès refusé par MDBList. Vérifiez les autorisations du compte.</string>
+    <string name="mdb_rate_limit">Limite de requêtes MDBList atteinte. Réessayez plus tard.</string>
+    <string name="mdb_timeout">MDBList a mis trop de temps à répondre. Réessayez.</string>
+    <string name="mdb_network">MDBList est inaccessible. Vérifiez votre connexion Internet.</string>
+    <string name="mdb_server">MDBList est temporairement indisponible. Réessayez plus tard.</string>
+    <string name="mdb_bad_response">Torve ne peut pas lire les données des listes de MDBList.</string>
+    <string name="mdb_not_found">MDBList ne trouve pas la liste ou l’adresse demandée.</string>
+    <string name="mdb_request">La requête MDBList a échoué. Réessayez.</string>
+    <string name="mdb_load_settings">Torve ne peut pas lire la connexion MDBList enregistrée.</string>
+    <string name="mdb_save_settings">Échec de l’enregistrement de la clé API. Saisissez-la de nouveau et enregistrez-la.</string>
+    <string name="mdb_update_list">Échec de la mise à jour de la liste. Répétez l’action.</string>
+</resources>

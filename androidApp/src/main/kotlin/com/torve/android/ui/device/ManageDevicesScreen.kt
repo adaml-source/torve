@@ -49,8 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.torve.android.R
 import com.torve.android.error.resolveErrorKey
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Snow
+import com.torve.presentation.error.UserFacingError
 import com.torve.data.device.ManagedDeviceDto
 import com.torve.presentation.device.DeviceGovernanceViewModel
 import org.koin.compose.koinInject
@@ -60,6 +59,7 @@ import org.koin.compose.koinInject
 fun ManageDevicesScreen(
     onBack: () -> Unit,
     viewModel: DeviceGovernanceViewModel = koinInject(),
+    onSignIn: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
@@ -76,7 +76,18 @@ fun ManageDevicesScreen(
             },
         )
 
-        if (state.isLoading) {
+        if (state.errorKey == UserFacingError.NOT_LOGGED_IN.messageKey) {
+            Text(
+                stringResource(R.string.error_not_logged_in),
+                modifier = Modifier.padding(16.dp),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (onSignIn != null) {
+                androidx.compose.material3.Button(onClick = onSignIn, modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Text(stringResource(R.string.login_sign_in))
+                }
+            }
+        } else if (state.isLoading) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
@@ -86,27 +97,28 @@ fun ManageDevicesScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Header
-                item {
-                    Text(
-                        text = if (state.deviceLimitKnown) {
-                            stringResource(R.string.manage_devices_limit_info, state.maxActiveDevices)
-                        } else {
-                            stringResource(R.string.manage_devices_limit_loading)
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (state.deviceLimitKnown || state.activeDeviceCountKnown) item {
                     Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = if (state.activeDeviceCountKnown && state.deviceLimitKnown) {
-                            stringResource(R.string.manage_devices_count, state.activeDeviceCount, state.maxActiveDevices)
-                        } else {
-                            stringResource(R.string.manage_devices_count_loading)
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Amber,
-                    )
+                    if (state.deviceLimitKnown) {
+                        Text(
+                            text = stringResource(R.string.manage_devices_limit_info, state.maxActiveDevices),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    if (state.activeDeviceCountKnown) {
+                        Text(
+                            text = if (state.deviceLimitKnown) {
+                                stringResource(R.string.manage_devices_count, state.activeDeviceCount, state.maxActiveDevices)
+                            } else {
+                                stringResource(R.string.device_limit_active_devices) + " · " + state.activeDeviceCount
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     if (state.effectiveCapReached && state.deviceLimitKnown) {
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -129,13 +141,15 @@ fun ManageDevicesScreen(
                 }
 
                 // Footer
-                item {
+                if (activeDevices.isNotEmpty()) item {
                     Spacer(Modifier.height(16.dp))
-                    Text(
-                        text = stringResource(R.string.manage_devices_remove_info),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (activeDevices.any { it.is_active && !it.is_current }) {
+                        Text(
+                            text = stringResource(R.string.manage_devices_remove_info),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         text = stringResource(R.string.manage_devices_inactive_info),
                         style = MaterialTheme.typography.bodySmall,
@@ -185,7 +199,7 @@ private fun DeviceRow(
             Icon(
                 imageVector = deviceIcon(device.device_type),
                 contentDescription = null,
-                tint = if (device.is_active) Amber else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (device.is_active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(32.dp),
             )
 
@@ -197,14 +211,14 @@ private fun DeviceRow(
                         text = device.device_name,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
-                        color = Snow,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     if (device.is_current) {
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = stringResource(R.string.manage_devices_this_device),
                             style = MaterialTheme.typography.labelSmall,
-                            color = Amber,
+                            color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
                         )
                     }

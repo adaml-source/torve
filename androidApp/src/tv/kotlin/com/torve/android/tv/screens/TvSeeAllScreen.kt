@@ -1,5 +1,6 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.ScreenPart
 import com.torve.android.tv.components.tvPosterLeftBoundary
 
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
@@ -1080,6 +1081,8 @@ internal fun TvSeeAllScreen(
         }
     }
 
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     LaunchedEffect(railKey, mediaType, providerQuerySignature, catalogQuerySignature, customSection,
         watchlist?.items, watchlist?.isLoading,
         currentContinuing?.upNext, currentContinuing?.hiddenContinueWatchingKeys) {
@@ -1382,6 +1385,8 @@ internal fun TvSeeAllScreen(
         delay(450L)
         backgroundMediaItem = requestedBackgroundItem
     }
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     val cinematicBackgroundUrl = (backgroundMediaItem ?: renderedItems.firstOrNull())
         ?.let { it.backdropUrl?.takeIf { url -> url.isNotBlank() } ?: it.posterUrl?.takeIf { url -> url.isNotBlank() } }
 
@@ -2004,6 +2009,8 @@ internal fun TvSeeAllScreen(
     }
     }
 
+    } // ScreenPart
+    } // ScreenPart
 }
 
 private data class TvPersonPanelInfo(

@@ -1,6 +1,8 @@
 package com.torve.android.ui.community
 
 import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,13 +32,15 @@ fun PhoneSettingsDirectory(onSelect: (String) -> Unit) {
         phoneSettingsGroups.forEach { (key, text) ->
             item(key = key) {
                 Surface(modifier = Modifier.mobileGlassSurface(quiet = true), shape = RoundedCornerShape(20.dp), color = androidx.compose.ui.graphics.Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
-                    Row(Modifier.fillMaxWidth().clickable { onSelect(key) }.padding(20.dp).testTag("settings.group.$key"),
+                    Row(Modifier.fillMaxWidth().clickable { onSelect(key) }.padding(16.dp).testTag("settings.group.$key"),
                         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(parityLabel(text.first), style = MaterialTheme.typography.titleMedium)
                             Text(parityLabel(text.second), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text("›", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null,
+                            modifier = Modifier.align(androidx.compose.ui.Alignment.CenterVertically).size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

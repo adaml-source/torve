@@ -1,0 +1,12 @@
+<resources>
+    <string name="phone_verify">Vérifiez le code dans votre navigateur, puis revenez dans Torve.</string>
+    <string name="phone_failure">Échec de la connexion. Réessayez ou utilisez votre adresse e-mail.</string>
+    <string name="phone_apple">Continuer avec Apple</string>
+    <string name="phone_google">Continuer avec Google</string>
+    <string name="phone_recent">Dernière méthode utilisée</string>
+    <string name="phone_email">Continuer par e-mail</string>
+    <string name="phone_terms">Conditions d’utilisation</string>
+    <string name="phone_original">Format original</string>
+    <string name="phone_fill">Remplir l’écran</string>
+    <string name="phone_saved_titles">Enregistrés</string>
+</resources>

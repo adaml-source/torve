@@ -13,8 +13,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
@@ -35,26 +33,18 @@ fun Modifier.mobileGlassSurface(
     val presence = if (quiet) .55f else 1f
     val scale by animateFloatAsState(if (pressed) .985f else 1f, tween(100), label = "phoneGlassPress")
     return this.graphicsLayer { scaleX = scale; scaleY = scale }
-        .shadow(if (quiet) 1.dp else 3.dp, shape, clip = false,
-            ambientColor = Color.Black.copy(alpha = .10f), spotColor = Color.Black.copy(alpha = .16f))
         .clip(shape)
         .drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
-            val body = scheme.surface.copy(alpha = (if (dark) .48f else .82f) * strength)
-            val sheen = Brush.verticalGradient(listOf(
-                Color.White.copy(alpha = (if (dark) .13f else .50f) * presence * strength),
-                Color.White.copy(alpha = .025f * presence * strength),
-                scheme.onSurface.copy(alpha = .025f * presence * strength)))
-            val rim = Brush.linearGradient(listOf(
-                (if (dark) Color.White else scheme.onSurface).copy(alpha = (if (dark) .28f else .13f) * presence * strength),
-                scheme.onSurface.copy(alpha = .045f * strength),
-                (if (selected) scheme.primary else scheme.onSurface).copy(alpha = (if (selected) .36f else .10f) * strength)),
-                start = Offset.Zero, end = Offset(size.width, size.height))
+            val body = scheme.surface.copy(alpha = (if (dark) .84f else .94f) * strength)
+            val lift = if (pressed) .10f else .045f * presence
+            val rim = if (selected) scheme.primary.copy(alpha = .46f * strength)
+                else scheme.onSurface.copy(alpha = (if (dark) .10f else .16f) * presence * strength)
             onDrawWithContent {
                 drawOutline(outline, body)
                 if (tint != Color.Transparent) drawOutline(outline, tint.copy(alpha = tint.alpha.coerceAtMost(.16f) * strength))
                 if (selected) drawOutline(outline, scheme.primary.copy(alpha = .08f * strength))
-                drawOutline(outline, sheen)
+                drawOutline(outline, scheme.onSurface.copy(alpha = lift * strength))
                 drawContent()
                 drawOutline(outline, rim, style = Stroke(1.dp.toPx()))
             }
@@ -119,7 +109,7 @@ fun MobileGlassIconButton(
 @Composable
 fun MobileGlassCard(
     modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(20.dp),
-    colors: CardColors = CardDefaults.cardColors(), elevation: CardElevation = CardDefaults.cardElevation(),
+    colors: CardColors = CardDefaults.cardColors(), elevation: CardElevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     border: BorderStroke? = null, content: @Composable ColumnScope.() -> Unit,
 ) {
     Card(modifier.mobileGlassSurface(shape, quiet = true, tint = colors.containerColor), shape,

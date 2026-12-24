@@ -60,7 +60,7 @@ fun PersonScreen(personId: Int, onBack: () -> Unit, onMediaClick: (MediaItem) ->
                 if (state.creditsError != null) item(span = { GridItemSpan(maxLineSpan) }) {
                     Column { Text(localizedUiText("Some credits could not be loaded.")); CommunityAction(localizedUiText("Retry"), { viewModel.retryPerson(personId) }) }
                 }
-                if (!state.isLoading) {
+                if (!state.isLoading && (state.error == null || state.credits.isNotEmpty())) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             state.profileUrl?.let { AsyncImage(it, state.personName, Modifier.size(100.dp)) }

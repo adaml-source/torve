@@ -21,6 +21,7 @@ class PosterCardRatingsUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<TorveTestHostActivity>()
 
+    // Inspect the children of the single accessible, clickable poster.
     @Test
     fun posterCard_rendersInsidePills_withProviderFilterAndMaxLimit() {
         composeRule.setContent {
@@ -34,11 +35,13 @@ class PosterCardRatingsUiTest {
                             RatingSource.IMDB,
                             RatingSource.TMDB,
                             RatingSource.ROTTEN_TOMATOES,
+                            RatingSource.METACRITIC,
                         ),
                         providerOrder = listOf(
                             RatingSource.TMDB,
                             RatingSource.IMDB,
                             RatingSource.ROTTEN_TOMATOES,
+                            RatingSource.METACRITIC,
                         ),
                         maxRatingsOnCard = 2,
                         pillPosition = RatingPillPosition.INSIDE,
@@ -47,11 +50,13 @@ class PosterCardRatingsUiTest {
             )
         }
 
-        composeRule.onNodeWithTag("poster_ratings_inside").assertIsDisplayed()
-        assertEquals(0, composeRule.onAllNodesWithTag("poster_ratings_outside").fetchSemanticsNodes().size)
-        composeRule.onNodeWithTag("rating_chip_TMDB").assertIsDisplayed()
-        composeRule.onNodeWithTag("rating_chip_IMDB").assertIsDisplayed()
-        assertEquals(0, composeRule.onAllNodesWithTag("rating_chip_ROTTEN_TOMATOES").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("poster_ratings_inside", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("poster_ratings_outside", useUnmergedTree = true).fetchSemanticsNodes().size)
+        // Available external ratings take precedence over the TMDB fallback.
+        composeRule.onNodeWithTag("rating_chip_TMDB", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("rating_chip_IMDB", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("rating_chip_ROTTEN_TOMATOES", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("rating_chip_METACRITIC", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test
@@ -72,10 +77,29 @@ class PosterCardRatingsUiTest {
             )
         }
 
-        assertEquals(0, composeRule.onAllNodesWithTag("poster_ratings_inside").fetchSemanticsNodes().size)
-        composeRule.onNodeWithTag("poster_ratings_outside").assertIsDisplayed()
-        composeRule.onNodeWithTag("rating_chip_IMDB").assertIsDisplayed()
-        composeRule.onNodeWithTag("rating_chip_TMDB").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("poster_ratings_inside", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("poster_ratings_outside", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("rating_chip_IMDB", useUnmergedTree = true).assertIsDisplayed()
+        // Available external ratings take precedence over the TMDB fallback.
+        composeRule.onNodeWithTag("rating_chip_TMDB", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun tmdbAppearsWhenItIsTheOnlyRatedProvider() {
+        composeRule.setContent {
+            PosterCard(
+                item = testItem().copy(ratings = MediaRatings(tmdbScore = 7.4f)),
+                onClick = {},
+                showTitle = false,
+                cardStyle = CardStyle(ratingPrefs = RatingDisplayPrefs(
+                    enabledProviders = listOf(RatingSource.IMDB, RatingSource.TMDB),
+                    pillPosition = RatingPillPosition.OUTSIDE,
+                )),
+            )
+        }
+        composeRule.onNodeWithTag("poster_ratings_outside", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("rating_chip_TMDB", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("rating_chip_IMDB", useUnmergedTree = true).assertDoesNotExist()
     }
 
     private fun testItem(): MediaItem = MediaItem(
@@ -86,6 +110,7 @@ class PosterCardRatingsUiTest {
             imdbScore = 7.8f,
             tmdbScore = 7.4f,
             rottenTomatoesScore = 84,
+            metacriticScore = 71,
         ),
         rating = 7.8,
     )

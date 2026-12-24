@@ -46,16 +46,21 @@ fun FilesBrowserScreen(onBack: () -> Unit, onPlay: (WebDavEntry) -> Unit, isTv: 
     BackHandler { if (!controller.parent()) onBack() }
     LaunchedEffect(isTv) { if (isTv) { withFrameNanos { }; runCatching { back.requestFocus() } } }
     Surface(Modifier.fillMaxSize().testTag("files_browser")) {
-    Column(Modifier.fillMaxSize().padding(horizontal = if (isTv) 44.dp else 20.dp, vertical = if (isTv) 28.dp else 12.dp)) {
+    val topInset = if (isTv) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+    Column(Modifier.fillMaxSize().then(topInset).padding(horizontal = if (isTv) 44.dp else 20.dp, vertical = if (isTv) 28.dp else 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             com.torve.android.ui.components.BackButton({ if (!controller.parent()) onBack() })
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.gap_files_title), style = MaterialTheme.typography.headlineSmall)
-                Text(stringResource(R.string.gap_files_description), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (isTv) Text(stringResource(R.string.gap_files_description), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             TextButton({ provider = "WebDAV"; setup = true }, enabled = !state.restricted && !state.loading, modifier = Modifier.heightIn(min = 48.dp).testTag("files_connection")) {
                 Text(stringResource(if (state.configured) R.string.gap_files_connection else R.string.gap_files_connect))
             }
+        }
+        if (!isTv) {
+            Text(stringResource(R.string.gap_files_description), modifier = Modifier.padding(vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (state.restricted) Text(stringResource(R.string.gap_files_restricted), Modifier.padding(top = 24.dp))
         else {

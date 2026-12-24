@@ -120,6 +120,7 @@ import com.torve.android.ui.theme.Silver
 import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.theme.Steel
 import com.torve.domain.model.MediaItem
+import com.torve.domain.model.MediaType
 import com.torve.domain.model.allowsTmdbRatingProvider
 import com.torve.presentation.seeall.SeeAllViewModel
 import com.torve.presentation.settings.SettingsViewModel
@@ -159,6 +160,7 @@ data class TvContentRail(
     val remainingEpisodesByMediaId: Map<String, Int> = emptyMap(),
     // Keep episode plots out of the series metadata and artwork caches.
     val episodeSynopsisByMediaId: Map<String, String> = emptyMap(),
+    val episodeCodeByMediaId: Map<String, String> = emptyMap(),
 )
 
 private fun TvContentRail.progressFor(item: MediaItem): Float? {
@@ -347,6 +349,7 @@ internal fun TvMediaRails(
     homeBannerFocus: androidx.compose.runtime.State<Boolean>? = null,
     wrapRowFocus: Boolean = false,
     onContentLaidOut: (() -> Unit)? = null,
+    replayEvents: Map<String, com.torve.data.replays.ReplayEvent> = emptyMap(),
 ) {
     val catalogHeroMode = presentationMode == TvRailsPresentationMode.CatalogHero
     val libraryHeroMode = presentationMode == TvRailsPresentationMode.LibraryHero
@@ -944,20 +947,12 @@ internal fun TvMediaRails(
 
     when {
         loading && rails.isEmpty() -> {
-            val loadingRequester = remember { FocusRequester() }
-            onFirstContentRequester(loadingRequester)
+            // Until a real action attaches, keep the navigation rail as the target.
+            onFirstContentRequester(railFocusRequester)
             Box(
                 modifier = contentModifier
                     .fillMaxSize()
-                    .padding(horizontal = 44.dp)
-                    .focusRequester(loadingRequester)
-                    .focusProperties { left = railFocusRequester }
-                    .onFocusChanged { if (it.isFocused) onContentFocused(loadingRequester) }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    ),
+                    .padding(horizontal = 44.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 CircularProgressIndicator(color = Amber)
@@ -965,20 +960,11 @@ internal fun TvMediaRails(
         }
 
         rails.isEmpty() -> {
-            val emptyRequester = remember { FocusRequester() }
-            onFirstContentRequester(emptyRequester)
+            onFirstContentRequester(railFocusRequester)
             Box(
                 modifier = contentModifier
                     .fillMaxSize()
-                    .padding(horizontal = 44.dp)
-                    .focusRequester(emptyRequester)
-                    .focusProperties { left = railFocusRequester }
-                    .onFocusChanged { if (it.isFocused) onContentFocused(emptyRequester) }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    ),
+                    .padding(horizontal = 44.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1354,6 +1340,10 @@ internal fun TvMediaRails(
                             color = if (libraryHeroMode) Snow.copy(alpha = 0.98f) else Snow,
                             fontWeight = if (libraryHeroMode) FontWeight.Bold else FontWeight.SemiBold,
                         )
+                            if (row.key == "web_replays" && rowHasSeeAll && !rowIsPeek) {
+                                Text("☰  " + localizedUiText("See All"),
+                                    style = MaterialTheme.typography.labelLarge, color = AmberLight)
+                            }
                         }
 
                         if (rowIsPeek) {
@@ -1369,7 +1359,13 @@ internal fun TvMediaRails(
                                     val item = rememberTvPosterItem(item,
                                         settingsState.personalDataUserId, settingsState.appLanguage.code, settingsState.tmdbEnrichmentEnabled)
                                     val landscape = row.cardStyle == TvCardStyle.BACKDROP
-                                    AsyncImage(
+                                    val replay = replayEvents[item.id]
+                                    if (replay != null) {
+                                        Box(Modifier.width(backdropCardWidth).height(backdropCardWidth * .5625f)
+                                            .clip(RoundedCornerShape(14.dp))) {
+                                            com.torve.android.ui.replays.ReplayCardArtwork(replay)
+                                        }
+                                    } else AsyncImage(
                                         model = if (landscape) item.backdropUrl ?: item.posterUrl else item.posterUrl,
                                         onSuccess = { com.torve.android.debug.StartupMetrics.posterReady() },
                                         contentDescription = null,
@@ -1619,6 +1615,8 @@ internal fun TvMediaRails(
                                         ) {
                                             TvBackdropCard(
                                                 item = item,
+                                                matchup = row.key == "web_replays",
+                                                replayEvent = replayEvents[item.id],
                                                 modifier = cardModifier,
                                                 width = backdropCardWidth,
                                                 onClick = onItemClick,
@@ -1626,11 +1624,13 @@ internal fun TvMediaRails(
                                                 progress = progress,
                                                 showTitles = forcePosterTitles || showTitlesOnCards,
                                                 onContextMenuRequested = { anchorBounds ->
-                                                    openContextMenu(item, progress, target, anchorBounds, rowListState)
+                                                    if (row.key == "web_replays" && rowHasSeeAll) {
+                                                        onSeeAll?.invoke(row.key, row.title)
+                                                    } else openContextMenu(item, progress, target, anchorBounds, rowListState)
                                                 },
                                                 showTmdbRating = showTmdbRating,
                                                 ratingPrefs = tvCardRatingPrefs,
-                                                showRatings = showPosterRatings,
+                                                showRatings = showPosterRatings && row.key != "web_replays",
                                             )
                                             com.torve.android.ui.community.RemainingEpisodesBadge(row.remainingEpisodesByMediaId[item.id] ?: 0,
                                                 modifier = Modifier.align(Alignment.TopEnd).padding(8.dp))
@@ -1653,6 +1653,8 @@ internal fun TvMediaRails(
                                                     .width(if (expanded) previewWidth else posterCardWidth),
                                                 imageHeight = if (rowExpands) previewImageHeight else null,
                                                 expandedCaptionHeight = previewTextHeight,
+                                                pinTitle = isContinueRail || row.key == "up_next",
+                                                episodeCode = row.episodeCodeByMediaId[item.id]?.takeIf { item.type == MediaType.SERIES },
                                                 expanded = expanded,
                                                 controls = trailerControls.takeIf { expanded && previewTrailers && contextMenuState == null },
                                                 allowYouTube = previewPolicy.choices[TV_PREVIEW_YOUTUBE] == true,
@@ -1921,6 +1923,8 @@ private fun TvPosterCard(
     onFocused: () -> Unit,
     imageHeight: Dp? = null,
     expandedCaptionHeight: Dp? = null,
+    pinTitle: Boolean = false,
+    episodeCode: String? = null,
     expanded: Boolean = false,
     controls: TvPreviewControls? = null,
     allowYouTube: Boolean = false,
@@ -2075,7 +2079,7 @@ private fun TvPosterCard(
                         textStyle = MaterialTheme.typography.titleLarge,
                         textAlignment = Alignment.BottomStart,
                     )
-                    item.tvPreviewEpisodeCode()?.let { episode ->
+                    (episodeCode ?: item.tvPreviewEpisodeCode())?.let { episode ->
                         Text(episode, color = Snow, style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold, modifier = Modifier.testTag("catalog_expanded_episode:${item.id}"))
                     }
@@ -2105,6 +2109,12 @@ private fun TvPosterCard(
                 )
             }
 
+            if (controls != null && focused && item.canRequestTvTrailer()) {
+                androidx.compose.runtime.key(trailerOwner, item.type, item.id, trailerSound, trailerLanguage, allowYouTube) {
+                    TvPreviewTrailer(item, Modifier.matchParentSize().padding(tvTrailerInset), sound = trailerSound,
+                        controls = controls, owner = trailerOwner, language = trailerLanguage, allowYouTube = allowYouTube)
+                }
+            }
             if (progress != null && progress > 0f && !isWatched) {
                 Box(
                     modifier = Modifier
@@ -2124,12 +2134,6 @@ private fun TvPosterCard(
                             .height(3.dp)
                             .background(Amber),
                     )
-                }
-            }
-            if (controls != null && focused && item.canRequestTvTrailer()) {
-                androidx.compose.runtime.key(trailerOwner, item.type, item.id, trailerSound, trailerLanguage, allowYouTube) {
-                    TvPreviewTrailer(item, Modifier.matchParentSize().padding(tvTrailerInset), sound = trailerSound,
-                        controls = controls, owner = trailerOwner, language = trailerLanguage, allowYouTube = allowYouTube)
                 }
             }
         }
@@ -2157,7 +2161,7 @@ private fun TvPosterCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (expanded) {
-                    TvExpandedPosterMetadata(item, ratingPrefs, showRatings)
+                    TvExpandedPosterMetadata(item, ratingPrefs, showRatings, pinTitle, episodeCode)
                 } else if (showMetadata || item.id.startsWith("trakt-calendar:")) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -2189,8 +2193,19 @@ private fun TvPosterCard(
 }
 
 @Composable
-internal fun TvExpandedPosterMetadata(item: MediaItem, prefs: com.torve.domain.model.RatingDisplayPrefs, showRatings: Boolean = true) {
+internal fun TvExpandedPosterMetadata(item: MediaItem, prefs: com.torve.domain.model.RatingDisplayPrefs,
+    showRatings: Boolean = true, pinTitle: Boolean = false, episodeCode: String? = null) {
     Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // The trailer covers the artwork and the synopsis can scroll. Keep the
+        // actual episode and programme in a stationary row in place of credits.
+        if (pinTitle) Row(Modifier.fillMaxWidth().testTag("catalog_preview_title:${item.id}"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            (episodeCode ?: item.tvPreviewEpisodeCode())?.let {
+                Text(it, color = AmberLight, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+            Text(item.tvPreviewShowTitle(), color = Snow, fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         val metadata = listOfNotNull(item.year?.toString(), item.runtime?.takeIf { it > 0 }?.let { minutes ->
             if (minutes >= 60) "${minutes / 60}h ${minutes % 60}m" else "${minutes}min"
         })
@@ -2217,7 +2232,7 @@ internal fun TvExpandedPosterMetadata(item: MediaItem, prefs: com.torve.domain.m
             color = Snow.copy(alpha = .94f),
             modifier = Modifier.height(plotHeight).testTag("catalog_expanded_synopsis:${item.id}"),
         )
-        Text(item.cast.take(6).map { it.name }.filter { it.isNotBlank() }.joinToString(", "),
+        if (!pinTitle) Text(item.cast.take(6).map { it.name }.filter { it.isNotBlank() }.joinToString(", "),
             style = MaterialTheme.typography.labelMedium, color = Silver, minLines = 1, maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("catalog_expanded_cast:${item.id}"))
     }

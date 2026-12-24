@@ -150,8 +150,9 @@ internal fun BrowsePanel(title: String, context: String, entries: List<BrowseIte
     Dialog(onDismissRequest = onBack, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
             key(title) {
-                val start = remember { initial.coerceAtLeast(0) }
+                val start = remember { initial.coerceIn(0, entries.lastIndex.coerceAtLeast(0)) }
                 val first = remember { FocusRequester() }
+                var focusPending by remember { mutableStateOf(true) }
                 var focused by remember { mutableIntStateOf(start) }
                 val state = rememberLazyListState(initialFirstVisibleItemIndex = if (compact && entries.size <= 9) 0 else (start - 3).coerceAtLeast(0))
                 Column(Modifier.width(338.dp).fillMaxHeight().background(Color(0xFF151820))
@@ -188,6 +189,14 @@ internal fun BrowsePanel(title: String, context: String, entries: List<BrowseIte
                                 PanelOption(item, if (index == start) Modifier.focusRequester(first) else Modifier, compact) {
                                     focused = index
                                 }
+                                // A dialog can start its effects before the lazy list attaches this row.
+                                // Request once per page, never when the row scrolls back into view.
+                                if (index == start && focusPending) {
+                                    LaunchedEffect(first) {
+                                        first.requestFocus()
+                                        focusPending = false
+                                    }
+                                }
                             }
                         }
                     }
@@ -199,7 +208,6 @@ internal fun BrowsePanel(title: String, context: String, entries: List<BrowseIte
                         PanelHint("Back", if (root) "Close" else "Return")
                     }
                 }
-                LaunchedEffect(Unit) { if (entries.isNotEmpty()) first.requestFocus() }
             }
         }
     }

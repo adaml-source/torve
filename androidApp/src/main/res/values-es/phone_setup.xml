@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_setup_title">Buscar películas y series</string>
+    <string name="phone_setup_body">TMDB añade carteles, sinopsis y búsquedas. Para ver contenido necesitas una fuente.</string>
+    <string name="phone_setup_enable">Activar el catálogo de TMDB</string>
+    <string name="phone_setup_search_hint">Tu extensión admite búsquedas. Prueba con un título en Buscar.</string>
+    <string name="phone_setup_minimum">Escribe al menos 2 caracteres para buscar.</string>
+    <string name="phone_setup_details">Detalles de extensiones</string>
+    <string name="phone_setup_extra">TMDB puede completar imágenes, sinopsis y reparto aunque el catálogo esté desactivado.</string>
+    <string name="phone_setup_key">Clave personal de TMDB (opcional)</string>
+    <string name="phone_setup_link">Pega el enlace de tu proveedor para previsualizar una extensión o colección.</string>
+</resources>

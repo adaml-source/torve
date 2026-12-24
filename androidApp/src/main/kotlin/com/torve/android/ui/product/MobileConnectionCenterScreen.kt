@@ -96,8 +96,9 @@ fun MobileConnectionCenterScreen(onBack: () -> Unit, onRepair: (String) -> Unit,
             } }
             item("sync_heading") {
                 ProductToolRow(stringResource(R.string.gap_connections_sync),
-                    stringResource(R.string.gap_connections_detail),
-                    if (showSync) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, { showSync = !showSync })
+                    subtitle = "",
+                    icon = if (showSync) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    onClick = { showSync = !showSync }, showChevron = false)
             }
             if (showSync) {
             item("torve") { MobileSyncStatusCard(localizedUiText("Torve household"), account != null, currentHousehold.syncing, currentHousehold.lastSyncedAt,
@@ -111,8 +112,9 @@ fun MobileConnectionCenterScreen(onBack: () -> Unit, onRepair: (String) -> Unit,
             }
             item("setup_heading") {
                 ProductToolRow(stringResource(R.string.gap_connections_workflows),
-                    stringResource(R.string.gap_connections_detail),
-                    if (showWorkflows) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, { showWorkflows = !showWorkflows })
+                    subtitle = "",
+                    icon = if (showWorkflows) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    onClick = { showWorkflows = !showWorkflows }, showChevron = false)
             }
             if (showWorkflows) items(readiness.items, key = { it.workflow.name }) { workflow ->
                 val repair = integrationRepairDestination(workflow.workflow, currentSettings, healthEntries).routeKey

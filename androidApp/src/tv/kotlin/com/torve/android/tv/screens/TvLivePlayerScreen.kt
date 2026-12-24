@@ -6,6 +6,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -59,7 +60,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.torve.android.R
 import com.torve.android.player.ExoPlayerEngine
+import com.torve.android.player.OutputRetryBudget
+import com.torve.android.player.PlaybackFailure
+import com.torve.android.ui.player.recoveryMessage
+import com.torve.android.ui.player.isNonFatalRecoveryMessage
 import com.torve.android.player.LiveAudioClientSurface
 import com.torve.android.player.LiveAudioCompatibilityHint
 import com.torve.android.player.LiveAudioCompatibilityStore
@@ -161,7 +167,10 @@ private fun Player.liveWindowStartMs(): Long {
 private data class LivePlayerEngineSession(
     val id: LivePlayerEngineId,
     val engine: PlayerEngine,
-)
+) {
+    // Belongs to this engine instance only. A pending selection never owns playback.
+    var committedTune: TvLiveTuneTarget? = null
+}
 
 private data class PendingEngineRecovery(
     val engineId: LivePlayerEngineId,
@@ -261,7 +270,7 @@ fun TvLivePlayerScreen(
                         "TvLivePlayerScreen",
                         "MPV unavailable for TV live playback; using ExoPlayer only for this session",
                     )
-                    val exoEngine = ExoPlayerEngine(context)
+                    val exoEngine = ExoPlayerEngine(context).apply { enableLiveRenditionHints() }
                     exoEngine.initialize()
                     return LivePlayerEngineSession(LivePlayerEngineId.EXOPLAYER, exoEngine)
                 }
@@ -273,13 +282,13 @@ fun TvLivePlayerScreen(
                         "TvLivePlayerScreen",
                         "MPV unavailable for TV live playback; falling back to ExoPlayer for this session",
                     )
-                    val exoEngine = ExoPlayerEngine(context)
+                    val exoEngine = ExoPlayerEngine(context).apply { enableLiveRenditionHints() }
                     exoEngine.initialize()
                     LivePlayerEngineSession(LivePlayerEngineId.EXOPLAYER, exoEngine)
                 }
             }
             LivePlayerEngineId.EXOPLAYER -> {
-                val exoEngine = ExoPlayerEngine(context)
+                val exoEngine = ExoPlayerEngine(context).apply { enableLiveRenditionHints() }
                 exoEngine.initialize()
                 LivePlayerEngineSession(LivePlayerEngineId.EXOPLAYER, exoEngine)
             }
@@ -291,6 +300,8 @@ fun TvLivePlayerScreen(
     var audioTracks by remember { mutableStateOf<List<TrackDescription>>(emptyList()) }
     var subtitleTracks by remember { mutableStateOf<List<TrackDescription>>(emptyList()) }
     var errorBannerMessage by remember { mutableStateOf<String?>(null) }
+    var terminalFailure by remember { mutableStateOf<PlaybackFailure?>(null) }
+    var previewOwner by remember { mutableStateOf<ExoPlayerEngine?>(null) }
     var knownTerminalFailureHint by remember { mutableStateOf<LiveAudioTerminalFailureHint?>(null) }
     var knownTerminalFailurePresentation by remember { mutableStateOf<TvLiveTerminalFailurePresentation?>(null) }
     var currentChannel by remember { mutableStateOf<Channel?>(null) }
@@ -364,9 +375,11 @@ fun TvLivePlayerScreen(
                 subtitleTracks = subtitles
             }
             override fun onError(message: String) {
-                errorBannerMessage = message
+                if (engineSession?.engine !== activeEngine) return
+                if (message.isNonFatalRecoveryMessage()) return
+                terminalFailure = PlaybackFailure.from(message)
                 if (isMobileReferenceFirstPassActive()) {
-                    pendingFirstPassFailureReason = "hard_error:${message.take(160)}"
+                    pendingFirstPassFailureReason = "hard_error:$terminalFailure"
                 }
             }
         }
@@ -491,6 +504,7 @@ fun TvLivePlayerScreen(
     fun startLivePlayback(
         session: LivePlayerEngineSession,
         channel: Channel,
+        target: TvLiveTuneTarget = channel.toTvLiveTuneTarget(playbackUrlOverride, reloadNonce),
     ) {
         StreamPathDiagnostics.record(
             path = StreamPlaybackPath.IPTV_DIRECT,
@@ -500,11 +514,12 @@ fun TvLivePlayerScreen(
                 providerCategory = "iptv",
             ),
         )
-        val playbackRequest = channel.toLivePlaybackRequest(playbackUrlOverride)
+        terminalFailure = null
+        val playbackRequest = target.request
         val playbackUrl = playbackRequest.url
         if (playbackUrl.isBlank()) {
-            errorBannerMessage = "Channel has no playable stream URL."
-            Log.w("TvLivePlayerScreen", "Refusing blank live playback URL for ${channel.name}")
+            terminalFailure = PlaybackFailure.PLAYBACK
+            Log.w("TvLivePlayerScreen", "Refusing blank live playback URL")
             return
         }
         if (playbackRequest.headers.isNotEmpty()) {
@@ -515,6 +530,7 @@ fun TvLivePlayerScreen(
         } else {
             pendingPlaybackUrl = null
             session.engine.play(playbackUrl)
+            session.committedTune = target
             applyPlaybackVolumeToEngine(session)
         }
         lastTunedChannel = channel
@@ -564,7 +580,6 @@ fun TvLivePlayerScreen(
             "TvLivePlayerScreen",
             "${if (sameEngine) "Restarting" else "Switching"} live player engine from " +
                 "${currentSession.id.storageValue} to ${targetEngineId.storageValue} " +
-                "for ${playbackContext?.displayName.orEmpty()} diagnostics=$diagnostics " +
                 "honorRememberedHints=$honorRememberedHints " +
                 "consumeFallbackBudget=$consumeEngineFallbackBudget",
         )
@@ -632,7 +647,7 @@ fun TvLivePlayerScreen(
         if (!mpvAvailable) {
             Log.w(
                 "EngineFallback",
-                "MPV unavailable for terminal TV compatibility recovery on ${channel.name} reason=$reason",
+                "MPV unavailable for terminal TV compatibility recovery",
             )
             return false
         }
@@ -661,7 +676,7 @@ fun TvLivePlayerScreen(
         Log.w(
             "LiveTuneUi",
             "Resolved TV terminal failure UI path at tune start " +
-                "channel=${channel.name} mime=${terminalFailureHint.selectedMime ?: "unknown"} " +
+                "mime=${terminalFailureHint.selectedMime ?: "unknown"} " +
                 "kind=${terminalFailureHint.terminalFailureKind} " +
                 "recovery=${terminalFailureHint.finalRecoveryMode}",
         )
@@ -729,12 +744,21 @@ fun TvLivePlayerScreen(
         overlayTimestamp = System.currentTimeMillis()
     }
 
+    val zapThrottle = remember { TvLiveZapThrottle() }
+    // A rapid B -> C -> B can return to the same target between frames.
+    // The final accepted key still needs a fresh effect if the previous one exited.
+    var zapGeneration by remember { mutableStateOf(0L) }
+    var pendingZap by remember { mutableStateOf<Pair<TvLiveTuneTarget, Long>?>(null) }
+
     fun selectLiveChannel(
         channel: Channel,
         group: String,
         index: Int,
         dismissOverlays: Boolean = false,
+        zapAtMs: Long? = null,
     ) {
+        if (zapAtMs != null) zapGeneration++
+        pendingZap = zapAtMs?.let { channel.toTvLiveTuneTarget(null, reloadNonce) to it }
         playbackUrlOverride = null
         activeReplayProgramme = null
         replayWindowStartOffsetMs = 0L
@@ -801,6 +825,7 @@ fun TvLivePlayerScreen(
     LaunchedEffect(channelUrl, state.categories) {
         if (currentChannel == null) {
             val ch = findChannelByUrl(channelUrl, state.categories.flatMap { it.channels })
+                ?: retainedLiveEngine?.activeLiveChannel(channelUrl)?.let { EnrichedChannel(it) }
             if (ch != null) {
                 currentChannel = ch.channel
                 val (group, idx) = findChannelGroupAndIndex(ch.channel, state.categories)
@@ -851,47 +876,65 @@ fun TvLivePlayerScreen(
         } finally { checkingStation=false }
     }
 
-    LaunchedEffect(currentChannel?.url, playbackUrlOverride, reloadNonce) {
+    val tuneTarget = remember(currentChannel, playbackUrlOverride, reloadNonce) {
+        currentChannel?.toTvLiveTuneTarget(playbackUrlOverride, reloadNonce)
+    }
+    val selectedGeneration = zapGeneration
+    LaunchedEffect(tuneTarget, selectedGeneration) {
+        if (selectedGeneration != zapGeneration) return@LaunchedEffect
         playbackLaunchGeneration += 1
         val launchGeneration = playbackLaunchGeneration
         val ch = currentChannel ?: return@LaunchedEffect
-        clearKnownTerminalFailureUi()
-        val playbackContext = LiveAudioPlaybackContext.fromChannel(ch)
+        val target = tuneTarget ?: return@LaunchedEffect
+        if (ch.toTvLiveTuneTarget(playbackUrlOverride, reloadNonce) != target) return@LaunchedEffect
+        val pressedAt = pendingZap?.takeIf { it.first == target }?.second
+        pendingZap = null
         val activeSession = engineSession
+        fun stillCurrent(session: LivePlayerEngineSession): Boolean =
+            selectedGeneration == zapGeneration &&
+                playbackLaunchGeneration == launchGeneration && engineSession === session &&
+                currentChannel?.toTvLiveTuneTarget(playbackUrlOverride, reloadNonce) == target
 
-        // ── Fast path: reuse existing engine (like TiviMate) ──
-        if (activeSession != null) {
-            pendingEngineRecovery = null
-            pendingTrackRecovery = null
-            pendingFirstPassFailureReason = null
-            engineFallbackAttemptedForChannel = false
-            silentSessionRecoveryAttempted = false
-            mobileReferenceRetryAttempted = false
-            mpvPlaybackObserved = false
-            mpvStallFallbackAttempted = false
-            mobileReferenceFirstPass = null
-            configureLiveEngine(
-                session = activeSession,
-                channel = ch,
-                honorRememberedHints = true,
-                allowAggressiveTrackReselection = false,
-            )
-            if (skipNextRetainedRetune) {
-                // The retained player is already live at the current edge. Reattaching
-                // its surface must not restart the stream or create a visible stall.
-                skipNextRetainedRetune = false
-                lastTunedChannel = ch
-                applyPlaybackVolumeToEngine(activeSession)
-                return@LaunchedEffect
+        val retained = if (skipNextRetainedRetune) activeSession?.engine as? ExoPlayerEngine else null
+        skipNextRetainedRetune = false
+        val reattach = retained != null && target.canReattach(
+            channel = retained.activeLiveChannel(ch.url),
+            matchesInput = retained.matchesActiveInput(target.request.url, target.request.headers),
+            state = retained.state,
+            failed = terminalFailure != null,
+        )
+
+        // Do not change the playing channel's audio context for a superseded selection.
+        if (activeSession != null && !reattach) {
+            // The banner and the tune share one window for a discrete press.
+            // Keep the entire post-frame window for a held key, even when its
+            // first repeat was throttled while we were waiting.
+            if (pressedAt == null || !zapThrottle.sustainedStep) {
+                val startedAt = SystemClock.uptimeMillis()
+                val elapsed = pressedAt?.let { (startedAt - it).coerceIn(0L, ZAP_COALESCE_DELAY_MS - 1) } ?: 0L
+                delay(ZAP_COALESCE_DELAY_MS - elapsed)
+                if (elapsed > 0 && zapThrottle.repeating) {
+                    delay(ZAP_COALESCE_DELAY_MS - (SystemClock.uptimeMillis() - startedAt))
+                }
             }
-            delay(ZAP_COALESCE_DELAY_MS)
-            if (playbackLaunchGeneration != launchGeneration) return@LaunchedEffect
-            if (currentChannel?.url != ch.url) return@LaunchedEffect
-            startLivePlayback(activeSession, ch)
-            return@LaunchedEffect
+            if (pressedAt != null) {
+                while (stillCurrent(activeSession)) {
+                    val remaining = zapThrottle.remainingHoldMs(SystemClock.uptimeMillis())
+                    if (remaining == 0L) break
+                    zapThrottle.awaitRelease(remaining)
+                }
+            }
+            if (!stillCurrent(activeSession)) return@LaunchedEffect
+            if (target.canContinue(
+                    committed = activeSession.committedTune,
+                    state = activeSession.engine.state,
+                    recoveringOrFailed = terminalFailure != null || pendingEngineRecovery != null ||
+                        pendingTrackRecovery != null || pendingFirstPassFailureReason != null,
+                )
+            ) return@LaunchedEffect
         }
 
-        // ── Cold start: TiviMate-style — just create ExoPlayer and play ──
+        clearKnownTerminalFailureUi()
         pendingEngineRecovery = null
         pendingTrackRecovery = null
         pendingFirstPassFailureReason = null
@@ -901,10 +944,30 @@ fun TvLivePlayerScreen(
         mpvPlaybackObserved = false
         mpvStallFallbackAttempted = false
         mobileReferenceFirstPass = null
+
+        if (activeSession != null) {
+            configureLiveEngine(
+                session = activeSession,
+                channel = ch,
+                honorRememberedHints = true,
+                allowAggressiveTrackReselection = false,
+            )
+            if (reattach) {
+                // The retained player is already live at the current edge. Reattaching
+                // its surface must not restart the stream or create a visible stall.
+                activeSession.committedTune = target
+                lastTunedChannel = ch
+                applyPlaybackVolumeToEngine(activeSession)
+                return@LaunchedEffect
+            }
+            startLivePlayback(activeSession, ch, target)
+            return@LaunchedEffect
+        }
+
+        // Cold start still prepares the engine and surface during coalescing.
         pendingPlaybackUrl = null
         mpvSurfaceAttached = false
         mpvSurfaceBindingToken = -1
-        clearKnownTerminalFailureUi()
         // Starting live TV replaces any retained movie/episode session so two
         // decoders and two audio streams can never run at the same time.
         if (ActivePlaybackState.session != null) ActivePlaybackState.stopAndClear()
@@ -917,11 +980,9 @@ fun TvLivePlayerScreen(
         )
         engineSession = nextSession
         delay(ZAP_COALESCE_DELAY_MS)
-        if (playbackLaunchGeneration != launchGeneration) return@LaunchedEffect
-        if (currentChannel?.url != ch.url) return@LaunchedEffect
-        if (engineSession !== nextSession) return@LaunchedEffect
-        Log.i("LiveTune", "Cold start ExoPlayer for ${ch.name}")
-        startLivePlayback(nextSession, ch)
+        if (!stillCurrent(nextSession)) return@LaunchedEffect
+        Log.i("LiveTune", "Cold start ExoPlayer")
+        startLivePlayback(nextSession, ch, target)
     }
 
     LaunchedEffect(engineSession?.id, pendingPlaybackUrl, mpvSurfaceAttached, mpvSurfaceBindingToken) {
@@ -932,7 +993,7 @@ fun TvLivePlayerScreen(
         if (mpvSurfaceBindingToken != expectedBindingToken) return@LaunchedEffect
         Log.d(
             "TvLivePlayerScreen",
-            "Starting pending MPV playback after surface attach token=$mpvSurfaceBindingToken channel=${currentChannel?.name.orEmpty()}",
+            "Starting pending MPV playback after surface attach token=$mpvSurfaceBindingToken",
         )
         pendingPlaybackUrl = null
         session.engine.play(pendingUrl)
@@ -1026,7 +1087,7 @@ fun TvLivePlayerScreen(
             mobileReferenceFirstPass = firstPass.copy(status = MobileReferenceFirstPassStatus.SUCCEEDED)
             Log.i(
                 "TvLivePlayerScreen",
-                "Mobile-reference first pass succeeded for ${channel.name} " +
+                "Mobile-reference first pass succeeded " +
                     "engine=${firstPass.engineId.storageValue} track=${selectedTrack.debugSummary()}",
             )
             return@LaunchedEffect
@@ -1203,7 +1264,7 @@ fun TvLivePlayerScreen(
         )
         Log.w(
             "AudioRecover",
-            "Live audio silent-session probe triggered for ${channel.name}: $diagnostics",
+            "Live audio silent-session probe triggered: $diagnostics",
         )
 
         when {
@@ -1230,7 +1291,7 @@ fun TvLivePlayerScreen(
                 } else if (mobileReferenceRetryAttempted) {
                     Log.w(
                         "TvLivePlayerScreen",
-                        "Keeping TV live playback on mobile-reference MPV path for ${channel.name} " +
+                        "Keeping TV live playback on mobile-reference MPV path " +
                             "instead of bouncing back to ExoPlayer. diagnostics=$diagnostics",
                     )
                 } else {
@@ -1292,7 +1353,7 @@ fun TvLivePlayerScreen(
     }
 
     LaunchedEffect(
-        currentChannel?.url,
+        lastTunedChannel,
         engineSession?.id,
         audioTracks,
         playerState.isPlaying,
@@ -1301,7 +1362,9 @@ fun TvLivePlayerScreen(
         state.preferSurroundCodecs,
         state.liveAudioOutputMode,
     ) {
-        val channel = currentChannel ?: return@LaunchedEffect
+        // The highlight can lead the decoder by several stations during a hold.
+        val channel = lastTunedChannel ?: return@LaunchedEffect
+        if (channel != currentChannel) return@LaunchedEffect
         val session = engineSession ?: return@LaunchedEffect
         if (!playerState.isPlaying || playerState.isBuffering) return@LaunchedEffect
         Log.i(
@@ -1360,6 +1423,8 @@ fun TvLivePlayerScreen(
     // This prevents double-audio when the user re-enters playback
     // before Compose disposes the old composable.
     fun exitPlayback() {
+        previewOwner?.stop()
+        multiviewChannel = null
         Log.w("TvLivePlayer", "exitPlayback: stopping engine before nav pop session=${engineSession?.id}")
         engineSession?.engine?.stop()
         releaseEngineSession(engineSession)
@@ -1368,15 +1433,18 @@ fun TvLivePlayerScreen(
     }
 
     fun minimizePlayback() {
+        previewOwner?.stop()
+        multiviewChannel = null
         val session = engineSession
-        val channel = currentChannel
+        // Focus may already be on the next channel while the previous input still owns playback.
+        val channel = lastTunedChannel
         val exo = session?.engine as? ExoPlayerEngine
-        if (session == null || channel == null || exo == null) {
+        if (session == null || channel == null || exo == null || terminalFailure != null || !exo.canRetain()) {
             exitPlayback()
             return
         }
         val continuePlaying = exo.state.isPlaying || exo.getExoPlayer()?.playWhenReady == true
-        Log.i("TvLivePlayer", "minimizePlayback: retaining channel=${channel.name}")
+        Log.i("TvLivePlayer", "minimizePlayback: retaining")
         detachExoPlayerView()
         if (continuePlaying) exo.resume()
         ActivePlaybackState.retain(
@@ -1387,7 +1455,11 @@ fun TvLivePlayerScreen(
                 mediaType = "live",
             ),
             live = true,
-            liveGroupName = currentGroupName.ifBlank { channel.groupTitle.orEmpty() },
+            liveGroupName = if (currentChannel?.url == channel.url) {
+                currentGroupName.ifBlank { channel.groupTitle.orEmpty() }
+            } else {
+                channel.groupTitle.orEmpty()
+            },
         )
         // Transfer ownership before navigation disposal so the lifecycle effect
         // cannot release the retained engine.
@@ -1397,7 +1469,7 @@ fun TvLivePlayerScreen(
 
     fun retuneAfterBackgroundResume() {
         val channel = currentChannel ?: return
-        Log.w("TvLivePlayer", "ON_START: retuning live channel after background stop channel=${channel.name}")
+        Log.w("TvLivePlayer", "ON_START: retuning live channel after background stop")
         closeAllOverlays()
         pendingEngineRecovery = null
         pendingTrackRecovery = null
@@ -1415,6 +1487,8 @@ fun TvLivePlayerScreen(
     }
 
     fun stopForBackground(reason: String) {
+        previewOwner?.stop()
+        multiviewChannel = null
         if (currentChannel == null) return
         if (!stoppedForBackground) {
             Log.w("TvLivePlayer", "$reason: stopping engine before background/home")
@@ -1589,7 +1663,8 @@ fun TvLivePlayerScreen(
         .map { it.channel.url }
         .distinct()
         .count() > 1
-    val multiviewEngine = remember(multiviewChannel?.url) {
+    val multiviewEngine = remember(multiviewChannel, stoppedForBackground) {
+        if (stoppedForBackground) return@remember null
         multiviewChannel?.let { ExoPlayerEngine(context) }
     }
 
@@ -1598,17 +1673,24 @@ fun TvLivePlayerScreen(
         val previewChannel = multiviewChannel
         val previewListener = object : PlayerListener {
             override fun onError(message: String) {
+                if (previewOwner !== previewEngine || message.isNonFatalRecoveryMessage()) return
                 multiviewChannel = null
-                errorBannerMessage = "Multiview preview could not start: ${message.take(120)}"
+                errorBannerMessage = context.getString(PlaybackFailure.from(message).recoveryMessage(), "Multiview")
             }
         }
         if (previewEngine != null && previewChannel != null) {
+            val request = previewChannel.toLivePlaybackRequest(null)
+            previewOwner = previewEngine
             previewEngine.initialize()
             previewEngine.addListener(previewListener)
+            previewEngine.setLivePlaybackContext(previewChannel)
+            previewEngine.setNextRequestHeaders(request.headers)
             previewEngine.getExoPlayer()?.volume = 0f
-            previewEngine.play(previewChannel.url)
+            if (request.url.isBlank()) previewListener.onError(PlaybackFailure.PLAYBACK.name)
+            else previewEngine.play(request.url)
         }
         onDispose {
+            if (previewOwner === previewEngine) previewOwner = null
             previewEngine?.removeListener(previewListener)
             previewEngine?.release()
         }
@@ -1649,13 +1731,10 @@ fun TvLivePlayerScreen(
         )
         errorBannerMessage = "Primary channel: ${preview.name}"
     }
-    // Throttle zap to prevent cascading channel switches from rapid D-pad repeats.
-    var lastZapMs by remember { mutableLongStateOf(0L) }
 
-    fun zapChannel(delta: Int) {
-        val now = System.currentTimeMillis()
-        if (now - lastZapMs < 180L) return // ZAP_COALESCE_DELAY_MS throttle
-        lastZapMs = now
+    fun zapChannel(delta: Int, repeatCount: Int, keyCode: Int) {
+        val pressedAt = SystemClock.uptimeMillis()
+        if (!zapThrottle.accept(repeatCount, pressedAt, keyCode)) return
 
         val ch = currentChannel ?: return
         if (zapChannels.isEmpty()) return
@@ -1668,6 +1747,7 @@ fun TvLivePlayerScreen(
             channel = newEnriched.channel,
             group = currentGroupName.ifBlank { newEnriched.channel.groupTitle.orEmpty() },
             index = newIdx,
+            zapAtMs = pressedAt,
         )
     }
 
@@ -1679,8 +1759,24 @@ fun TvLivePlayerScreen(
         volumeOverlayTimestamp = System.currentTimeMillis()
     }
 
-    fun reloadCurrentChannel(message: String = "Reloading stream.") {
-        if (currentChannel == null) return
+    // Bound automatic restarts across reloadNonce and player replacement.
+    var reloadBudget by remember(currentChannel?.url, playbackUrlOverride) {
+        mutableStateOf(OutputRetryBudget(2, 60_000L))
+    }
+    fun reloadCurrentChannel(message: String = "Reloading stream.", automatic: Boolean = false) {
+        if (currentChannel == null || stoppedForBackground) return
+        if (automatic) {
+            val player = (engineSession?.engine as? ExoPlayerEngine)?.getExoPlayer()
+            if (player?.playWhenReady == false) return
+            if (!reloadBudget.take(android.os.SystemClock.elapsedRealtime())) {
+                terminalFailure = PlaybackFailure.STALLED
+                engineSession?.engine?.stop()
+                return
+            }
+        } else {
+            reloadBudget = OutputRetryBudget(2, 60_000L)
+        }
+        terminalFailure = null
         pendingEngineRecovery = null
         pendingTrackRecovery = null
         pendingFirstPassFailureReason = null
@@ -1689,6 +1785,14 @@ fun TvLivePlayerScreen(
         mobileReferenceRetryAttempted = false
         errorBannerMessage = message
         reloadNonce += 1
+    }
+
+    LaunchedEffect(terminalFailure, autoReload) {
+        if (terminalFailure == PlaybackFailure.STALLED && autoReload && playbackUrlOverride == null &&
+            activeReplayProgramme == null && engineSession?.engine?.state?.isIdle == true
+        ) {
+            reloadCurrentChannel(message = "Restarting frozen stream.", automatic = true)
+        }
     }
 
     fun seekLiveEdgeForWatchdog(session: LivePlayerEngineSession): Boolean {
@@ -1706,7 +1810,7 @@ fun TvLivePlayerScreen(
                     }
                     exo.playWhenReady = true
                 }.onFailure { error ->
-                    Log.w("TvLiveWatchdog", "Soft live recovery failed", error)
+                    Log.w("TvLiveWatchdog", "Soft live recovery failed")
                 }.isSuccess
             }
             is MPVPlayerEngine -> {
@@ -1714,7 +1818,7 @@ fun TvLivePlayerScreen(
                     activeEngine.seekRelative(0L)
                     activeEngine.resume()
                 }.onFailure { error ->
-                    Log.w("TvLiveWatchdog", "MPV soft live recovery failed", error)
+                    Log.w("TvLiveWatchdog", "MPV soft live recovery failed")
                 }.isSuccess
             }
             else -> false
@@ -1760,19 +1864,24 @@ fun TvLivePlayerScreen(
             val isIdle = playbackState == Player.STATE_IDLE || activeState.isIdle
             val isEnded = playbackState == Player.STATE_ENDED
             val tuneConfirmed = activeState.liveTuneState == LiveTuneState.PLAYING_CONFIRMED ||
-                (isPlaying && !isIdle && (positionMs > 0L || (bufferedPositionMs ?: 0L) > 0L))
+                (exo == null && isPlaying && !isIdle)
+            if (terminalFailure != null || exo?.playWhenReady == false) {
+                progress.hold(nowMs)
+                continue
+            }
 
             if (isEnded && progress.hasPlayed(positionMs)) {
                 Log.w(
                     "TvLiveWatchdog",
-                    "Hard live recovery after EOS channel=${watchedChannel.name} " +
+                    "Hard live recovery after EOS " +
                         "positionMs=$positionMs peakMs=${progress.peakPositionMs} engine=${watchedSession.id.storageValue}",
                 )
-                reloadCurrentChannel(message = "Restarting ended live stream.")
+                reloadCurrentChannel(message = "Restarting ended live stream.", automatic = true)
                 return@LaunchedEffect
             }
 
-            if (!isPlaying || isIdle || !tuneConfirmed) {
+            // The engine watchdog also covers startup before the first callback.
+            if ((!isPlaying && !isBuffering) || isIdle || !tuneConfirmed) {
                 progress.rest(nowMs, windowStartMs, positionMs, bufferedPositionMs)
                 lastAudioSinkErrorCount = runtimeInfo?.audioSinkErrorCount ?: lastAudioSinkErrorCount
                 continue
@@ -1791,12 +1900,12 @@ fun TvLivePlayerScreen(
                 lastAudioSinkErrorCount = audioSinkErrorCount
                 Log.w(
                     "TvLiveWatchdog",
-                    "Hard live recovery after audio sink errors channel=${watchedChannel.name} " +
+                    "Hard live recovery after audio sink errors " +
                         "errors=$audioSinkErrorCount delta=$audioSinkErrorDelta " +
                         "lastErrorAgeMs=$lastAudioSinkErrorAgeMs positionMs=$positionMs " +
                         "summary=${runtimeInfo?.lastAudioSinkErrorSummary.orEmpty()}",
                 )
-                reloadCurrentChannel(message = "Restarting interrupted live stream.")
+                reloadCurrentChannel(message = "Restarting interrupted live stream.", automatic = true)
                 return@LaunchedEffect
             }
             if (audioSinkErrorDelta > 0) {
@@ -1808,7 +1917,7 @@ fun TvLivePlayerScreen(
             if (!isBuffering && progress.takeLiveEdgeRecovery(nowMs)) {
                 Log.w(
                     "TvLiveWatchdog",
-                    "Soft live recovery channel=${watchedChannel.name} " +
+                    "Soft live recovery " +
                         "stallMs=$stalledForMs positionMs=$positionMs peakMs=${progress.peakPositionMs} " +
                         "rubberbandSamples=${progress.rubberbandSamples} engine=${watchedSession.id.storageValue}",
                 )
@@ -1820,11 +1929,11 @@ fun TvLivePlayerScreen(
             if (progress.takeRestart(nowMs)) {
                 Log.w(
                     "TvLiveWatchdog",
-                    "Hard live recovery channel=${watchedChannel.name} " +
+                    "Hard live recovery " +
                         "stallMs=$stalledForMs positionMs=$positionMs peakMs=${progress.peakPositionMs} " +
                         "buffering=$isBuffering engine=${watchedSession.id.storageValue}",
                 )
-                reloadCurrentChannel(message = "Restarting frozen stream.")
+                reloadCurrentChannel(message = "Restarting frozen stream.", automatic = true)
                 return@LaunchedEffect
             }
         }
@@ -2220,16 +2329,23 @@ fun TvLivePlayerScreen(
                     }
 
                     // ── D-pad Up/Down → zap channels ──
+                    event.type == KeyEventType.KeyUp &&
+                        (event.key == Key.DirectionUp || event.key == Key.DirectionDown ||
+                            event.key == Key.ChannelUp || event.key == Key.ChannelDown) -> {
+                        zapThrottle.release(event.nativeKeyEvent.keyCode)
+                        false
+                    }
+
                     event.key == Key.DirectionUp && event.type == KeyEventType.KeyDown &&
                         (activeOverlay == LivePlayerOverlay.NONE || activeOverlay == LivePlayerOverlay.CHANNEL_INFO) -> {
-                        zapChannel(-1)
+                        zapChannel(-1, event.nativeKeyEvent.repeatCount, event.nativeKeyEvent.keyCode)
                         openOverlay(LivePlayerOverlay.CHANNEL_INFO)
                         overlayTimestamp = System.currentTimeMillis()
                         true
                     }
                     event.key == Key.DirectionDown && event.type == KeyEventType.KeyDown &&
                         (activeOverlay == LivePlayerOverlay.NONE || activeOverlay == LivePlayerOverlay.CHANNEL_INFO) -> {
-                        zapChannel(1)
+                        zapChannel(1, event.nativeKeyEvent.repeatCount, event.nativeKeyEvent.keyCode)
                         openOverlay(LivePlayerOverlay.CHANNEL_INFO)
                         overlayTimestamp = System.currentTimeMillis()
                         true
@@ -2237,7 +2353,7 @@ fun TvLivePlayerScreen(
 
                     // ── Channel Up/Down hardware keys → zap always ──
                     event.key == Key.ChannelUp && event.type == KeyEventType.KeyDown -> {
-                        zapChannel(-1)
+                        zapChannel(-1, event.nativeKeyEvent.repeatCount, event.nativeKeyEvent.keyCode)
                         if (activeOverlay == LivePlayerOverlay.NONE) {
                             openOverlay(LivePlayerOverlay.CHANNEL_INFO)
                         } else {
@@ -2246,7 +2362,7 @@ fun TvLivePlayerScreen(
                         true
                     }
                     event.key == Key.ChannelDown && event.type == KeyEventType.KeyDown -> {
-                        zapChannel(1)
+                        zapChannel(1, event.nativeKeyEvent.repeatCount, event.nativeKeyEvent.keyCode)
                         if (activeOverlay == LivePlayerOverlay.NONE) {
                             openOverlay(LivePlayerOverlay.CHANNEL_INFO)
                         } else {
@@ -2400,10 +2516,10 @@ fun TvLivePlayerScreen(
             Log.d(
                 "LiveTuneUi",
                 "Suppressing TV tune spinner for known terminal failure " +
-                    "channel=${currentChannel?.name.orEmpty()} mime=${knownTerminalFailureHint?.selectedMime ?: "unknown"}",
+                    "mime=${knownTerminalFailureHint?.selectedMime ?: "unknown"}",
             )
         }
-        if (showTuneProgress) {
+        if (showTuneProgress && terminalFailure == null) {
             CircularProgressIndicator(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -2413,7 +2529,10 @@ fun TvLivePlayerScreen(
             )
         }
 
-        errorBannerMessage?.let { message ->
+        val failureMessage = terminalFailure?.let {
+            context.getString(it.recoveryMessage(), context.getString(R.string.nav_live_tv))
+        }
+        (failureMessage ?: errorBannerMessage)?.let { message ->
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -2510,6 +2629,7 @@ fun TvLivePlayerScreen(
                 selectedBufferPreset = selectedBufferPreset,
                 canStartFromBeginning = canStartFromBeginning,
                 isPlaying = playerState.isPlaying,
+                audioDelayMs = audioDelayMs,
                 subtitleDelayMs = subtitleDelayMs,
                 externalInteractionId = fullScreenPlaybackMenuRequestId,
                 onDismiss = { closeOverlayOrReturnToPrevious() },
@@ -2560,6 +2680,7 @@ fun TvLivePlayerScreen(
                     if (playerState.isPlaying) engine?.pause() else engine?.resume()
                 },
                 onStopPlayback = { exitPlayback() },
+                onSetAudioDelay = { delayMs -> audioDelayMs = delayMs },
                 onSetSubtitleDelay = { delayMs -> subtitleDelayMs = delayMs },
                 onSelectPictureFormat = { formatKey ->
                     selectedPictureFormatKey = formatKey
@@ -2802,11 +2923,8 @@ private fun TrackDescription.matches(trackHint: LiveAudioTrackHint): Boolean {
 private fun TrackDescription.debugSummary(): String {
     return listOf(
         "id=$id",
-        "format=${formatHint ?: "unknown"}",
         "channels=${channelCount ?: -1}",
-        "lang=${language ?: "und"}",
         "selected=$isSelected",
-        "label=$label",
     ).joinToString(separator = ",")
 }
 
@@ -2950,6 +3068,35 @@ internal data class LivePlaybackRequest(
     val url: String,
     val headers: Map<String, String>,
 )
+
+/** In-memory identity for the active input, including request headers and explicit reloads. */
+internal data class TvLiveTuneTarget(
+    private val playlistId: String,
+    private val channelUrl: String,
+    private val overrideUrl: String?,
+    private val reloadNonce: Int,
+    val request: LivePlaybackRequest,
+) {
+    fun canReattach(channel: Channel?, matchesInput: Boolean, state: PlayerState, failed: Boolean): Boolean =
+        reloadNonce == 0 && channel?.url == channelUrl && channel.playlistId == playlistId &&
+            matchesInput && !failed && canKeepInput(state)
+
+    fun canContinue(committed: TvLiveTuneTarget?, state: PlayerState, recoveringOrFailed: Boolean): Boolean =
+        this == committed && !recoveringOrFailed && canKeepInput(state)
+
+    private fun canKeepInput(state: PlayerState): Boolean {
+        if (overrideUrl != null) return false
+        if (state.isIdle || state.isEngineFallbackAllowed) return false
+        return when (state.liveTuneState) {
+            LiveTuneState.IDLE, LiveTuneState.FAILED_EXOPLAYER, LiveTuneState.FALLBACK_ALLOWED,
+            LiveTuneState.AUDIO_RECOVERY_RETRY -> false
+            else -> true
+        }
+    }
+}
+
+internal fun Channel.toTvLiveTuneTarget(overrideUrl: String?, reloadNonce: Int) =
+    TvLiveTuneTarget(playlistId, url, overrideUrl, reloadNonce, toLivePlaybackRequest(overrideUrl))
 
 internal fun Channel.toLivePlaybackRequest(overrideUrl: String?): LivePlaybackRequest {
     val raw = overrideUrl?.takeIf { it.isNotBlank() } ?: url

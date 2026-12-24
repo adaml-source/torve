@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,6 +59,7 @@ fun CategoryHeader(
             .padding(horizontal = 12.dp, vertical = 3.dp)
             .mobileGlassSurface(selected = isExpanded, quiet = !isExpanded)
             .clickable(onClick = onToggle)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -108,10 +110,10 @@ fun CategoryHeader(
         }
 
         // Channel count — explicit color
-        Text(
+        if (channelCount > 0) Text(
             text = "$channelCount",
             style = MaterialTheme.typography.labelMedium,
-            color = Torve.colors.textTertiary,
+            color = Torve.colors.textSecondary,
         )
 
         // Chevron — explicit color

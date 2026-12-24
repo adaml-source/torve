@@ -109,7 +109,6 @@ import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.AmberSubtle
 import com.torve.android.ui.theme.Gunmetal
 import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Silver
 import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.theme.Torve
 import com.torve.android.ui.components.LocalRatingPrefs
@@ -814,11 +813,7 @@ fun CatalogScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Obsidian, Obsidian, Obsidian.copy(alpha = 0.9f), Color.Transparent),
-                        ),
-                    )
+                    .background(MaterialTheme.colorScheme.background)
                     .onSizeChanged { searchHeaderHeightPx = it.height },
             ) {
                 // Back + Title row when navigated from provider/genre
@@ -837,7 +832,7 @@ fun CatalogScreen(
                             Text(
                                 text = title,
                                 style = MaterialTheme.typography.titleLarge,
-                                color = Snow,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f),
                             )
@@ -854,8 +849,8 @@ fun CatalogScreen(
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = Amber,
                                         selectedLabelColor = Obsidian,
-                                        containerColor = Gunmetal,
-                                        labelColor = Silver,
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     ),
                                     border = FilterChipDefaults.filterChipBorder(
                                         borderColor = Color.Transparent,
@@ -872,8 +867,8 @@ fun CatalogScreen(
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = Amber,
                                         selectedLabelColor = Obsidian,
-                                        containerColor = Gunmetal,
-                                        labelColor = Silver,
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     ),
                                     border = FilterChipDefaults.filterChipBorder(
                                         borderColor = Color.Transparent,
@@ -887,7 +882,7 @@ fun CatalogScreen(
                         }
                     }
                 }
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -910,7 +905,7 @@ fun CatalogScreen(
                         Text(
                             text = localizedUiText(hint),
                             style = MaterialTheme.typography.labelSmall,
-                            color = Amber.copy(alpha = 0.7f),
+                            color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
@@ -1112,23 +1107,25 @@ private fun CatalogSearchRow(
             modifier = Modifier
                 .weight(1f)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Gunmetal)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
             BasicTextField(
                 value = searchQuery,
                 onValueChange = onQueryChange,
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = Snow),
-                cursorBrush = SolidColor(Amber),
-                modifier = Modifier.fillMaxWidth(),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth().padding(end = 28.dp),
                 decorationBox = { innerTextField ->
                     Box {
                         if (searchQuery.isEmpty()) {
                             Text(
                                 text = stringResource(if (mediaType == "movie") R.string.catalog_search_movies else R.string.catalog_search_tv),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Torve.colors.textHint,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             )
                         }
                         innerTextField()
@@ -1171,13 +1168,13 @@ private fun CatalogSearchRow(
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp),
                         strokeWidth = 2.dp,
-                        color = Amber,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 } else {
                     Icon(
                         Icons.Rounded.AutoAwesome,
                         contentDescription = localizedUiText("AI Search"),
-                        tint = Amber,
+                        tint = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
@@ -1190,14 +1187,14 @@ private fun CatalogSearchRow(
             val count = activeFilterCount
             if (count > 0) {
                 BadgedBox(badge = {
-                    Badge(containerColor = Amber) {
-                        Text(count.toString(), color = MaterialTheme.colorScheme.background)
+                    Badge(containerColor = MaterialTheme.colorScheme.primary) {
+                        Text(count.toString(), color = MaterialTheme.colorScheme.onPrimary)
                     }
                 }) {
                     Icon(
                         Icons.Rounded.FilterList,
                         contentDescription = stringResource(R.string.catalog_filters),
-                        tint = Amber,
+                        tint = MaterialTheme.colorScheme.primary,
                     )
                 }
             } else {
@@ -1217,7 +1214,7 @@ private fun CatalogSearchRow(
             Icon(
                 Icons.Rounded.Apps,
                 contentDescription = localizedUiText("Small grid"),
-                tint = if (viewMode == CatalogViewMode.GRID_SMALL) Amber else Torve.colors.textTertiary,
+                tint = if (viewMode == CatalogViewMode.GRID_SMALL) MaterialTheme.colorScheme.primary else Torve.colors.textTertiary,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -1228,7 +1225,7 @@ private fun CatalogSearchRow(
             Icon(
                 Icons.Rounded.ViewModule,
                 contentDescription = localizedUiText("Medium grid"),
-                tint = if (viewMode == CatalogViewMode.GRID_MEDIUM) Amber else Torve.colors.textTertiary,
+                tint = if (viewMode == CatalogViewMode.GRID_MEDIUM) MaterialTheme.colorScheme.primary else Torve.colors.textTertiary,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -1239,7 +1236,7 @@ private fun CatalogSearchRow(
             Icon(
                 Icons.Rounded.GridView,
                 contentDescription = localizedUiText("Large grid"),
-                tint = if (viewMode == CatalogViewMode.GRID_LARGE) Amber else Torve.colors.textTertiary,
+                tint = if (viewMode == CatalogViewMode.GRID_LARGE) MaterialTheme.colorScheme.primary else Torve.colors.textTertiary,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -1250,7 +1247,7 @@ private fun CatalogSearchRow(
             Icon(
                 Icons.AutoMirrored.Rounded.ViewList,
                 contentDescription = localizedUiText("List view"),
-                tint = if (viewMode == CatalogViewMode.LIST) Amber else Torve.colors.textTertiary,
+                tint = if (viewMode == CatalogViewMode.LIST) MaterialTheme.colorScheme.primary else Torve.colors.textTertiary,
                 modifier = Modifier.size(18.dp),
             )
         }

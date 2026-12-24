@@ -5,11 +5,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,11 +42,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.torve.android.R
 import com.torve.android.sync.SyncCoordinator
-import com.torve.android.ui.transfer.QrScannerView
 import com.torve.android.ui.transfer.cameraPermissionGranted
 import com.torve.android.ui.transfer.deviceHasAnyCamera
 import com.torve.data.auth.AuthClient
-import com.torve.presentation.pairing.TvPairingSignInViewModel
 import org.koin.compose.koinInject
 
 /**
@@ -67,6 +67,7 @@ fun SignInTvScreen(
     onDeviceLimitReached: () -> Unit = {},
     syncCoordinator: SyncCoordinator = koinInject(),
     authClient: AuthClient = koinInject(),
+    onSignIn: (() -> Unit)? = null,
 ) {
     val state by syncCoordinator.state.collectAsState()
     val authUser by authClient.authUserFlow.collectAsState()
@@ -114,15 +115,21 @@ fun SignInTvScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (authUser == null && !state.isAuthenticated) {
                 Text(
                     stringResource(R.string.sign_in_tv_need_signed_in),
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.error,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
+                if (onSignIn != null) {
+                    Button(onClick = onSignIn) { Text(stringResource(R.string.login_sign_in)) }
+                }
                 return@Column
             }
 
@@ -149,20 +156,15 @@ fun SignInTvScreen(
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(16.dp)),
                     ) {
-                        QrScannerView(
-                            onQrDetected = { payload ->
-                                val code = TvPairingSignInViewModel
-                                    .extractCodeFromQrPayload(payload)
-                                if (code != null) {
-                                    scannerOpen = false
-                                    syncCoordinator.claimTvSigninCode(
-                                        code = code,
-                                        onDeviceLimitReached = onDeviceLimitReached,
-                                    )
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        TvSignInScanner { code ->
+                            if (scannerOpen) {
+                                scannerOpen = false
+                                syncCoordinator.claimTvSigninCode(
+                                    code = code,
+                                    onDeviceLimitReached = onDeviceLimitReached,
+                                )
+                            }
+                        }
                     }
                     OutlinedButton(
                         onClick = { scannerOpen = false },
@@ -179,7 +181,6 @@ fun SignInTvScreen(
                 )
             }
 
-            Spacer(Modifier.height(8.dp))
             Text(
                 stringResource(R.string.sign_in_tv_enter_code_title),
                 style = MaterialTheme.typography.titleSmall,

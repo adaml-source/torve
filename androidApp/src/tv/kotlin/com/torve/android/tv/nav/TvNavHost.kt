@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.focus.FocusRequester
 import com.torve.android.ui.replays.webReplayRoutes
 import androidx.navigation.NavHostController
@@ -116,7 +119,7 @@ private fun NavHostController.navigateToTvDetails(item: MediaItem, autoPlay: Boo
     saveDetailSelection(item)
 }
 
-private fun WatchProgress.validTvResumePositionMs(
+internal fun WatchProgress.validTvResumePositionMs(
     season: Int?,
     episode: Int?,
 ): Long {
@@ -162,6 +165,7 @@ internal fun TvNavHost(
     personalScopeKey: String = "default",
     onPlaybackFocusRestoreRequest: (returnDestinationRoute: String?) -> Unit = {},
     onLivePlaybackReturn: (Channel) -> Unit = {},
+    onPlaybackDockMeasured: (Dp) -> Unit = {},
     playbackFocusRestoreRequestId: Int = 0,
     onFirstContentRequester: (route: String, FocusRequester) -> Unit = { _, _ -> },
     onContentFocused: (route: String, FocusRequester) -> Unit = { _, _ -> },
@@ -678,7 +682,13 @@ internal fun TvNavHost(
                 handoffEpisode = initialEpisode,
                 focusEpisodes = focusEpisodes,
                 railFocusRequester = latestRailFocusRequester,
-                onBack = latestOnBackToFocusOrigin,
+                onBack = {
+                    // A related title is nested inside this detail stack. Keep the
+                    // original Home, Search or See All origin for the final Back.
+                    if (navController.previousBackStackEntry?.destination?.route == TvRoutes.DETAILS) {
+                        navController.popBackStack()
+                    } else latestOnBackToFocusOrigin()
+                },
                 onFirstContentRequester = { latestOnFirstContentRequester(TvRoutes.DETAILS, it) },
                 onContentFocused = { latestOnContentFocused(TvRoutes.DETAILS, it) },
                 onContentFocusStateChanged = latestOnDetailsContentFocusStateChanged,
@@ -881,10 +891,13 @@ internal fun TvNavHost(
             currentBackStackEntry?.destination?.route != TvRoutes.LIVE_PLAYER &&
             activePlaybackSession != null
         ) {
+            val density = LocalDensity.current
+            val safe = com.torve.android.tv.tvSafeArea()
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(24.dp),
+                    .onSizeChanged { size -> onPlaybackDockMeasured(with(density) { size.height.toDp() }) }
+                    .padding(top = 8.dp, end = safe.horizontal, bottom = safe.vertical),
             ) {
                 val playbackBarEntryFocusRequestId = androidx.compose.runtime.remember(
                     currentBackStackEntry?.id, activePlaybackSession.url,

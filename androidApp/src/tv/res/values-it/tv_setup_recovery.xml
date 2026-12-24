@@ -1,0 +1,13 @@
+<resources>
+    <string name="tv_nav_servers_short">Server</string>
+    <string name="tv_search_discovery_failed">Suggerimenti non disponibili</string>
+    <string name="tv_search_discovery_hint">Cerca un titolo o ricarica i suggerimenti.</string>
+    <string name="tv_guest_playlist_hint">Aggiungi una playlist su questa TV o accedi per ripristinare le fonti salvate.</string>
+    <string name="tv_choose_source">Scegli una fonte</string>
+    <string name="tv_choose_source_hint">Aggiungi una playlist per la TV in diretta o collega un server multimediale. Il catalogo facoltativo di TMDB ti permette di sfogliare i titoli. Per riprodurli serve una fonte.</string>
+    <string name="tv_catalogue_failed">Impossibile caricare il catalogo.</string>
+    <string name="tv_browse_tmdb">Sfoglia TMDB</string>
+    <string name="tv_add_extension">Aggiungi estensione</string>
+    <string name="tv_setup_skip">Salta</string>
+    <string name="tv_refresh_catalogues">Aggiorna cataloghi</string>
+</resources>

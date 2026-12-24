@@ -6,10 +6,13 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,7 +38,6 @@ import androidx.compose.ui.unit.dp
 import com.torve.android.sync.SyncCoordinator
 import com.torve.android.sync.model.SecureChannelState
 import com.torve.android.sync.model.SyncDeviceDto
-import com.torve.android.ui.transfer.QrScannerView
 import com.torve.android.ui.transfer.cameraPermissionGranted
 import com.torve.android.ui.transfer.deviceHasAnyCamera
 import com.torve.domain.sync.SyncRepository
@@ -46,16 +48,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import com.torve.android.R
-import com.torve.presentation.pairing.TvPairingSignInViewModel
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DevicesScreen(
     onBack: () -> Unit,
     onDeviceLimitReached: () -> Unit = {},
     onOpenRemote: () -> Unit = {},
     syncCoordinator: SyncCoordinator = koinInject(),
+    onSignIn: (() -> Unit)? = null,
 ) {
     val state by syncCoordinator.state.collectAsState()
     var pairingCode by remember { mutableStateOf("") }
@@ -64,17 +67,18 @@ fun DevicesScreen(
         syncCoordinator.refreshDevices()
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            com.torve.android.ui.components.BackButton(onClick = onBack)
-            Text(stringResource(R.string.devices_paired_title), style = MaterialTheme.typography.titleLarge)
-        }
+    val context = LocalContext.current
+    val hasCamera = remember { deviceHasAnyCamera(context) }
+    var scannerOpen by remember { mutableStateOf(false) }
+    var permissionGranted by remember { mutableStateOf(cameraPermissionGranted(context)) }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        permissionGranted = granted
+        if (granted) scannerOpen = true
+    }
+
+    val pairingControls: @Composable ColumnScope.() -> Unit = {
         OutlinedButton(onClick = onOpenRemote) { Text(localizedUiText("TV companion & remote")) }
         Text(
             text = stringResource(R.string.devices_paired_desc),
@@ -89,7 +93,7 @@ fun DevicesScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { syncCoordinator.claimPairingCode(pairingCode) },
                     enabled = true,
@@ -108,19 +112,7 @@ fun DevicesScreen(
             // which targets the premium-gated phone↔TV remote-control
             // flow on a different table). The TV's own poll then
             // receives auth tokens for this phone's account.
-            val context = LocalContext.current
-            val hasCamera = remember { deviceHasAnyCamera(context) }
             if (hasCamera) {
-                var scannerOpen by remember { mutableStateOf(false) }
-                var permissionGranted by remember {
-                    mutableStateOf(cameraPermissionGranted(context))
-                }
-                val cameraPermissionLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.RequestPermission(),
-                ) { granted ->
-                    permissionGranted = granted
-                    if (granted) scannerOpen = true
-                }
                 if (!scannerOpen) {
                     OutlinedButton(
                         onClick = {
@@ -139,20 +131,15 @@ fun DevicesScreen(
                                 .aspectRatio(1f)
                                 .clip(RoundedCornerShape(16.dp)),
                         ) {
-                            QrScannerView(
-                                onQrDetected = { payload ->
-                                    val code = TvPairingSignInViewModel
-                                        .extractCodeFromQrPayload(payload)
-                                    if (code != null) {
-                                        scannerOpen = false
-                                        syncCoordinator.claimTvSigninCode(
-                                            code = code,
-                                            onDeviceLimitReached = onDeviceLimitReached,
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                            TvSignInScanner { code ->
+                                if (scannerOpen) {
+                                    scannerOpen = false
+                                    syncCoordinator.claimTvSigninCode(
+                                        code = code,
+                                        onDeviceLimitReached = onDeviceLimitReached,
+                                    )
+                                }
+                            }
                         }
                         OutlinedButton(
                             onClick = { scannerOpen = false },
@@ -169,12 +156,15 @@ fun DevicesScreen(
             }
         }
 
-        if (!state.isAuthenticated) {
+        if (!state.isAuthenticated && !state.isLoading) {
             Text(
                 text = stringResource(R.string.devices_sign_in_first),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
             )
+            if (onSignIn != null) {
+                Button(onClick = onSignIn) { Text(stringResource(R.string.login_sign_in)) }
+            }
         }
         if (state.isAuthenticated && !state.pairingCodeFlowSupported) {
             Text(
@@ -190,7 +180,10 @@ fun DevicesScreen(
                 color = MaterialTheme.colorScheme.error,
             )
         }
-        state.pairingStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        // Signed-out refresh already has a localized instruction above.
+        if (state.isAuthenticated) {
+            state.pairingStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        }
         if (state.isAuthenticated && state.devices.isEmpty()) {
             Text(
                 text = stringResource(R.string.devices_no_paired),
@@ -199,14 +192,25 @@ fun DevicesScreen(
             )
         }
 
-        val scope = rememberCoroutineScope()
-        val context = LocalContext.current
-        val syncRepository: SyncRepository = koinInject()
-
+    }
+    val scope = rememberCoroutineScope()
+    val syncRepository: SyncRepository = koinInject()
+    Column(
+        modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            com.torve.android.ui.components.BackButton(onClick = onBack)
+            Text(stringResource(R.string.devices_paired_title), modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleLarge)
+        }
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.weight(1f),
         ) {
+            item { Column(verticalArrangement = Arrangement.spacedBy(12.dp), content = pairingControls) }
             items(state.devices, key = { it.pairingId ?: it.id }) { device ->
                 val channelState = state.secureChannelStates[device.id] ?: SecureChannelState.PAIRED_BACKEND_ONLY
                 PairedDeviceCard(
@@ -242,11 +246,10 @@ fun DevicesScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
-        com.torve.android.ui.components.BackButton(onClick = onBack)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PairedDeviceCard(
     device: SyncDeviceDto,
@@ -277,7 +280,7 @@ private fun PairedDeviceCard(
             }
 
             if (device.revokedAt == null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (channelState) {
                         SecureChannelState.PAIRED_SECURE_CHANNEL_READY -> {
                             Button(onClick = onSendSetup) {

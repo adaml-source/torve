@@ -42,7 +42,7 @@ class PauseOverlayDeviceTest {
                     year = 2026, rating = 7.5, logoUrl = art)
                 Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF17445F), Color(0xFF885432))))) {
                     PausedVideoDetails(item, item.title, null, null, "A pilot returns to her island after a winter at sea.",
-                        240000L, 6180000L, 1f, false)
+                        240000L, 6180000L, 1f, false, com.torve.domain.model.RatingDisplayPrefs(), "test")
                     MobilePlayerControlsOverlay(title = item.title, badgeUrl = null, subtitle = null, isLivePlayback = false,
                         isFavorite = false, pictureFormatLabel = "Fit", showPictureFormatAction = true, showOrientationAction = true,
                         showGuideAction = false, showChannelListAction = false, castAvailable = false, isCasting = false,

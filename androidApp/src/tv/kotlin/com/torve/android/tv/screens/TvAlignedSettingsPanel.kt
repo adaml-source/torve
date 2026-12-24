@@ -52,6 +52,7 @@ import com.torve.android.ui.community.CloudBackupScreen
 import com.torve.android.ui.community.CollectionsScreen
 import com.torve.android.ui.community.MdbListManager
 import com.torve.domain.model.*
+import com.torve.domain.player.PlaybackLanguagePolicy
 import com.torve.presentation.settings.*
 import com.torve.presentation.channels.ChannelsViewModel
 import com.torve.presentation.providerhealth.ProviderHealthCoordinator
@@ -59,6 +60,23 @@ import com.torve.presentation.usenet.NzbdavSetupViewModel
 import com.torve.presentation.usenet.NzbdavStatus
 import com.torve.presentation.usenet.NzbdavTestResult
 import org.koin.compose.koinInject
+
+/** Display the same automatic selection rules as playback without replacing the saved choices. */
+internal class TvSourceLanguageRules(state: SettingsUiState) {
+    private val effective = PlaybackLanguagePolicy.sourcePreferences(
+        StreamPreferences(
+            sourceLanguageMatchMode = state.sourceLanguageMatchMode,
+            unknownSourceLanguagePolicy = state.unknownSourceLanguagePolicy,
+            sourceFallbackPolicy = state.sourceFallbackPolicy,
+        ),
+        state.preferredAudioLanguage, state.appLanguage.code, state.allowSubtitleLanguageFallback,
+    )
+    val language = effective.preferredAudioLanguages.firstOrNull()
+    val matchMode = effective.sourceLanguageMatchMode
+    val unknownPolicy = effective.unknownSourceLanguagePolicy
+    val fallback = effective.sourceFallbackPolicy
+    val fallbackChoices = SourceFallbackPolicy.entries.filter { language == null || it != SourceFallbackPolicy.BEST_AVAILABLE }
+}
 
 /** One category shell for every setting. Service pages contain only that service's controls. */
 @Composable
@@ -299,10 +317,23 @@ internal fun TvAlignedSettingsPanel(
                         toggle(localizedUiText("Prefer compatible codecs"), state.preferCompatibleCodecs, vm::setPreferCompatibleCodecs)
                         pick(localizedUiText("Maximum file size"), state.maxFileSizeMb ?: 0, (listOf(0, 1024, 2048, 5120, 10240, 20480, 51200) + (state.maxFileSizeMb ?: 0)).distinct(), { if (it == 0) "No limit" else "$it MB" }) { vm.setMaxFileSizeMb(it.takeIf { v -> v > 0 }) }
                         pick(localizedUiText("Minimum size per hour"), state.minSourceSizePerHourMb, (listOf(0, 512, 1024, 2048, 4096) + state.minSourceSizePerHourMb).distinct(), { if (it == 0) "No minimum" else "$it MB" }, vm::setMinSourceSizePerHourMb)
-                        pick(localizedUiText("Match source language"), state.sourceLanguageMatchMode, SourceLanguageMatchMode.entries, { it.label }, vm::setSourceLanguageMatchMode)
+                        val rules = TvSourceLanguageRules(state)
+                        val matchTitle = localizedUiText("Match source language")
+                        if (rules.language != null) {
+                            val language = java.util.Locale.forLanguageTag(rules.language).displayLanguage
+                            action(matchTitle, "${localizedUiText(rules.matchMode.label)} · $language", enabled = false) {}
+                            note(stringResource(R.string.ui_text_f81e05170358))
+                        } else {
+                            pick(matchTitle, rules.matchMode, SourceLanguageMatchMode.entries, { it.label }, vm::setSourceLanguageMatchMode)
+                        }
                         pick(localizedUiText("Unknown source size"), state.unknownSourceSizePolicy, UnknownSourceMetadataPolicy.entries, { it.label }, vm::setUnknownSourceSizePolicy)
-                        pick(localizedUiText("Unknown source language"), state.unknownSourceLanguagePolicy, UnknownSourceMetadataPolicy.entries, { it.label }, vm::setUnknownSourceLanguagePolicy)
-                        pick(localizedUiText("When no source matches"), state.sourceFallbackPolicy, SourceFallbackPolicy.entries, { it.label }, vm::setSourceFallbackPolicy)
+                        val unknownTitle = localizedUiText("Unknown source language")
+                        if (rules.language != null) {
+                            action(unknownTitle, rules.unknownPolicy.label, enabled = false) {}
+                        } else {
+                            pick(unknownTitle, rules.unknownPolicy, UnknownSourceMetadataPolicy.entries, { it.label }, vm::setUnknownSourceLanguagePolicy)
+                        }
+                        pick(localizedUiText("When no source matches"), rules.fallback, rules.fallbackChoices, { it.label }, vm::setSourceFallbackPolicy)
                         }
                         if (!fireSettings || selection == "buffers") {
                         if (fireSettings) pick(localizedUiText("Prepare next episode"), state.nextEpisodePreparationMode, NextEpisodePreparationMode.entries, { it.label }, vm::setNextEpisodePreparationMode)
@@ -458,10 +489,12 @@ internal fun TvAlignedSettingsPanel(
                             .map { it to java.util.Locale(it).getDisplayLanguage(java.util.Locale.getDefault()) }.sortedBy { it.second } }
                         fun languageName(value: String) = languages.firstOrNull { it.first == value }?.second ?: value
                         val anyLanguage = stringResource(R.string.source_language_any)
+                        val appLanguage = stringResource(R.string.playback_language_interface)
+                        val selectedAudio = state.preferredAudioLanguage.takeUnless { it == "system" }.orEmpty()
                         val audioLanguages = listOf("", "any") + languages.drop(1).map { it.first }
-                        pick(localizedUiText("Audio language"), state.preferredAudioLanguage,
-                            (audioLanguages + state.preferredAudioLanguage).distinct(),
-                            { if (it == "any") anyLanguage else languageName(it) }, vm::setPreferredAudioLanguage)
+                        pick(localizedUiText("Audio language"), selectedAudio,
+                            (audioLanguages + selectedAudio).distinct(),
+                            { when (it) { "" -> appLanguage; "any" -> anyLanguage; else -> languageName(it) } }, vm::setPreferredAudioLanguage)
                         pick(localizedUiText("Subtitle language"), state.preferredSubtitleLanguage, (languages.map { it.first } + state.preferredSubtitleLanguage).distinct(), ::languageName, vm::setPreferredSubtitleLanguage)
                         if (supportsTvSubtitlePosition) {
                             val context = LocalContext.current
@@ -479,7 +512,7 @@ internal fun TvAlignedSettingsPanel(
                             }
                         }
                         toggle(localizedUiText("Subtitles on by default"), state.subtitlesEnabledByDefault, vm::setSubtitlesEnabledByDefault)
-                        toggle(localizedUiText("Allow another subtitle language"), state.allowSubtitleLanguageFallback, vm::setAllowSubtitleLanguageFallback)
+                        toggle(stringResource(R.string.playback_language_subtitle_fallback), state.allowSubtitleLanguageFallback, vm::setAllowSubtitleLanguageFallback)
                         toggle(localizedUiText("Keep subtitles above player controls"), state.keepSubtitlesAboveControls, vm::setKeepSubtitlesAboveControls)
                         if (fireSettings) action("Live audio", "Live TV", navigates = true) { openSetting("live_audio") }
                         }

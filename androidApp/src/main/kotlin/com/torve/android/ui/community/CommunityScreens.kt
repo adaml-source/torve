@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -128,13 +129,16 @@ fun CollectionsScreen(
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Adaptive(cardStyle.size.resolvedWidthDp().dp.coerceAtLeast(if (tv) 148.dp else 110.dp)),
-            modifier = Modifier.fillMaxSize().testTag("collections.screen"),
+            modifier = Modifier.fillMaxSize()
+                .then(if (tv || embedded) Modifier else Modifier.statusBarsPadding().imePadding())
+                .testTag("collections.screen"),
             contentPadding = if (embedded) PaddingValues(bottom = 40.dp) else PaddingValues(if (tv) 32.dp else 16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(if (embedded) 4.dp else 16.dp),
         ) {
             if (!embedded) item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = if (tv) Alignment.Top else Alignment.CenterVertically) {
                     CommunityAction(localizedUiText("Back"), ::back, backEntry)
                     Text(localizedUiText(if (selectedSource == null) "Collections" else selectedName),
                         style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))

@@ -191,12 +191,22 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
             }
         }
         @Composable fun CatalogueFields() {
-                ExtensionSection(localizedUiText("Built-in catalogue")) {
-                    Text(localizedUiText("TMDB catalogue"), style = MaterialTheme.typography.titleMedium)
-                    Text(localizedUiText("Optional movie and TV discovery, search and title details. Playback sources are not included."))
-                    ExtensionToggle("Browse with TMDB", settingsState.tmdbCatalogueEnabled, settings::setTmdbCatalogueEnabled,
-                        Modifier.focusRequester(catalogueFocus).focusProperties { if (isTv && fixedSection == null) up = sectionFocus[1] }.testTag("extensions.tmdb.catalogue"))
-                    ExtensionAction("Personal TMDB API key", secondary = true,
+                ExtensionSection(localizedUiText(if (isTv) "Built-in catalogue" else "TMDB catalogue")) {
+                    if (isTv) {
+                        Text(localizedUiText("TMDB catalogue"), style = MaterialTheme.typography.titleMedium)
+                        Text(localizedUiText("Optional movie and TV discovery, search and title details. Playback sources are not included."))
+                        ExtensionToggle("Browse with TMDB", settingsState.tmdbCatalogueEnabled, settings::setTmdbCatalogueEnabled,
+                            Modifier.focusRequester(catalogueFocus).focusProperties { if (fixedSection == null) up = sectionFocus[1] }.testTag("extensions.tmdb.catalogue"))
+                    } else {
+                        PhoneMetadataChoice(localizedUiText("Browse with TMDB"), stringResource(R.string.phone_setup_body),
+                            settingsState.tmdbCatalogueEnabled, settings::setTmdbCatalogueEnabled,
+                            settingsState.tmdbExtensionsLoaded, Modifier.testTag("extensions.tmdb.catalogue"))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        PhoneMetadataChoice(stringResource(R.string.phone_setup_details), stringResource(R.string.phone_setup_extra),
+                            settingsState.tmdbEnrichmentEnabled, settings::setTmdbEnrichmentEnabled,
+                            settingsState.tmdbExtensionsLoaded, Modifier.testTag("extensions.tmdb.enrichment"))
+                    }
+                    ExtensionAction(if (isTv) "Personal TMDB API key" else stringResource(R.string.phone_setup_key), secondary = true,
                         modifier = if (!showKey) Modifier.nextSectionOnDown(2) else Modifier) { showKey = !showKey }
                     if (showKey) {
                         if (isTv) com.torve.android.tv.components.TvClickToEditOutlinedTextField(key, { key = it }, label = { Text(localizedUiText("TMDB API key (v3)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -216,18 +226,20 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 CatalogueFields()
             }
-        } else LazyColumn(Modifier.fillMaxSize(), state = scroll,
-            contentPadding = PaddingValues(horizontal = if (isTv && embedded) 4.dp else if (isTv) 48.dp else 20.dp, vertical = if (isTv && embedded) 12.dp else 24.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isTv && embedded) 12.dp else 18.dp)) {
+        } else LazyColumn(Modifier.fillMaxSize().then(if (isTv) Modifier else Modifier.statusBarsPadding()), state = scroll,
+            contentPadding = PaddingValues(horizontal = if (isTv && embedded) 4.dp else if (isTv) 48.dp else 20.dp, vertical = if (!isTv) 8.dp else if (embedded) 12.dp else 24.dp),
+            verticalArrangement = Arrangement.spacedBy(if (!isTv) 16.dp else if (embedded) 12.dp else 18.dp)) {
             if (!isTv) item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(localizedUiText("Extensions"), style = MaterialTheme.typography.headlineMedium)
-                    com.torve.android.ui.components.BackButton(onClick = onBack, modifier = if (isTv) entryFocus.focusProperties { down = urlFocus } else Modifier)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    com.torve.android.ui.components.BackButton(onClick = onBack, modifier = Modifier.size(48.dp))
+                    Text(localizedUiText("Extensions"), modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
                 }
             }
+            if (!isTv) item { CatalogueFields() }
             if (!isTv || tvSection == 0) item {
                 ExtensionSection(localizedUiText("Add an extension")) {
-                    Text(localizedUiText("Paste a manifest or collection link supplied by the extension provider you choose. Preview it before installing."))
+                    if (isTv) Text(localizedUiText("Paste a manifest or collection link supplied by the extension provider you choose. Preview it before installing."))
+                    else Text(stringResource(R.string.phone_setup_link), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (isTv) com.torve.android.tv.components.TvClickToEditOutlinedTextField(
                         link, { link = it; document = null }, label = { Text(localizedUiText("JSON or manifest URL")) },
                         singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(urlFocus)
@@ -292,10 +304,10 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                     }
                 }
             }
-            if (!isTv || tvSection == 1) item {
+            if (isTv && tvSection == 1) item {
                 CatalogueFields()
             }
-            if (!isTv || tvSection == 2) item {
+            if (isTv && tvSection == 2) item {
                 ExtensionSection(localizedUiText("Built-in metadata enrichment")) {
                     ExtensionToggle("Enrich extension metadata with TMDB", settingsState.tmdbEnrichmentEnabled, settings::setTmdbEnrichmentEnabled,
                         Modifier.focusRequester(metadataFocus).focusProperties { if (isTv) up = sectionFocus[2] }.nextSectionOnDown(3).testTag("extensions.tmdb.enrichment"))
@@ -340,9 +352,11 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                         Column(Modifier.fillMaxWidth()) {
                             Text(addon.manifest.name, style = MaterialTheme.typography.titleMedium)
                             Text(addon.manifest.description, style = MaterialTheme.typography.bodySmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically) {
                                 Switch(addon.isEnabled, { addons.toggleAddon(addon.manifestUrl, it) },
-                                    enabled = addons.isInstallAllowed(addon.manifestUrl))
+                                    enabled = addons.isInstallAllowed(addon.manifestUrl),
+                                    modifier = Modifier.semantics { contentDescription = addon.manifest.name })
                                 TextButton(onClick = { removeUrl = addon.manifestUrl }) { Text(localizedUiText("Remove")) }
                             }
                         }
@@ -367,6 +381,20 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                 Text(localizedUiText("This removes its catalogues and sources from this device."))
             }
         }
+    }
+}
+
+@Composable
+private fun PhoneMetadataChoice(
+    label: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean, modifier: Modifier,
+) {
+    Column {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Switch(checked, onChange, modifier.semantics { contentDescription = label }, enabled = enabled)
+        }
+        Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

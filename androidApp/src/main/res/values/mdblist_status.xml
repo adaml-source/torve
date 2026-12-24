@@ -1,0 +1,16 @@
+<resources>
+    <string name="mdb_key_saved">API key saved</string>
+    <string name="mdb_checking">Checking MDBList…</string>
+    <string name="mdb_key_rejected">MDBList rejected the API key. Replace it and save the connection.</string>
+    <string name="mdb_forbidden">MDBList denied access. Check your account permissions.</string>
+    <string name="mdb_rate_limit">MDBList request limit reached. Try again later.</string>
+    <string name="mdb_timeout">MDBList took too long to respond. Try again.</string>
+    <string name="mdb_network">Cannot reach MDBList. Check your internet connection.</string>
+    <string name="mdb_server">MDBList is temporarily unavailable. Try again later.</string>
+    <string name="mdb_bad_response">Torve could not read the list data returned by MDBList.</string>
+    <string name="mdb_not_found">MDBList could not find the requested list or address.</string>
+    <string name="mdb_request">MDBList could not complete the request. Try again.</string>
+    <string name="mdb_load_settings">Torve could not read your saved MDBList connection.</string>
+    <string name="mdb_save_settings">Torve could not save the API key. Enter it again and save.</string>
+    <string name="mdb_update_list">Torve could not update this list. Try the action again.</string>
+</resources>

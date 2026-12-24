@@ -33,10 +33,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.torve.android.R
 import com.torve.android.ui.components.BackButton
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Charcoal
-import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.theme.Torve
 import com.torve.presentation.contentpolicy.SensitiveMaterialSettingsStep
 import com.torve.presentation.contentpolicy.SensitiveMaterialSettingsViewModel
@@ -81,7 +77,7 @@ fun SensitiveMaterialSettingsScreen(
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Charcoal),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -102,7 +98,7 @@ fun SensitiveMaterialSettingsScreen(
                     Text(
                         text = localizedUiText(it),
                         style = MaterialTheme.typography.bodySmall,
-                        color = Amber,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
                 state.error?.let {
@@ -153,7 +149,7 @@ private fun SensitiveMaterialOverviewStep(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Charcoal),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -188,7 +184,7 @@ private fun SensitiveMaterialOverviewStep(
                 Text(
                     text = stringResource(R.string.sensitive_material_locked_body),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Torve.colors.textTertiary,
+                    color = Torve.colors.textSecondary,
                 )
             }
         }
@@ -205,7 +201,7 @@ private fun SensitiveMaterialDobStep(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Charcoal),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -254,7 +250,7 @@ private fun SensitiveMaterialConfirmStep(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Charcoal),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),

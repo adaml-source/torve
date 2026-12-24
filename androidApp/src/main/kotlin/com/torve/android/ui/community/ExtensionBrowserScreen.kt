@@ -10,6 +10,7 @@ import com.torve.data.mdblist.RatingsEnricher
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material3.*
@@ -21,7 +22,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.torve.android.R
 import com.torve.android.ui.components.*
 import com.torve.android.ui.product.ProductPage
 import com.torve.data.addon.toMediaItem
@@ -40,6 +43,11 @@ import org.koin.compose.koinInject
 private data class BrowserCatalogue(val addon: InstalledAddon, val catalog: AddonCatalog) {
     val key get() = addon.manifest.catalogueShelfId(catalog)
     val title get() = "${addon.manifest.name} · ${catalog.name ?: catalog.id}"
+    val phoneTitle: String get() {
+        val name = catalog.name ?: catalog.id
+        val provider = addon.manifest.name
+        return if (name.equals(provider, true) || name.startsWith("$provider ", true)) name else title
+    }
 }
 
 private class BrowserPageCache : ViewModel() {
@@ -58,15 +66,17 @@ fun ExtensionBrowserScreen(initialShelfId: String = "", searchMode: Boolean = fa
     onBack: (() -> Unit)? = null, onMedia: (MediaItem) -> Unit, onManage: () -> Unit,
     ratings: RatingsEnricher = koinInject(), settings: SettingsViewModel = koinInject(), repository: AddonRepository = koinInject(),
     client: StremioAddonClient = koinInject(), ids: UserIdProvider = koinInject(),
-    policy: ContentPolicyRepository = koinInject(), contentFilter: ContentPolicyFilter = koinInject()) {
+    policy: ContentPolicyRepository = koinInject(), contentFilter: ContentPolicyFilter = koinInject(),
+    searchDraft: String = "") {
     val preferences by settings.state.collectAsState()
     val policyState by policy.state.collectAsState()
     key(preferences.personalDataUserId, searchMode, initialShelfId, mediaType) {
         val pageCache: BrowserPageCache = viewModel(key = "extension:${preferences.personalDataUserId}:$searchMode:$initialShelfId:$mediaType",
             factory = remember { viewModelFactory { initializer { BrowserPageCache() } } })
         var catalogues by remember { mutableStateOf<List<BrowserCatalogue>>(emptyList()) }
+        var cataloguesLoaded by remember { mutableStateOf(false) }
         var selected by rememberSaveable { mutableStateOf(initialShelfId.removePrefix("addon:")) }
-        var query by rememberSaveable { mutableStateOf("") }
+        var query by rememberSaveable(searchDraft) { mutableStateOf(searchDraft) }
         var submitted by rememberSaveable { mutableStateOf("") }
         var genre by rememberSaveable { mutableStateOf<String?>(null) }
         var skip by rememberSaveable { mutableIntStateOf(0) }
@@ -91,6 +101,7 @@ fun ExtensionBrowserScreen(initialShelfId: String = "", searchMode: Boolean = fa
                         (!searchMode || cat.extra.any { it.name == "search" }) && !AiRecommendationCatalogPolicy.isRemoved(cat.id, cat.name.orEmpty())
                 }.map { BrowserCatalogue(addon, it) } }
                 if (catalogues.none { it.key == selected }) selected = catalogues.firstOrNull()?.key.orEmpty()
+                cataloguesLoaded = true
             }
         }
         val current = catalogues.firstOrNull { it.key == selected }
@@ -128,19 +139,35 @@ fun ExtensionBrowserScreen(initialShelfId: String = "", searchMode: Boolean = fa
         }
         val allowed = contentFilter.filterItems(policyState, if (searchMode) ContentAccessContext.DIRECT_SEARCH else ContentAccessContext.ADDON_SHELF, values, ContentSourceType.ADDON).items
         CompositionLocalProvider(LocalCardStyle provides resolveCardStyle(preferences.cardStylePresets, null, preferences.globalDefaultPresetId), LocalRatingPrefs provides preferences.ratingPrefs) {
-            ProductPage(localizedUiText(if (searchMode) "Search" else "Catalogue"), onBack = onBack, actions = { PageGridMenu(grid) }) {
+            ProductPage(localizedUiText(if (searchMode) "Search" else "Catalogue"), onBack = onBack,
+                actions = { if (isTv || current != null) PageGridMenu(grid) }) {
+                if (!isTv && !cataloguesLoaded) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(20.dp))
+                    return@ProductPage
+                }
+                if (!isTv && catalogues.isEmpty() && searchMode && !preferences.tmdbCatalogueEnabled) {
+                    val enable: (() -> Unit)? = if (com.torve.data.addon.ExtensionRuntimePolicy.userMetadataOnly) null
+                        else ({ settings.setTmdbCatalogueEnabled(true) })
+                    PhoneCatalogueSetup(hasSearch = false, onEnable = enable, onManage = onManage,
+                        modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp))
+                    return@ProductPage
+                }
+                if (isTv || current != null)
                 Box(Modifier.padding(horizontal = 20.dp)) {
                     TextButton(onClick = { menu = true }, modifier = Modifier.focusRequester(entry)
                         .focusProperties { railFocusRequester?.let { left = it } }
-                        .onFocusChanged { if (it.isFocused) onEntryFocused(entry) }) { Text(localizedUiText(current?.title ?: "Choose a catalogue")) }
+                        .onFocusChanged { if (it.isFocused) onEntryFocused(entry) }) {
+                        Text(if (!isTv && current != null) current.phoneTitle else localizedUiText(current?.title ?: "Choose a catalogue"))
+                    }
                     DropdownMenu(menu, onDismissRequest = { menu = false }) { catalogues.forEach { value ->
-                        DropdownMenuItem(text = { Text(value.title) }, onClick = { selected = value.key; skip = 0; genre = null; menu = false })
+                        DropdownMenuItem(text = { Text(if (isTv) value.title else value.phoneTitle) }, onClick = { selected = value.key; skip = 0; genre = null; menu = false })
                     } }
                 }
-                if (current?.catalog?.extra?.any { it.name == "search" } == true) Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (isTv) com.torve.android.tv.components.TvClickToEditSearchField(query, { query = it }, Modifier.weight(1f))
-                    else OutlinedTextField(query, { query = it }, label = { Text(localizedUiText("Search this catalogue")) }, modifier = Modifier.weight(1f), singleLine = true)
-                    Button(onClick = { submitted = query.trim(); skip = 0; revision++ }, enabled = !busy && query.trim().length >= 2) { Text(localizedUiText("Search")) }
+                if (current?.catalog?.extra?.any { it.name == "search" } == true) {
+                    if (isTv) Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        com.torve.android.tv.components.TvClickToEditSearchField(query, { query = it }, Modifier.weight(1f))
+                        Button(onClick = { submitted = query.trim(); skip = 0; revision++ }, enabled = !busy && query.trim().length >= 2) { Text(localizedUiText("Search")) }
+                    } else PhoneCatalogueSearch(query, { query = it }, busy) { submitted = it; skip = 0; revision++ }
                 }
                 val genres = current?.catalog?.extra?.firstOrNull { it.name == "genre" }?.options.orEmpty()
                 if (genres.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -152,7 +179,13 @@ fun ExtensionBrowserScreen(initialShelfId: String = "", searchMode: Boolean = fa
                 if (catalogues.isEmpty()) {
                     Text(localizedUiText(if (searchMode) "No installed catalogue supports search." else "No catalogue is installed."), Modifier.padding(20.dp))
                     TextButton(onClick = onManage, modifier = Modifier.padding(horizontal = 20.dp)) { Text(localizedUiText("Manage extensions")) }
-                } else if (!busy && allowed.isEmpty() && error == null) Text(localizedUiText(if ((searchMode || requiredSearch) && submitted.isBlank()) "Enter a search to see titles from this catalogue." else "No titles to show."), Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else if (!busy && allowed.isEmpty() && error == null) {
+                    val needsSearch = (searchMode || requiredSearch) && submitted.isBlank()
+                    if (!needsSearch || isTv || query.trim().length < 2) Text(
+                        if (!isTv && needsSearch) stringResource(R.string.phone_setup_minimum)
+                        else localizedUiText(if (needsSearch) "Enter a search to see titles from this catalogue." else "No titles to show."),
+                        Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 LazyVerticalGrid(GridCells.Fixed(grid.adaptiveColumns()), Modifier.weight(1f), contentPadding = PaddingValues(20.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     items(allowed, key = { "${it.type}:${it.id}" }) { item -> PosterCard(item, { onMedia(item) }, fillCell = true) }

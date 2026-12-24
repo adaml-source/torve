@@ -108,13 +108,13 @@ fun StreamPickerSheet(
     val sortedStreams = remember(filteredStreams, activeSortMode) {
         sortStreamResults(filteredStreams, activeSortMode)
     }
-    val groups = remember(filteredStreams, startupCandidates) {
-        groupPlaybackOptionStreams(filteredStreams, startupCandidates)
+    val groups = remember(filteredStreams, startupCandidates, languagePicker) {
+        groupPlaybackOptionStreams(filteredStreams, startupCandidates, languagePicker::canRecommend)
     }
     val startupCandidateMap = remember(startupCandidates) {
         startupCandidates.associateBy { it.streamKey }
     }
-    val recommended = filteredStreams.firstOrNull()?.takeUnless { downloadOnly }
+    val recommended = filteredStreams.firstOrNull(languagePicker::canRecommend)?.takeUnless { downloadOnly }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -166,19 +166,20 @@ fun StreamPickerSheet(
             ) {
                 if (filteredStreams.isEmpty() && streams.isNotEmpty() && !isResolving &&
                     !languagePicker.checking && !isLoadingMoreSources) {
+                    val languageOnly = languagePicker.effectiveLanguage.isNotBlank() && languagePicker.provider == "ALL"
                     val notice = com.torve.presentation.detail.SourceLookupPresentation.notice(
                         streams.size, 0, false, 0, null, sourceStatistics, false)
                     if (notice != null) item {
                         Text(localizedUiText(notice.title), style = MaterialTheme.typography.titleMedium, color = Snow)
-                        Text(localizedUiText(notice.detail), color = Silver, modifier = Modifier.padding(vertical = 10.dp))
+                        Text(if (languageOnly) stringResource(R.string.picker_language_unconfirmed) else localizedUiText(notice.detail),
+                            color = Silver, modifier = Modifier.padding(vertical = 10.dp))
                         Button(onClick = {
                             languagePicker.language = ""
                             languagePicker.provider = "ALL"
                         }, colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian)) {
-                            Text(localizedUiText(notice.action))
+                            Text(if (languageOnly) stringResource(R.string.picker_language_once) else localizedUiText(notice.action))
                         }
                     }
-                    return@LazyColumn
                 }
                 if (streams.isNotEmpty()) item {
                     SourceLanguageControls(languagePicker, textColor = Silver, extraFilter = {
@@ -240,7 +241,7 @@ fun StreamPickerSheet(
                 if (isResolving || isLoadingMoreSources) {
                     item {
                         DetailPlaybackReadinessCard(
-                            streams = streams,
+                            streams = filteredStreams,
                             startupCandidates = startupCandidates,
                             startupStatus = playbackStartupStatus,
                             isLoadingStreams = false,
@@ -307,7 +308,7 @@ fun StreamPickerSheet(
                         items(sortedStreams) { stream ->
                             StreamItem(
                                 stream = stream,
-                                startupCandidate = startupCandidateMap[stream.streamUiKey()],
+                                startupCandidate = startupCandidateMap[stream.streamUiKey()]?.takeIf { languagePicker.canRecommend(stream) },
                                 usenetRowState = stream.accelerationSourceKey?.let(usenetCandidates::get),
                                 onClick = { languagePicker.select(stream, onStreamSelected) },
                                 onDownload = onDownload?.takeUnless { downloadOnly }?.let { action -> { action(stream) } },
@@ -319,7 +320,7 @@ fun StreamPickerSheet(
                         items(group.items) { stream ->
                             StreamItem(
                                 stream = stream,
-                                startupCandidate = startupCandidateMap[stream.streamUiKey()],
+                                startupCandidate = startupCandidateMap[stream.streamUiKey()]?.takeIf { languagePicker.canRecommend(stream) },
                                 usenetRowState = stream.accelerationSourceKey?.let(usenetCandidates::get),
                                 onClick = { languagePicker.select(stream, onStreamSelected) },
                                 onDownload = onDownload?.takeUnless { downloadOnly }?.let { action -> { action(stream) } },

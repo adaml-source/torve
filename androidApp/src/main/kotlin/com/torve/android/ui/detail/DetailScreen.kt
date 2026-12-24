@@ -1,8 +1,12 @@
 package com.torve.android.ui.detail
 
+import com.torve.android.ui.navigation.guestMoviePresentation
+
 import com.torve.android.ui.community.parityLabel as localizedUiText
 
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -172,6 +176,7 @@ fun DetailScreen(
     type: String,
     id: Int,
     extensionSeedJson: String? = null,
+    guestExtensionMovie: Boolean = false,
     detailSelection: MediaItem? = null,
     accessTier: AccessTier = AccessTier.FREE,
     onLockedFeatureClick: (PremiumFeature) -> Unit = {},
@@ -182,6 +187,7 @@ fun DetailScreen(
     onSettingsClick: (() -> Unit)? = null,
     onSeerrSetup: (() -> Unit)? = null,
     onDevicesClick: (() -> Unit)? = null,
+    onWatchlistSignIn: (() -> Unit)? = null,
     onCollectionsClick: ((MediaItem) -> Unit)? = null,
     onOpenAddonCatalog: (() -> Unit)? = null,
     onOpenTraktLists: (() -> Unit)? = null,
@@ -208,7 +214,13 @@ fun DetailScreen(
     // background poll).
     com.torve.android.ui.components.LanAvailabilityBootstrap()
     val coroutineScope = rememberCoroutineScope()
-    val state by viewModel.state.collectAsState()
+    val collectedDetail = viewModel.state.collectAsState()
+    val presentedDetail = remember(collectedDetail, guestExtensionMovie) {
+        androidx.compose.runtime.derivedStateOf {
+            collectedDetail.value.guestMoviePresentation(guestExtensionMovie)
+        }
+    }
+    val state = presentedDetail.value
     var cinematicLogoUrl by remember(type, id) { mutableStateOf<String?>(null) }
     LaunchedEffect(state.mediaItem?.id, state.mediaItem?.logoUrl) {
         val item = state.mediaItem ?: return@LaunchedEffect
@@ -238,6 +250,23 @@ fun DetailScreen(
     var seerrRequestSeason by remember(type, id, settingsState.personalDataUserId, seerrAllowed) { mutableStateOf<Int?>(null) }
     val runtimeFilterFeedbackEnabled = true
     val watchlistState by watchlistViewModel.state.collectAsState()
+    var showWatchlistSignIn by remember(type, id, extensionSeedJson) { mutableStateOf(false) }
+    if (showWatchlistSignIn && onWatchlistSignIn != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showWatchlistSignIn = false },
+            text = { Text(stringResource(R.string.watchlist_sign_in_reason)) },
+            confirmButton = {
+                TextButton(onClick = { showWatchlistSignIn = false; onWatchlistSignIn() }) {
+                    Text(stringResource(R.string.login_sign_in))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWatchlistSignIn = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
     val favoritesState by mediaFavoritesRepository.state.collectAsState()
     val addonState by addonViewModel.state.collectAsState()
     val hasEnabledStreamAddon = remember(addonState.addons) {
@@ -672,6 +701,11 @@ fun DetailScreen(
     val reduceArtworkMotion = com.torve.android.tv.settings.rememberTvReduceMotionPreference()
     val heroHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.34f).coerceIn(180.dp, 330.dp)
     var primaryActionAboveViewport by remember(type, id) { mutableStateOf(false) }
+    val headerHeightPx = with(LocalDensity.current) { 68.dp.roundToPx() + WindowInsets.statusBars.getTop(this) }
+    val stickyPlayItem = state.mediaItem?.takeIf {
+        !isTvDevice && primaryActionAboveViewport && (it.imdbId != null || it.tmdbId != null) &&
+            !state.showStreamPicker && sourcePickerState == null && !showActionSheet
+    }
     LaunchedEffect(state.returnToPrimaryRequestId) { if (state.returnToPrimaryRequestId > 0) detailScrollState.scrollTo(0) }
 
 
@@ -679,7 +713,23 @@ fun DetailScreen(
         LocalCardStyle provides defaultCardStyle,
         LocalRatingPrefs provides settingsState.ratingPrefs,
     ) {
+        // The provider content can recompose independently after extension metadata arrives.
+        // Observe the projection here so this branch cannot retain the initial Loading snapshot.
+        @Suppress("NAME_SHADOWING")
+        val state = presentedDetail.value
         Box(modifier = Modifier.fillMaxSize()) {
+            // Floating back button — always visible regardless of scroll position
+            FloatingBackButton(
+                onBack = onBack,
+                label = stringResource(R.string.common_back_cd),
+                compact = true,
+                modifier = Modifier
+                    .zIndex(20f)
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 12.dp, top = 10.dp),
+            )
+
         when {
             state.isLoading -> {
                 val launchArtwork = com.torve.android.ui.components.ContentLaunchArtworkStore.current
@@ -736,8 +786,7 @@ fun DetailScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(detailScrollState)
-                        .navigationBarsPadding(),
+                        .phoneDetailViewport(detailScrollState, stickyPlayItem != null),
                 ) {
                     // ── Immersive Backdrop ──
                     Box(
@@ -764,7 +813,6 @@ fun DetailScreen(
                         Box(Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp, vertical = 10.dp)) {
                             com.torve.android.ui.product.ArtworkTitle(item, logoUrl = cinematicLogoUrl, onDarkArtwork = false)
                         }
-                        // Back button removed — floating version below
                     }
 
                     // ── Content Section ──
@@ -837,8 +885,8 @@ fun DetailScreen(
                                 },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp).testTag("detail_primary_play")
-                                    .onGloballyPositioned { primaryActionAboveViewport = it.boundsInRoot().bottom <= 0f },
+                                    .heightIn(min = 48.dp).testTag("detail_primary_play")
+                                    .onGloballyPositioned { primaryActionAboveViewport = it.boundsInRoot().bottom <= headerHeightPx },
                                 enabled = !state.isLoadingStreams && !state.isResolving && !openingSources,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary.copy(alpha = .18f),
@@ -875,7 +923,7 @@ fun DetailScreen(
                             }
 
                             }
-                            if (state.isLoadingStreams || state.isResolving || state.streams.isNotEmpty()) {
+                            if (!state.showStreamPicker && (state.isLoadingStreams || state.isResolving || state.streams.isNotEmpty())) {
                                 Spacer(Modifier.height(10.dp))
                                 DetailPlaybackReadinessCard(
                                     streams = state.streams,
@@ -926,6 +974,8 @@ fun DetailScreen(
                                         onClick = {
                                             if (watchlistEditLocked) {
                                                 onLockedFeatureClick(PremiumFeature.WATCHLIST_EDIT)
+                                            } else if (onWatchlistSignIn != null && users.currentDataUserIdOrNull() == null) {
+                                                showWatchlistSignIn = true
                                             } else {
                                                 state.mediaItem?.let { watchlistViewModel.toggleWatchlist(it) }
                                             }
@@ -1318,8 +1368,16 @@ fun DetailScreen(
                             }
                         }
 
-                        Spacer(Modifier.height(88.dp))
+                        Spacer(Modifier.height(if (stickyPlayItem != null) 12.dp else 88.dp))
                     }
+                }
+                if (!isTvDevice) {
+                    val threshold = with(LocalDensity.current) { heroHeight.roundToPx() } - headerHeightPx
+                    val showHeader by remember(detailScrollState, threshold) {
+                        androidx.compose.runtime.derivedStateOf { detailScrollState.value >= threshold.coerceAtLeast(1) }
+                    }
+                    if (showHeader) PhoneDetailHeader(item.title,
+                        Modifier.align(Alignment.TopCenter).zIndex(18f))
                 }
 
                 // Auto-play message snackbar
@@ -1636,30 +1694,10 @@ fun DetailScreen(
                 )
             }
 
-            // Floating back button — always visible regardless of scroll position
-            FloatingBackButton(
-                onBack = onBack,
-                label = stringResource(R.string.common_back_cd),
-                compact = true,
-                modifier = Modifier
-                    .zIndex(20f)
-                    .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .padding(start = 12.dp, top = 10.dp),
-            )
-
             // Keep the primary action reachable on long mobile detail pages.
             // The in-content button remains the explanatory first action; this
             // compact duplicate only appears once that area has scrolled away.
-            val stickyPlayItem = state.mediaItem
-            if (
-                !isTvDevice &&
-                primaryActionAboveViewport &&
-                stickyPlayItem != null && (stickyPlayItem.imdbId != null || stickyPlayItem.tmdbId != null) &&
-                !state.showStreamPicker &&
-                sourcePickerState == null &&
-                !showActionSheet
-            ) {
+            if (stickyPlayItem != null) {
                 Button(
                     onClick = {
                         if (streamPlaybackLocked) {
@@ -1683,7 +1721,7 @@ fun DetailScreen(
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                         .widthIn(max = 960.dp)
                         .fillMaxWidth()
-                        .height(52.dp),
+                        .height(PhoneDetailFooter - 24.dp),
                     enabled = !state.isLoadingStreams && !state.isResolving && !openingSources,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Amber,
@@ -1877,3 +1915,22 @@ private fun ErrorMessage(message: String, modifier: Modifier = Modifier) {
  * progress (not error): the cloud download is working, we'll auto-retry once,
  * and the user can nudge a retry manually if the auto-retry also 504s.
  */
+
+// The pinned play button is 52 dp high with 12 dp of separation on each side.
+internal val PhoneDetailFooter = 76.dp
+
+internal fun Modifier.phoneDetailViewport(scroll: androidx.compose.foundation.ScrollState, pinned: Boolean): Modifier =
+    (if (pinned) navigationBarsPadding().padding(bottom = PhoneDetailFooter).verticalScroll(scroll)
+     else verticalScroll(scroll).navigationBarsPadding())
+
+@Composable
+internal fun PhoneDetailHeader(title: String, modifier: Modifier = Modifier) {
+    // Surface also intercepts touches so an episode cannot be opened through the header.
+    androidx.compose.material3.Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.background) {
+        Box(Modifier.statusBarsPadding().height(68.dp).padding(start = 72.dp, end = 16.dp),
+            contentAlignment = Alignment.CenterStart) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

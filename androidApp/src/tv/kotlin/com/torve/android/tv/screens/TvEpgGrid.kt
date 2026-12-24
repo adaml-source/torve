@@ -57,6 +57,17 @@ internal fun LiveText(value: String, size: Int = 12, color: Color = Color.White,
         maxLines = lines, lineHeight = (size + 3).sp, overflow = TextOverflow.Ellipsis)
 }
 
+/** A channel name that scrolls sideways while its row is focused, but only if it does not fit. */
+@Composable
+internal fun LiveName(value: String, size: Int, color: Color, focused: Boolean, modifier: Modifier = Modifier, lines: Int = 1) {
+    var cut by remember(value, size, lines) { mutableStateOf(false) }
+    val scroll = focused && cut
+    Text(value, if (scroll) modifier.basicMarquee(iterations = 3, initialDelayMillis = 700, velocity = 40.dp) else modifier,
+        color, size.sp, fontWeight = FontWeight.SemiBold, maxLines = if (scroll) 1 else lines, lineHeight = (size + 3).sp,
+        softWrap = !scroll, overflow = if (scroll) TextOverflow.Clip else TextOverflow.Ellipsis,
+        onTextLayout = { if (!scroll) cut = it.hasVisualOverflow })
+}
+
 @Composable
 internal fun LiveLogo(station: Channel, title: String, modifier: Modifier = Modifier) {
     val logo = station.tvgLogo?.takeIf(String::isNotBlank)
@@ -78,15 +89,15 @@ private fun LiveStation(station: Channel, display: TvChannelPresentation, number
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             val label = display.format.orEmpty()
-            LiveText(display.title, if (sparse) 14 else 13,
-                if (sparse && focused) liveGold else Color.White, bold = true, lines = if (label.isBlank() && !sparse) 2 else 1)
+            LiveName(display.title, if (sparse) 14 else 13,
+                if (sparse && focused) liveGold else Color.White, focused, lines = if (label.isBlank() && !sparse) 2 else 1)
             if (!sparse && label.isNotBlank()) LiveText(label, 10, liveGray)
         }
         if (favorite) Icon(Icons.Default.Star, localizedUiText("Favorites"), Modifier.size(12.dp), tint = liveGold)
     }
 }
 
-// Shared geometry for the header and the seven visible station rows.
+// Shared geometry for the header and the visible station rows.
 private val listInset = 12.dp
 private val listStation = 181.dp
 private const val nowWeight = .62f
@@ -170,8 +181,12 @@ private fun LiveProgramme(cell: EpgWindowCell, selected: Boolean, now: Long, loa
             verticalAlignment = Alignment.CenterVertically) {
             if (selected && cellWidth > 83.dp && current) Icon(Icons.Default.PlayArrow, null, Modifier.size(17.dp), fg)
             Column {
-                LiveText(programme?.title ?: localizedUiText(if (loading) "Loading schedule" else "No listings"), 12,
-                    if (programme != null || selected) fg else liveGray, bold = selected)
+                val label = programme?.title ?: localizedUiText(if (loading) "Loading schedule" else "No listings")
+                val compactGap = programme == null && cellWidth < 92.dp
+                LiveText(if (compactGap) "\u2014" else label, 12,
+                    if (programme != null || selected) fg else liveGray,
+                    if (compactGap) Modifier.clearAndSetSemantics { contentDescription = label } else Modifier,
+                    bold = selected)
                 if (programme != null) LiveText(if (cellWidth < 100.dp) liveClock(programme.startTime) else programme.rangeLabel(),
                     10, if (selected) liveBase else liveGray)
             }
@@ -223,16 +238,6 @@ internal fun TvEpgGrid(
             withFrameNanos { }
             requester.requestFocus()
         }
-    }
-    LaunchedEffect(row, channels.size, sparse, showGuide) {
-        if (target == null) return@LaunchedEffect
-        val first = list.firstVisibleItemIndex
-        val start = when {
-            row < first -> row
-            row >= first + 7 -> row - 6
-            else -> first
-        }.coerceIn(0, (channels.size - 7).coerceAtLeast(0))
-        if (first != start || list.firstVisibleItemScrollOffset != 0) list.scrollToItem(start)
     }
     Column(modifier.focusRequester(requester).onFocusChanged {
         focused = it.isFocused
@@ -294,7 +299,24 @@ internal fun TvEpgGrid(
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val px = constraints.maxHeight
             val density = LocalDensity.current
+            // Seven rows fit the full guide. Reserve room for two text lines
+            // per row when playback controls or larger type reduce capacity.
+            val rowMinPx = with(density) { (32.sp.toPx() + 2.dp.toPx()).toInt().coerceAtLeast(1) }
+            val capacity = (px / rowMinPx).coerceIn(1, 7)
+            LaunchedEffect(row, channels.size, capacity, sparse, showGuide) {
+                val first = list.firstVisibleItemIndex
+                val start = tvGuideFirstRow(row, first, channels.size, capacity)
+                if (first != start || list.firstVisibleItemScrollOffset != 0) list.scrollToItem(start)
+            }
             val width = maxWidth - stationWidth
+            // The marker is visible through row gutters. Opaque cells protect their
+            // titles, times and selected-state contrast as the marker moves.
+            if (showGuide && fraction in 0f..1f) {
+                val marker = (stationWidth + width * fraction - 1.5.dp).coerceIn(stationWidth, maxWidth - 3.dp)
+                Box(Modifier.offset(x = marker).testTag("epg_current_time_line")
+                    .fillMaxHeight().width(3.dp).background(Color.Black.copy(alpha = .4f))
+                    .padding(horizontal = .6.dp).background(liveGold))
+            }
             LazyColumn(state = list, userScrollEnabled = false,
                 modifier = Modifier.fillMaxSize().testTag("channels-row-viewport")) {
                 itemsIndexed(channels, key = { _, item -> tvChannelBrowseKey(item.channel) }) { index, item ->
@@ -305,7 +327,7 @@ internal fun TvEpgGrid(
                     }
                     val number = station.channelNumber ?: index + 1
                     val favorite = stableChannelId(station) in favoriteIds
-                    val height = with(density) { (px / 7 + if (index % 7 < px % 7) 1 else 0).toDp() }
+                    val height = with(density) { (px / capacity + if (index % capacity < px % capacity) 1 else 0).toDp() }
                     Box(Modifier.fillMaxWidth().height(height)) {
                         if (showGuide) {
                             val cells = remember(schedule, windowStartMs) { buildWindowCells(schedule, windowStartMs, windowEndMs) }
@@ -328,12 +350,6 @@ internal fun TvEpgGrid(
                             .fillMaxWidth(if (showGuide) .195f else 1f).height(1.dp).background(liveRule))
                     }
                 }
-            }
-            if (showGuide && fraction in 0f..1f) {
-                val marker = (stationWidth + width * fraction - 1.5.dp).coerceIn(stationWidth, maxWidth - 3.dp)
-                Box(Modifier.offset(x = marker).testTag("epg_current_time_line")
-                    .fillMaxHeight().width(3.dp).background(Color.Black.copy(alpha = .4f))
-                    .padding(horizontal = .6.dp).background(liveGold))
             }
         }
     }

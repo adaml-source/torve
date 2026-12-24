@@ -102,6 +102,10 @@ import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.theme.Steel
 import com.torve.android.ui.theme.Torve
 import com.torve.domain.model.forAvailableCardRatings
+import com.torve.domain.model.RatingDisplayPrefs
+import com.torve.domain.model.RatingSource
+import com.torve.domain.model.calculateTorveScore
+import com.torve.domain.model.hasValueFor
 import com.torve.domain.model.CardOverlayPosition
 import com.torve.domain.model.CardOrientation
 import com.torve.domain.model.CardStyle
@@ -210,7 +214,9 @@ fun PosterCard(
         com.torve.domain.model.RatingSource.IMDB in rawRatingPrefs.enabledProviders
     ) rememberRatedPoster(item, loader) else item
     val effectiveRatings = ratedItem.ratings.withFallbackTmdbScore(item.rating)
-    val ratingPrefs = rawRatingPrefs.forAvailableCardRatings(effectiveRatings ?: MediaRatings())
+    val ratingPrefs = remember(rawRatingPrefs, effectiveRatings) {
+        rawRatingPrefs.posterProviders(effectiveRatings ?: MediaRatings())
+    }
 
     // Hover / Focus zoom
     var isFocused by remember { mutableStateOf(false) }
@@ -989,4 +995,19 @@ fun LiveDot(modifier: Modifier = Modifier) {
             .clip(CircleShape)
             .background(Color.Red.copy(alpha = alpha)),
     )
+}
+
+// Keep the external-first ordering and TMDB fallback. A computed score has no raw
+// provider value, so insert it only for opted-in mobile posters, before applying the cap.
+private fun RatingDisplayPrefs.posterProviders(ratings: MediaRatings): RatingDisplayPrefs {
+    val external = forAvailableCardRatings(ratings)
+    if (!com.torve.android.BuildConfig.FLAVOR.endsWith("Mobile", ignoreCase = true) ||
+        !showTorveScoreOnCards || RatingSource.TORVE !in enabledProviders || maxRatingsOnCard <= 0
+    ) return external
+    val weights = torveWeights.filterKeys { ratings.hasValueFor(it) }
+    if (calculateTorveScore(ratings, weights) == null) return external
+    val position = providerOrder.takeWhile { it != RatingSource.TORVE }.count { it in external.enabledProviders }
+    val ordered = external.enabledProviders.toMutableList().apply { add(position, RatingSource.TORVE) }
+    return external.copy(enabledProviders = ordered, providerOrder = ordered,
+        torveWeights = weights, maxRatingsOnCard = maxRatingsOnCard.coerceAtMost(ordered.size))
 }

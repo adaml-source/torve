@@ -375,7 +375,7 @@ private fun DownloadCard(
                 when (download.status) {
                     DownloadStatus.COMPLETED -> {
                         if (download.filePath != null) {
-                            IconButton(onClick = onPlay, modifier = Modifier.size(36.dp)) {
+                            IconButton(onClick = onPlay, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     Icons.Rounded.PlayArrow,
                                     contentDescription = stringResource(R.string.common_play),
@@ -386,7 +386,7 @@ private fun DownloadCard(
                         }
                     }
                     DownloadStatus.DOWNLOADING -> {
-                        IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onPause, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 Icons.Rounded.Pause,
                                 contentDescription = stringResource(R.string.common_pause),
@@ -396,7 +396,7 @@ private fun DownloadCard(
                         }
                     }
                     DownloadStatus.PAUSED, DownloadStatus.PENDING -> {
-                        IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onResume, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 Icons.Rounded.PlayArrow,
                                 contentDescription = stringResource(R.string.download_resume),
@@ -407,7 +407,7 @@ private fun DownloadCard(
                     }
                     else -> {}
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                     Icon(
                         Icons.Rounded.Delete,
                         contentDescription = stringResource(R.string.common_delete),

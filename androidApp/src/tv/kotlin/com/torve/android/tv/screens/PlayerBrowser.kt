@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.torve.android.R
 import com.torve.android.epg.EpgWarmupWorker
 import com.torve.android.tv.components.tvSettingsLabel as tr
+import com.torve.android.tv.tvSafeArea
 import com.torve.domain.model.*
 import com.torve.presentation.channels.*
 import kotlinx.coroutines.*
@@ -65,20 +66,28 @@ private fun ProgressLine(show: EpgProgramme, now: Long, modifier: Modifier, sele
 
 @Composable
 private fun Hints(vararg keys: Pair<String, String>) {
+    val translated = keys.map { (key, action) -> tr(key) to tr(action) }
+    ResolvedHints(*translated.toTypedArray())
+}
+
+@Composable
+private fun ResolvedHints(vararg keys: Pair<String, String>) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         keys.forEach { (key, action) ->
-            LiveText(tr(key), 11, modifier = Modifier.background(liveRule, RoundedCornerShape(4.dp)).padding(6.dp,2.dp), bold = true)
-            LiveText(tr(action), 11, liveGray, Modifier.padding(end=8.dp))
+            LiveText(key, 11, modifier = Modifier.background(liveRule, RoundedCornerShape(4.dp)).padding(6.dp,2.dp), bold = true)
+            LiveText(action, 11, liveGray, Modifier.padding(end=8.dp))
         }
     }
 }
 
 @Composable
 internal fun PlayerStationBanner(item: EnrichedChannel, number: Int, now: Long, replay: Boolean, loading: Boolean) {
+    val safe = tvSafeArea()
     val show = item.currentProgramme
     val station = remember(item.channel) { tvChannelPresentation(item.channel) }
     Column(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, .43f to Color.Transparent,
-        .72f to liveBase.copy(alpha=.86f), 1f to liveBase)).padding(horizontal=36.dp,vertical=22.dp),
+        .72f to liveBase.copy(alpha=.86f), 1f to liveBase)).padding(
+            horizontal = maxOf(36.dp, safe.horizontal), vertical = maxOf(22.dp, safe.vertical)),
         verticalArrangement = Arrangement.Bottom) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -86,14 +95,14 @@ internal fun PlayerStationBanner(item: EnrichedChannel, number: Int, now: Long, 
                 LiveText((item.channel.channelNumber ?: number).toString(),13,liveGray,Modifier.padding(top=6.dp))
             }
             Column(Modifier.weight(2f).padding(horizontal=20.dp)) {
-                LiveText(listOfNotNull(station.title, station.format, if (replay) tr("Replay") else null).joinToString("   ·   "),16,liveGold,bold=true)
-                LiveText(show?.title ?: tr(if(loading) "Loading guide…" else "No listing available"),25,bold=true)
+                LiveText(listOfNotNull(station.title, station.format, if (replay) stringResource(R.string.ui_text_c8dae6371b33) else null).joinToString("   ·   "),16,liveGold,bold=true)
+                LiveText(show?.title ?: if (loading) stringResource(R.string.tv_iptv_loading_epg) else "No listing available",25,bold=true)
                 (show?.subTitle?.takeIf(String::isNotBlank) ?: show?.description)?.let { LiveText(it,14,liveGray) }
             }
             if (!replay) item.nextProgramme?.let {
                 Spacer(Modifier.size(1.dp,65.dp).background(Color.White.copy(alpha=.25f)))
                 Column(Modifier.weight(1f).padding(start=20.dp)) {
-                    LiveText(tr("Up next"),13,liveGray,bold=true)
+                    LiveText("Up next",13,liveGray,bold=true)
                     LiveText(it.title,17,bold=true)
                     LiveText(it.rangeLabel(),13,liveGray)
                 }
@@ -106,11 +115,20 @@ internal fun PlayerStationBanner(item: EnrichedChannel, number: Int, now: Long, 
                 val fraction=((now-show.startTime).toFloat()/(show.endTime-show.startTime).coerceAtLeast(1)).coerceIn(0f,1f)
                 LiveText(liveClock(show.startTime),12,liveGray)
                 if (fraction in 0.10f..0.74f) LiveText(liveClock(now),12,liveGold,Modifier.offset(x=maxWidth*fraction-15.dp),true)
-                LiveText(tr(show.relativeTime(now))+"   ·   "+liveClock(show.endTime),12,liveGray,Modifier.align(Alignment.TopEnd))
+                val timing = if (now >= show.endTime) stringResource(R.string.ui_text_7804f7a79a9e) else show.relativeTime(now)
+                LiveText(timing + "   ·   " + liveClock(show.endTime),12,liveGray,Modifier.align(Alignment.TopEnd))
             }
         }
         Spacer(Modifier.height(15.dp))
-        Hints("↑ ↓" to "Switch channel", "OK" to "Controls", "Hold OK" to "Channels", "→" to "Guide", "Back" to "Hide")
+        // The first channel change must not build the settings translation
+        // catalogs on the UI thread. Resolve the same fixed labels directly.
+        ResolvedHints(
+            "↑ ↓" to stringResource(R.string.ui_text_716970972267),
+            stringResource(R.string.ui_text_565339bc4d33) to "Controls",
+            "Hold OK" to stringResource(R.string.parity_4c8906cf76f5),
+            "→" to stringResource(R.string.ui_text_8dd65d0952ed),
+            stringResource(R.string.tv_browse_back) to stringResource(R.string.common_hide),
+        )
     }
 }
 
@@ -289,6 +307,10 @@ internal fun PlayerBrowser(
             Pane.ROWS -> if (row!=null) choose(row.channel) else openGroups()
         }
     }
+    // Full-screen playback sits outside TvScaffold. Keep artwork full bleed and
+    // reserve the same five percent only for labels, focus borders and progress.
+    val safe = tvSafeArea()
+    val edge = maxOf(32.dp, safe.horizontal)
     val top = if (guide) liveBase else Color.Transparent
     Column(Modifier.fillMaxSize().background(if (guide) Brush.horizontalGradient(0f to top,.48f to top,.78f to Color.Transparent)
         else Brush.horizontalGradient(listOf(Color.Transparent,Color.Transparent)))
@@ -327,7 +349,7 @@ internal fun PlayerBrowser(
             onClick { select();true }
         }) {
         @Composable fun bar(indices:IntRange) {
-            Row(Modifier.fillMaxWidth().height(if(indices.first==0) 58.dp else 34.dp),
+            Row(Modifier.fillMaxWidth().heightIn(min = if (indices.first == 0) 36.dp else 34.dp),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(19.dp)) {
                 for (i in indices) {
                     val focus=pane==Pane.TOOLS && i==tool
@@ -346,9 +368,9 @@ internal fun PlayerBrowser(
                 else LiveText(SimpleDateFormat("EEE, d MMM",Locale.getDefault()).format(Date(start)),13,liveGray)
             }
         }
-        Box(Modifier.padding(horizontal=32.dp)) { bar(0..2) }
+        Box(Modifier.padding(start = edge, end = edge, top = safe.vertical)) { bar(0..2) }
         if (guide) {
-            Column(Modifier.fillMaxWidth().height(114.dp).background(Brush.verticalGradient(listOf(Color.Transparent,liveBase))).padding(horizontal=34.dp),
+            Column(Modifier.fillMaxWidth().height(114.dp).background(Brush.verticalGradient(listOf(Color.Transparent,liveBase))).padding(horizontal = maxOf(34.dp, edge)),
                 verticalArrangement=Arrangement.Center) {
                 row?.let {
                     LiveText(listOfNotNull(tvChannelPresentation(it.channel).title,show?.rangeLabel(),show?.relativeTime(now)).joinToString("    ·    "),14,liveGold,Modifier.fillMaxWidth(.65f),true)
@@ -356,7 +378,7 @@ internal fun PlayerBrowser(
                     LiveText(show?.subTitle?.takeIf(String::isNotBlank) ?: show?.description.orEmpty(),13,liveGray,Modifier.fillMaxWidth(.63f),lines=2)
                 }
             }
-            Column(Modifier.fillMaxWidth().weight(1f).background(liveBase).padding(horizontal=31.dp)) {
+            Column(Modifier.fillMaxWidth().weight(1f).background(liveBase).padding(horizontal = edge)) {
                 bar(3..7)
                 if (row!=null) TvEpgGrid(rows,schedules,playlist,start,end,now,true,false,checking,
                     remember(state.favorites){state.favorites.mapTo(mutableSetOf()){stableChannelId(it)}},
@@ -364,10 +386,10 @@ internal fun PlayerBrowser(
                 else LiveText(tr(if(reading) "Loading channels…" else "No channels in this group"),16,liveGray)
             }
         } else {
-            Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal=32.dp)) {
+            Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = edge)) {
                 Column(Modifier.fillMaxWidth(.485f)) {
                     Row(Modifier.height(43.dp),verticalAlignment=Alignment.CenterVertically) {
-                        LiveText(tr("Channel"),12,liveGray,Modifier.width(169.dp).padding(start=10.dp))
+                        LiveText(tr("Channel"),12,liveGray,Modifier.width(189.dp).padding(start=10.dp))
                         LiveText(tr("On now"),12,liveGray)
                     }
                     if(rows.isEmpty()) LiveText(tr(if(reading) "Loading channels…" else "No channels in this group"),16)
@@ -384,7 +406,7 @@ internal fun PlayerBrowser(
                                 if (playing) Icon(Icons.Default.VolumeUp,null,Modifier.width(38.dp).height(17.dp),liveGold)
                                 else LiveText((r.channel.channelNumber ?: i+1).toString(),11,liveGray,Modifier.width(38.dp))
                                 LiveLogo(r.channel,display.title,Modifier.width(39.dp))
-                                Column(Modifier.width(76.dp).padding(start=8.dp)) {
+                                Column(Modifier.width(92.dp).padding(start=8.dp)) {
                                     LiveText(display.title,13,bold=true,lines=if (display.format==null) 2 else 1)
                                     display.format?.let { LiveText(it,10,liveGray) }
                                 }
@@ -419,7 +441,7 @@ internal fun PlayerBrowser(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().background(liveBase).padding(horizontal=32.dp).height(40.dp),verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().background(liveBase).padding(start = edge, end = edge, bottom = safe.vertical).heightIn(min = 26.dp),verticalAlignment=Alignment.CenterVertically) {
             if(pane==Pane.TOOLS) Hints("OK" to "Select","Back" to "Return")
             else if(guide) Hints("OK" to (if(show!=null && now !in show.startTime until show.endTime) "Options" else "Watch live"),"← →" to "Browse time","Menu" to "Options","Back" to "Channels")
             else Hints("OK" to "Watch live","←" to "Groups","→" to "Guide","Menu" to "Options","Back" to "Full screen")
@@ -428,7 +450,8 @@ internal fun PlayerBrowser(
         }
     }
     if(pane==Pane.GROUPS) Column(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.48f))) {
-        Column(Modifier.fillMaxHeight().width(345.dp).background(liveBase).padding(28.dp)) {
+        Column(Modifier.fillMaxHeight().width(345.dp).background(liveBase)
+            .padding(start = edge, end = 28.dp, top = maxOf(28.dp, safe.vertical), bottom = maxOf(28.dp, safe.vertical))) {
             LiveText(tr("Groups"),23,bold=true)
             Spacer(Modifier.height(16.dp))
             LazyColumn(state=groupList,modifier=Modifier.weight(1f),userScrollEnabled=false) {

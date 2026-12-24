@@ -229,18 +229,31 @@ fun TorveTheme(
         ThemeMode.DARK -> true
     }
 
-    val colorScheme = if (isDark) DarkColorScheme else LightColorScheme
+    // Keep TV's existing panel palette. Phone captions also sit on elevated controls.
+    val mobile = com.torve.android.BuildConfig.FLAVOR.endsWith("Mobile", ignoreCase = true)
+    val colorScheme = when {
+        isDark && mobile -> DarkColorScheme.copy(outline = Color(0xFF9293A8),
+            error = Color(0xFFFF8585), onError = Obsidian)
+        isDark -> DarkColorScheme
+        mobile -> LightColorScheme.copy(
+            primary = Color(0xFF815300), onSurfaceVariant = Color(0xFF555568),
+            surfaceContainerHigh = Platinum, surfaceContainerHighest = Color(0xFFE0E0EA),
+            outline = Color(0xFF727285), error = Color(0xFFB3261E), onError = Color.White,
+        )
+        else -> LightColorScheme
+    }
 
     val extendedColors = if (isDark) {
-        TorveColors()
+        if (mobile) TorveColors(textTertiary = Color(0xFFA1A2B6), textHint = Color(0xFF9293A8))
+        else TorveColors()
     } else {
         TorveColors(
-            accent = AmberOnLight,
+            accent = colorScheme.primary,
             accentSubtle = AmberSubtle,
             textPrimary = Ink,
-            textSecondary = Slate,
-            textTertiary = Slate.copy(alpha = 0.6f),
-            textHint = Slate.copy(alpha = 0.4f),
+            textSecondary = colorScheme.onSurfaceVariant,
+            textTertiary = if (mobile) Color(0xFF5D5D73) else Slate.copy(alpha = 0.6f),
+            textHint = if (mobile) Color(0xFF636377) else Slate.copy(alpha = 0.4f),
             cardBackground = Pearl,
             elevatedSurface = Platinum,
             inputBackground = Platinum,

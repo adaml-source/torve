@@ -1,5 +1,7 @@
 package com.torve.android.ui.watchlist
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.torve.android.ui.community.parityLabel as localizedUiText
 
 import androidx.compose.foundation.background
@@ -224,7 +226,7 @@ fun WatchlistScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
                 libraryDestinations.forEach { (index, label, icon) ->
                     item(label) {
-                        com.torve.android.ui.components.MobileLibraryDestination(label, icon, primarySection == index,
+                        com.torve.android.ui.components.MobileLibraryDestination(localizedUiText(label), icon, primarySection == index,
                             { primarySection = index }, Modifier.testTag("library_destination_$index"))
                     }
                 }
@@ -233,7 +235,7 @@ fun WatchlistScreen(
                 androidx.compose.material3.IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreHoriz, contentDescription = localizedUiText("Library menu")) }
                 androidx.compose.material3.DropdownMenu(menu, onDismissRequest = { menu = false }) {
                     listOf("Viewing history" to "history", "Requests" to "requests", "Cloud files" to "cloud").forEach { (title, kind) ->
-                        androidx.compose.material3.DropdownMenuItem(text = { Text(title) }, onClick = { menu = false; onLibraryCollection(kind) })
+                        androidx.compose.material3.DropdownMenuItem(text = { Text(localizedUiText(title)) }, onClick = { menu = false; onLibraryCollection(kind) })
                     }
                     androidx.compose.material3.DropdownMenuItem(text = { Text(localizedUiText("Saved collections")) }, onClick = { menu = false; onCollectionsClick() })
                     androidx.compose.material3.DropdownMenuItem(text = { Text(localizedUiText("Library tools")) }, onClick = { menu = false; onToolsClick() })
@@ -251,9 +253,11 @@ fun WatchlistScreen(
                 onSetup = { onServerLibrarySetup(when (primarySection) { 4 -> "plex"; 5 -> "emby"; else -> "jellyfin" }) }, onPlay = onServerLibraryPlay, onPerson = onServerPerson)
             3 -> if (downloadsContent != null) downloadsContent { primarySection = 0 } else com.torve.android.ui.download.DownloadScreen(onBack = { primarySection = 0 })
             else -> {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Watchlist", "In Progress", "History").forEachIndexed { index, label ->
-                        androidx.compose.material3.FilterChip(watchlistSection == index, { watchlistSection = index }, label = { Text(localizedUiText(label)) })
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(stringResource(R.string.phone_saved_titles), stringResource(R.string.watchlist_in_progress),
+                        stringResource(R.string.watchlist_history)).forEachIndexed { index, label ->
+                        androidx.compose.material3.FilterChip(watchlistSection == index, { watchlistSection = index }, label = { Text(label) })
                     }
                 }
                 when (watchlistSection) {

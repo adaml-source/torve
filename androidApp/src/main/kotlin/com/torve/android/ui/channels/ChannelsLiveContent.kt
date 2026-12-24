@@ -28,7 +28,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import com.torve.android.ui.components.MobileGlassIconButton as IconButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -47,6 +47,8 @@ import com.torve.android.ui.theme.Torve
 import com.torve.domain.model.Channel
 import com.torve.domain.model.ChannelCategory
 import com.torve.domain.model.EnrichedChannel
+import com.torve.domain.model.EpgProgramme
+import com.torve.domain.model.LiveTvEpgResolver
 import com.torve.presentation.channels.ChannelsViewMode
 
 @Composable
@@ -66,6 +68,9 @@ fun ChannelsLiveContent(
     modifier: Modifier = Modifier,
     recentChannels: List<Channel> = emptyList(),
     favoriteChannels: List<Channel> = emptyList(),
+    compactWide: Boolean = false,
+    guideProgrammes: Map<String, List<EpgProgramme>> = emptyMap(),
+    playlistId: String? = null,
 ) {
     if (isLoading && categories.isEmpty()) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -79,6 +84,23 @@ fun ChannelsLiveContent(
     }
 
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // The local guide arrives separately from the live category. Resolve only
+    // composed rows, never the entire playlist, and share one clock across them.
+    val clock = androidx.compose.runtime.produceState(System.currentTimeMillis(), guideProgrammes.isNotEmpty()) {
+        while (guideProgrammes.isNotEmpty()) {
+            kotlinx.coroutines.delay(30_000L)
+            value = System.currentTimeMillis()
+        }
+    }
+    val withGuide: (EnrichedChannel) -> EnrichedChannel = { item ->
+        if (guideProgrammes.isEmpty() || playlistId.isNullOrBlank() ||
+            item.channel.playlistId != playlistId || item.currentProgramme != null) {
+            item
+        } else {
+            val shows = LiveTvEpgResolver.resolveNowNext(item.channel, playlistId, guideProgrammes, clock.value)
+            item.copy(currentProgramme = shows.now, nextProgramme = shows.next ?: item.nextProgramme)
+        }
+    }
     Column(modifier = modifier.fillMaxSize()) {
         ChannelsSearchActions(
             searchQuery = searchQuery,
@@ -102,12 +124,14 @@ fun ChannelsLiveContent(
                 onChannelFavorite = onChannelFavorite,
                 modifier = Modifier.weight(1f),
             )
-        } else if (isLandscape) {
+        } else if (isLandscape && !compactWide) {
             ChannelsLandscapeBrowser(
+                withGuide = withGuide,
                 categories = categories,
                 expandedCategories = expandedCategories,
                 recentChannels = recentChannels,
                 favoriteChannels = favoriteChannels,
+                viewMode = viewMode,
                 onToggleCategory = onToggleCategory,
                 onChannelPlay = onChannelPlay,
                 onChannelFavorite = onChannelFavorite,
@@ -115,6 +139,7 @@ fun ChannelsLiveContent(
             )
         } else {
             ChannelsPortraitBrowser(
+                withGuide = withGuide,
                 categories = categories,
                 expandedCategories = expandedCategories,
                 recentChannels = recentChannels,
@@ -151,7 +176,7 @@ private fun ChannelsSearchActions(
                 } else {
                     Icons.AutoMirrored.Rounded.ViewList
                 },
-                contentDescription = localizedUiText("Toggle channel layout"),
+                contentDescription = stringResource(if (viewMode == ChannelsViewMode.LIST) R.string.live_use_grid else R.string.live_use_list),
                 tint = Torve.colors.textSecondary,
                 modifier = Modifier.size(20.dp),
             )
@@ -194,6 +219,7 @@ private fun ChannelsSearchResults(
 
 @Composable
 private fun ChannelsPortraitBrowser(
+    withGuide: (EnrichedChannel) -> EnrichedChannel,
     categories: List<ChannelCategory>,
     expandedCategories: Set<String>,
     recentChannels: List<Channel>,
@@ -240,7 +266,8 @@ private fun ChannelsPortraitBrowser(
                         key = { "ch_${category.name}_${it.channel.playlistId}_${it.channel.url}" },
                     ) { enriched ->
                         ChannelRow(
-                            enriched = enriched,
+                            enriched = withGuide(enriched),
+                            compact = true,
                             onPlay = { onChannelPlay(enriched.channel) },
                             onFavorite = { onChannelFavorite(enriched.channel) },
                         )
@@ -271,6 +298,8 @@ private fun ChannelsPortraitBrowser(
 
 @Composable
 private fun ChannelsLandscapeBrowser(
+    withGuide: (EnrichedChannel) -> EnrichedChannel,
+    viewMode: ChannelsViewMode,
     categories: List<ChannelCategory>,
     expandedCategories: Set<String>,
     recentChannels: List<Channel>,
@@ -335,15 +364,23 @@ private fun ChannelsLandscapeBrowser(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     )
                 }
-                items(
-                    category.channels.filter { it.channel.isDisplayableIptvChannel() },
-                    key = { "wide_ch_${category.name}_${it.channel.playlistId}_${it.channel.url}" },
-                ) { enriched ->
-                    ChannelRow(
-                        enriched = enriched,
-                        onPlay = { onChannelPlay(enriched.channel) },
-                        onFavorite = { onChannelFavorite(enriched.channel) },
-                    )
+                val channels = category.channels.filter { it.channel.isDisplayableIptvChannel() }
+                if (viewMode == ChannelsViewMode.GRID) {
+                    item(key = "wide_row_${category.name}") {
+                        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(channels, key = { "${it.channel.playlistId}_${it.channel.url}" }) { enriched ->
+                                ChannelGridCard(enriched, { onChannelPlay(enriched.channel) }, { onChannelFavorite(enriched.channel) })
+                            }
+                        }
+                    }
+                } else {
+                    items(channels, key = { "wide_ch_${category.name}_${it.channel.playlistId}_${it.channel.url}" }) { enriched ->
+                        ChannelRow(
+                            enriched = withGuide(enriched),
+                            onPlay = { onChannelPlay(enriched.channel) },
+                            onFavorite = { onChannelFavorite(enriched.channel) },
+                        )
+                    }
                 }
             }
         }
@@ -375,6 +412,7 @@ private fun QuickChannelRail(
                     enriched = EnrichedChannel(channel),
                     onPlay = { onChannelPlay(channel) },
                     onFavorite = { onChannelFavorite(channel) },
+                    compact = true,
                 )
             }
         }

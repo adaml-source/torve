@@ -1708,6 +1708,17 @@
     <string name="channels_series_xtream">Diziler servis girişli uyumlu bir kanal kaynağı gerektirir</string>
     <string name="profile_channels_sub">Kanallar &amp; kaynaklar</string>
     <string name="notif_download_started">İndirme başladı</string>
+    <string name="playlist_countries_title">Hangi ülkeleri istiyorsun?</string>
+    <string name="playlist_countries_subtitle">Yalnızca bu kanallar yüklenir. Filmler ve diziler açtığında yüklenir. Bunu daha sonra değiştirebilirsin.</string>
+    <string name="playlist_countries_load">Seçilenleri yükle (%1$d)</string>
+    <string name="playlist_countries_everything">Hepsini yükle</string>
+    <string name="playlist_countries_later">Daha sonra</string>
+    <string name="playlist_countries_other">Diğer</string>
+    <string name="playlist_countries_groups">%1$d kanal grubu, %2$d film ve dizi grubu</string>
+    <string name="playlist_countries_setting">Yüklenecek ülkeler</string>
+    <string name="playlist_countries_setting_subtitle">Bu listeden hangi ülkelerin yükleneceğini seç</string>
+    <string name="playlist_countries_pending">Kanalları yüklemek için ülkelerini seç</string>
+    <string name="notif_catalog_import">Kanallar, filmler ve diziler yükleniyor</string>
     <string name="notif_download_progress_title">İndiriliyor</string>
     <string name="notif_download_complete_title">İndirme tamamlandı</string>
     <string name="notif_download_failed_title">İndirme başarısız</string>

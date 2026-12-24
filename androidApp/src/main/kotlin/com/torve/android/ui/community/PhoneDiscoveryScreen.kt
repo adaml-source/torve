@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -34,9 +35,12 @@ fun PhoneDiscoveryScreen(viewModel: CatalogViewModel, mediaType: String, isActiv
     val preferences by settings.state.collectAsState()
     val state by viewModel.state.collectAsState()
     var browseAll by rememberSaveable(mediaType) { mutableStateOf(false) }
-    if (!preferences.tmdbExtensionsLoaded) { CircularProgressIndicator(); return }
+    if (!preferences.tmdbExtensionsLoaded) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
     if (!preferences.tmdbCatalogueEnabled) {
-        ExtensionCatalogueHome(mediaType, onMediaClick)
+        ExtensionCatalogueHome(mediaType, onMediaClick, settings = settings, home = home, isActive = isActive)
         return
     }
     if (browseAll) {
@@ -70,7 +74,7 @@ fun PhoneDiscoveryScreen(viewModel: CatalogViewModel, mediaType: String, isActiv
             Triple("Top Rated", state.topRatedItems, CatalogCategory.TOP_RATED))
         rows.forEach { (title, titles, category) ->
             if (titles.isNotEmpty()) item(key = title) {
-                DiscoveryRail(title, titles, onMediaClick) { viewModel.selectGenre(null); viewModel.selectCategory(category); browseAll = true }
+                DiscoveryRail(localizedUiText(title), titles, onMediaClick) { viewModel.selectGenre(null); viewModel.selectCategory(category); browseAll = true }
             }
         }
     }
@@ -81,7 +85,7 @@ fun ExtensionCatalogueHome(mediaType: String, onMediaClick: (MediaItem) -> Unit,
     entryFocus: FocusRequester? = null, railFocus: FocusRequester? = null,
     requestEntryFocus: Boolean = false, onEntryFocused: (FocusRequester) -> Unit = {},
     onFirstContentRequester: (FocusRequester) -> Unit = {},
-    home: HomeViewModel = koinInject(), settings: SettingsViewModel = koinInject()) {
+    home: HomeViewModel = koinInject(), settings: SettingsViewModel = koinInject(), isActive: Boolean = true) {
     val state by home.state.collectAsState()
     val preferences by settings.state.collectAsState()
     var manage by rememberSaveable { mutableStateOf(false) }
@@ -108,29 +112,39 @@ fun ExtensionCatalogueHome(mediaType: String, onMediaClick: (MediaItem) -> Unit,
     val entryModifier = Modifier.onFocusChanged { if (it.isFocused && entryFocus != null) onEntryFocused(entryFocus) }.then(if (entryFocus != null) Modifier.focusRequester(entryFocus) else Modifier)
         .then(if (railFocus != null) Modifier.focusProperties { left = railFocus } else Modifier)
     LazyColumn(Modifier.fillMaxSize().testTag("extensions.catalogues"), contentPadding = PaddingValues(vertical = 24.dp, horizontal = if (isTv) 40.dp else 20.dp),
-        verticalArrangement = Arrangement.spacedBy((preferences.railSpacingDp ?: 24).dp + 12.dp)) {
-        item {
+        verticalArrangement = Arrangement.spacedBy(if (isTv) (preferences.railSpacingDp ?: 24).dp + 12.dp else (preferences.railSpacingDp ?: 24).dp)) {
+        if (isTv) item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (isTv || mediaType == "all") Text(localizedUiText(if (mediaType == "movie") "Movies" else if (mediaType == "tv") "TV Shows" else "Your Home"), style = MaterialTheme.typography.headlineMedium)
                 Text(localizedUiText("Browse your installed catalogues or choose the optional TMDB catalogue in Extensions."))
                 Button(onClick = { manage = true }, modifier = entryModifier.testTag("extensions.manage")) { Text(localizedUiText("Manage extensions")) }
             }
+        } else if (rows.isEmpty() && !state.isLoading) item {
+            PhoneCataloguePrompt(settings, mediaType, isActive, onManage = { manage = true })
+        } else if (rows.isNotEmpty()) item {
+            TextButton(onClick = { manage = true }, modifier = Modifier.testTag("extensions.manage")) {
+                Text(localizedUiText("Manage extensions"))
+            }
         }
         if (state.isLoading && rows.isEmpty()) item { CircularProgressIndicator() }
-        rows.forEach { shelf -> item(key = shelf.id) { DiscoveryRail(shelf.title, shelf.items, onMediaClick, { browsing = shelf.id }) } }
-        if (!state.isLoading && rows.isEmpty()) item { Text(localizedUiText("No catalogues to show yet. Add an extension or enable TMDB browsing to get started.")) }
+        rows.forEach { shelf -> item(key = shelf.id) {
+            DiscoveryRail(shelf.title, shelf.items, onMediaClick, isTv = isTv, inset = if (isTv) 20.dp else 0.dp) { browsing = shelf.id }
+        } }
+        if (isTv && !state.isLoading && rows.isEmpty()) item { Text(localizedUiText("No catalogues to show yet. Add an extension or enable TMDB browsing to get started.")) }
         item { TextButton(onClick = home::refresh) { Text(localizedUiText("Refresh catalogues")) } }
         item { Spacer(Modifier.height(88.dp)) }
     }
 }
 
-@Composable private fun DiscoveryRail(title: String, items: List<MediaItem>, onMediaClick: (MediaItem) -> Unit, onSeeAll: (() -> Unit)?) {
+@Composable private fun DiscoveryRail(title: String, items: List<MediaItem>, onMediaClick: (MediaItem) -> Unit,
+    isTv: Boolean = false, inset: androidx.compose.ui.unit.Dp = 20.dp, onSeeAll: (() -> Unit)?) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(title, style = MaterialTheme.typography.titleLarge)
+        Row(Modifier.fillMaxWidth().padding(horizontal = inset), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = if (isTv) Alignment.Top else Alignment.CenterVertically) {
+            Text(title, modifier = if (isTv) Modifier else Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             if (onSeeAll != null) TextButton(onClick = onSeeAll) { Text(localizedUiText("See All")) }
         }
-        LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyRow(contentPadding = PaddingValues(horizontal = inset), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(items, key = { it.type.name + ":" + it.id }) { item -> PosterCard(item, { onMediaClick(item) }) }
         }
     }

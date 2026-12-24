@@ -21,7 +21,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -38,11 +38,6 @@ import coil3.compose.AsyncImage
 import com.torve.android.R
 import com.torve.android.ui.components.BackButton
 import com.torve.android.ui.home.ALL_STREAMING_SERVICES
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.AmberSubtle
-import com.torve.android.ui.theme.Gunmetal
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.theme.Steel
 import com.torve.presentation.home.HomeViewModel
 import org.koin.compose.koinInject
@@ -116,7 +111,7 @@ fun StreamingServicesSettingsScreen(
                             if (logoUrl != null) {
                                 AsyncImage(
                                     model = logoUrl,
-                                    contentDescription = service.name,
+                                    contentDescription = null,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -125,7 +120,7 @@ fun StreamingServicesSettingsScreen(
                             } else {
                                 Text(
                                     service.name,
-                                    color = Color.White,
+                                    color = if (service.brandColor.luminance() > 0.179f) Color.Black else Color.White,
                                     fontWeight = FontWeight.Bold,
                                     style = MaterialTheme.typography.labelLarge,
                                     maxLines = 1,
@@ -147,12 +142,6 @@ fun StreamingServicesSettingsScreen(
                     Switch(
                         checked = enabled,
                         onCheckedChange = { viewModel.toggleStreamingService(service.tmdbProviderId, it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Amber,
-                            checkedTrackColor = AmberSubtle,
-                            uncheckedThumbColor = Steel,
-                            uncheckedTrackColor = Gunmetal,
-                        ),
                     )
                 }
                 HorizontalDivider(color = Steel.copy(alpha = 0.2f))

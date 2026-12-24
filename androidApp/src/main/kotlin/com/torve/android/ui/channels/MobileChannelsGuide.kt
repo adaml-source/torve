@@ -26,6 +26,7 @@ internal fun MobileChannelsGuide(
     onGroupSelected: (String) -> Unit,
     onRetry: () -> Unit,
     onChannelPlay: (Channel) -> Unit,
+    compactWide: Boolean = false,
 ) {
     var choosingGroup by remember { mutableStateOf(false) }
     val selected = categories.firstOrNull { it.name == state.selectedGroup }
@@ -36,12 +37,19 @@ internal fun MobileChannelsGuide(
         state.guideChannels.filter { MobileChannelCountryFilter.matches(it.channel, state.selectedCountries) }
     }
     val loading = state.isLoadingChannels || state.isLoadingGuide || state.epgState is EpgState.Loading
-    Column(Modifier.fillMaxSize()) {
+    val groupPicker: @Composable (Modifier) -> Unit = { place ->
         TextButton(onClick = { choosingGroup = true }, enabled = categories.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("guide_group_picker")) {
+            modifier = place.testTag("guide_group_picker")) {
             Text(selected?.let { "${it.countryCode.orEmpty()} ${channelCategoryLabel(it.name, it.countryCode)}".trim() }
-                ?: stringResource(R.string.channels_guide_choose_group))
+                ?: stringResource(R.string.channels_guide_choose_group),
+                maxLines = if (compactWide) 1 else Int.MAX_VALUE,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
+    }
+    // A phone in landscape has room for one toolbar row above the timeline, not two.
+    val pickerInToolbar = compactWide && channels.isNotEmpty()
+    Column(Modifier.fillMaxSize()) {
+        if (!pickerInToolbar) groupPicker(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
         if (loading) {
             LinearProgressIndicator(Modifier.fillMaxWidth().testTag("guide_loading"))
             Text(state.epgRefreshProgress?.userMessage() ?: stringResource(R.string.channels_guide_loading),
@@ -58,7 +66,8 @@ internal fun MobileChannelsGuide(
         }
         if (channels.isNotEmpty()) {
             ChannelsGuideContent(channels, state.guideProgrammes, false, onChannelPlay,
-                modifier = Modifier.weight(1f))
+                modifier = Modifier.weight(1f), returnGroup = state.selectedGroup.orEmpty(),
+                groupPicker = groupPicker.takeIf { pickerInToolbar })
         } else if (!loading && state.guideError == null && state.epgState !is EpgState.Error) {
             Text(stringResource(R.string.tv_iptv_no_channels_in_group), Modifier.padding(16.dp),
                 color = Torve.colors.textSecondary)

@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -100,6 +102,7 @@ fun AutomationAdministrationScreen(
     val tvContentFocusRequester = remember { FocusRequester() }
     val isTvFocusMode = initialFocusRequester != null
     val pane = com.torve.android.ui.community.LocalEmbeddedSettingsControls.current
+    val standalonePhone = !isTvFocusMode && !embedded && pane == null
 
     // Always let one remote Back press leave this TV-only administration page.
     BackHandler(enabled = isTvFocusMode && !embedded, onBack = onBack)
@@ -117,18 +120,36 @@ fun AutomationAdministrationScreen(
         }
     }
 
+    @Composable fun Title(modifier: Modifier) {
+        Column(modifier) {
+            Text(localizedUiText("*Arr media automation"), color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(localizedUiText("Sonarr, Radarr, Prowlarr, Bazarr and Tdarr"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .then(if (pane != null) Modifier else if (embedded && initialFocusRequester != null) {
                 Modifier.onFocusChanged { if (it.hasFocus) onEmbeddedFocus?.invoke(initialFocusRequester) }.focusGroup()
             } else Modifier.background(MaterialTheme.colorScheme.background))
+            .then(if (standalonePhone) Modifier.statusBarsPadding().imePadding() else Modifier)
             .verticalScroll(rememberScrollState())
             .then(if (pane != null) Modifier.padding(bottom = 40.dp)
                 else if (embedded) Modifier.padding(start = 4.dp, end = 8.dp, bottom = 24.dp)
+                else if (standalonePhone) Modifier.padding(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 16.dp)
                 else Modifier.padding(horizontal = 20.dp, vertical = 16.dp)),
         verticalArrangement = Arrangement.spacedBy(if (pane != null) 4.dp else 12.dp),
     ) {
+        if (standalonePhone) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                com.torve.android.ui.components.BackButton(onClick = onBack)
+                Title(Modifier.weight(1f))
+            }
+        }
         if (pane != null) {
             pane.Action("Connections", if (state.instances.isEmpty()) "No *Arr connections saved" else "Manage *Arr connections",
                 true, Modifier, true, onManageConnections)
@@ -138,21 +159,18 @@ fun AutomationAdministrationScreen(
             }
         } else Row(
             modifier = if (isTvFocusMode) Modifier.focusGroup() else Modifier,
+            horizontalArrangement = if (standalonePhone) Arrangement.spacedBy(8.dp) else Arrangement.Start,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!embedded) com.torve.android.ui.components.BackButton(onClick = onBack, modifier = if (isTvFocusMode) {
-                    Modifier
+            if (!embedded && isTvFocusMode) {
+                com.torve.android.ui.components.BackButton(onClick = onBack, modifier = Modifier
                         .focusRequester(tvBackFocusRequester)
                         .focusProperties {
                             right = initialFocusRequester
                             down = tvContentFocusRequester
                         }
-                } else {
-                    Modifier
-                })
-            if (!embedded) Column(Modifier.weight(1f)) {
-                Text(localizedUiText("*Arr media automation"), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text(localizedUiText("Sonarr, Radarr, Prowlarr, Bazarr and Tdarr"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                )
+                Title(Modifier.weight(1f))
             }
             OutlinedButton(
                 onClick = onManageConnections,
@@ -166,7 +184,7 @@ fun AutomationAdministrationScreen(
                                 down = tvContentFocusRequester
                             }
                     }
-                    ?: Modifier,
+                    ?: if (standalonePhone) Modifier.weight(1f) else Modifier,
             ) {
                 Text(localizedUiText("Connections"), color = MaterialTheme.colorScheme.onSurface)
             }
@@ -184,10 +202,11 @@ fun AutomationAdministrationScreen(
                     Modifier
                 },
             ) {
+                val accent = if (standalonePhone) MaterialTheme.colorScheme.primary else Amber
                 if (state.isRefreshing) {
-                    CircularProgressIndicator(Modifier.size(22.dp), color = Amber, strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(22.dp), color = accent, strokeWidth = 2.dp)
                 } else {
-                    Icon(Icons.Default.Refresh, contentDescription = localizedUiText("Refresh"), tint = Amber)
+                    Icon(Icons.Default.Refresh, contentDescription = localizedUiText("Refresh"), tint = accent)
                 }
             }
         }

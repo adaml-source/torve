@@ -22,7 +22,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.torve.android.R
 import com.torve.android.ui.theme.Torve
 import com.torve.presentation.detail.DetailUiState
@@ -33,10 +35,15 @@ import kotlin.math.roundToInt
 @Composable
 internal fun DetailPlaybackButtonLabel(label: String) {
     val parts = label.split(" · ", limit = 2)
+    if (parts.size == 1) {
+        // Keep the translated sentence intact for accessibility and let it wrap at word boundaries.
+        Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+        return
+    }
     Column(verticalArrangement = Arrangement.Center) {
         Text(parts.first(), style = MaterialTheme.typography.labelMedium, maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        if (parts.size > 1) Text(parts.last(), style = MaterialTheme.typography.labelSmall, maxLines = 1,
+        Text(parts.last(), style = MaterialTheme.typography.labelSmall, maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
@@ -68,6 +75,28 @@ internal data class DetailSecondaryActionSpec(
     val onClick: () -> Unit,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailActionRow(
+    primaryContent: (@Composable RowScope.() -> Unit)?,
+    controls: @Composable RowScope.() -> Unit,
+) {
+    // Keep the 48 dp controls together. On narrow screens give playback a row of its own.
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (primaryContent != null) {
+            val labelWidth = with(LocalDensity.current) { 80.sp.toDp() }
+            val minimum = 24.dp + 22.dp + 8.dp + labelWidth // padding, play icon, gap and text
+            Row(Modifier.weight(1f).widthIn(min = minimum), content = primaryContent)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+            content = controls)
+    }
+}
+
 /** Keep secondary actions available without pushing the synopsis off screen. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,8 +117,7 @@ internal fun DetailSecondaryActions(
     BoxWithConstraints(modifier) {
     val inlineCast = maxWidth >= (if (onDownload == null) 400.dp else 480.dp)
     val inlineLibrary = maxWidth >= (if (onDownload == null) 360.dp else 440.dp)
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        primaryContent?.invoke(this)
+    DetailActionRow(primaryContent) {
         onTrailer?.let { open ->
             OutlinedIconButton(onClick = open, modifier = Modifier.size(48.dp).testTag("detail_trailer_button")) {
                 Icon(Icons.Rounded.OndemandVideo, stringResource(R.string.detail_watch_trailer), Modifier.size(22.dp))

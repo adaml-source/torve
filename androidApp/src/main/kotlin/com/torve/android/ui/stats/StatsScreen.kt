@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,13 +20,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,10 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Charcoal
-import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.theme.Torve
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -55,11 +48,12 @@ fun StatsScreen(
     viewModel: StatsViewModel = koinInject(),
 ) {
     val state by viewModel.state.collectAsState()
+    val colors = MaterialTheme.colorScheme
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Obsidian)
+            .background(colors.background)
             .statusBarsPadding(),
     ) {
         // Top bar
@@ -72,9 +66,10 @@ fun StatsScreen(
             Text(
                 text = stringResource(R.string.stats_title),
                 style = MaterialTheme.typography.titleLarge,
-                color = Snow,
+                color = colors.onBackground,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
+                textAlign = TextAlign.Center,
             )
         }
 
@@ -83,7 +78,7 @@ fun StatsScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(color = Amber, modifier = Modifier.size(40.dp))
+                CircularProgressIndicator(color = colors.primary, modifier = Modifier.size(40.dp))
             }
             return
         }
@@ -97,14 +92,14 @@ fun StatsScreen(
             // Main stats card
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Charcoal),
+                colors = CardDefaults.cardColors(containerColor = colors.surface, contentColor = colors.onSurface),
                 shape = RoundedCornerShape(16.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(20.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                        .padding(horizontal = 12.dp, vertical = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     StatBox(value = "${state.totalMovies}", label = stringResource(R.string.stats_movies))
                     StatBox(value = "${state.totalEpisodes}", label = stringResource(R.string.stats_episodes))
@@ -118,14 +113,14 @@ fun StatsScreen(
             // This Week / This Month / Streak
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Charcoal),
+                colors = CardDefaults.cardColors(containerColor = colors.surface, contentColor = colors.onSurface),
                 shape = RoundedCornerShape(16.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(20.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                        .padding(horizontal = 12.dp, vertical = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val weekHrs = state.thisWeekMinutes / 60
                     val weekMin = state.thisWeekMinutes % 60
@@ -152,7 +147,7 @@ fun StatsScreen(
                 Text(
                     text = stringResource(R.string.stats_top_genres),
                     style = MaterialTheme.typography.titleMedium,
-                    color = Snow,
+                    color = colors.onBackground,
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
                 state.topGenres.forEach { genre ->
@@ -165,7 +160,8 @@ fun StatsScreen(
                         Text(
                             text = genre.name,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = Snow,
+                            color = colors.onBackground,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
                         )
                         Text(
                             text = stringResource(R.string.stats_watched_count, genre.count),
@@ -181,7 +177,7 @@ fun StatsScreen(
                 Text(
                     text = stringResource(R.string.stats_most_active_days),
                     style = MaterialTheme.typography.titleMedium,
-                    color = Snow,
+                    color = colors.onBackground,
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
                 val maxCount = state.activityByDay.values.maxOrNull() ?: 1
@@ -217,7 +213,7 @@ fun StatsScreen(
                                     .fillMaxHeight()
                                     .fillMaxWidth(fraction = if (maxCount > 0) count.toFloat() / maxCount else 0f)
                                     .background(
-                                        Amber,
+                                        colors.primary,
                                         shape = RoundedCornerShape(4.dp),
                                     ),
                             )
@@ -226,7 +222,7 @@ fun StatsScreen(
                             text = "$count",
                             style = MaterialTheme.typography.bodySmall,
                             color = Torve.colors.textSecondary,
-                            modifier = Modifier.width(30.dp),
+                            modifier = Modifier.padding(start = 4.dp),
                             textAlign = TextAlign.End,
                         )
                     }
@@ -245,13 +241,15 @@ fun StatsScreen(
                         Text(
                             stringResource(R.string.stats_no_data),
                             style = MaterialTheme.typography.titleMedium,
-                            color = Torve.colors.textSecondary,
+                            color = colors.onBackground,
+                            textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
                             stringResource(R.string.stats_no_data_desc),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Torve.colors.textTertiary,
+                            color = colors.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
@@ -261,19 +259,21 @@ fun StatsScreen(
 }
 
 @Composable
-private fun StatBox(value: String, label: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun RowScope.StatBox(value: String, label: String) {
+    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             text = value,
             style = MaterialTheme.typography.headlineMedium,
-            color = Amber,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.Center,
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.height(4.dp))
         Text(
             text = localizedUiText(label),
             style = MaterialTheme.typography.bodySmall,
-            color = Torve.colors.textSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
     }
 }

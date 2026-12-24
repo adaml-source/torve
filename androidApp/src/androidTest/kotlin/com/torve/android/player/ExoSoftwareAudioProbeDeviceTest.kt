@@ -47,7 +47,7 @@ class ExoSoftwareAudioProbeDeviceTest {
             Log.i(
                 PROBE_TAG,
                 buildString {
-                    append("fixture=")
+                    append("compatibility=injected diagnosticOnly=true fixture=")
                     append(fixture.id)
                     append(" defaultConfirmed=")
                     append(defaultOutcome.confirmed)

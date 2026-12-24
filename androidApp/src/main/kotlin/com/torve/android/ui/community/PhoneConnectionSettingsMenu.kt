@@ -2,6 +2,8 @@ package com.torve.android.ui.community
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,6 +27,7 @@ fun PhoneGroupedSettingsMenu(
     Column(Modifier.fillMaxSize().statusBarsPadding().testTag("settings.sources.menu")) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             com.torve.android.ui.components.BackButton(onClick = ::back)
+            Spacer(Modifier.width(8.dp))
             Text(parityLabel(current?.title ?: title), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
         }
         LazyColumn(contentPadding = PaddingValues(20.dp, 12.dp, 20.dp, 110.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -33,12 +36,14 @@ fun PhoneGroupedSettingsMenu(
                 Surface(modifier = Modifier.mobileGlassSurface(quiet = true), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp), color = androidx.compose.ui.graphics.Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
                     Row(Modifier.fillMaxWidth().clickable {
                         if (item.children.isNotEmpty()) onNodeChanged(item.id) else item.action?.let(onOpen)
-                    }.testTag("settings.source.${item.id}").padding(18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    }.testTag("settings.source.${item.id}").padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(parityLabel(item.title), style = MaterialTheme.typography.titleMedium)
                             Text(parityLabel(item.summary), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text("›", color = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null,
+                            modifier = Modifier.align(androidx.compose.ui.Alignment.CenterVertically).size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

@@ -116,10 +116,13 @@ internal fun CloudBackupContent(versions: List<CloudLibraryBackup>, busy: Boolea
             }
         }
     } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (!signedIn && entry == null) item {
+            Text(localizedUiText("Sign in to save and restore your account backups."), style = MaterialTheme.typography.titleMedium)
+        }
         item { Text(localizedUiText("Save versions of your library and preferences. Connections and credentials are kept separately."), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (!signedIn) item {
             Button(onClick = onSignIn, modifier = Modifier.heightIn(min = 56.dp).then(entry?.let { Modifier.focusRequester(it) } ?: Modifier)) { Text(localizedUiText("Sign in")) }
-            Text(localizedUiText("Sign in to save and restore your account backups."))
+            if (entry != null) Text(localizedUiText("Sign in to save and restore your account backups."))
         } else {
             item {
                 TextButton(onClick = onRefresh, modifier = Modifier.heightIn(min = 56.dp).then(entry?.let { Modifier.focusRequester(it) } ?: Modifier)) { Text(localizedUiText("Refresh")) }

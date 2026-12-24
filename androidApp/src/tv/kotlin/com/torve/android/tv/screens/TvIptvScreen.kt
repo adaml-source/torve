@@ -1,5 +1,6 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.ScreenPart
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 
 import com.torve.android.tv.components.tvLiquidGlass
@@ -323,6 +324,7 @@ fun TvIptvScreen(
     onProgrammePlayFromBeginning: (Channel, EpgProgramme, String) -> Unit,
     onOpenEpgSettings: () -> Unit = {},
     onOpenChannelSources: () -> Unit = onOpenEpgSettings,
+    onAddPlaylist: () -> Unit = onOpenChannelSources,
     onOpenAccountSettings: () -> Unit = {},
     isSignedIn: Boolean = true,
     onFirstContentRequester: (FocusRequester) -> Unit,
@@ -516,13 +518,7 @@ fun TvIptvScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                text = stringResource(
-                    if (isSignedIn) {
-                        R.string.tv_iptv_no_playlists_title
-                    } else {
-                        R.string.tv_iptv_sign_in_title
-                    },
-                ),
+                text = stringResource(R.string.tv_iptv_no_playlists_title),
                 style = MaterialTheme.typography.headlineMedium,
                 color = Snow,
                 fontWeight = FontWeight.SemiBold,
@@ -533,7 +529,7 @@ fun TvIptvScreen(
                     if (isSignedIn) {
                         R.string.tv_iptv_no_playlists_subtitle
                     } else {
-                        R.string.tv_iptv_sign_in_subtitle
+                        R.string.tv_guest_playlist_hint
                     },
                 ),
                 style = MaterialTheme.typography.bodyLarge,
@@ -543,6 +539,13 @@ fun TvIptvScreen(
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 TvEmptyChannelsAction(
+                    label = stringResource(R.string.tv_settings_add_playlist_action),
+                    focusRequester = primaryActionRequester,
+                    onFocused = { onContentFocused(primaryActionRequester) },
+                    onClick = onAddPlaylist,
+                )
+                val restore = remember { FocusRequester() }
+                TvEmptyChannelsAction(
                     label = stringResource(
                         when {
                             !isSignedIn -> R.string.tv_iptv_sign_in_action
@@ -550,8 +553,8 @@ fun TvIptvScreen(
                             else -> R.string.tv_iptv_sync_sources
                         },
                     ),
-                    focusRequester = primaryActionRequester,
-                    onFocused = { onContentFocused(primaryActionRequester) },
+                    focusRequester = restore,
+                    onFocused = { onContentFocused(restore) },
                     onClick = {
                         if (isSignedIn) {
                             viewModel.syncSavedPlaylists {
@@ -569,6 +572,37 @@ fun TvIptvScreen(
                     )
                 }
             }
+        }
+        return
+    }
+
+    if (state.countrySetupPending && !state.isLoadingChannels && state.categories.isEmpty()) {
+        val chooseRequester = remember { FocusRequester() }
+        onFirstContentRequester(chooseRequester)
+        LaunchedEffect(chooseRequester, isActive, isSubRouteActive, shouldAutoFocus, autoFocusRequestNonce) {
+            if (isActive && !isSubRouteActive && shouldAutoFocus) {
+                withFrameNanos { }
+                runCatching { chooseRequester.requestFocus() }
+            }
+        }
+        Column(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 60.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = stringResource(R.string.playlist_countries_pending),
+                style = MaterialTheme.typography.headlineMedium,
+                color = Snow,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(24.dp))
+            TvEmptyChannelsAction(
+                label = stringResource(R.string.playlist_countries_setting),
+                focusRequester = chooseRequester,
+                onFocused = { onContentFocused(chooseRequester) },
+                onClick = viewModel::openCountrySetup,
+            )
         }
         return
     }
@@ -854,6 +888,8 @@ fun TvIptvScreen(
         }
     }
 
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     val activePlaylistId = state.selectedPlaylistId.orEmpty()
     val eligibleGroups = remember(state.categories, state.xxxEnabled, state.hiddenCategories, state.selectedCountries) {
         state.categories.filter { (state.xxxEnabled || !CategoryNameCleaner.isAdultCategory(it.name)) &&
@@ -1480,11 +1516,18 @@ fun TvIptvScreen(
         else -> localizedUiText("$groupName  ·  " + channelsInGroup.size + " of " + category.channelCount + " shown")
     }
 
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     Box(Modifier.fillMaxSize()
         .then(if (drawBackground) Modifier.background(tvIptvBackgroundBrush) else Modifier)
         .testTag("channels-browser")
         .onGloballyPositioned { screenCenterY = it.boundsInRoot().center.y }) {
-        Column(Modifier.fillMaxSize().padding(bottom = 5.dp)) {
+        // The narrowest existing gutter is the 26dp group panel. The measured
+        // dock already includes the lower safe area when playback is active.
+        val safe = com.torve.android.tv.tvSafeArea()
+        val extra = (safe.horizontal - 26.dp).coerceAtLeast(0.dp)
+        Column(Modifier.fillMaxSize().padding(start = extra, end = extra,
+            bottom = if (activePlaybackSession == null) safe.vertical else 5.dp)) {
             if (header) TvEpgPreviewPanel(
                 focusedChannel, focusedProgramme, isActive && !isSubRouteActive, state.epgState,
                 groupName, channelsInGroup.size, nowMs,
@@ -1673,6 +1716,8 @@ fun TvIptvScreen(
             }
         }
 
+        // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+        ScreenPart {
         if (openSearchEditor) {
             fun closeSearch(apply: Boolean) {
                 if (apply) iptvSearchQuery = iptvSearchDraft.trim()
@@ -1761,7 +1806,10 @@ fun TvIptvScreen(
                 },
             )
         }
+        } // ScreenPart
     }
+    } // ScreenPart
+    } // ScreenPart
 }
 
 internal data class LiveShelfLoad(

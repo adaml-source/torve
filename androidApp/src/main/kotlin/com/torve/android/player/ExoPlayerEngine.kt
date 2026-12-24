@@ -7,6 +7,9 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -73,7 +76,95 @@ class ExoPlayerEngine(
     override val state: PlayerState get() = _state
 
     private val listeners = mutableListOf<PlayerListener>()
-    private var exoPlayer: ExoPlayer? = null
+    // A renderer rebuild changes the object owned by AndroidView and MediaSession.
+    @get:JvmName("getObservedPlayer")
+    private var exoPlayer by mutableStateOf<ExoPlayer?>(null)
+    private var appliedBufferDurationMs = 0
+    private var activeInput = PlaybackInput()
+    private var tvRenditions: LiveHlsRenditions? = null
+
+    internal fun enableLiveRenditionHints() {
+        tvRenditions = LiveHlsRenditions()
+    }
+
+    private var itemGeneration = 0L
+    private var terminal = false
+    private var outputRetries = OutputRetryBudget(1, 15_000)
+    private val outputHealth = OutputWatchdog()
+
+    private var configuredLiveChannel: Channel? = null
+
+    private class PlaybackInput(
+        val headers: Map<String, String> = emptyMap(),
+        val subtitles: List<ExternalSubtitle> = emptyList(),
+        val liveChannel: Channel? = null,
+        var hlsKey: String? = null,
+        var extraLiveMarginMs: Long = 0L,
+        val firstLiveVisit: Boolean = false,
+    )
+
+    // The configuration may already describe another selection. Only play commits an input.
+    internal fun activeLiveChannel(url: String): Channel? =
+        activeInput.liveChannel?.takeIf { !terminal && it.url == url }
+
+    internal fun matchesActiveInput(url: String, headers: Map<String, String>): Boolean =
+        !terminal && currentUrl == url && activeInput.headers == headers
+
+    internal fun canRetain(): Boolean = exoPlayer?.let { player ->
+        state.canRetainPlayback(terminal || player.playerError != null)
+    } == true
+
+    private val outputWatchdog = object : Runnable {
+        var posted = false
+
+        override fun run() {
+            posted = false
+            val player = exoPlayer ?: return
+            if (terminal || currentUrl == null || player.playbackState == Player.STATE_ENDED) return
+            val snapshot = liveTuneStateMachine.snapshot()
+            val active = player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+            val missingDecoder = snapshot.videoExpected && !snapshot.videoSupported &&
+                !snapshot.videoSelected && player.currentTracks.containsType(C.TRACK_TYPE_VIDEO)
+            val attached = player.surfaceSize.width != 0 && player.surfaceSize.height != 0
+            val stalled = outputHealth.sample(
+                now = SystemClock.elapsedRealtime(),
+                playIntent = active,
+                confirmed = state.hasConfirmedOutput(),
+                position = player.currentPosition,
+                videoRequired = attached && snapshot.videoExpected,
+                renderedFrames = player.videoDecoderCounters?.renderedOutputBufferCount,
+            )
+            if ((active && missingDecoder) || stalled) {
+                val failure = if (missingDecoder) PlaybackFailure.UNSUPPORTED else PlaybackFailure.STALLED
+                Log.w(TAG, "Playback output failed category=$failure")
+                terminal = true
+                player.stop()
+                _state = _state.copy(isPlaying = false, isBuffering = false, isIdle = true)
+                applyTuneSnapshot(liveTuneStateMachine.onFailure(false))
+                notifyStateChanged()
+                val alternate = onCodecError
+                if (missingDecoder && alternate != null) {
+                    alternate(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
+                } else {
+                    listeners.toList().forEach { it.onError(failure.name) }
+                }
+                return
+            }
+            startOutputWatchdog()
+        }
+    }
+
+    private fun startOutputWatchdog() {
+        // A BUFFERING / READY burst must not move an already scheduled sample.
+        if (!outputWatchdog.posted) {
+            outputWatchdog.posted = mainHandler.postDelayed(outputWatchdog, 500L)
+        }
+    }
+
+    private fun cancelOutputWatchdog() {
+        mainHandler.removeCallbacks(outputWatchdog)
+        outputWatchdog.posted = false
+    }
     private var trackSelector: DefaultTrackSelector? = null
 
     private var currentSubtitleTracks = listOf<TrackDescription>()
@@ -181,14 +272,48 @@ class ExoPlayerEngine(
 
     private val exoListener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
-            _state = _state.copy(isPlaying = playing)
+            _state = _state.copy(isPlaying = playing && !terminal)
             maybeConfirmTune("is_playing_changed")
             notifyStateChanged()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady) {
+                cancelAudioReadinessTimeout()
+                outputHealth.reset()
+            } else {
+                maybeConfirmTune("play_intent")
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            // Seeking or jumping to live can also empty the buffer. Do not
+            // learn a new tune preference from a time-shifted visit.
+            if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                activeInput.hlsKey = null
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             // The intentional stop/prepare below is neither completion nor a
             // failed live tune. Do not trigger episode/fallback handling for it.
+            // A confirmed channel can run dry waiting for the next playlist refresh.
+            // Remember one segment of headroom for its next visit, never seek the current one.
+            if (playbackState == Player.STATE_BUFFERING && activeInput.hlsKey != null &&
+                _state.liveTuneState == LiveTuneState.PLAYING_CONFIRMED
+            ) {
+                val player = exoPlayer
+                val manifest = player?.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest
+                if (manifest != null && player != null && player.playWhenReady && player.totalBufferedDuration in 0L..1_500L &&
+                    player.currentMediaItem?.mediaId == "tune-$itemGeneration"
+                ) {
+                    activeInput.extraLiveMarginMs = LiveHlsRenditions.marginMs(manifest.mediaPlaylist)
+                }
+            }
             _state = _state.copy(
                 isBuffering = playbackState == Player.STATE_BUFFERING,
                 isIdle = playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED,
@@ -198,6 +323,7 @@ class ExoPlayerEngine(
                     liveTuneStateMachine.onPlaybackBuffering(SystemClock.elapsedRealtime()),
                 )
                 Player.STATE_READY -> {
+                    if (!terminal) startOutputWatchdog()
                     exoPlayer?.let(::refreshPlaybackWindowState)
                     if (!_state.isEngineFallbackAllowed) {
                         applyTuneSnapshot(
@@ -218,65 +344,51 @@ class ExoPlayerEngine(
         override fun onPlayerError(error: PlaybackException) {
             Log.e(TAG, "Playback failure ${error.playbackFailureSummary()}")
             val causeChain = error.buildCauseChainSummary()
-            if (
-                currentPlaybackContext == null &&
-                isRecoverableContainerFailure(error.errorCode, causeChain)
-            ) {
-                val callback = onRecoverableSourceError
-                if (callback != null) {
-                    Log.w(
-                        TAG,
-                        "Recoverable container failure; requesting source fallback: " +
-                            causeChain.take(320),
-                    )
-                    callback(error.errorCode)
-                    return
-                }
+            val isCodecError = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+
+            // Source selection and the optional live compatibility hook are independent.
+            val alternate = when {
+                currentPlaybackContext != null -> null
+                isRecoverableContainerFailure(error.errorCode, causeChain) -> onRecoverableSourceError
+                isCodecError || isDecoderAcquisitionFailure(error.errorCode) -> onCodecError
+                else -> null
             }
-            // When no compatibility failure handler is set (TV live playback),
-            // skip all custom audio recovery — let ExoPlayer + FFmpeg handle
-            // codec fallback automatically via setEnableDecoderFallback(true),
-            // exactly like TiviMate does.
+            if (alternate != null) {
+                terminal = true
+                alternate(error.errorCode)
+                return
+            }
             if (onLiveAudioCompatibilityFailure == null) {
-                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ||
-                    error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
-                ) {
-                    // Re-sync to live edge on live window errors and audio
-                    // timestamp discontinuities (common in IPTV PTS resets).
-                    Log.i(TAG, "Re-syncing to live edge after error ${error.errorCode}")
-                    exoPlayer?.let { player ->
-                        player.seekToDefaultPosition()
-                        player.prepare()
-                    }
+                val player = exoPlayer
+                val writeFailed = error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+                val liveEdge = player?.isCurrentMediaItemLive == true
+                val behind = error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && liveEdge
+                if (player != null && (writeFailed || behind) && outputRetries.take(SystemClock.elapsedRealtime())) {
+                    if (liveEdge) player.seekToDefaultPosition()
+                    player.prepare()
                     return
                 }
-                if (error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED) {
-                    // AC3/EAC3 passthrough unsupported on this device.
-                    // Force software decoding to PCM — this avoids the
-                    // bypass render path that sends raw AC3 to AudioTrack.
-                    Log.w(TAG, "AudioTrack init failed — forcing software audio + stereo PCM")
+                if (error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED &&
+                    player != null && !preferSoftwareAudioDecoding && outputRetries.take(SystemClock.elapsedRealtime())
+                ) {
                     liveAudioOutputMode = LiveAudioOutputMode.FORCE_STEREO_PCM
                     audioPassthroughEnabled = false
                     preferSoftwareAudioDecoding = true
                     rebuildPlayerForAudioProfile("audio_track_init_failed")
-                    // After rebuild, ensure the track selector respects the
-                    // channel cap even when no stereo track exists.
-                    trackSelector?.setParameters(
-                        trackSelector!!.parameters.buildUpon()
-                            .setExceedAudioConstraintsIfNecessary(false)
-                            .setMaxAudioChannelCount(2)
-                            .build(),
-                    )
+                    trackSelector?.let { selector ->
+                        selector.setParameters(
+                            selector.parameters.buildUpon()
+                                .setExceedAudioConstraintsIfNecessary(false)
+                                .setMaxAudioChannelCount(2)
+                                .build(),
+                        )
+                    }
                     return
                 }
-                listeners.forEach { it.onError(error.message ?: "Playback error (${error.errorCode})") }
-                return
-            }
-
-            val isCodecError = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
-
-            if (isCodecError) {
+            } else if (isCodecError) {
                 val player = exoPlayer
                 val msg = error.message.orEmpty()
                 val selectedAudio = player?.selectedAudioTrackSnapshot()
@@ -295,7 +407,7 @@ class ExoPlayerEngine(
                     isAc3FamilyMime(selectedAudio?.mime)
 
                 if (isAudioCodecError) {
-                    if (player != null && attemptLiveAudioRecovery(player, error, selectedAudio, causeChain)) {
+                    if (player != null && attemptLiveAudioRecovery(player, error, selectedAudio, error.playbackFailureSummary())) {
                         return
                     }
                     if (player != null) {
@@ -303,32 +415,20 @@ class ExoPlayerEngine(
                             player = player,
                             error = error,
                             selectedAudio = selectedAudio,
-                            diagnostics = causeChain,
+                            diagnostics = error.playbackFailureSummary(),
                         )
                         return
                     }
                 }
 
-                Log.w(TAG, "Video codec error (${error.errorCode}): $msg")
-                val callback = onCodecError
-                if (callback != null) {
-                    callback(error.errorCode)
-                    return
-                }
             }
-
-            val errMsg = when (error.errorCode) {
-                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-                PlaybackException.ERROR_CODE_DECODING_FAILED ->
-                    "Codec error: This format is not supported on this device"
+            terminal = true
+            val failure = when (error.errorCode) {
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
-                    "Network error: Could not connect to stream"
-                PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ->
-                    "Live stream error: Fell behind live window"
-                else -> error.message ?: "Playback error (${error.errorCode})"
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> PlaybackFailure.NETWORK
+                else -> if (isCodecError) PlaybackFailure.UNSUPPORTED else PlaybackFailure.PLAYBACK
             }
-            listeners.forEach { it.onError(errMsg) }
+            listeners.toList().forEach { it.onError(failure.name) }
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -373,10 +473,15 @@ class ExoPlayerEngine(
             currentSubtitleTracks = subs
             currentAudioTracks = audios
             currentAudioSignature = tracks.buildAudioSignature()
+            val selected = exoPlayer?.selectedAudioTrackSnapshot()
             applyTuneSnapshot(
                 liveTuneStateMachine.onTracksDiscovered(
                     audioTrackCount = audios.size,
-                    selectedAudioTrack = audios.any { it.isSelected },
+                    selectedAudioTrack = selected != null,
+                    audioId = selected?.let { "${it.group.mediaTrackGroup.id}/${it.groupIndex}/${it.trackIndex}/${it.language}/${it.mime}" },
+                    videoPresent = tracks.containsType(C.TRACK_TYPE_VIDEO),
+                    videoSelected = tracks.isTypeSelected(C.TRACK_TYPE_VIDEO),
+                    videoSupported = tracks.isTypeSupported(C.TRACK_TYPE_VIDEO),
                     nowElapsedMs = SystemClock.elapsedRealtime(),
                 ),
             )
@@ -388,8 +493,16 @@ class ExoPlayerEngine(
             ensureAudioTrackSelectedIfNeeded()
             maybeConfirmTune("tracks_changed")
             listeners.forEach { it.onTracksChanged(audios, subs) }
+            notifyStateChanged()
         }
 
+    }
+
+    private fun AnalyticsListener.EventTime.belongsToCurrentItem(): Boolean {
+        val player = exoPlayer ?: return false
+        if (terminal || currentUrl == null || timeline.isEmpty || windowIndex !in 0 until timeline.windowCount) return false
+        val window = timeline.getWindow(windowIndex, androidx.media3.common.Timeline.Window())
+        return window.mediaItem == player.currentMediaItem
     }
 
     private val analyticsListener = object : AnalyticsListener {
@@ -400,8 +513,7 @@ class ExoPlayerEngine(
             initializationDurationMsMs: Long,
         ) {
             videoDecoderName = decoderName
-            applyTuneSnapshot(liveTuneStateMachine.onVideoReady(SystemClock.elapsedRealtime()))
-            maybeConfirmTune("video_decoder_initialized")
+            // Decoder creation does not establish a rendered frame.
             notifyStateChanged()
         }
 
@@ -420,33 +532,9 @@ class ExoPlayerEngine(
             eventTime: AnalyticsListener.EventTime,
             playoutStartSystemTimeMs: Long,
         ) {
+            if (!eventTime.belongsToCurrentItem()) return
             applyTuneSnapshot(liveTuneStateMachine.onAudioReady())
-            Log.d("AudioReady", "Audio playout advancing for ${currentPlaybackContext?.displayName.orEmpty()}")
             maybeConfirmTune("audio_position_advancing")
-            notifyStateChanged()
-        }
-
-        override fun onAudioTrackInitialized(
-            eventTime: AnalyticsListener.EventTime,
-            audioTrackConfig: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig,
-        ) {
-            applyTuneSnapshot(liveTuneStateMachine.onAudioReady())
-            Log.d("AudioReady", "AudioTrack initialized for ${currentPlaybackContext?.displayName.orEmpty()}")
-            maybeConfirmTune("audio_track_initialized")
-            notifyStateChanged()
-        }
-
-        override fun onAudioSessionIdChanged(
-            eventTime: AnalyticsListener.EventTime,
-            audioSessionId: Int,
-        ) {
-            if (audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
-            applyTuneSnapshot(liveTuneStateMachine.onAudioReady())
-            Log.d(
-                "AudioReady",
-                "Audio session ready for ${currentPlaybackContext?.displayName.orEmpty()} id=$audioSessionId",
-            )
-            maybeConfirmTune("audio_session_id")
             notifyStateChanged()
         }
 
@@ -455,6 +543,7 @@ class ExoPlayerEngine(
             output: Any,
             renderTimeMs: Long,
         ) {
+            if (!eventTime.belongsToCurrentItem()) return
             applyTuneSnapshot(liveTuneStateMachine.onVideoReady(SystemClock.elapsedRealtime()))
             maybeConfirmTune("rendered_first_frame")
             notifyStateChanged()
@@ -555,6 +644,7 @@ class ExoPlayerEngine(
         // drift at the cost of less network-jitter absorption.
         // Floor at 2500ms — video decoders need at least one full GOP to render.
         val bufMs = liveBufferDurationMs.coerceAtLeast(2_500)
+        appliedBufferDurationMs = bufMs
         val playbackStart = if (bufMs <= 5_000) bufMs else 1_000
         val playbackAfterRebuffer = if (bufMs <= 5_000) bufMs else 2_000
         val loadControl = DefaultLoadControl.Builder()
@@ -585,7 +675,11 @@ class ExoPlayerEngine(
         val previousPlayer = exoPlayer
         val mediaUri = currentUrl ?: previousPlayer?.currentMediaItem?.localConfiguration?.uri?.toString()
         val resumePositionMs = previousPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        val playWhenReady = previousPlayer?.playWhenReady ?: true
+        val playIntent = previousPlayer?.playWhenReady ?: true
+        val volume = previousPlayer?.volume ?: 1f
+        val playbackParameters = previousPlayer?.playbackParameters
+        val selection = previousPlayer?.trackSelectionParameters
+        cancelAudioReadinessTimeout()
 
         runCatching {
             previousPlayer?.removeListener(exoListener)
@@ -593,10 +687,15 @@ class ExoPlayerEngine(
             previousPlayer?.stop()
             previousPlayer?.release()
         }.onFailure { error ->
-            Log.w(TAG, "Ignoring late ExoPlayer rebuild release during $reason", error)
+            Log.w(TAG, "Ignoring late ExoPlayer rebuild release during $reason")
         }
 
         createPlayer(preferSoftwareAudioDecoding = preferSoftwareAudioDecoding)
+        exoPlayer?.let { replacement ->
+            replacement.volume = volume
+            playbackParameters?.let { replacement.playbackParameters = it }
+            if (restoreMedia && selection != null) replacement.trackSelectionParameters = selection
+        }
         applyEffectiveAudioOutputPreferences(
             passthroughEnabled = audioPassthroughEnabled,
             preferSurround = preferSurroundCodecs,
@@ -604,12 +703,15 @@ class ExoPlayerEngine(
         )
         Log.i(
             TAG,
-            "LiveTune rebuild: channel=${currentPlaybackContext?.displayName.orEmpty()} " +
+            "LiveTune rebuild: " +
                 "reason=$reason softwareAudio=$preferSoftwareAudioDecoding",
         )
         mediaUri?.takeIf { restoreMedia }?.let { uri ->
             exoPlayer?.apply {
-                setPlaybackSource(uri)
+                itemGeneration++
+                applyTuneSnapshot(liveTuneStateMachine.begin(SystemClock.elapsedRealtime()))
+                setPlaybackSource(uri, activeInput)
+                this.playWhenReady = playIntent
                 prepare()
                 if (resumePositionMs > 0L) {
                     runCatching {
@@ -620,13 +722,14 @@ class ExoPlayerEngine(
                         }
                     }
                 }
-                this.playWhenReady = playWhenReady
+                startOutputWatchdog()
             }
         }
     }
 
     fun setLivePlaybackContext(channel: Channel?, honorRememberedHint: Boolean = true) {
         honorRememberedCompatibilityHint = honorRememberedHint
+        configuredLiveChannel = channel
         currentPlaybackContext = channel?.let(LiveAudioPlaybackContext::fromChannel)
         rememberedCompatibilityHint = if (honorRememberedHint) {
             currentPlaybackContext?.let {
@@ -663,7 +766,7 @@ class ExoPlayerEngine(
             Log.d(
                 TAG,
                 "Applying remembered live audio hint kind=${hint.recoveryKind} mode=${hint.outputMode} " +
-                    "softwareAudio=${hint.softwareAudioRequired} channel=${currentPlaybackContext?.displayName.orEmpty()}",
+                    "softwareAudio=${hint.softwareAudioRequired}",
             )
             applyEffectiveAudioOutputPreferences(
                 passthroughEnabled = hint.passthroughEnabled,
@@ -685,6 +788,12 @@ class ExoPlayerEngine(
         // single-arg form so all the existing setup stays in one place.
         pendingExternalSubtitles = externalSubtitles
         play(url)
+    }
+
+    /** Set the initial offset before prepare, so no frame or progress at zero precedes it. */
+    internal fun playAtBookmark(url: String, subtitles: List<ExternalSubtitle>, positionMs: Long) {
+        pendingExternalSubtitles = subtitles
+        play(url, positionMs.coerceAtLeast(0L), startPlaying = true)
     }
 
     /** Change only the media item. Keep the existing surface, playback session and pause state. */
@@ -714,9 +823,38 @@ class ExoPlayerEngine(
 
     override fun play(url: String) = play(url, positionMs = null, startPlaying = true)
 
+    private fun rememberLiveRendition() {
+        val history = tvRenditions ?: return
+        val key = activeInput.hlsKey ?: return
+        val player = exoPlayer ?: return
+        if (terminal || !player.isPlaying || !player.isCurrentMediaItemLive ||
+            _state.liveTuneState != LiveTuneState.PLAYING_CONFIRMED ||
+            player.currentMediaItem?.mediaId != "tune-$itemGeneration"
+        ) return
+        val manifest = player.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest ?: return
+        history.remember(key, manifest.multivariantPlaylist, player.videoFormat ?: return, activeInput.extraLiveMarginMs)
+    }
+
     private fun play(url: String, positionMs: Long?, startPlaying: Boolean) {
+        if (currentUrl != url) rememberLiveRendition()
         delayRoute.reset()
+        terminal = false
+        itemGeneration++
+        outputHealth.reset()
+        outputRetries = OutputRetryBudget(1, 15_000)
         currentUrl = url
+        val hlsKey = if (tvRenditions != null && pendingRequestHeaders.isEmpty() &&
+            pendingExternalSubtitles.isEmpty() && configuredLiveChannel?.url == url &&
+            (url.startsWith("https://") || url.startsWith("http://")) &&
+            url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+        ) currentPlaybackContext?.let { LiveHlsRenditions.key(it.sessionKey, url) } else null
+        activeInput = PlaybackInput(
+            pendingRequestHeaders, pendingExternalSubtitles.toList(), configuredLiveChannel, hlsKey,
+            extraLiveMarginMs = hlsKey?.let { tvRenditions?.marginFor(it) } ?: 0L,
+            firstLiveVisit = hlsKey != null && tvRenditions?.hasVisited(hlsKey) == false,
+        )
+        pendingRequestHeaders = emptyMap()
+        pendingExternalSubtitles = emptyList()
         compatibleModeFallbackAttempted = false
         alternateTrackFallbackAttempted = false
         softwareAudioFallbackAttempted = false
@@ -741,22 +879,20 @@ class ExoPlayerEngine(
             Log.i(
                 TAG,
                 "Short-circuiting Exo live audio recovery for known terminal failure " +
-                    "channel=${currentPlaybackContext?.displayName.orEmpty()} " +
                     "mime=${persistedTerminalFailureHint?.selectedMime ?: "unknown"} " +
                     "recovery=${persistedTerminalFailureHint?.finalRecoveryMode ?: "unknown"}",
             )
         }
         applyRememberedCompatibilityHintIfAvailable()
-        if (currentRendererPrefersSoftwareAudio != preferSoftwareAudioDecoding) {
+        if (currentRendererPrefersSoftwareAudio != preferSoftwareAudioDecoding ||
+            appliedBufferDurationMs != liveBufferDurationMs.coerceAtLeast(2_500)
+        ) {
             rebuildPlayerForAudioProfile("apply_playback_profile", restoreMedia = false)
         }
         cancelAudioReadinessTimeout()
-        applyTuneSnapshot(liveTuneStateMachine.begin(SystemClock.elapsedRealtime()))
         Log.i(
             "LiveTune",
             "Starting live tune engine=${LivePlayerEngineId.EXOPLAYER.storageValue} " +
-                "channel=${currentPlaybackContext?.displayName ?: "unknown"} " +
-                "streamKey=${currentPlaybackContext?.streamKey ?: "none"} " +
                 "passthrough=$audioPassthroughEnabled " +
                 "audioMode=${liveAudioOutputMode.storageValue} " +
                 "preferSurround=$preferSurroundCodecs " +
@@ -767,12 +903,15 @@ class ExoPlayerEngine(
         exoPlayer?.apply {
             stop()
             clearMediaItems()
-            setPlaybackSource(url)
+            _state = PlayerState(isIdle = false, isBuffering = true)
+            applyTuneSnapshot(liveTuneStateMachine.begin(SystemClock.elapsedRealtime()))
+            setPlaybackSource(url, activeInput)
             positionMs?.let { seekTo(it) }
             playWhenReady = startPlaying
             prepare()
         }
         _state = _state.copy(isIdle = false, isBuffering = true)
+        startOutputWatchdog()
         notifyStateChanged()
     }
 
@@ -785,6 +924,10 @@ class ExoPlayerEngine(
     }
 
     override fun stop() {
+        cancelOutputWatchdog()
+        currentUrl = null
+        activeInput = PlaybackInput()
+        configuredLiveChannel = null
         cancelAudioReadinessTimeout()
         exoPlayer?.stop()
         persistedTerminalFailureHint = null
@@ -1042,7 +1185,7 @@ class ExoPlayerEngine(
         if (candidate == null) {
             Log.d(
                 TAG,
-                "No post-reprepare audio candidate found for ${currentPlaybackContext?.displayName.orEmpty()} after $pending",
+                "No post-reprepare audio candidate found after $pending",
             )
             return
         }
@@ -1057,7 +1200,7 @@ class ExoPlayerEngine(
         Log.i(
             TAG,
             "Post-reprepare audio reselection picked ${candidate.mime ?: "unknown"} " +
-            "for ${currentPlaybackContext?.displayName.orEmpty()} after $pending",
+            "after $pending",
         )
     }
 
@@ -1081,8 +1224,8 @@ class ExoPlayerEngine(
         restartPlaybackAfterAudioFallback(player, player.currentPosition)
         Log.i(
             "AudioSelect",
-            "Auto-selecting live audio track ${candidate.mime ?: "unknown"} for " +
-                "${currentPlaybackContext?.displayName.orEmpty()} current=${selectedSnapshot?.debugSummary() ?: "none"}",
+            "Auto-selecting live audio track ${candidate.mime ?: "unknown"} " +
+                "current=${selectedSnapshot?.debugSummary() ?: "none"}",
         )
     }
 
@@ -1101,7 +1244,7 @@ class ExoPlayerEngine(
         Log.i(
             TAG,
             "Sole audio track fallback: ${sole.mime ?: "unknown"} " +
-                "for ${currentPlaybackContext?.displayName.orEmpty()} " +
+                "" +
                 "(track unsupported by platform but known mime)",
         )
         return sole
@@ -1146,7 +1289,7 @@ class ExoPlayerEngine(
         val storedSignature = hint.audioSignature ?: return
         if (storedSignature == signature) return
 
-        Log.i(TAG, "Invalidating live audio hint for ${playbackContext.displayName} because track metadata changed")
+        Log.i(TAG, "Invalidating live audio hint because track metadata changed")
         LiveAudioCompatibilityStore.invalidateHint(context, playbackContext)
         rememberedCompatibilityHint = null
         rememberedTrackHintApplied = false
@@ -1169,7 +1312,7 @@ class ExoPlayerEngine(
 
         Log.i(
             TAG,
-            "Clearing terminal live audio failure for ${playbackContext.displayName} because track metadata changed",
+            "Clearing terminal live audio failure because track metadata changed",
         )
         LiveAudioCompatibilityStore.clearTerminalFailure(context, playbackContext)
         persistedTerminalFailureHint = null
@@ -1205,7 +1348,7 @@ class ExoPlayerEngine(
         )
         Log.d(
             TAG,
-            "Applying remembered compatible audio track ${candidate.mime ?: "unknown"} for ${currentPlaybackContext?.displayName.orEmpty()}",
+            "Applying remembered compatible audio track ${candidate.mime ?: "unknown"}",
         )
     }
 
@@ -1311,7 +1454,6 @@ class ExoPlayerEngine(
                 }
             }
         }
-        player.playWhenReady = true
     }
 
     private fun logAudioFailureDiagnostics(
@@ -1327,14 +1469,11 @@ class ExoPlayerEngine(
         Log.w(
             TAG,
             "Live audio recovery: engine=${LivePlayerEngineId.EXOPLAYER.storageValue} " +
-                "channel=${currentPlaybackContext?.displayName ?: "unknown"} " +
                 "model=${Build.MODEL} android=$androidVersion " +
                 "trackCount=${currentAudioTracks.size} " +
                 "selectedMime=${selectedAudio?.mime ?: "unknown"} " +
-                "selectedLanguage=${selectedAudio?.language ?: "und"} " +
                 "selectedChannels=${selectedAudio?.channelCount ?: -1} " +
                 "selectedBitrate=${selectedAudio?.bitrate ?: -1} " +
-                "selectedLabel=${selectedAudio?.label ?: "n/a"} " +
                 "passthrough=$audioPassthroughEnabled " +
                 "audioMode=${liveAudioOutputMode.storageValue} " +
                 "preferSurround=$preferSurroundCodecs " +
@@ -1343,7 +1482,6 @@ class ExoPlayerEngine(
                 "alternateTrack=${alternateTrack?.debugSummary() ?: "none"} " +
                 "inventory=${player.audioInventorySummary()} " +
                 "fallbackPath=$fallbackPath " +
-                "causeChain=$diagnostics " +
                 "errorCode=${error.errorCode}",
         )
     }
@@ -1353,7 +1491,7 @@ class ExoPlayerEngine(
         Log.d(
             TAG,
             "Live audio inventory: engine=${LivePlayerEngineId.EXOPLAYER.storageValue} " +
-                "event=$event channel=${currentPlaybackContext?.displayName.orEmpty()} " +
+                "event=$event " +
                 "passthrough=$audioPassthroughEnabled mode=${liveAudioOutputMode.storageValue} " +
                 "preferSurround=$preferSurroundCodecs inventory=${tracks.audioInventorySummary()}",
         )
@@ -1400,28 +1538,19 @@ class ExoPlayerEngine(
         }
     }
 
-    private fun ExoPlayer.setPlaybackSource(url: String) {
+    private fun ExoPlayer.setPlaybackSource(url: String, input: PlaybackInput) {
         val overriddenMediaSource = testMediaSourceFactory?.invoke(context, url)
         if (overriddenMediaSource != null) {
             // Test path — don't attach external subs so the fixture stays
             // reproducible. Tests targeting side-load behavior should build
             // the fixture MediaSource themselves.
             setMediaSource(overriddenMediaSource)
-            // Consume so the next real play() starts clean.
-            pendingExternalSubtitles = emptyList()
-            pendingRequestHeaders = emptyMap()
             return
         }
-        val subtitleConfigs = buildExternalSubtitleConfigurations(pendingExternalSubtitles)
-        // Consume regardless of outcome so a failed build doesn't leak
-        // subs into the next play() on an unrelated stream.
-        pendingExternalSubtitles = emptyList()
-        // Capture and consume headers before the MediaSource build so a
-        // build failure doesn't carry them across.
-        val scopedOrigin = pendingRequestHeaders["Torve-Internal-Origin-Scope"]
-        val headers = pendingRequestHeaders.filterKeys { it != "Torve-Internal-Origin-Scope" }
-        pendingRequestHeaders = emptyMap()
-        val builder = MediaItem.Builder().setUri(url)
+        val subtitleConfigs = buildExternalSubtitleConfigurations(input.subtitles)
+        val scopedOrigin = input.headers["Torve-Internal-Origin-Scope"]
+        val headers = input.headers.filterKeys { it != "Torve-Internal-Origin-Scope" }
+        val builder = MediaItem.Builder().setUri(url).setMediaId("tune-$itemGeneration")
         if (subtitleConfigs.isNotEmpty()) {
             builder.setSubtitleConfigurations(subtitleConfigs)
         }
@@ -1432,7 +1561,10 @@ class ExoPlayerEngine(
             val liveConfig = MediaItem.LiveConfiguration.Builder()
                 .setMaxPlaybackSpeed(1.04f)
                 .setMinPlaybackSpeed(0.96f)
-                .setTargetOffsetMs(5_000)
+                // The first visit loads a second playlist to pick the quality, and it can be a
+                // segment behind the first. Five seconds back may then not be listed yet and the
+                // player waits for a refresh. Unset lets HLS start three segments back instead.
+                .setTargetOffsetMs(if (input.firstLiveVisit) C.TIME_UNSET else 5_000L + input.extraLiveMarginMs)
                 .setMinOffsetMs(2_000)
                 .setMaxOffsetMs(12_000)
                 .build()
@@ -1466,7 +1598,15 @@ class ExoPlayerEngine(
                 .setDataSourceFactory(dataSourceFactory)
             setMediaSource(mediaSourceFactory.createMediaSource(builder.build()))
         } else {
-            setMediaItem(builder.build())
+            val parser = input.hlsKey?.let { tvRenditions?.take(it) }
+            if (parser == null) {
+                setMediaItem(builder.build())
+            } else {
+                val source = androidx.media3.exoplayer.hls.HlsMediaSource.Factory(
+                    androidx.media3.datasource.DefaultDataSource.Factory(context),
+                ).setPlaylistParserFactory(parser).createMediaSource(builder.build())
+                setMediaSource(source)
+            }
         }
     }
 
@@ -1550,11 +1690,8 @@ class ExoPlayerEngine(
 
     private fun SelectedAudioTrackSnapshot.debugSummary(): String {
         return listOf(
-            "mime=${mime ?: "unknown"}",
-            "lang=${language ?: "und"}",
             "channels=$channelCount",
             "bitrate=$bitrate",
-            "label=${label ?: "n/a"}",
             "group=$groupIndex",
             "track=$trackIndex",
         ).joinToString(separator = ",")
@@ -1839,6 +1976,12 @@ class ExoPlayerEngine(
     }
 
     override fun release() {
+        cancelOutputWatchdog()
+        currentUrl = null
+        activeInput = PlaybackInput()
+        configuredLiveChannel = null
+        pendingExternalSubtitles = emptyList()
+        onRecoverableSourceError = null
         playbackRequestAuthentication.clear()
         pendingRequestHeaders = emptyMap()
         cancelAudioReadinessTimeout()
@@ -1853,7 +1996,7 @@ class ExoPlayerEngine(
             player.stop()
             player.release()
         }.onFailure { error ->
-            Log.w(TAG, "Ignoring duplicate or late ExoPlayer release", error)
+            Log.w(TAG, "Ignoring duplicate or late ExoPlayer release")
         }
         trackSelector = null
         onCodecError = null
@@ -2127,11 +2270,10 @@ class ExoPlayerEngine(
     private fun recordAudioSinkError(error: Exception) {
         audioSinkErrorCount += 1
         lastAudioSinkErrorElapsedMs = SystemClock.elapsedRealtime()
-        lastAudioSinkErrorSummary = error.buildCauseChainSummary().take(240)
+        lastAudioSinkErrorSummary = error::class.simpleName
         Log.w(
             "LiveTune",
             "Audio sink error count=$audioSinkErrorCount " +
-                "channel=${currentPlaybackContext?.displayName.orEmpty()} " +
                 "summary=$lastAudioSinkErrorSummary",
         )
     }
@@ -2141,26 +2283,27 @@ class ExoPlayerEngine(
         if (_state.isEngineFallbackAllowed) return
         if (player.playbackState != Player.STATE_READY) return
         val snapshot = liveTuneStateMachine.snapshot()
-        if (snapshot.videoReady && (!snapshot.audioExpected || snapshot.audioReady)) {
+        if (liveTuneStateMachine.isConfirmed()) {
             cancelAudioReadinessTimeout()
             applyTuneSnapshot(liveTuneStateMachine.onPlaybackReady(SystemClock.elapsedRealtime()))
             Log.d(
                 "LiveTune",
-                "Confirmed live tune channel=${currentPlaybackContext?.displayName.orEmpty()} " +
-                    "streamKey=${currentPlaybackContext?.streamKey ?: "none"} trigger=$trigger " +
+                "Confirmed live tune " +
+                    "trigger=$trigger " +
                     "audioExpected=${snapshot.audioExpected} audioReady=${snapshot.audioReady}",
             )
             confirmSuccessfulRecoveryIfNeeded()
             return
         }
-        if (snapshot.videoReady && snapshot.audioExpected && !snapshot.audioReady) {
+        if (player.playWhenReady && snapshot.videoReady && snapshot.audioExpected && !snapshot.audioReady) {
             scheduleAudioReadinessTimeout()
         }
     }
 
     private fun scheduleAudioReadinessTimeout() {
         cancelAudioReadinessTimeout()
-        mainHandler.postDelayed(audioReadinessTimeoutRunnable, AUDIO_READINESS_TIMEOUT_MS)
+        val remaining = liveTuneStateMachine.remainingAudioMs(SystemClock.elapsedRealtime()) ?: return
+        mainHandler.postDelayed(audioReadinessTimeoutRunnable, remaining)
     }
 
     private fun cancelAudioReadinessTimeout() {
@@ -2170,19 +2313,13 @@ class ExoPlayerEngine(
     private fun handleAudioReadinessTimeout(reason: String) {
         val player = exoPlayer ?: return
         val now = SystemClock.elapsedRealtime()
+        if (terminal || !player.playWhenReady || player.playbackState != Player.STATE_READY ||
+            player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        ) return
         if (!liveTuneStateMachine.isAudioReadinessTimedOut(now)) return
         val selectedAudio = player.selectedAudioTrackSnapshot()
-        val diagnostics = buildString {
-            append(reason)
-            append("|streamKey=")
-            append(currentPlaybackContext?.streamKey ?: "none")
-            append("|selected=")
-            append(selectedAudio?.debugSummary() ?: "none")
-        }
-        Log.w(
-            "AudioRecover",
-            "Bounded live audio readiness expired for ${currentPlaybackContext?.displayName.orEmpty()} diagnostics=$diagnostics",
-        )
+        val diagnostics = reason
+        Log.w("AudioRecover", "Bounded audio readiness expired")
         val timeoutError = PlaybackException(
             "Bounded live audio readiness timeout",
             null,

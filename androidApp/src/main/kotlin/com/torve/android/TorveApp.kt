@@ -32,6 +32,7 @@ import org.koin.java.KoinJavaComponent.getKoin
 class TorveApp : Application(), androidx.work.Configuration.Provider, coil3.SingletonImageLoader.Factory {
     override fun newImageLoader(context: android.content.Context): coil3.ImageLoader =
         coil3.ImageLoader.Builder(context).apply {
+            components { add(coil3.svg.SvgDecoder.Factory()) }
             if (BuildConfig.FLAVOR.contains("tv", ignoreCase = true)) {
                 // A percentage of largeHeap lets artwork displace catalogue and SQLite memory.
                 memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(24L * 1024 * 1024).build() }
@@ -130,7 +131,7 @@ class TorveApp : Application(), androidx.work.Configuration.Provider, coil3.Sing
             launch {
                 TraktSyncWorker.schedule(this@TorveApp)
                 if (isTvBuild) {
-                    CatalogWarmupWorker.cancel(this@TorveApp)
+                    CatalogWarmupWorker.cancelScheduled(this@TorveApp)
                     EpgWarmupWorker.schedule(this@TorveApp)
                 } else {
                     EpgWarmupWorker.schedule(this@TorveApp)

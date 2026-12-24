@@ -1,0 +1,12 @@
+<resources>
+    <string name="fire_video_version">Version vidéo</string>
+    <string name="fire_play_episode">Lire l’épisode</string>
+    <string name="fire_title">Titre</string>
+    <string name="fire_return">Retour</string>
+    <string name="fire_watched">%1$d sur %2$d vus</string>
+    <string name="fire_synopsis">Résumé complet</string>
+    <string name="fire_not_plex">Absent de votre bibliothèque Plex</string>
+    <string name="fire_more_source">Chercher une source</string>
+    <string name="fire_season_actions">Options de saison</string>
+    <string name="fire_buffering_hint">Si la lecture en 4K se coupe, essayez le 1080p. Votre qualité préférée reste inchangée.</string>
+</resources>

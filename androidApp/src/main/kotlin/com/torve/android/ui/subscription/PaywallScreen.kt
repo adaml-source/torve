@@ -61,14 +61,14 @@ fun PaywallScreen(
                 text = localizedUiText("Torve is free software. There are no subscriptions or paid tiers."),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
+                textAlign = TextAlign.Start,
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
                 text = localizedUiText("All product features are available without Google Play Billing, purchase restoration, premium status, or donor status. Account, privacy, device security, and backend availability checks may still apply."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
+                textAlign = TextAlign.Start,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (lockedFeature != null) {
@@ -80,8 +80,6 @@ fun PaywallScreen(
                     )
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            com.torve.android.ui.components.BackButton(onClick = onBack, modifier = Modifier.fillMaxWidth())
         }
     }
 }

@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -149,6 +151,9 @@ fun TvClickToEditOutlinedTextField(
         // Keep the navigation target alive during the handoff to/from the editor.
         // Making it unfocusable before the editor takes focus can select Account.
         modifier = modifier.tvSettingsFocusFrame(focused || editMode).focusRequester(navigationFocusRequester)
+            .semantics {
+                if (!editMode && visualTransformation is androidx.compose.ui.text.input.PasswordVisualTransformation) password()
+            }
             .onFocusChanged { focused = it.hasFocus }
             .onPreviewKeyEvent { event ->
                 val isConfirm = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
@@ -208,6 +213,9 @@ fun TvClickToEditOutlinedTextField(
             placeholder = placeholder,
             visualTransformation = visualTransformation,
             keyboardOptions = KeyboardOptions(
+                keyboardType = if (visualTransformation is androidx.compose.ui.text.input.PasswordVisualTransformation) {
+                    androidx.compose.ui.text.input.KeyboardType.Password
+                } else androidx.compose.ui.text.input.KeyboardType.Text,
                 imeAction = ImeAction.Done,
             ),
             keyboardActions = KeyboardActions(

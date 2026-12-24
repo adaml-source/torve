@@ -65,16 +65,7 @@ import com.torve.android.ui.components.CardSize
 import com.torve.android.ui.components.LocalCardStyle
 import com.torve.android.ui.components.PosterCard
 import com.torve.android.ui.components.WatchedOverlay
-import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.AmberSubtle
-import com.torve.android.ui.theme.Ash
-import com.torve.android.ui.theme.Charcoal
-import com.torve.android.ui.theme.Graphite
-import com.torve.android.ui.theme.Gunmetal
-import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Snow
-import com.torve.android.ui.theme.Steel
 import com.torve.domain.model.CardAppearancePrefs
 import com.torve.domain.model.CardHoverPrefs
 import com.torve.domain.model.CardOrientation
@@ -159,7 +150,7 @@ fun CardStyleSettingsScreen(
                 Spacer(Modifier.height(4.dp))
                 Card(
                     Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Charcoal),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Text(stringResource(R.string.card_style_preset), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
@@ -176,9 +167,9 @@ fun CardStyleSettingsScreen(
                                     label = { Text(localizedUiText(label), fontSize = 12.sp) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = AmberSubtle,
-                                        selectedLabelColor = Amber,
+                                        selectedLabelColor = MaterialTheme.colorScheme.primary,
                                         containerColor = MaterialTheme.colorScheme.surface,
-                                        labelColor = Ash,
+                                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     ),
                                 )
                             }
@@ -191,7 +182,7 @@ fun CardStyleSettingsScreen(
                                 },
                                 enabled = currentPreset?.presetId != null && currentPreset.presetId != defaultPresetId,
                             ) {
-                                Text(stringResource(R.string.card_style_set_default), color = Amber)
+                                Text(stringResource(R.string.card_style_set_default), color = MaterialTheme.colorScheme.primary)
                             }
                             TextButton(
                                 onClick = {
@@ -200,7 +191,7 @@ fun CardStyleSettingsScreen(
                                 },
                                 enabled = currentPreset != null,
                             ) {
-                                Text(stringResource(R.string.card_style_save_as_preset), color = Amber)
+                                Text(stringResource(R.string.card_style_save_as_preset), color = MaterialTheme.colorScheme.primary)
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -210,7 +201,7 @@ fun CardStyleSettingsScreen(
                                 },
                                 enabled = currentPreset != null,
                             ) {
-                                Text(stringResource(R.string.common_duplicate), color = Amber)
+                                Text(stringResource(R.string.common_duplicate), color = MaterialTheme.colorScheme.primary)
                             }
                             TextButton(
                                 onClick = {
@@ -219,7 +210,7 @@ fun CardStyleSettingsScreen(
                                 },
                                 enabled = currentPreset != null,
                             ) {
-                                Text(stringResource(R.string.common_rename), color = Amber)
+                                Text(stringResource(R.string.common_rename), color = MaterialTheme.colorScheme.primary)
                             }
                             TextButton(
                                 onClick = { showDeleteDialog = true },
@@ -230,7 +221,7 @@ fun CardStyleSettingsScreen(
                                 Text(stringResource(R.string.common_delete), color = if (currentPreset != null &&
                                     currentPreset.presetId != defaultPresetId &&
                                     currentPreset.isBuiltIn.not()
-                                ) Amber else Silver)
+                                ) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -241,7 +232,7 @@ fun CardStyleSettingsScreen(
             item {
                 Card(
                     Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Charcoal),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Text(stringResource(R.string.card_style_quick_presets), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
@@ -290,7 +281,7 @@ fun CardStyleSettingsScreen(
             item {
                 Card(
                     Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Charcoal),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -309,21 +300,21 @@ fun CardStyleSettingsScreen(
                 CardSizeSection(currentStyle.size) { updateStyle { style -> style.copy(size = it) } }
             }
 
-            item { HorizontalDivider(color = Steel.copy(alpha = 0.2f)) }
+            item { HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)) }
 
             // ─── Hover / Focus Zoom ───
             item {
                 CardHoverSection(currentStyle.hover) { updateStyle { style -> style.copy(hover = it) } }
             }
 
-            item { HorizontalDivider(color = Steel.copy(alpha = 0.2f)) }
+            item { HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)) }
 
             // ─── Watched Indicator ───
             item {
                 WatchedIndicatorSection(currentStyle.watched) { updateStyle { style -> style.copy(watched = it) } }
             }
 
-            item { HorizontalDivider(color = Steel.copy(alpha = 0.2f)) }
+            item { HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)) }
 
             // ─── Appearance ───
             item {
@@ -337,7 +328,7 @@ fun CardStyleSettingsScreen(
                     onClick = { updateStyle { CardStyle() } },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(stringResource(R.string.card_style_reset_all), color = Amber)
+                    Text(stringResource(R.string.card_style_reset_all), color = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(Modifier.height(32.dp))
             }
@@ -354,11 +345,11 @@ fun CardStyleSettingsScreen(
                     onValueChange = { nameDraft = it },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Amber,
-                        focusedLabelColor = Amber,
-                        unfocusedBorderColor = Steel,
-                        unfocusedLabelColor = Silver,
-                        cursorColor = Amber,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        focusedLabelColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        cursorColor = MaterialTheme.colorScheme.primary,
                     ),
                 )
             },
@@ -371,12 +362,12 @@ fun CardStyleSettingsScreen(
                         }
                         showRenameDialog = false
                     },
-                ) { Text(stringResource(R.string.common_save), color = Amber) }
+                ) { Text(stringResource(R.string.common_save), color = MaterialTheme.colorScheme.primary) }
             },
             dismissButton = {
                 TextButton(onClick = { showRenameDialog = false }) { Text(stringResource(R.string.common_cancel), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             },
-            containerColor = Charcoal,
+            containerColor = MaterialTheme.colorScheme.surface,
         )
     }
 
@@ -390,11 +381,11 @@ fun CardStyleSettingsScreen(
                     onValueChange = { nameDraft = it },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Amber,
-                        focusedLabelColor = Amber,
-                        unfocusedBorderColor = Steel,
-                        unfocusedLabelColor = Silver,
-                        cursorColor = Amber,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        focusedLabelColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        cursorColor = MaterialTheme.colorScheme.primary,
                     ),
                 )
             },
@@ -408,12 +399,12 @@ fun CardStyleSettingsScreen(
                         }
                         showCreateDialog = false
                     },
-                ) { Text(stringResource(R.string.common_save), color = Amber) }
+                ) { Text(stringResource(R.string.common_save), color = MaterialTheme.colorScheme.primary) }
             },
             dismissButton = {
                 TextButton(onClick = { showCreateDialog = false }) { Text(stringResource(R.string.common_cancel), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             },
-            containerColor = Charcoal,
+            containerColor = MaterialTheme.colorScheme.surface,
         )
     }
 
@@ -433,12 +424,12 @@ fun CardStyleSettingsScreen(
                         viewModel.deleteCardStylePreset(currentPreset.presetId)
                         showDeleteDialog = false
                     },
-                ) { Text(stringResource(R.string.common_delete), color = Amber) }
+                ) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.primary) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteDialog = false }) { Text(stringResource(R.string.common_cancel), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             },
-            containerColor = Charcoal,
+            containerColor = MaterialTheme.colorScheme.surface,
         )
     }
 }
@@ -476,7 +467,7 @@ private fun CardSizeSection(
 ) {
     Card(
         Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Charcoal),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
     ) {
         Column(Modifier.padding(16.dp)) {
             Text(stringResource(R.string.card_style_card_size), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
@@ -506,7 +497,7 @@ private fun CardSizeSection(
                                         .size(w, h)
                                         .border(
                                             1.dp,
-                                            if (selected) Amber else Ash,
+                                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                             RoundedCornerShape(2.dp),
                                         ),
                                 )
@@ -518,9 +509,9 @@ private fun CardSizeSection(
                         },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AmberSubtle,
-                            selectedLabelColor = Amber,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
                             containerColor = MaterialTheme.colorScheme.surface,
-                            labelColor = Ash,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         ),
                     )
                 }
@@ -542,9 +533,9 @@ private fun CardSizeSection(
                         label = { Text(localizedUiText(preset.label), fontSize = 12.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AmberSubtle,
-                            selectedLabelColor = Amber,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
                             containerColor = MaterialTheme.colorScheme.surface,
-                            labelColor = Ash,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         ),
                     )
                 }
@@ -561,14 +552,14 @@ private fun CardSizeSection(
                         valueRange = 60f..300f,
                         modifier = Modifier.fillMaxWidth(),
                         colors = SliderDefaults.colors(
-                            thumbColor = Amber,
-                            activeTrackColor = Amber,
-                            inactiveTrackColor = Graphite,
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
                         ),
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(stringResource(R.string.card_style_custom_width_min), color = Ash, fontSize = 10.sp)
-                        Text(stringResource(R.string.card_style_custom_width_max), color = Ash, fontSize = 10.sp)
+                        Text(stringResource(R.string.card_style_custom_width_min), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
+                        Text(stringResource(R.string.card_style_custom_width_max), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
                     }
                 }
             }
@@ -581,7 +572,7 @@ private fun CardSizeSection(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .background(Obsidian, RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.background, RoundedCornerShape(8.dp))
                     .padding(16.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -591,15 +582,15 @@ private fun CardSizeSection(
                     Modifier
                         .width(widthDp.dp)
                         .aspectRatio(ratio)
-                        .background(Gunmetal, RoundedCornerShape(8.dp))
-                        .border(1.dp, Steel, RoundedCornerShape(8.dp)),
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.onSurfaceVariant, RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     val heightVal = (widthDp / ratio).roundToInt()
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             "${widthDp} \u00D7 $heightVal",
-                            color = Amber,
+                            color = MaterialTheme.colorScheme.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -624,7 +615,7 @@ private fun CardHoverSection(
 ) {
     Card(
         Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Charcoal),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -636,10 +627,10 @@ private fun CardHoverSection(
                     checked = prefs.enabled,
                     onCheckedChange = { onUpdate(prefs.copy(enabled = it)) },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Amber,
+                        checkedThumbColor = MaterialTheme.colorScheme.primary,
                         checkedTrackColor = AmberSubtle,
-                        uncheckedThumbColor = Steel,
-                        uncheckedTrackColor = Gunmetal,
+                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
                     ),
                 )
             }
@@ -654,7 +645,7 @@ private fun CardHoverSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(stringResource(R.string.card_style_zoom_amount), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                        Text("${prefs.scalePercent}%", color = Amber, fontWeight = FontWeight.Bold)
+                        Text("${prefs.scalePercent}%", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                     }
                     Slider(
                         value = prefs.scalePercent.toFloat(),
@@ -662,9 +653,9 @@ private fun CardHoverSection(
                         valueRange = 100f..150f,
                         steps = 9,
                         colors = SliderDefaults.colors(
-                            thumbColor = Amber,
-                            activeTrackColor = Amber,
-                            inactiveTrackColor = Graphite,
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
                         ),
                     )
 
@@ -676,16 +667,16 @@ private fun CardHoverSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(stringResource(R.string.card_style_animation_speed), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                        Text("${prefs.animationDurationMs}ms", color = Amber, fontWeight = FontWeight.Bold)
+                        Text("${prefs.animationDurationMs}ms", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                     }
                     Slider(
                         value = prefs.animationDurationMs.toFloat(),
                         onValueChange = { onUpdate(prefs.copy(animationDurationMs = it.roundToInt())) },
                         valueRange = 50f..500f,
                         colors = SliderDefaults.colors(
-                            thumbColor = Amber,
-                            activeTrackColor = Amber,
-                            inactiveTrackColor = Graphite,
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
                         ),
                     )
 
@@ -729,7 +720,7 @@ private fun HoverPreview(prefs: CardHoverPrefs) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Obsidian, RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.background, RoundedCornerShape(8.dp))
             .padding(vertical = 20.dp, horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
@@ -752,11 +743,11 @@ private fun HoverPreview(prefs: CardHoverPrefs) {
                     }
                     .then(
                         if (isTarget && isHovered && prefs.borderOnHover) {
-                            Modifier.border(2.dp, Amber, RoundedCornerShape(6.dp))
+                            Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
                         } else Modifier,
                     )
                     .background(
-                        if (isTarget) Color(0xFF3A3A5E) else Gunmetal,
+                        if (isTarget) AmberSubtle else MaterialTheme.colorScheme.surfaceVariant,
                         RoundedCornerShape(6.dp),
                     )
                     .then(
@@ -775,7 +766,7 @@ private fun HoverPreview(prefs: CardHoverPrefs) {
                 contentAlignment = Alignment.Center,
             ) {
                 if (isTarget) {
-                    Text(stringResource(R.string.card_style_tap), color = Amber, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.card_style_tap), color = MaterialTheme.colorScheme.primary, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -791,7 +782,7 @@ private fun WatchedIndicatorSection(
 ) {
     Card(
         Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Charcoal),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -803,10 +794,10 @@ private fun WatchedIndicatorSection(
                     checked = prefs.enabled,
                     onCheckedChange = { onUpdate(prefs.copy(enabled = it)) },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Amber,
+                        checkedThumbColor = MaterialTheme.colorScheme.primary,
                         checkedTrackColor = AmberSubtle,
-                        uncheckedThumbColor = Steel,
-                        uncheckedTrackColor = Gunmetal,
+                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
                     ),
                 )
             }
@@ -829,11 +820,11 @@ private fun WatchedIndicatorSection(
                                 Modifier
                                     .width(70.dp)
                                     .background(
-                                        if (selected) AmberSubtle else Gunmetal,
+                                        if (selected) AmberSubtle else MaterialTheme.colorScheme.surfaceVariant,
                                         RoundedCornerShape(8.dp),
                                     )
                                     .then(
-                                        if (selected) Modifier.border(1.5.dp, Amber, RoundedCornerShape(8.dp))
+                                        if (selected) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
                                         else Modifier,
                                     )
                                     .clickable { onUpdate(prefs.copy(style = style)) }
@@ -858,7 +849,7 @@ private fun WatchedIndicatorSection(
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     localizedUiText(style.label),
-                                    color = if (selected) Amber else Silver,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 9.sp,
                                     textAlign = TextAlign.Center,
                                     maxLines = 1,
@@ -879,16 +870,16 @@ private fun WatchedIndicatorSection(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(stringResource(R.string.card_style_dim_amount), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                                Text("${(prefs.dimAmount * 100).roundToInt()}%", color = Amber, fontWeight = FontWeight.Bold)
+                                Text("${(prefs.dimAmount * 100).roundToInt()}%", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             }
                             Slider(
                                 value = prefs.dimAmount,
                                 onValueChange = { onUpdate(prefs.copy(dimAmount = it)) },
                                 valueRange = 0.1f..0.9f,
                                 colors = SliderDefaults.colors(
-                                    thumbColor = Amber,
-                                    activeTrackColor = Amber,
-                                    inactiveTrackColor = Graphite,
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
                                 ),
                             )
                         }
@@ -915,7 +906,7 @@ private fun AppearanceSection(
 ) {
     Card(
         Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Charcoal),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
     ) {
         Column(Modifier.padding(16.dp)) {
             Text(stringResource(R.string.card_style_appearance), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
@@ -927,7 +918,7 @@ private fun AppearanceSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(stringResource(R.string.card_style_corner_radius), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                Text("${prefs.cornerRadiusDp}dp", color = Amber, fontWeight = FontWeight.Bold)
+                Text("${prefs.cornerRadiusDp}dp", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             }
             Slider(
                 value = prefs.cornerRadiusDp.toFloat(),
@@ -935,9 +926,9 @@ private fun AppearanceSection(
                 valueRange = 0f..24f,
                 steps = 11,
                 colors = SliderDefaults.colors(
-                    thumbColor = Amber,
-                    activeTrackColor = Amber,
-                    inactiveTrackColor = Graphite,
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
                 ),
             )
 
@@ -949,7 +940,7 @@ private fun AppearanceSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(stringResource(R.string.card_style_card_spacing), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                Text("${prefs.cardSpacingDp}dp", color = Amber, fontWeight = FontWeight.Bold)
+                Text("${prefs.cardSpacingDp}dp", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             }
             Slider(
                 value = prefs.cardSpacingDp.toFloat(),
@@ -957,9 +948,9 @@ private fun AppearanceSection(
                 valueRange = 4f..24f,
                 steps = 9,
                 colors = SliderDefaults.colors(
-                    thumbColor = Amber,
-                    activeTrackColor = Amber,
-                    inactiveTrackColor = Graphite,
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
                 ),
             )
 
@@ -985,9 +976,9 @@ private fun AppearanceSection(
                         },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AmberSubtle,
-                            selectedLabelColor = Amber,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
                             containerColor = MaterialTheme.colorScheme.surface,
-                            labelColor = Ash,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         ),
                     )
                 }
@@ -1019,9 +1010,9 @@ private fun AppearanceSection(
                         },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AmberSubtle,
-                            selectedLabelColor = Amber,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
                             containerColor = MaterialTheme.colorScheme.surface,
-                            labelColor = Ash,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         ),
                     )
                 }
@@ -1047,9 +1038,9 @@ private fun QuickPresetButton(label: String, onClick: () -> Unit) {
     TextButton(
         onClick = onClick,
         modifier = Modifier
-            .background(Gunmetal, RoundedCornerShape(8.dp)),
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)),
     ) {
-        Text(localizedUiText(label), color = Amber, fontSize = 12.sp)
+        Text(localizedUiText(label), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
     }
 }
 
@@ -1070,10 +1061,10 @@ private fun ToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Amber,
+                checkedThumbColor = MaterialTheme.colorScheme.primary,
                 checkedTrackColor = AmberSubtle,
-                uncheckedThumbColor = Steel,
-                uncheckedTrackColor = Gunmetal,
+                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
             ),
         )
     }

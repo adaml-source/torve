@@ -3,7 +3,9 @@ package com.torve.android.ui.components
 import com.torve.android.ui.community.parityLabel as localizedUiText
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,7 +22,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,7 +37,6 @@ import com.torve.android.ui.theme.Emerald
 import com.torve.android.ui.theme.Gunmetal
 import com.torve.android.ui.theme.Obsidian
 import com.torve.android.ui.theme.Ruby
-import com.torve.android.ui.theme.Silver
 import com.torve.android.ui.theme.Torve
 import com.torve.domain.integrations.IntegrationRuntimeState
 import com.torve.domain.integrations.IntegrationStorageMode
@@ -139,31 +139,32 @@ private fun StorageModeOption(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(enabled = enabled, onClick = onClick)
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
+                    .compositeOver(MaterialTheme.colorScheme.surface)
+                else MaterialTheme.colorScheme.surfaceVariant,
+            )
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.Top,
     ) {
         RadioButton(
             selected = selected,
-            onClick = if (enabled) onClick else null,
+            onClick = null,
+            enabled = enabled,
             modifier = Modifier.size(20.dp),
-            colors = RadioButtonDefaults.colors(
-                selectedColor = Amber,
-                unselectedColor = if (enabled) Silver else Silver.copy(alpha = 0.3f),
-            ),
         )
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = localizedUiText(label),
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (enabled) Torve.colors.textPrimary else Torve.colors.textHint,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
                 text = localizedUiText(description),
-                style = MaterialTheme.typography.labelSmall,
-                color = Torve.colors.textHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

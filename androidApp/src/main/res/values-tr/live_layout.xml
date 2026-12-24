@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_use_list">Kanal listesini göster</string>
+    <string name="live_use_grid">Kanal ızgarasını göster</string>
+    <string name="playlist_check_url">Adres veya giriş bilgilerini kontrol edip tekrar deneyin.</string>
+</resources>

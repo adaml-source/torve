@@ -89,6 +89,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -106,15 +107,9 @@ import com.torve.data.auth.withPersonalDataScope
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.AmberSubtle
 import com.torve.android.ui.theme.Amethyst
-import com.torve.android.ui.theme.Charcoal
 import com.torve.android.ui.theme.Emerald
-import com.torve.android.ui.theme.Graphite
-import com.torve.android.ui.theme.Gunmetal
 import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Ruby
 import com.torve.android.ui.theme.Sapphire
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Smoke
 import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.components.LocalCardStyle
 import com.torve.android.ui.components.LocalRatingPrefs
@@ -408,7 +403,7 @@ private fun CatalogueTopBar(
                 // View mode toggle
                 Row(
                     Modifier
-                        .background(Color(0xFF1A1A2E), RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
                         .padding(2.dp),
                 ) {
                     CatalogueViewMode.entries.forEach { mode ->
@@ -428,7 +423,7 @@ private fun CatalogueTopBar(
                                     RoundedCornerShape(6.dp),
                                 ),
                         ) {
-                            Icon(icon, mode.label, tint = if (selected) Amber else Silver, modifier = Modifier.size(18.dp))
+                            Icon(icon, mode.label, tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -462,7 +457,7 @@ private fun StorageSummaryBar(state: CatalogueState) {
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A2E)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(
@@ -473,7 +468,7 @@ private fun StorageSummaryBar(state: CatalogueState) {
                     stringResource(R.string.download_storage_counts, state.movieCount, state.showCount, state.episodeCount),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp,
                 )
-                Text(totalSize, color = Amber, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text(totalSize, color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(6.dp))
             LinearProgressIndicator(
@@ -482,13 +477,13 @@ private fun StorageSummaryBar(state: CatalogueState) {
                     .fillMaxWidth()
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp)),
-                color = Amber,
-                trackColor = Color(0xFF2A2A3E),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 stringResource(R.string.download_storage_free_used, formatFileSize(availableBytes), usedPercent),
-                color = Smoke, fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp,
             )
         }
     }
@@ -508,12 +503,12 @@ private fun ActiveDownloadsStrip(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Color(0xFF1A1A2E))
+            .background(MaterialTheme.colorScheme.surface)
             .padding(vertical = 8.dp),
     ) {
         Text(
             stringResource(R.string.download_active_downloads, downloads.size),
-            color = Amber,
+            color = MaterialTheme.colorScheme.primary,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
@@ -529,7 +524,7 @@ private fun ActiveDownloadsStrip(
                 val progress = grouped.map { it.progressPercent }.average().toFloat().coerceIn(0f, 1f)
                 Card(
                     modifier = Modifier.width(160.dp),
-                    colors = CardDefaults.cardColors(containerColor = Charcoal),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
                     shape = RoundedCornerShape(8.dp),
                 ) {
                     Column(Modifier.padding(8.dp)) {
@@ -551,9 +546,9 @@ private fun ActiveDownloadsStrip(
                             localizedUiText("${grouped.size} episodes · ${grouped.mapNotNull { it.seasonNumber }.distinct().size} seasons"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
                         val statusColor = when (download.status) {
-                            DownloadStatus.DOWNLOADING -> Amber
-                            DownloadStatus.PAUSED -> Silver
-                            else -> Smoke
+                            DownloadStatus.DOWNLOADING -> MaterialTheme.colorScheme.primary
+                            DownloadStatus.PAUSED -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                         Text(
                             when (download.status) {
@@ -573,7 +568,7 @@ private fun ActiveDownloadsStrip(
                                 .height(3.dp)
                                 .clip(RoundedCornerShape(2.dp)),
                             color = statusColor,
-                            trackColor = Gunmetal,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
                         )
                         Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
@@ -583,12 +578,12 @@ private fun ActiveDownloadsStrip(
                                 }
                             } else if (download.status == DownloadStatus.PAUSED || download.status == DownloadStatus.PENDING || download.status == DownloadStatus.FAILED) {
                                 IconButton(onClick = { grouped.forEach { downloadVM.resumeDownload(it.id) } }, Modifier.size(24.dp)) {
-                                    Icon(Icons.Default.PlayArrow, stringResource(R.string.download_resume), tint = Amber, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Default.PlayArrow, stringResource(R.string.download_resume), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
                                 }
                             }
                             onDelete?.let { delete ->
                                 IconButton(onClick = { delete(grouped) }, modifier = Modifier.size(44.dp)) {
-                                    Icon(Icons.Default.Delete, stringResource(R.string.common_delete), tint = Ruby, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Delete, stringResource(R.string.common_delete), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -670,7 +665,7 @@ private fun FilterChipsRow(
                         label = { Text(localizedUiText(type.label), fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AmberSubtle,
-                            selectedLabelColor = Amber,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
                         ),
                     )
                 }
@@ -687,7 +682,7 @@ private fun FilterChipsRow(
                         label = { Text(localizedUiText(filter.label), fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AmberSubtle,
-                            selectedLabelColor = Amber,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
                         ),
                     )
                 }
@@ -790,7 +785,7 @@ private fun GridCatalogue(
         state.specialSections.forEach { section ->
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
-                    section.title, color = Amber, fontWeight = FontWeight.Bold,
+                    section.title, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
@@ -837,7 +832,7 @@ private fun ListCatalogue(
             if (state.sections.size > 1 || section.title != allDownloadsTitle) {
                 item {
                     Text(
-                        section.title, color = Amber, fontWeight = FontWeight.Bold,
+                        section.title, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
                 }
@@ -870,7 +865,7 @@ private fun DownloadGroupListRow(
                 },
                 onLongClick = { onLongPress(group) },
             ),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A2E)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
     ) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(
@@ -896,7 +891,7 @@ private fun DownloadGroupListRow(
                 if (prefs.showQualityBadges) {
                     val res = getGroupResolution(group)
                     res?.let {
-                        Text(it, color = qualityColor(it), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 if (prefs.showWatchProgress && group.overallProgress > 0f) {
@@ -907,8 +902,8 @@ private fun DownloadGroupListRow(
                             .fillMaxWidth()
                             .height(2.dp)
                             .clip(RoundedCornerShape(1.dp)),
-                        color = Amber,
-                        trackColor = Color(0xFF2A2A3E),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
                     )
                 }
             }
@@ -1028,7 +1023,7 @@ private fun CoverCard(
                 },
                 onLongClick = { onLongPress(group) },
             ),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A2E)),
+        colors = CardDefaults.cardColors(containerColor = Obsidian, contentColor = Snow),
     ) {
         Box(Modifier.fillMaxSize()) {
             AsyncImage(
@@ -1042,7 +1037,10 @@ private fun CoverCard(
                     .fillMaxSize()
                     .background(
                         Brush.horizontalGradient(
-                            listOf(Color.Black.copy(alpha = 0.8f), Color.Transparent),
+                            // Keep the full text column legible over bright art in either theme.
+                            0f to Color.Black.copy(alpha = 0.8f),
+                            0.6f to Color.Black.copy(alpha = 0.72f),
+                            1f to Color.Transparent,
                         ),
                     ),
             )
@@ -1053,15 +1051,15 @@ private fun CoverCard(
                     .fillMaxWidth(0.6f),
             ) {
                 Text(
-                    group.title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold,
+                    group.title, color = Snow, fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleLarge, maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    group.year?.let { Text("$it", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) }
+                    group.year?.let { Text("$it", color = Snow, fontSize = 13.sp) }
                     if (group.type == DownloadGroupType.SHOW) {
-                        Text(stringResource(R.string.download_episodes_count, group.itemCount), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                        Text(stringResource(R.string.download_episodes_count, group.itemCount), color = Snow, fontSize = 13.sp)
                     }
                     Text(formatFileSize(group.totalSizeBytes), color = Amber, fontSize = 13.sp)
                 }
@@ -1087,10 +1085,10 @@ private fun CoverCard(
                         Modifier
                             .align(Alignment.TopEnd)
                             .padding(12.dp)
-                            .background(qualityColor(it).copy(alpha = 0.85f), RoundedCornerShape(4.dp))
+                            .background(qualityColor(it), RoundedCornerShape(4.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
-                        Text(it, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(it, color = qualityLabelColor(it), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1177,7 +1175,7 @@ private fun DownloadGroupCard(
                         .background(Color(0xFF0D0D1A).copy(alpha = 0.85f), RoundedCornerShape(4.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Text(formatFileSize(group.totalSizeBytes), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 9.sp)
+                    Text(formatFileSize(group.totalSizeBytes), color = Snow, fontSize = 9.sp)
                 }
             }
 
@@ -1189,10 +1187,10 @@ private fun DownloadGroupCard(
                         Modifier
                             .align(Alignment.BottomEnd)
                             .padding(6.dp)
-                            .background(qualityColor(res).copy(alpha = 0.85f), RoundedCornerShape(3.dp))
+                            .background(qualityColor(res), RoundedCornerShape(3.dp))
                             .padding(horizontal = 4.dp, vertical = 1.dp),
                     ) {
-                        Text(res, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        Text(res, color = qualityLabelColor(res), fontSize = 8.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1267,7 +1265,7 @@ private fun DownloadGroupCard(
         if (group.type == DownloadGroupType.SHOW) {
             Text(
                 stringResource(R.string.download_watched_count, group.watchedCount, group.totalCount),
-                color = if (group.watchedCount == group.totalCount) Emerald else Silver,
+                color = if (group.watchedCount == group.totalCount) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 10.sp,
             )
         }
@@ -1310,12 +1308,12 @@ private fun DownloadContextMenu(
             }
 
             Spacer(Modifier.height(16.dp))
-            HorizontalDivider(color = Color(0xFF333333))
+            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
             Spacer(Modifier.height(8.dp))
 
-            ContextMenuItem(Icons.Default.PlayArrow, stringResource(R.string.common_play), Amber) { onPlay() }
-            ContextMenuItem(Icons.Default.Info, stringResource(R.string.common_view_details), Silver) { onDetail() }
-            ContextMenuItem(Icons.Default.Delete, stringResource(R.string.common_delete), Ruby) { showDeleteConfirm = true }
+            ContextMenuItem(Icons.Default.PlayArrow, stringResource(R.string.common_play), MaterialTheme.colorScheme.primary) { onPlay() }
+            ContextMenuItem(Icons.Default.Info, stringResource(R.string.common_view_details), MaterialTheme.colorScheme.onSurfaceVariant) { onDetail() }
+            ContextMenuItem(Icons.Default.Delete, stringResource(R.string.common_delete), MaterialTheme.colorScheme.error) { showDeleteConfirm = true }
 
             Spacer(Modifier.height(16.dp))
         }
@@ -1337,7 +1335,7 @@ private fun DownloadContextMenu(
                 TextButton(onClick = {
                     onDelete()
                     showDeleteConfirm = false
-                }) { Text(stringResource(R.string.common_delete), color = Ruby) }
+                }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text(stringResource(R.string.common_cancel)) }
@@ -1374,12 +1372,12 @@ private fun SortBottomSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        localizedUiText(sort.label), color = if (selected) Amber else Snow,
+                        localizedUiText(sort.label), color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                         modifier = Modifier.weight(1f),
                     )
                     if (selected) {
-                        Icon(Icons.Default.CheckCircle, null, tint = Amber, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -1412,12 +1410,12 @@ private fun GroupBottomSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        grouping.label, color = if (selected) Amber else Snow,
+                        grouping.label, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                         modifier = Modifier.weight(1f),
                     )
                     if (selected) {
-                        Icon(Icons.Default.CheckCircle, null, tint = Amber, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -1457,7 +1455,7 @@ private fun CatalogueSettingsSheet(
                         label = { Text(stringResource(R.string.download_auto), fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AmberSubtle,
-                            selectedLabelColor = Amber,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
                         ),
                     )
                     (2..6).forEach { n ->
@@ -1467,7 +1465,7 @@ private fun CatalogueSettingsSheet(
                             label = { Text("$n", fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = AmberSubtle,
-                                selectedLabelColor = Amber,
+                                selectedLabelColor = MaterialTheme.colorScheme.primary,
                             ),
                         )
                     }
@@ -1510,7 +1508,7 @@ private fun CatalogueSettingsSheet(
                         value = prefs.autoDeleteAfterDays.toFloat(),
                         onValueChange = { onUpdate(prefs.copy(autoDeleteAfterDays = it.toInt())) },
                         valueRange = 1f..90f,
-                        colors = SliderDefaults.colors(thumbColor = Amber, activeTrackColor = Amber),
+                        colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary, activeTrackColor = MaterialTheme.colorScheme.primary),
                     )
                 }
             }
@@ -1527,9 +1525,9 @@ private fun CatalogueSettingsSheet(
                         .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Default.Delete, null, tint = Ruby, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(12.dp))
-                    Text(stringResource(R.string.download_delete_all_watched), color = Ruby)
+                    Text(stringResource(R.string.download_delete_all_watched), color = MaterialTheme.colorScheme.error)
                 }
                 Spacer(Modifier.height(16.dp))
             }
@@ -1545,7 +1543,7 @@ private fun CatalogueSettingsSheet(
                 TextButton(onClick = {
                     vm.deleteWatched()
                     showDeleteWatchedConfirm = false
-                }) { Text(stringResource(R.string.common_delete), color = Ruby) }
+                }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteWatchedConfirm = false }) { Text(stringResource(R.string.common_cancel)) }
@@ -1569,7 +1567,7 @@ private fun EmptyDownloadsState() {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
                 Icons.Default.CloudDownload, contentDescription = null,
-                modifier = Modifier.size(64.dp), tint = Smoke,
+                modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(16.dp))
             Text(stringResource(R.string.download_no_downloads), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
@@ -1590,7 +1588,7 @@ private fun EmptyDownloadsState() {
 private fun CompactActionChip(icon: ImageVector, label: String, onClick: () -> Unit) {
     Row(
         Modifier
-            .background(Color(0xFF1A1A2E), RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1628,7 +1626,7 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Amber, checkedTrackColor = AmberSubtle),
+            colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary, checkedTrackColor = AmberSubtle),
         )
     }
 }
@@ -1642,6 +1640,9 @@ private fun getGroupResolution(group: DownloadGroup): String? {
             ?.maxByOrNull { DownloadCatalogueBuilder.resolutionRank(it) }
     }
 }
+
+private fun qualityLabelColor(resolution: String): Color =
+    if (qualityColor(resolution).luminance() > 0.2f) Obsidian else Color.White
 
 private fun qualityColor(resolution: String): Color = when (resolution) {
     "4K", "2160p" -> Amethyst

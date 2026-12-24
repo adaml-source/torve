@@ -8,13 +8,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
@@ -43,13 +44,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.torve.android.R
 import com.torve.android.ui.components.BackButton
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Charcoal
-import com.torve.android.ui.theme.Gunmetal
-import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Snow
-import com.torve.android.ui.theme.Torve
 import com.torve.data.support.SupportApi
 import com.torve.data.support.SupportBugReportSubmitResult
 import com.torve.presentation.providerhealth.ProviderHealthCoordinator
@@ -127,33 +121,39 @@ fun BugReportScreen(
         }
     }
 
+    val colors = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Obsidian)
-            .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
+            .background(colors.background)
+            .statusBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 16.dp),
     ) {
-        BackButton(onClick = onBack)
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = stringResource(R.string.bug_report_title),
-            style = MaterialTheme.typography.headlineSmall,
-            color = Snow,
-            fontWeight = FontWeight.Bold,
-        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            BackButton(onClick = onBack)
+            Text(
+                text = stringResource(R.string.bug_report_title),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.onBackground,
+                fontWeight = FontWeight.Bold,
+            )
+        }
         Text(
             text = stringResource(R.string.bug_report_subtitle),
             style = MaterialTheme.typography.bodyMedium,
-            color = Torve.colors.textSecondary,
-            modifier = Modifier.padding(top = 4.dp),
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp),
         )
         Spacer(Modifier.height(16.dp))
 
-        Card(colors = CardDefaults.cardColors(containerColor = Charcoal)) {
+        Card(colors = CardDefaults.cardColors(containerColor = colors.surface, contentColor = colors.onSurface)) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 ExposedDropdownMenuBox(
                     expanded = issueTypeExpanded,
@@ -163,22 +163,23 @@ fun BugReportScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .menuAnchor(MenuAnchorType.PrimaryNotEditable),
-                        color = Gunmetal,
+                        color = colors.surfaceContainerHigh,
+                        contentColor = colors.onSurface,
                         shape = MaterialTheme.shapes.medium,
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = stringResource(R.string.bug_report_issue_type),
-                                    color = Torve.colors.textSecondary,
+                                    color = colors.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
-                                Text(issueType, color = Snow)
+                                Text(issueType, color = colors.onSurface)
                             }
-                            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = Silver)
+                            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = colors.onSurfaceVariant)
                         }
                     }
                     ExposedDropdownMenu(
@@ -218,13 +219,13 @@ fun BugReportScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.bug_report_attach_diagnostics), color = Snow)
+                        Text(stringResource(R.string.bug_report_attach_diagnostics), color = colors.onSurface)
                         Text(
                             stringResource(R.string.bug_report_attach_diagnostics_desc),
-                            color = Torve.colors.textSecondary,
+                            color = colors.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -243,9 +244,8 @@ fun BugReportScreen(
         ) {
             Button(
                 onClick = { buildAndSubmit() },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1.5f),
                 enabled = !isSubmitting,
-                colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian),
             ) {
                 Text(
                     if (isSubmitting) {
@@ -273,7 +273,7 @@ fun BugReportScreen(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = it,
-                color = Torve.colors.textSecondary,
+                color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
         }

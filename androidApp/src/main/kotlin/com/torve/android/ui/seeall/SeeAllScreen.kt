@@ -21,6 +21,9 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.res.stringResource
+import com.torve.android.R
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,8 +46,6 @@ import com.torve.android.ui.components.MediaSortFilterBar
 import com.torve.android.ui.components.PosterCard
 import com.torve.android.ui.components.SortOption
 import com.torve.android.ui.components.mediaItemLazyKey
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Snow
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.resolveCardStyle
 import com.torve.presentation.seeall.SeeAllSortMode
@@ -112,7 +113,7 @@ fun SeeAllScreen(
             BackButton(onClick = onBack)
             Spacer(Modifier.width(12.dp))
             Text(
-                state.title,
+                state.title.ifBlank { stringResource(R.string.nav_browse) },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleLarge,
@@ -155,9 +156,26 @@ fun SeeAllScreen(
         }
 
         val displayed = state.displayedItems
-        if (state.items.isEmpty() && state.isLoading) {
+        if (displayed.isEmpty() && (state.isLoading || state.sectionId != sectionId)) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Amber, modifier = Modifier.size(48.dp))
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
+            }
+        } else if (displayed.isEmpty()) {
+            val filtered = state.filterMinImdb != null || state.filterRuntime != null ||
+                state.filterGenreIds.isNotEmpty() || state.filterStudioIds.isNotEmpty() ||
+                state.filterYearFrom != null || state.filterYearTo != null
+            Column(
+                Modifier.fillMaxSize().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            ) {
+                Text(stringResource(if (filtered) R.string.catalog_no_results else R.string.flow_titles_empty),
+                    color = MaterialTheme.colorScheme.onSurface)
+                OutlinedButton(onClick = {
+                    if (filtered) viewModel.clearFilters() else viewModel.loadSection(sectionId, force = true)
+                }) {
+                    Text(stringResource(if (filtered) R.string.server_library_clear_filters else R.string.common_retry))
+                }
             }
         } else {
             LazyVerticalGrid(
@@ -182,7 +200,7 @@ fun SeeAllScreen(
                             Modifier.fillMaxWidth().padding(16.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator(color = Amber, modifier = Modifier.size(32.dp))
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
                         }
                     }
                 }

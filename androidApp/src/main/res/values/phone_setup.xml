@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_setup_title">Find movies and TV shows</string>
+    <string name="phone_setup_body">TMDB adds posters, summaries and search. You still need a source to watch.</string>
+    <string name="phone_setup_enable">Turn on TMDB browsing</string>
+    <string name="phone_setup_search_hint">Your extension supports Search. Try a title there.</string>
+    <string name="phone_setup_minimum">Enter at least 2 characters to search.</string>
+    <string name="phone_setup_details">Extension details</string>
+    <string name="phone_setup_extra">Let TMDB fill in missing artwork, summaries and cast, even when browsing is off.</string>
+    <string name="phone_setup_key">Personal TMDB key (optional)</string>
+    <string name="phone_setup_link">Paste your provider’s extension or collection link to preview it.</string>
+</resources>

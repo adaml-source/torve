@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_setup_title">Film ve dizi bul</string>
+    <string name="phone_setup_body">TMDB afiş, özet ve arama ekler. İzlemek için ayrıca bir kaynak gerekir.</string>
+    <string name="phone_setup_enable">TMDB kataloğunu aç</string>
+    <string name="phone_setup_search_hint">Eklentin aramayı destekliyor. Ara sekmesinde bir başlık dene.</string>
+    <string name="phone_setup_minimum">Aramak için en az 2 karakter gir.</string>
+    <string name="phone_setup_details">Eklenti ayrıntıları</string>
+    <string name="phone_setup_extra">Katalog kapalıyken bile eksik görselleri, özetleri ve oyuncu bilgilerini TMDB ile tamamla.</string>
+    <string name="phone_setup_key">Kişisel TMDB anahtarı (isteğe bağlı)</string>
+    <string name="phone_setup_link">Eklenti veya koleksiyonu önizlemek için sağlayıcının bağlantısını yapıştır.</string>
+</resources>

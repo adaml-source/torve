@@ -23,3 +23,8 @@ internal fun isRecoverableContainerFailure(errorCode: Int, causeChain: String): 
                 normalized.contains("matroska")
             )
 }
+
+// Media3 may fail to acquire a decoder even for a supported format.
+internal fun isDecoderAcquisitionFailure(errorCode: Int): Boolean =
+    errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
+        errorCode == PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED

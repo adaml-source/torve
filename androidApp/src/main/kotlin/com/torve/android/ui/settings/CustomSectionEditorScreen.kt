@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +25,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Search
@@ -58,11 +58,8 @@ import coil3.compose.AsyncImage
 import com.torve.android.R
 import com.torve.android.ui.components.BackButton
 import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Gunmetal
 import com.torve.android.ui.theme.Obsidian
 import com.torve.android.ui.theme.Ruby
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Snow
 import com.torve.data.ai.KeywordSearchService
 import com.torve.data.ai.SpecificItem
 import com.torve.data.metadata.TmdbGenres
@@ -153,13 +150,13 @@ fun CustomSectionEditorScreen(
     )
 
     val textFieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = Amber,
-        unfocusedBorderColor = Gunmetal,
-        focusedLabelColor = Amber,
-        unfocusedLabelColor = Silver,
-        cursorColor = Amber,
-        focusedTextColor = Snow,
-        unfocusedTextColor = Snow,
+        focusedBorderColor = MaterialTheme.colorScheme.primary,
+        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+        focusedLabelColor = MaterialTheme.colorScheme.primary,
+        unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        cursorColor = MaterialTheme.colorScheme.primary,
+        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
     )
 
     fun performAiSearch() {
@@ -402,6 +399,7 @@ fun CustomSectionEditorScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState()),
     ) {
         // Header
@@ -440,24 +438,21 @@ fun CustomSectionEditorScreen(
                 placeholder = {
                     Text(
                         localizedUiText("e.g. christmas movies, dark sci-fi thriller 90s..."),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                leadingIcon = {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Amber)
-                },
                 trailingIcon = {
                     if (isAiSearching) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(20.dp),
                             strokeWidth = 2.dp,
-                            color = Amber,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     } else {
                         IconButton(onClick = { performAiSearch() }) {
-                            Icon(Icons.Rounded.Search, localizedUiText("Search"), tint = Amber)
+                            Icon(Icons.Rounded.Search, localizedUiText("Search"), tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                 },
@@ -471,7 +466,7 @@ fun CustomSectionEditorScreen(
                 Text(
                     localizedUiText("Tip: Add an AI API key in Settings for smarter AI results"),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
@@ -883,7 +878,7 @@ private fun chipColors() = FilterChipDefaults.filterChipColors(
     selectedContainerColor = Amber,
     selectedLabelColor = Obsidian,
     containerColor = MaterialTheme.colorScheme.surface,
-    labelColor = Silver,
+    labelColor = MaterialTheme.colorScheme.onSurface,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -932,13 +927,13 @@ private fun PersonSearchField(
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { onSearch() }),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Amber,
-            unfocusedBorderColor = Gunmetal,
-            focusedLabelColor = Amber,
-            unfocusedLabelColor = Silver,
-            cursorColor = Amber,
-            focusedTextColor = Snow,
-            unfocusedTextColor = Snow,
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+            focusedLabelColor = MaterialTheme.colorScheme.primary,
+            unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            cursorColor = MaterialTheme.colorScheme.primary,
+            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
         ),
         shape = RoundedCornerShape(12.dp),
     )
@@ -949,7 +944,7 @@ private fun PersonSearchField(
                 .fillMaxWidth()
                 .padding(top = 4.dp),
             shape = RoundedCornerShape(12.dp),
-            color = Gunmetal,
+            color = MaterialTheme.colorScheme.surfaceVariant,
         ) {
             Column {
                 results.take(5).forEach { person ->

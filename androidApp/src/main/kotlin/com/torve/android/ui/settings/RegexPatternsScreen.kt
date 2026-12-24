@@ -33,7 +33,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import android.widget.Toast
 import androidx.compose.runtime.Composable
@@ -52,14 +51,7 @@ import androidx.compose.ui.res.stringResource
 import com.torve.android.R
 import com.torve.android.ui.components.BackButton
 import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.AmberSubtle
-import com.torve.android.ui.theme.Ash
-import com.torve.android.ui.theme.Gunmetal
 import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Ruby
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Snow
-import com.torve.android.ui.theme.Steel
 import com.torve.domain.model.RegexPattern
 import com.torve.domain.streams.StreamRulePatternValidator
 import com.torve.presentation.settings.SettingsViewModel
@@ -148,7 +140,7 @@ fun RegexPatternsScreen(
                 modifier = Modifier.weight(1f),
             )
             IconButton(onClick = { viewModel.addRegexPattern() }) {
-                Icon(Icons.Default.Add, stringResource(R.string.common_add), tint = Amber)
+                Icon(Icons.Default.Add, stringResource(R.string.common_add), tint = MaterialTheme.colorScheme.primary)
             }
         }
 
@@ -161,7 +153,7 @@ fun RegexPatternsScreen(
         Text(
             stringResource(R.string.regex_help_text),
             style = MaterialTheme.typography.bodySmall,
-            color = Steel,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
         )
 
@@ -175,7 +167,7 @@ fun RegexPatternsScreen(
                 onClick = { importLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
                 modifier = Modifier.weight(1f),
             ) {
-                Text(stringResource(R.string.regex_import_json), color = Amber)
+                Text(stringResource(R.string.regex_import_json), color = MaterialTheme.colorScheme.primary)
             }
             OutlinedButton(
                 onClick = {
@@ -184,14 +176,14 @@ fun RegexPatternsScreen(
                 },
                 modifier = Modifier.weight(1f),
             ) {
-                Text(stringResource(R.string.regex_export_json), color = Amber)
+                Text(stringResource(R.string.regex_export_json), color = MaterialTheme.colorScheme.primary)
             }
         }
 
         Text(
             stringResource(R.string.regex_quick_add),
             style = MaterialTheme.typography.labelLarge,
-            color = Ash,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
         )
         LazyRow(
@@ -216,7 +208,7 @@ fun RegexPatternsScreen(
                         selectedContainerColor = Amber,
                         selectedLabelColor = Obsidian,
                         containerColor = MaterialTheme.colorScheme.surface,
-                        labelColor = Snow,
+                        labelColor = MaterialTheme.colorScheme.onSurface,
                     ),
                 )
             }
@@ -267,9 +259,9 @@ private fun RegexPatternRow(
                 textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
                 shape = RoundedCornerShape(8.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Amber,
-                    unfocusedBorderColor = Steel.copy(alpha = 0.3f),
-                    cursorColor = Amber,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    cursorColor = MaterialTheme.colorScheme.primary,
                 ),
             )
             Spacer(Modifier.width(8.dp))
@@ -277,15 +269,9 @@ private fun RegexPatternRow(
                 checked = pattern.enabled && canEnablePattern,
                 onCheckedChange = { onToggle() },
                 enabled = canEnablePattern,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Amber,
-                    checkedTrackColor = AmberSubtle,
-                    uncheckedThumbColor = Steel,
-                    uncheckedTrackColor = Gunmetal,
-                ),
             )
             IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.Delete, stringResource(R.string.common_delete), tint = Ruby, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Delete, stringResource(R.string.common_delete), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -300,16 +286,16 @@ private fun RegexPatternRow(
             singleLine = true,
             isError = patternError != null,
             supportingText = patternError?.let { message ->
-                { Text(localizedUiText(message), color = Ruby, style = MaterialTheme.typography.labelSmall) }
+                { Text(localizedUiText(message), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
             },
             textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
             shape = RoundedCornerShape(8.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Amber,
-                unfocusedBorderColor = Steel.copy(alpha = 0.3f),
-                errorBorderColor = Ruby,
-                errorCursorColor = Ruby,
-                cursorColor = Amber,
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                errorBorderColor = MaterialTheme.colorScheme.error,
+                errorCursorColor = MaterialTheme.colorScheme.error,
+                cursorColor = MaterialTheme.colorScheme.primary,
             ),
         )
     }

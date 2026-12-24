@@ -8,6 +8,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveTuneCoordinatorTest {
+    @Test fun missingVideoInLaterInventoryDoesNotTurnTheSameTuneIntoRadio() {
+        val machine = LiveTuneStateMachine(4_000)
+        machine.begin(0)
+        machine.onTracksDiscovered(1, true, 1, "a", videoPresent = true)
+        machine.onAudioReady()
+        machine.onTracksDiscovered(1, true, 2, "a", videoPresent = false, videoSelected = false)
+        assertFalse(machine.onPlaybackReady(3).state == LiveTuneState.PLAYING_CONFIRMED)
+        machine.begin(4)
+        machine.onTracksDiscovered(1, true, 5, "a", videoPresent = false, videoSelected = false)
+        machine.onAudioReady()
+        assertEquals(LiveTuneState.PLAYING_CONFIRMED, machine.onPlaybackReady(6).state)
+    }
 
     @Test
     fun tuneSuccess_requiresAudioReadiness_whenAudioTracksExist() {
@@ -220,5 +232,67 @@ class LiveTuneCoordinatorTest {
         val failed = machine.onFailure(fallbackAllowed = true)
         assertEquals(LiveTuneState.FALLBACK_ALLOWED, failed.state)
         assertTrue(failed.fallbackAllowed)
+    }
+
+    @Test
+    fun newAudioCannotInheritSilentSuccess() {
+        val machine = LiveTuneStateMachine(900)
+        machine.begin(0)
+        machine.onTracksDiscovered(0, false, 1)
+        machine.onVideoReady(2)
+        assertEquals(LiveTuneState.PLAYING_CONFIRMED, machine.onPlaybackReady(3).state)
+        machine.onTracksDiscovered(1, true, 4)
+        assertEquals(LiveTuneState.BUFFERING_AV, machine.onPlaybackReady(5).state)
+        machine.onAudioReady()
+        assertEquals(LiveTuneState.PLAYING_CONFIRMED, machine.onPlaybackReady(6).state)
+    }
+
+    @Test
+    fun repeatedInventoryAndReadyDoNotPostponeCurrentDeadline() {
+        val machine = LiveTuneStateMachine(900)
+        machine.begin(0)
+        machine.onTracksDiscovered(1, true, 1)
+        machine.onVideoReady(10)
+        for (now in 800L..8_000L step 800L) {
+            machine.onTracksDiscovered(1, true, now)
+            machine.onPlaybackReady(now)
+        }
+        assertTrue(machine.isAudioReadinessTimedOut(8_000L))
+    }
+
+    @Test
+    fun radioDoesNotNeedVideoButUnsupportedVideoIsNotRadio() {
+        val machine = LiveTuneStateMachine(900)
+        machine.begin(0)
+        machine.onTracksDiscovered(1, true, 1, videoPresent = false)
+        machine.onAudioReady()
+        assertEquals(LiveTuneState.PLAYING_CONFIRMED, machine.onPlaybackReady(2).state)
+        machine.onTracksDiscovered(1, true, 3, videoSelected = false, videoSupported = false)
+        assertEquals(LiveTuneState.BUFFERING_AV, machine.onPlaybackReady(4).state)
+        assertTrue(machine.snapshot().videoExpected)
+        assertFalse(machine.snapshot().videoSupported)
+        machine.begin(5)
+        machine.onTracksDiscovered(0, false, 6, videoPresent = false)
+        assertEquals(LiveTuneState.BUFFERING_AV, machine.onPlaybackReady(7).state)
+    }
+
+    @Test
+    fun trackChangeRequiresNewOutputAndOwnDeadline() {
+        val machine = LiveTuneStateMachine(900)
+        machine.begin(0)
+        machine.onTracksDiscovered(2, true, 1, audioId = "A")
+        machine.onVideoReady(2)
+        machine.onAudioReady()
+        machine.onTracksDiscovered(2, true, 3, audioId = "A")
+        assertTrue(machine.isConfirmed())
+        machine.onTracksDiscovered(2, true, 4, audioId = "B")
+        assertFalse(machine.isConfirmed())
+        machine.onPlaybackReady(104)
+        assertEquals(800L, machine.remainingAudioMs(104))
+        machine.onAudioReady()
+        assertTrue(machine.isConfirmed())
+        machine.onTracksDiscovered(2, false, 105)
+        machine.onAudioReady()
+        assertFalse(machine.isConfirmed())
     }
 }

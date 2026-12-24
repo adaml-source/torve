@@ -1,0 +1,16 @@
+<resources>
+    <string name="mdb_key_saved">API anahtarı kaydedildi</string>
+    <string name="mdb_checking">MDBList kontrol ediliyor…</string>
+    <string name="mdb_key_rejected">MDBList API anahtarını reddetti. Anahtarı değiştirip bağlantıyı kaydedin.</string>
+    <string name="mdb_forbidden">MDBList erişimi reddetti. Hesap izinlerinizi kontrol edin.</string>
+    <string name="mdb_rate_limit">MDBList istek sınırına ulaşıldı. Daha sonra tekrar deneyin.</string>
+    <string name="mdb_timeout">MDBList zamanında yanıt vermedi. Tekrar deneyin.</string>
+    <string name="mdb_network">MDBList bağlantısı kurulamadı. İnternet bağlantınızı kontrol edin.</string>
+    <string name="mdb_server">MDBList geçici olarak kullanılamıyor. Daha sonra tekrar deneyin.</string>
+    <string name="mdb_bad_response">Torve, MDBList liste verilerini okuyamadı.</string>
+    <string name="mdb_not_found">MDBList istenen listeyi veya adresi bulamadı.</string>
+    <string name="mdb_request">MDBList isteği başarısız oldu. Tekrar deneyin.</string>
+    <string name="mdb_load_settings">Torve kayıtlı MDBList bağlantısını okuyamadı.</string>
+    <string name="mdb_save_settings">API anahtarı kaydedilemedi. Tekrar girip kaydedin.</string>
+    <string name="mdb_update_list">Liste güncellenemedi. İşlemi tekrarlayın.</string>
+</resources>

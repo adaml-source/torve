@@ -19,7 +19,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.rememberUpdatedState
+import com.torve.domain.model.stableChannelId
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -85,6 +90,8 @@ fun ChannelsGuideContent(
     onProgrammePlay: ((Channel, EpgProgramme) -> Unit)? = null,
     modifier: Modifier = Modifier,
     playingUrl: String? = null,
+    returnGroup: String? = null,
+    groupPicker: (@Composable (Modifier) -> Unit)? = null,
 ) {
     if (isLoading) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -168,7 +175,8 @@ fun ChannelsGuideContent(
                 TorveSearchField(value = searchQuery, onValueChange = { searchQuery = it },
                     placeholder = stringResource(R.string.channels_guide_search_placeholder), modifier = Modifier.weight(1f))
             } else {
-                Text(day, modifier = Modifier.weight(1f).testTag("guide_date"), style = MaterialTheme.typography.titleSmall,
+                groupPicker?.invoke(Modifier.weight(1f).padding(end = 8.dp))
+                Text(day, modifier = (if (groupPicker == null) Modifier.weight(1f) else Modifier).testTag("guide_date"), style = MaterialTheme.typography.titleSmall,
                     color = Torve.colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 TextButton(onClick = { scope.launch { scrollState.scrollTo(offsetOf(System.currentTimeMillis() - 3 * 60_000)) } },
                     modifier = Modifier.testTag("guide_now")) {
@@ -231,8 +239,60 @@ fun ChannelsGuideContent(
             filteredChannels.indexOfFirst { it.channel.url == playingUrl }.coerceAtLeast(0)
         }
         val vertical = androidx.compose.foundation.lazy.rememberLazyListState(initialStation)
+        // Restoring a raw scroll offset can leave the chosen station beneath a new player bar.
+        // Consume this once on re-entry. Never follow the player while the user is browsing.
+        var playedIndex by rememberSaveable { mutableStateOf(-1) }
+        var playedKey by rememberSaveable { mutableStateOf<String?>(null) }
+        fun anchor(channel: Channel) = returnGroup + ":" + stableChannelId(channel)
+        val currentGroup by rememberUpdatedState(returnGroup)
+        val currentChannels by rememberUpdatedState(filteredChannels)
+        androidx.compose.runtime.LaunchedEffect(vertical) {
+            val index = playedIndex
+            val key = playedKey
+            playedIndex = -1
+            playedKey = null
+            val station = filteredChannels.getOrNull(index) ?: return@LaunchedEffect
+            if (returnGroup == null || key != anchor(station.channel)) return@LaunchedEffect
+            val layout = snapshotFlow { vertical.layoutInfo }.first { it.visibleItemsInfo.isNotEmpty() }
+            val row = layout.visibleItemsInfo.firstOrNull { it.index == index }
+            if (row == null) {
+                vertical.scrollToItem(index)
+            } else if (row.offset < layout.viewportStartOffset) {
+                vertical.scrollBy((row.offset - layout.viewportStartOffset).toFloat())
+            } else if (row.offset + row.size > layout.viewportEndOffset) {
+                vertical.scrollBy((row.offset + row.size - layout.viewportEndOffset).toFloat())
+            }
+
+            // NavGraph reserves the dock's measured height on the next layout. Recheck only
+            // the first resize, and abandon this return as soon as the viewer moves on.
+            val top = vertical.firstVisibleItemIndex
+            val offset = vertical.firstVisibleItemScrollOffset
+            val size = layout.viewportSize
+            val next = snapshotFlow {
+                if (vertical.isScrollInProgress || vertical.firstVisibleItemIndex != top ||
+                    vertical.firstVisibleItemScrollOffset != offset || playedIndex >= 0 ||
+                    currentGroup != returnGroup || currentChannels.getOrNull(index)?.channel != station.channel
+                ) null else vertical.layoutInfo
+            }.first { it?.viewportSize != size } ?: return@LaunchedEffect
+            if (next.viewportSize.width != size.width || next.viewportSize.height >= size.height) return@LaunchedEffect
+            // The new viewport can be published during measurement. Schedule the adjustment
+            // instead of forcing a nested measure with scrollBy.
+            val selected = next.visibleItemsInfo.firstOrNull { it.index == index }
+            if (selected == null) {
+                vertical.requestScrollToItem(index)
+            } else if (selected.offset + selected.size > next.viewportEndOffset) {
+                vertical.requestScrollToItem(index, minOf(0, selected.size - next.viewportEndOffset))
+            }
+        }
         LazyColumn(modifier = Modifier.fillMaxSize(), state = vertical) {
-            items(filteredChannels, key = { "guide_${it.channel.playlistId}_${it.channel.url}" }) { enriched ->
+            itemsIndexed(filteredChannels, key = { _, item -> "guide_${item.channel.playlistId}_${item.channel.url}" }) { index, enriched ->
+                val playStation = {
+                    if (returnGroup != null) {
+                        playedIndex = index
+                        playedKey = anchor(enriched.channel)
+                    }
+                    onChannelPlay(enriched.channel)
+                }
                 val progs = remember(enriched.channel, guideProgrammes) {
                     programmesForEpgChannel(guideProgrammes, enriched.channel.playlistId, enriched.channel)
                 }
@@ -246,7 +306,7 @@ fun ChannelsGuideContent(
                     // Fixed channel column
                     ChannelCell(
                         enriched = enriched,
-                        onPlay = { onChannelPlay(enriched.channel) },
+                        onPlay = playStation,
                     )
 
                     // Scrollable programme timeline
@@ -266,7 +326,7 @@ fun ChannelsGuideContent(
                             visibleEnd = visibleEnd,
                             now = now,
                             totalWidth = timelineWidthDp,
-                            onPlay = { onChannelPlay(enriched.channel) },
+                            onPlay = playStation,
                             canReplayProgramme = canReplayProgramme,
                             onProgrammePlay = onProgrammePlay,
                         )
@@ -279,7 +339,9 @@ fun ChannelsGuideContent(
                 )
             }
 
-            item { Spacer(Modifier.height(80.dp)) }
+            // The embedded guide already clears the measured playback bar.
+            // A trailing 80 dp spacer could scroll the last station off a short screen.
+            if (returnGroup == null) item { Spacer(Modifier.height(80.dp)) }
         }
     }
 }
@@ -436,15 +498,14 @@ private fun ProgrammeTimeline(
             .width(totalWidth)
             .fillMaxHeight()
             .drawBehind {
-                // Draw NOW line
+                // The translucent blocks would let a full-height rule cross both
+                // text lines. Keep the time anchor at the edges and in the header.
                 val nowX = ((now - baseTime) / 60000f * PIXELS_PER_MINUTE * density.density)
-                drawLine(
-                    color = nowLineColor,
-                    start = Offset(nowX, 0f),
-                    end = Offset(nowX, size.height),
-                    strokeWidth = 2f * density.density,
-                    alpha = 0.30f,
-                )
+                val tickHeight = 2.dp.toPx()
+                drawLine(nowLineColor, Offset(nowX, 0f), Offset(nowX, tickHeight),
+                    strokeWidth = 2.dp.toPx(), alpha = 0.6f)
+                drawLine(nowLineColor, Offset(nowX, size.height - tickHeight), Offset(nowX, size.height),
+                    strokeWidth = 2.dp.toPx(), alpha = 0.6f)
 
                 // Draw hour grid lines
                 for (tick in visibleStart until visibleEnd step GUIDE_HALF_HOUR) {
@@ -494,6 +555,7 @@ private fun ProgrammeTimeline(
                     val isCurrent = slot.isCurrentAt(now)
                     val isPast = slot.schedule.endTime <= now
                     val canReplay = isPast && canReplayProgramme(channel, prog)
+                    var detailsOpen by remember(prog, channel) { mutableStateOf(false) }
 
                     val bgColor = when {
                         isCurrent -> Amber.copy(alpha = 0.15f)
@@ -525,10 +587,14 @@ private fun ProgrammeTimeline(
                             }
                             .clickable(
                                 onClick = {
-                                    if (canReplay && onProgrammePlay != null) {
-                                        onProgrammePlay(channel, prog)
-                                    } else {
-                                        onPlay()
+                                    val labelFits = with(density) {
+                                        programmeFragmentWidth(startOffset.roundToPx() - scroll.value,
+                                            blockWidth.roundToPx(), scroll.viewportSize) >= 92.dp.roundToPx()
+                                    }
+                                    when {
+                                        !labelFits -> detailsOpen = true
+                                        canReplay && onProgrammePlay != null -> onProgrammePlay(channel, prog)
+                                        else -> onPlay()
                                     }
                                 },
                             )
@@ -540,9 +606,7 @@ private fun ProgrammeTimeline(
                         Column(Modifier.layout { child, constraints ->
                             val left = startOffset.roundToPx() - scroll.value
                             val cut = (-left).coerceAtLeast(0)
-                            val marker = ((now - slot.startTime) / 60_000f * PIXELS_PER_MINUTE).dp.roundToPx()
-                            val inset = if (isCurrent && marker in cut..(cut + 18.dp.roundToPx())) marker else cut
-                            val boundedInset = inset.coerceAtMost(constraints.maxWidth)
+                            val boundedInset = cut.coerceAtMost(constraints.maxWidth)
                             val visible = minOf(constraints.maxWidth - boundedInset,
                                 scroll.viewportSize - maxOf(0, left) - 12.dp.roundToPx()).coerceAtLeast(0)
                             val label = child.measure(constraints.copy(minWidth = 0, maxWidth = visible))
@@ -567,7 +631,6 @@ private fun ProgrammeTimeline(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            // Show time range
                             val timeText = remember(slot.schedule) {
                                 val startCal = java.util.Calendar.getInstance().apply { timeInMillis = slot.schedule.startTime }
                                 val endCal = java.util.Calendar.getInstance().apply { timeInMillis = slot.schedule.endTime }
@@ -577,6 +640,25 @@ private fun ProgrammeTimeline(
                                     startCal.get(java.util.Calendar.MINUTE),
                                     endCal.get(java.util.Calendar.HOUR_OF_DAY),
                                     endCal.get(java.util.Calendar.MINUTE),
+                                )
+                            }
+                            if (detailsOpen) {
+                                androidx.compose.material3.AlertDialog(
+                                    onDismissRequest = { detailsOpen = false },
+                                    title = { Text(prog.title) },
+                                    text = { Text(listOfNotNull(channel.name, timeText, prog.description).joinToString("\n")) },
+                                    confirmButton = {
+                                        TextButton(onClick = {
+                                            detailsOpen = false
+                                            if (canReplay && onProgrammePlay != null) onProgrammePlay(channel, prog)
+                                            else onPlay()
+                                        }) {
+                                            Text(if (canReplay) localizedUiText("Replay") else stringResource(R.string.common_play))
+                                        }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { detailsOpen = false }) { Text(stringResource(R.string.common_close)) }
+                                    },
                                 )
                             }
                             Text(

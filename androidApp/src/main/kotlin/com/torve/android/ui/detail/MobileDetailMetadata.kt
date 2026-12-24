@@ -14,6 +14,24 @@ import com.torve.android.ui.components.MultiRatingPills
 import com.torve.domain.model.*
 import com.torve.util.FormatUtil
 
+internal val RatingDisplayPrefs.phoneDetailScoreEnabled: Boolean
+    get() = showRatingsOnDetailPage && showTorveScoreOnDetailPage && RatingSource.TORVE in enabledProviders
+
+// Enabling one surface must not restore a latent default on the other surface.
+internal fun RatingDisplayPrefs.withPhoneDetailScore(enabled: Boolean) = copy(
+    showTorveScoreOnDetailPage = enabled,
+    showTorveScoreOnCards = showTorveScoreOnCards && RatingSource.TORVE in enabledProviders,
+    enabledProviders = if (enabled && RatingSource.TORVE !in enabledProviders)
+        enabledProviders + RatingSource.TORVE else enabledProviders,
+)
+
+internal fun RatingDisplayPrefs.withPhoneCardScore(enabled: Boolean) = copy(
+    showTorveScoreOnCards = enabled,
+    showTorveScoreOnDetailPage = showTorveScoreOnDetailPage && RatingSource.TORVE in enabledProviders,
+    enabledProviders = if (enabled && RatingSource.TORVE !in enabledProviders)
+        enabledProviders + RatingSource.TORVE else enabledProviders,
+)
+
 /** Metadata and source ratings travel together, wrapping naturally on narrow phones. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -27,15 +45,23 @@ internal fun MobileDetailMetadata(item: MediaItem, ratings: MediaRatings?, prefs
         item.runtime?.takeIf { it > 0 }?.let { Text(FormatUtil.formatRuntime(it),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = centered.testTag("detail_metadata_runtime")) }
-        if (prefs.showRatingsOnDetailPage && ratings != null && ratings.hasAnyEnabledDisplayValue(prefs)) {
-            MultiRatingPills(ratings, centered.testTag("detail_top_ratings"), prefs.copy(
-                maxRatingsOnCard = prefs.enabledProviders.size.coerceAtLeast(1)))
-            DetailRatingsAttribution(ratings, prefs, centered)
-        }
-        if (prefs.showTorveScoreOnDetailPage && ratings != null) {
-            calculateTorveScore(ratings, prefs.torveWeights)?.let { score ->
+        if (prefs.showRatingsOnDetailPage && ratings != null) {
+            val showSources = ratings.hasAnyEnabledDisplayValue(prefs)
+            // Card preferences must never add a second score to Details.
+            if (showSources) {
+                MultiRatingPills(ratings, centered.testTag("detail_top_ratings"), prefs.copy(
+                    showTorveScoreOnCards = false,
+                    maxRatingsOnCard = prefs.enabledProviders.size.coerceAtLeast(1)))
+            }
+            val score = if (prefs.phoneDetailScoreEnabled) {
+                calculateTorveScore(ratings, prefs.torveWeights.filterKeys { ratings.hasValueFor(it) })
+            } else null
+            if (score != null) {
                 Text(localizedUiText("Torve ${"%.0f".format(score)}"), style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary)
+                    color = MaterialTheme.colorScheme.primary, modifier = centered.testTag("detail_torve_score"))
+            }
+            if (showSources || score != null) {
+                DetailRatingsAttribution(ratings, prefs.copy(showTorveScoreOnDetailPage = score != null), centered)
             }
         }
         if (plexAvailability != null) PhonePlexBadge(plexAvailability, centered)

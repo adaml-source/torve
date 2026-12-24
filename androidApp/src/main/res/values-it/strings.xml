@@ -1708,6 +1708,17 @@
     <string name="channels_series_xtream">Le serie richiedono una fonte di canali compatibile con accesso servizio</string>
     <string name="profile_channels_sub">Canali &amp; fonti</string>
     <string name="notif_download_started">Download avviato</string>
+    <string name="playlist_countries_title">Quali paesi vuoi?</string>
+    <string name="playlist_countries_subtitle">Vengono caricati solo questi canali. Film e serie si caricano quando li apri. Puoi cambiarlo più tardi.</string>
+    <string name="playlist_countries_load">Carica selezione (%1$d)</string>
+    <string name="playlist_countries_everything">Carica tutto</string>
+    <string name="playlist_countries_later">Più tardi</string>
+    <string name="playlist_countries_other">Altro</string>
+    <string name="playlist_countries_groups">%1$d gruppi di canali, %2$d gruppi di film e serie</string>
+    <string name="playlist_countries_setting">Paesi da caricare</string>
+    <string name="playlist_countries_setting_subtitle">Scegli quali paesi caricare da questa lista</string>
+    <string name="playlist_countries_pending">Scegli i tuoi paesi per caricare i canali</string>
+    <string name="notif_catalog_import">Caricamento di canali, film e serie</string>
     <string name="notif_download_progress_title">Download in corso</string>
     <string name="notif_download_complete_title">Download completato</string>
     <string name="notif_download_failed_title">Download fallito</string>

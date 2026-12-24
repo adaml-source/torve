@@ -30,7 +30,8 @@ fun SourceSetupScreen(
 ) {
     BackHandler(onBack = onBack)
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().testTag("source_setup")) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BackButton(onClick = onBack)
             Text(parityLabel("Source setup"), style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
@@ -59,9 +60,9 @@ fun SourceSetupScreen(
                     shape = RoundedCornerShape(20.dp), color = Color.Transparent,
                     contentColor = MaterialTheme.colorScheme.onSurface) {
                     Row(Modifier.fillMaxWidth().clickable(enabled = termsAccepted) { entry.action?.let(onOpen) }
-                        .testTag("source_setup.${entry.id}").padding(18.dp),
+                        .testTag("source_setup.${entry.id}").padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(parityLabel(entry.title), style = MaterialTheme.typography.titleMedium)
                             Text(parityLabel(entry.summary), style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)

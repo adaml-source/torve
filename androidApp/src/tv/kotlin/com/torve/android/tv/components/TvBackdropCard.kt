@@ -80,10 +80,12 @@ fun TvBackdropCard(
     onFocused: () -> Unit,
     progress: Float? = null,
     showTitles: Boolean = true,
+    matchup: Boolean = false,
     showTmdbRating: Boolean = true,
     ratingPrefs: RatingDisplayPrefs,
     showRatings: Boolean = true,
     onContextMenuRequested: ((Rect?) -> Unit)? = null,
+    replayEvent: com.torve.data.replays.ReplayEvent? = null,
 ) {
     if (item.catalogueNotice != null) {
         com.torve.android.ui.community.CatalogueNoticeCard(item, modifier.width(width), onFocused)
@@ -143,38 +145,43 @@ fun TvBackdropCard(
                     RoundedCornerShape(16.dp),
                 )
                 .border(width = 2.dp, color = borderColor, shape = RoundedCornerShape(14.dp))
+                .border(width = 4.dp, color = if (focused) Obsidian else Color.Transparent, shape = RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp)),
         ) {
-            val (imageUrl, artworkFailed) = com.torve.android.ui.community.stableArtwork(item, true)
-            if (imageUrl.isNullOrBlank()) {
-                // Fallback: dark card with title centered when no image is available.
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF1A1A2E)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Snow,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(16.dp),
+            if (replayEvent != null) {
+                com.torve.android.ui.replays.ReplayCardArtwork(replayEvent)
+            } else {
+                val (imageUrl, artworkFailed) = com.torve.android.ui.community.stableArtwork(item, true)
+                if (imageUrl.isNullOrBlank()) {
+                    // Fallback: dark card with title centered when no image is available.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF1A1A2E)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Snow,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                } else {
+                    AsyncImage(
+                        model = imageUrl,
+                        onError = { artworkFailed() },
+                        onSuccess = { com.torve.android.debug.StartupMetrics.posterReady() },
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
-            } else {
-                AsyncImage(
-                    model = imageUrl,
-                    onError = { artworkFailed() },
-                    onSuccess = { com.torve.android.debug.StartupMetrics.posterReady() },
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
 
+            }
             if (showRatings && !showTitles) {
                 TvPosterRatingPills(
                     item, ratingPrefs,
@@ -205,6 +212,7 @@ fun TvBackdropCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 10.dp).padding(bottom = 4.dp)
                         .height(3.dp)
                         .align(Alignment.BottomCenter),
                 ) {
@@ -237,11 +245,12 @@ fun TvBackdropCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = item.title,
+                        text = if (replayEvent != null) com.torve.android.ui.replays.replayCaption(replayEvent) else item.title,
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.labelLarge,
                         color = Snow,
-                        maxLines = 1,
+                        minLines = if (matchup) 2 else 1,
+                        maxLines = if (matchup) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         fontWeight = FontWeight.SemiBold,
                     )

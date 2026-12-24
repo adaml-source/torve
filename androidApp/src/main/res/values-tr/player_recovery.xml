@@ -1,0 +1,7 @@
+<resources>
+    <string name="player_video_source">Video</string>
+    <string name="player_playback_failed">%1$s başlatılamadı. Yeniden deneyin veya başka bir kaynak seçin.</string>
+    <string name="player_format_unsupported">%1$s biçimi desteklenmiyor. Başka bir kaynak seçin.</string>
+    <string name="player_output_stalled">%1$s yanıt vermiyor. Yeniden deneyin veya başka bir kaynak seçin.</string>
+    <string name="player_network_unavailable">%1$s erişilemiyor. Bağlantınızı kontrol edip yeniden deneyin.</string>
+</resources>

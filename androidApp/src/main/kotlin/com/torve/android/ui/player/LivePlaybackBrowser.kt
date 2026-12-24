@@ -27,6 +27,8 @@ import com.torve.android.ui.channels.ChannelsGuideContent
 import com.torve.android.ui.channels.iptvDisplayName
 import com.torve.android.ui.community.parityLabel as tr
 import com.torve.android.ui.theme.Amber
+import com.torve.android.ui.theme.LocalTorveColors
+import com.torve.android.ui.theme.TorveColors
 import com.torve.domain.model.Channel
 import com.torve.domain.model.EnrichedChannel
 import com.torve.domain.model.EpgProgramme
@@ -34,6 +36,9 @@ import com.torve.domain.model.programmesForEpgChannel
 import java.util.Date
 
 private val CanvasColor = Color(0xFF0B0D12)
+// Only the embedded guide sits on the fixed dark player surface. Leave the app
+// theme, system bars and standalone channel guide under their normal owner.
+private val PlayerGuideColors = TorveColors(textTertiary = Color(0xFFA1A2B6), textHint = Color(0xFF9293A8))
 private val QuietText = Color(0xFFBDC0C9)
 
 private class BrowserLayout(val w:Dp, val h:Dp, guide:Boolean) {
@@ -202,9 +207,12 @@ internal fun MobileLiveBrowser(
                 if(error!=null) Text(tr("Unable to load channels"),Modifier.padding(12.dp),color=QuietText)
                 if(!loading && rows.isEmpty()) Text(tr("No channels in this group"),Modifier.padding(12.dp),color=QuietText)
                 else if(rows.isNotEmpty()) state.SaveableStateProvider(if(grid) "guide" else "list") {
-                    if(grid) ChannelsGuideContent(channels=rows,guideProgrammes=schedules,isLoading=false,
-                        onChannelPlay=tune,canReplayProgramme=canReplay,onProgrammePlay=replay,playingUrl=station?.url)
-                    else if(matching.isEmpty()) Text(tr("No matching channels"),Modifier.padding(12.dp),color=QuietText)
+                    if (grid) {
+                        CompositionLocalProvider(LocalTorveColors provides PlayerGuideColors) {
+                            ChannelsGuideContent(channels=rows,guideProgrammes=schedules,isLoading=false,
+                                onChannelPlay=tune,canReplayProgramme=canReplay,onProgrammePlay=replay,playingUrl=station?.url)
+                        }
+                    } else if(matching.isEmpty()) Text(tr("No matching channels"),Modifier.padding(12.dp),color=QuietText)
                     else LiveStationRows(matching,station,schedules,playlist,time,tune,favorite)
                 }
             }

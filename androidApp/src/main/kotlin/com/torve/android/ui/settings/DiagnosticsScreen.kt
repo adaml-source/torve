@@ -35,13 +35,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.torve.android.BuildConfig
 import com.torve.android.R
 import com.torve.android.ui.components.BackButton
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Charcoal
-import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Snow
 import com.torve.presentation.settings.SettingsUiState
 import com.torve.presentation.settings.SettingsViewModel
 import org.koin.compose.koinInject
@@ -59,7 +55,7 @@ fun DiagnosticsScreen(
     }.getOrElse { "unknown" }
     val diagnostics = buildDiagnosticsText(
         appVersion = appVersion,
-        buildType = "release",
+        buildType = BuildConfig.BUILD_TYPE,
         deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
         androidVersion = "${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
         settingsState = state,
@@ -79,10 +75,10 @@ fun DiagnosticsScreen(
         Spacer(Modifier.height(12.dp))
 
         // Device & App info
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Charcoal)) {
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(localizedUiText("App: $appVersion"), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
-                Text(localizedUiText("Build: release"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text(localizedUiText("Build: ${BuildConfig.BUILD_TYPE}"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 Text(localizedUiText("Device: ${Build.MANUFACTURER} ${Build.MODEL}"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 Text(localizedUiText("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 Text("Device region · ${java.util.Locale.getDefault().displayCountry.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
@@ -92,7 +88,7 @@ fun DiagnosticsScreen(
         Spacer(Modifier.height(12.dp))
 
         // Service Health
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Charcoal)) {
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(stringResource(R.string.diagnostics_service_health), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                 if (state.debridConnected) StatusRow(localizedUiText("Playback accounts"), true)
@@ -109,7 +105,7 @@ fun DiagnosticsScreen(
         Spacer(Modifier.height(12.dp))
 
         // Sync timestamps
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Charcoal)) {
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(stringResource(R.string.diagnostics_sync_status), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                 Text(localizedUiText("Trakt last sync: ${formatTimestamp(state.traktLastSyncTime)}"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -120,7 +116,7 @@ fun DiagnosticsScreen(
         Spacer(Modifier.height(12.dp))
 
         // Content & Configuration
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Charcoal)) {
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(stringResource(R.string.diagnostics_content_config), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                 DiagRow(localizedUiText("Card style presets"), "${state.cardStylePresets.size}")
@@ -137,7 +133,7 @@ fun DiagnosticsScreen(
         Spacer(Modifier.height(12.dp))
 
         // Stream Preferences
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Charcoal)) {
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(stringResource(R.string.diagnostics_stream_prefs), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                 DiagRow(localizedUiText("Max quality"), state.maxQuality.name)
@@ -152,7 +148,7 @@ fun DiagnosticsScreen(
         Spacer(Modifier.height(12.dp))
 
         // Ratings
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Charcoal)) {
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(stringResource(R.string.diagnostics_rating_config), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                 DiagRow(localizedUiText("Enabled providers"), state.ratingPrefs.enabledProviders.joinToString(", ") { it.name })
@@ -167,7 +163,7 @@ fun DiagnosticsScreen(
         Spacer(Modifier.height(12.dp))
 
         // Integrations detail
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Charcoal)) {
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(stringResource(R.string.diagnostics_integrations_detail), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                 DiagRow("Jellyfin servers", state.jellyfinServers.size.toString())
@@ -183,7 +179,7 @@ fun DiagnosticsScreen(
         Spacer(Modifier.height(12.dp))
 
         // Raw diagnostics
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Charcoal)) {
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface)) {
             Text(
                 diagnostics,
                 modifier = Modifier.padding(12.dp),
@@ -206,7 +202,7 @@ fun DiagnosticsScreen(
                     context.startActivity(Intent.createChooser(intent, "Share diagnostics"))
                 },
                 modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Obsidian),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
             ) {
                 Text(stringResource(R.string.common_share))
             }
@@ -217,7 +213,7 @@ fun DiagnosticsScreen(
                     Toast.makeText(context, copiedMessage, Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Amber),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
             ) {
                 Text(stringResource(R.string.diagnostics_copy))
             }
@@ -229,10 +225,10 @@ fun DiagnosticsScreen(
 @Composable
 private fun StatusRow(label: String, connected: Boolean) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(localizedUiText(label), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text(localizedUiText(label), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
         Text(
             if (connected) stringResource(R.string.diagnostics_connected) else stringResource(R.string.diagnostics_not_configured),
-            color = if (connected) Snow else Silver,
+            color = if (connected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = if (connected) FontWeight.SemiBold else FontWeight.Normal,
         )

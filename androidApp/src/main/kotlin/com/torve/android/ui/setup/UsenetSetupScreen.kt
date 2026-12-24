@@ -2,6 +2,8 @@ package com.torve.android.ui.setup
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,7 +31,8 @@ fun UsenetSetupScreen(onBack: () -> Unit, viewModel: PandaSetupViewModel = koinI
     }
     BackHandler { if (!state.isSaving) onBack() }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().testTag("usenet_setup")) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BackButton(onClick = { if (!state.isSaving) onBack() })
             Text(stringResource(R.string.usenet_setup_title), style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
@@ -39,7 +42,8 @@ fun UsenetSetupScreen(onBack: () -> Unit, viewModel: PandaSetupViewModel = koinI
                 CircularProgressIndicator()
             }
         } else if (state.isEditMode && state.editRequiresRecovery) {
-            Column(Modifier.weight(1f).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.usenet_setup_recovery), color = MaterialTheme.colorScheme.onSurface)
                 OutlinedTextField(recoveryToken, { recoveryToken = it }, Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.manage_panda_token_label)) },

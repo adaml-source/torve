@@ -131,6 +131,9 @@ fun PreferredRatingPills(
         return
     }
 
+    // Mobile library posters must not invent a Torve badge when external scores are missing.
+    val mobile = com.torve.android.BuildConfig.FLAVOR.endsWith("Mobile", ignoreCase = true)
+    if (mobile && (!prefs.showTorveScoreOnCards || RatingSource.TORVE !in prefs.enabledProviders)) return
     if (calculateTorveScore(ratings, prefs.torveWeights) != null) {
         MultiRatingPills(
             ratings = ratings,

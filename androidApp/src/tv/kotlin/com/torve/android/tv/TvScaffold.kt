@@ -24,6 +24,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.torve.android.ui.theme.Obsidian
@@ -31,6 +33,16 @@ import com.torve.android.tv.settings.rememberTvReduceMotionPreference
 
 /** Navigation stays mounted when collapsed so focus restoration keeps its target. */
 private val TV_TOP_NAV_HEIGHT = 52.dp
+// The 38dp tabs have 7dp above and below them inside the navigation bar.
+internal data class TvSafeArea(val horizontal: Dp, val vertical: Dp) {
+    val navigationOffset get() = (vertical - 7.dp).coerceAtLeast(0.dp)
+}
+
+@Composable
+internal fun tvSafeArea(): TvSafeArea = with(LocalConfiguration.current) {
+    TvSafeArea((screenWidthDp * .05f).dp, (screenHeightDp * .05f).dp)
+}
+
 internal val TV_PAGE_CONTENT_GUTTER = 28.dp
 internal val TV_PAGE_TOP_GUTTER = 22.dp
 internal val TV_PAGE_END_GUTTER = 28.dp
@@ -56,10 +68,13 @@ fun TvScaffold(
     showInfoPanel: Boolean = false,
     contentFocusEnabled: Boolean = true,
     pageBackground: @Composable () -> Unit = {},
+    pageGutter: Dp? = null,
 ) {
     val allowContentFocus by rememberUpdatedState(contentFocusEnabled)
     // Opening navigation must not resize the rails or move the focused poster.
-    val contentInset = if (isFullscreen || !showRail) 0.dp else TV_TOP_NAV_HEIGHT
+    val safe = tvSafeArea()
+    val contentInset = if (isFullscreen || !showRail) 0.dp else TV_TOP_NAV_HEIGHT + safe.navigationOffset
+    val side = if (isFullscreen || pageGutter == null) 0.dp else (safe.horizontal - pageGutter).coerceAtLeast(0.dp)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -89,7 +104,8 @@ fun TvScaffold(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = contentInset)
+                .padding(start = side, end = side, top = contentInset,
+                    bottom = if (!isFullscreen && pageGutter != null) safe.vertical else 0.dp)
                 // Page previews can compose their own entry/restore effects.
                 // Keep those requests inside the page until Right/OK grants entry.
                 .focusProperties {

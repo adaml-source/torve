@@ -128,6 +128,7 @@ import com.torve.data.account.AccountSettingsRepository
 import com.torve.android.sync.SyncCoordinator
 import com.torve.presentation.addon.AddonViewModel
 import com.torve.presentation.channels.ChannelsViewModel
+import com.torve.domain.model.ChannelPlaylist
 import com.torve.presentation.settings.AppLanguage
 import com.torve.presentation.settings.SettingsViewModel
 import com.torve.presentation.settings.ThemeMode
@@ -399,6 +400,7 @@ fun SettingsScreen(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             com.torve.android.ui.components.BackButton(onClick = ::backToSettings)
+            Spacer(Modifier.width(12.dp))
             Text(localizedUiText(when(settingsLeaf) { "channels" -> "Channels"; "kodi" -> "Kodi remotes"; "ai" -> "AI Search"; "features" -> "App features"; "backup" -> "Backup & restore"; "about" -> "About & help"; else -> com.torve.android.ui.community.phoneSettingsGroups[selectedSettingsGroup]?.first ?: "Settings" }),
                 style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f), color = Torve.colors.textPrimary)
         }
@@ -653,6 +655,7 @@ fun SettingsScreen(
                         failed = false,
                     )
                     scope.launch {
+                        val askedPlaylist = channelsViewModel.askCountriesBeforeRefresh()
                         val accountRefresh = runCatching {
                             accountSessionCoordinator.refreshAccountDataAfterCredentialTransfer(
                                 initialMessage = "Refreshing account data...",
@@ -665,7 +668,7 @@ fun SettingsScreen(
                         syncCoordinator.refreshDevices()
                         channelsViewModel.loadPlaylists(recoverEmptyCatalog = true)
                         channelsViewModel.loadFavorites()
-                        PostSignInRefresh.enqueueFullRefreshAfterCredentialImport(settingsContext)
+                        PostSignInRefresh.enqueueFullRefreshAfterCredentialImport(settingsContext, askedPlaylist)
                         refreshAllRunId += 1
                     }
             }),
@@ -2407,13 +2410,73 @@ private fun SettingsNavRow(
 }
 
 @Composable
+internal fun MobilePlaylistSettingsRow(
+    playlist: ChannelPlaylist,
+    onGuide: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    var confirmRemoval by remember(playlist.id) { mutableStateOf(false) }
+    val removeTitle = stringResource(R.string.tv_settings_remove_playlist_title, playlist.name)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(playlist.name, style = MaterialTheme.typography.bodyMedium, color = Torve.colors.textPrimary)
+            Text(
+                stringResource(R.string.settings_channels_count, playlist.channelCount),
+                style = MaterialTheme.typography.bodySmall,
+                color = Torve.colors.textSecondary,
+            )
+        }
+        TextButton(onClick = onGuide, modifier = Modifier.weight(1.2f)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    stringResource(R.string.channels_playlist_guide),
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                Text(
+                    stringResource(if (playlist.hasEpgSource) R.string.tv_settings_set else R.string.tv_settings_not_set),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Torve.colors.textSecondary,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+        }
+        androidx.compose.material3.IconButton(onClick = { confirmRemoval = true }, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Default.Delete, contentDescription = removeTitle, tint = Torve.colors.textSecondary,
+                modifier = Modifier.size(20.dp))
+        }
+    }
+    if (confirmRemoval) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoval = false },
+            title = { Text(removeTitle) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoval = false
+                    onRemove()
+                }) {
+                    Text(stringResource(R.string.tv_settings_remove_playlist_action), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoval = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
 private fun LiveTvSettingsSection(
     locked: Boolean = false,
     onLockedClick: () -> Unit = {},
 ) {
     if (locked) {
-        SectionHeader(title = stringResource(R.string.settings_live_tv))
-        Spacer(Modifier.height(8.dp))
         LockedSettingsCard(
             title = stringResource(R.string.settings_live_tv),
             description = stringResource(R.string.settings_channels_desc),
@@ -2426,9 +2489,6 @@ private fun LiveTvSettingsSection(
     val channelsState by channelsViewModel.state.collectAsState()
     var editingEpgPlaylistId by remember { mutableStateOf<String?>(null) }
     var showSavedEpgSources by remember { mutableStateOf(false) }
-
-    SectionHeader(title = stringResource(R.string.settings_live_tv))
-    Spacer(Modifier.height(8.dp))
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -2443,46 +2503,11 @@ private fun LiveTvSettingsSection(
                 )
             } else {
                 channelsState.playlists.forEach { playlist ->
-                    val channelCountText = stringResource(R.string.settings_channels_count, playlist.channelCount)
-                    val guideStatusText = if (!playlist.hasEpgSource) {
-                        stringResource(R.string.tv_settings_not_set)
-                    } else {
-                        stringResource(R.string.tv_settings_set)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = playlist.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Torve.colors.textPrimary,
-                            )
-                            Text(
-                                text = "$channelCountText - $guideStatusText",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Torve.colors.textTertiary,
-                            )
-                        }
-                        TextButton(
-                            onClick = { editingEpgPlaylistId = playlist.id },
-                        ) {
-                            Text(stringResource(R.string.channels_playlist_guide), color = Amber)
-                        }
-                        IconButton(
-                            onClick = { channelsViewModel.deletePlaylist(playlist.id) },
-                        ) {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = stringResource(R.string.common_delete),
-                                tint = Ruby,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
+                    MobilePlaylistSettingsRow(
+                        playlist = playlist,
+                        onGuide = { editingEpgPlaylistId = playlist.id },
+                        onRemove = { channelsViewModel.deletePlaylist(playlist.id) },
+                    )
                 }
             }
 
@@ -2527,6 +2552,7 @@ private fun LiveTvSettingsSection(
             isCheckingEpg = channelsState.isCheckingEpg,
             epgCheckMessage = channelsState.epgCheckMessage,
             epgCheckSuccess = channelsState.epgCheckSuccess,
+            importErrorKey = channelsState.error,
             onNameChange = { channelsViewModel.setNewPlaylistName(it) },
             onUrlChange = { channelsViewModel.setNewPlaylistUrl(it) },
             onEpgUrlChange = { channelsViewModel.setNewPlaylistEpgUrl(it) },

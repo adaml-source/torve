@@ -1,0 +1,12 @@
+<resources>
+    <string name="phone_verify">Kodu tarayıcıda kontrol edip Torve’ye dönün.</string>
+    <string name="phone_failure">Giriş yapılamadı. Tekrar deneyin veya e-posta kullanın.</string>
+    <string name="phone_apple">Apple ile devam et</string>
+    <string name="phone_google">Google ile devam et</string>
+    <string name="phone_recent">Son kullanılan</string>
+    <string name="phone_email">E-posta ile devam et</string>
+    <string name="phone_terms">Kullanım koşulları</string>
+    <string name="phone_original">Orijinal</string>
+    <string name="phone_fill">Ekranı doldur</string>
+    <string name="phone_saved_titles">Kaydedilenler</string>
+</resources>

@@ -1,0 +1,6 @@
+<resources>
+    <string name="error_playlist_too_large">Playlists can have up to 50,000 lines and 32 MiB. Split this list and try again.</string>
+    <string name="error_playlist_invalid">The playlist is empty, incomplete or unsupported. Check the link and try again.</string>
+    <string name="playlist_refresh_invalid">Invalid or incomplete update. Your playlist is unchanged.</string>
+    <string name="playlist_refresh_failed">Could not refresh the playlist.</string>
+</resources>

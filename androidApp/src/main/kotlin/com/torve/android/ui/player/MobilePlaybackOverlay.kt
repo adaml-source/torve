@@ -4,6 +4,7 @@ import com.torve.android.ui.community.parityLabel as localizedUiText
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
@@ -36,6 +38,8 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -52,7 +56,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +65,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -121,10 +130,11 @@ internal fun MobilePlayerControlsOverlay(
     onSliderValueChangeFinished: () -> Unit,
     onOpenSynopsis: (() -> Unit)? = null,
     pausedStory: Boolean = false,
+    orientation: MobilePlaybackOrientation? = null,
+    onOrientationInteraction: () -> Unit = {},
     currentShow: EpgProgramme? = null,
     nextShow: EpgProgramme? = null,
     guideClock:Long = 0L,
-    onLock:(()->Unit)? = null,
 ) {
     BoxWithConstraints(
         modifier = Modifier
@@ -164,6 +174,7 @@ internal fun MobilePlayerControlsOverlay(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = title,
+                        modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                         maxLines = 1,
@@ -198,14 +209,12 @@ internal fun MobilePlayerControlsOverlay(
             ) {
                 if (showPictureFormatAction) {
                     MobileChromeButton(onClick = onOpenPictureFormat) {
-                        Text(
-                            text = pictureFormatLabel,
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
+                        Icon(Icons.Default.AspectRatio,
+                            contentDescription = stringResource(R.string.player_picture_format) + ", " + pictureFormatLabel,
+                            tint = Color.White)
                     }
                 }
-                if (showOrientationAction) {
+                if (showOrientationAction && orientation?.locked != true) {
                     MobileChromeButton(onClick = onRotateOrientation) {
                         Icon(
                             Icons.Default.ScreenRotation,
@@ -220,7 +229,7 @@ internal fun MobilePlayerControlsOverlay(
                     }
                 } else if (showChannelListAction) {
                     MobileChromeButton(onClick = onOpenChannelList) {
-                        Icon(Icons.Default.List, contentDescription = null, tint = Color.White)
+                        Icon(Icons.Default.List, contentDescription = stringResource(R.string.tv_menu_channel_list), tint = Color.White)
                     }
                 }
             }
@@ -301,8 +310,9 @@ internal fun MobilePlayerControlsOverlay(
                 } else {
                     Spacer(Modifier.height(14.dp))
                 }
-                Slider(
+                MobileSeekSlider(
                     value = sliderPosition,
+                    enabled = duration > 0L,
                     onValueChange = onSliderValueChange,
                     onValueChangeFinished = onSliderValueChangeFinished,
                     modifier = Modifier.fillMaxWidth(),
@@ -347,15 +357,15 @@ internal fun MobilePlayerControlsOverlay(
                     BroadcastSummary(null,currentShow,nextShow,guideClock,false)
                 }
             }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(if (compactPlayerActions()) 1.dp else 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!showPlaybackTransport) MobileLabeledChrome(localizedUiText(if (isPlaying) "Pause" else "Play"), if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, onTogglePlayback)
                 if (showAudioAction) MobileLabeledChrome(localizedUiText("Audio"), Icons.Default.VolumeUp, onOpenAudioPicker)
+                if (orientation != null) MobileOrientationLock(orientation, onOrientationInteraction)
                 if (showSubtitleAction || !isLivePlayback) MobileLabeledChrome(localizedUiText("Subtitles"), Icons.Default.Subtitles, onOpenSubtitlePicker)
                 MobileLabeledChrome(localizedUiText("Video"), Icons.Default.Tune, onOpenPictureFormat)
                 if (!isLivePlayback && onOpenSynopsis != null) MobileLabeledChrome(localizedUiText("Synopsis"), Icons.Default.Notes, onOpenSynopsis)
                 if (showSettingsAction) MobileLabeledChrome(localizedUiText("More"), Icons.Default.MoreHoriz, onOpenMenu)
                 if (showChannelListAction) MobileLabeledChrome(localizedUiText("Channels"), Icons.Default.List, onOpenChannelList)
-                if (onLock != null) MobileLabeledChrome(localizedUiText("Lock"), Icons.Default.Lock, onLock)
                 if (castAvailable) MobileLabeledChrome(localizedUiText("Cast"), if (isCasting) Icons.Default.CastConnected else Icons.Default.Cast, onOpenCast)
                 if (showFavoriteAction) MobileLabeledChrome(localizedUiText("Favorite"), if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, onToggleFavorite)
             }
@@ -620,7 +630,7 @@ internal fun MobilePlaybackSheetHost(
 
                             MobilePlaybackSetting.PICTURE_FORMAT -> MobileSheetActionRow(
                                 title = localizedUiText("Picture format"),
-                                subtitle = pictureFormat.shortLabel,
+                                subtitle = pictureFormat.phoneLabel(),
                                 onClick = { onPushSheet(MobilePlaybackSheet.Picker(MobilePlaybackPicker.PICTURE_FORMAT)) },
                             )
 
@@ -837,12 +847,11 @@ internal fun MobilePlaybackSheetHost(
                     MobilePlaybackPicker.PICTURE_FORMAT -> MobileSingleChoicePickerSheet(
                         title = localizedUiText("Picture format"),
                         onBack = if (canNavigateBack) onNavigateBack else null,
-                        subtitle = pictureFormat.shortLabel,
+                        subtitle = pictureFormat.phoneLabel(),
                         options = PlayerPictureFormat.entries.map { option ->
                             MobilePickerOption(
                                 key = option.name,
-                                title = option.label,
-                                subtitle = option.shortLabel,
+                                title = option.phoneLabel(),
                                 selected = option == pictureFormat,
                             ) { onApplyPictureFormat(option) }
                         },
@@ -1220,11 +1229,53 @@ private fun CurrentChannelProgrammeRow(
 }
 
 @Composable
+private fun compactPlayerActions(): Boolean = LocalConfiguration.current.screenWidthDp < 440
+
+@Composable
+private fun MobileOrientationLock(control: MobilePlaybackOrientation, onInteraction: () -> Unit) {
+    val compact = compactPlayerActions()
+    val label = localizedUiText("Lock orientation")
+    val state = stringResource(if (control.locked) R.string.common_on else R.string.common_off)
+    val color = if (control.locked) com.torve.android.ui.theme.AmberLight else Color.White
+    Column(
+        modifier = Modifier
+            .testTag("mobile_orientation_lock")
+            .heightIn(min = 48.dp)
+            .widthIn(min = if (compact) 48.dp else 52.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .toggleable(value = control.locked, role = Role.Switch) { checked ->
+                control.changeLock(checked)
+                onInteraction()
+            }
+            .semantics {
+                contentDescription = label
+                stateDescription = state
+            }
+            .padding(horizontal = if (compact) 4.dp else 6.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+    ) {
+        Icon(if (control.locked) Icons.Default.Lock else Icons.Default.LockOpen,
+            contentDescription = null, modifier = Modifier.size(21.dp), tint = color)
+        Text(stringResource(R.string.card_style_orientation), modifier = Modifier.clearAndSetSemantics {},
+            color = color, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+    }
+}
+
+@Composable
 private fun MobileLabeledChrome(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 52.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+    val compact = compactPlayerActions()
+    TextButton(onClick = onClick, modifier = Modifier.heightIn(min = 48.dp).widthIn(min = if (compact) 48.dp else 52.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = if (compact) 4.dp else 6.dp, vertical = 4.dp)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Icon(icon, null, Modifier.size(21.dp), tint = Color.White)
             Text(localizedUiText(label), color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
     }
+}
+
+@Composable
+internal fun PlayerPictureFormat.phoneLabel(): String = when (this) {
+    PlayerPictureFormat.SOURCE -> stringResource(R.string.phone_original)
+    PlayerPictureFormat.FULLSCREEN -> stringResource(R.string.phone_fill)
+    else -> label
 }

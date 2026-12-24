@@ -1,0 +1,16 @@
+<resources>
+    <string name="mdb_key_saved">Chave de API salva</string>
+    <string name="mdb_checking">Verificando MDBList…</string>
+    <string name="mdb_key_rejected">O MDBList recusou a chave de API. Substitua a chave e salve a conexão.</string>
+    <string name="mdb_forbidden">O MDBList negou o acesso. Verifique as permissões da conta.</string>
+    <string name="mdb_rate_limit">Limite de solicitações do MDBList atingido. Tente mais tarde.</string>
+    <string name="mdb_timeout">O MDBList demorou para responder. Tente novamente.</string>
+    <string name="mdb_network">Não foi possível acessar o MDBList. Verifique sua conexão com a internet.</string>
+    <string name="mdb_server">O MDBList está temporariamente indisponível. Tente mais tarde.</string>
+    <string name="mdb_bad_response">O Torve não conseguiu ler os dados das listas do MDBList.</string>
+    <string name="mdb_not_found">O MDBList não encontrou a lista ou o endereço solicitado.</string>
+    <string name="mdb_request">Falha na solicitação ao MDBList. Tente novamente.</string>
+    <string name="mdb_load_settings">Não foi possível ler a conexão salva do MDBList.</string>
+    <string name="mdb_save_settings">Não foi possível salvar a chave de API. Digite e salve novamente.</string>
+    <string name="mdb_update_list">Não foi possível atualizar a lista. Repita a ação.</string>
+</resources>

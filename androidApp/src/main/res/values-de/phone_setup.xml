@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_setup_title">Filme und Serien finden</string>
+    <string name="phone_setup_body">TMDB liefert Poster, Beschreibungen und eine Suche. Zum Abspielen brauchst du eine eigene Quelle.</string>
+    <string name="phone_setup_enable">TMDB-Katalog aktivieren</string>
+    <string name="phone_setup_search_hint">Deine Erweiterung unterstützt die Suche. Gib dort einen Titel ein.</string>
+    <string name="phone_setup_minimum">Gib mindestens 2 Zeichen für die Suche ein.</string>
+    <string name="phone_setup_details">Details für Erweiterungen</string>
+    <string name="phone_setup_extra">TMDB kann fehlende Bilder, Beschreibungen und Besetzungen ergänzen, auch wenn der Katalog aus ist.</string>
+    <string name="phone_setup_key">Eigener TMDB-Schlüssel (optional)</string>
+    <string name="phone_setup_link">Füge den Link zur Erweiterung oder Sammlung deines Anbieters ein, um eine Vorschau zu sehen.</string>
+</resources>

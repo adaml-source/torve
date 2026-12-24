@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_use_list">Mostrar lista de canais</string>
+    <string name="live_use_grid">Mostrar grelha de canais</string>
+    <string name="playlist_check_url">Verifique o endereço ou os dados de acesso e tente novamente.</string>
+</resources>

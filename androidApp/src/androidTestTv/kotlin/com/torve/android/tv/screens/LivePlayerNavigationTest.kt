@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -62,10 +65,28 @@ class LivePlayerNavigationTest {
         compose.waitUntil(8000) {compose.onAllNodesWithText("City streets",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
         press(Key.DirectionDown)
         capture("channels")
+        val formats = mutableListOf<TextLayoutResult>()
+        compose.onAllNodesWithText("HD · Low bitrate", useUnmergedTree = true)[0]
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(formats) }
         press(Key.DirectionRight)
         assertTrue(grid)
         compose.onNodeWithTag("channels-row-viewport",useUnmergedTree=true).assertIsDisplayed()
         capture("guide")
+        // The current-time rule should show in the gaps, never over the lettering.
+        val line = compose.onNodeWithTag("epg_current_time_line", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val image = compose.onRoot().captureToImage().asAndroidBitmap()
+            .copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+        val column = line.center.x.toInt()
+        val segment = line.top.toInt() until line.bottom.toInt().coerceAtMost(image.height)
+        val gold = segment.count { image.getPixel(column, it) == liveGold.toArgb() }
+        // A rounded-up font line height can mark the layout as overflowing even
+        // with every glyph visible. Test the actual line end and ellipsis.
+        val format = formats.single()
+        val end = format.getLineEnd(0, visibleEnd = true)
+        val overflow = format.isLineEllipsized(0) || end != format.layoutInput.text.length
+        assertTrue("Gold marker covers $gold pixels of " + segment.count() + ", visible characters=$end, ellipsis=${format.isLineEllipsized(0)}, width overflow=${format.didOverflowWidth}, height overflow=${format.didOverflowHeight}",
+            gold < segment.count() / 2 && !overflow)
         press(Key.DirectionRight)
         press(Key.Back)
         assertFalse(grid)

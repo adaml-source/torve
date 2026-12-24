@@ -147,7 +147,7 @@ private fun StatusCard(s: TransferDiagnosticsSnapshot) {
                 StatusPill(localizedUiText(if (s.cryptoEngineAvailable) "Ready" else "Missing"), s.cryptoEngineAvailable)
             }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.diag_transfer_signed_in), modifier = Modifier.weight(1f))
+                Text(stringResource(R.string.account_title), modifier = Modifier.weight(1f))
                 StatusPill(localizedUiText(if (s.signedIn) "Signed in" else "Signed out"), s.signedIn)
             }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

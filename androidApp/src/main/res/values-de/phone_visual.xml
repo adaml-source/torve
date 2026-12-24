@@ -1,0 +1,12 @@
+<resources>
+    <string name="phone_verify">Prüfe den Code im Browser und kehre zu Torve zurück.</string>
+    <string name="phone_failure">Anmeldung fehlgeschlagen. Versuche es erneut oder nutze deine E-Mail-Adresse.</string>
+    <string name="phone_apple">Mit Apple fortfahren</string>
+    <string name="phone_google">Mit Google fortfahren</string>
+    <string name="phone_recent">Zuletzt verwendet</string>
+    <string name="phone_email">Mit E-Mail fortfahren</string>
+    <string name="phone_terms">Nutzungsbedingungen</string>
+    <string name="phone_original">Originalformat</string>
+    <string name="phone_fill">Bildschirm füllen</string>
+    <string name="phone_saved_titles">Gespeichert</string>
+</resources>

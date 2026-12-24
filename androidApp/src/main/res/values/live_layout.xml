@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_use_list">Show channel list</string>
+    <string name="live_use_grid">Show channel grid</string>
+    <string name="playlist_check_url">Check the playlist address or sign-in details, then try again.</string>
+</resources>

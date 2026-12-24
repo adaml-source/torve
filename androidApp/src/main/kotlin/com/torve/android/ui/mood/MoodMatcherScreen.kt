@@ -3,12 +3,14 @@ package com.torve.android.ui.mood
 import com.torve.android.ui.community.parityLabel as localizedUiText
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,10 +22,17 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.FamilyRestroom
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -44,12 +54,6 @@ import com.torve.android.ui.components.LocalCardStyle
 import com.torve.android.ui.components.LocalRatingPrefs
 import com.torve.android.ui.components.PosterCard
 import com.torve.android.ui.components.mediaItemLazyKey
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Charcoal
-import com.torve.android.ui.theme.Gunmetal
-import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.theme.Torve
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.resolveCardStyle
@@ -58,7 +62,15 @@ import com.torve.presentation.mood.MoodMatcherViewModel
 import com.torve.presentation.settings.SettingsViewModel
 import org.koin.compose.koinInject
 
-@OptIn(ExperimentalLayoutApi::class)
+private val Mood.symbol get() = when (this) {
+    Mood.FUN -> Icons.Rounded.SentimentSatisfiedAlt
+    Mood.MIND_BENDING -> Icons.Rounded.Psychology
+    Mood.EDGE_OF_SEAT -> Icons.Rounded.Bolt
+    Mood.FEEL_GOOD -> Icons.Rounded.Favorite
+    Mood.DARK_GRITTY -> Icons.Rounded.DarkMode
+    Mood.FAMILY -> Icons.Rounded.FamilyRestroom
+}
+
 @Composable
 fun MoodMatcherScreen(
     onMediaClick: (MediaItem) -> Unit,
@@ -67,6 +79,7 @@ fun MoodMatcherScreen(
     settingsViewModel: SettingsViewModel = koinInject(),
 ) {
     val state by viewModel.state.collectAsState()
+    val colors = MaterialTheme.colorScheme
     val settingsState by settingsViewModel.state.collectAsState()
     val defaultCardStyle = resolveCardStyle(
         presets = settingsState.cardStylePresets,
@@ -81,7 +94,7 @@ fun MoodMatcherScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Obsidian)
+                .background(colors.background)
                 .statusBarsPadding(),
         ) {
         // Top bar
@@ -97,9 +110,10 @@ fun MoodMatcherScreen(
             Text(
                 text = stringResource(R.string.mood_what_to_watch),
                 style = MaterialTheme.typography.titleLarge,
-                color = Snow,
+                color = colors.onBackground,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
+                textAlign = TextAlign.Center,
             )
         }
 
@@ -112,43 +126,39 @@ fun MoodMatcherScreen(
                 Text(
                     text = stringResource(R.string.mood_pick_mood),
                     style = MaterialTheme.typography.titleMedium,
-                    color = Amber,
+                    color = colors.primary,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(12.dp))
             }
 
             item(key = "mood_grid") {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Mood.entries.forEach { mood ->
-                        val isSelected = state.selectedMood == mood
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    if (isSelected) Amber.copy(alpha = 0.2f) else Gunmetal,
-                                )
-                                .clickable { viewModel.selectMood(mood) }
-                                .padding(horizontal = 20.dp, vertical = 14.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = mood.emoji,
-                                    style = MaterialTheme.typography.headlineMedium,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = localizedUiText(mood.label),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isSelected) Amber else Snow,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    textAlign = TextAlign.Center,
-                                )
+                Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Mood.entries.chunked(2).forEach { pair ->
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            pair.forEach { mood ->
+                                val isSelected = state.selectedMood == mood
+                                Column(
+                                    modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(16.dp))
+                                        .background(if (isSelected) colors.primary else colors.surfaceContainerHigh)
+                                        .selectable(selected = isSelected, role = Role.RadioButton) { viewModel.selectMood(mood) }
+                                        .padding(horizontal = 12.dp, vertical = 16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        mood.symbol, contentDescription = null, modifier = Modifier.size(24.dp),
+                                        tint = if (isSelected) colors.onPrimary else colors.onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = localizedUiText(mood.label),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isSelected) colors.onPrimary else colors.onSurface,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
                             }
                         }
                     }
@@ -157,7 +167,7 @@ fun MoodMatcherScreen(
                 Text(
                     text = localizedUiText("Powered by ${settingsState.aiProvider.name} — each suggestion uses one API call"),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Silver,
+                    color = colors.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(16.dp))
             }
@@ -171,7 +181,7 @@ fun MoodMatcherScreen(
                             .height(200.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CircularProgressIndicator(color = Amber, modifier = Modifier.size(40.dp))
+                        CircularProgressIndicator(color = colors.primary, modifier = Modifier.size(40.dp))
                     }
                 }
             }
@@ -181,7 +191,7 @@ fun MoodMatcherScreen(
                     Text(
                         text = stringResource(R.string.mood_love_these),
                         style = MaterialTheme.typography.titleMedium,
-                        color = Amber,
+                        color = colors.primary,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(12.dp))

@@ -90,6 +90,7 @@ import com.torve.domain.repository.MediaFavoritesRepository
 
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.RatingPillStyle
+import com.torve.android.ui.detail.phoneDetailScoreEnabled
 
 import com.torve.presentation.settings.SettingsViewModel
 
@@ -540,10 +541,11 @@ internal fun ServerLibraryDetail(entry: ServerLibraryEntry, connection: ServerLi
                     val r = (if (entry.isSeriesChild) showMedia ?: media else media)?.ratings
 
                     val ratingPrefs = prefs.ratingPrefs
-                    if (r != null) MultiRatingPills(r, Modifier.testTag("library.server.ratings"), ratingPrefs.copy(
+                    if (r != null && (tv || ratingPrefs.showRatingsOnDetailPage)) MultiRatingPills(r, Modifier.testTag("library.server.ratings"), ratingPrefs.copy(
+                        showTorveScoreOnCards = if (tv) ratingPrefs.showTorveScoreOnCards else ratingPrefs.phoneDetailScoreEnabled,
                         pillStyle = RatingPillStyle.ICON, maxRatingsOnCard = ratingPrefs.enabledProviders.size.coerceAtLeast(1),
                     ))
-                    if (r?.imdbScore == null && r?.tmdbScore == null) d.rating?.let {
+                    if ((tv || ratingPrefs.showRatingsOnDetailPage) && r?.imdbScore == null && r?.tmdbScore == null) d.rating?.let {
                         Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                             Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)) {

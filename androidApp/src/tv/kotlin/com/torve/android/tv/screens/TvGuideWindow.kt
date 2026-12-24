@@ -5,6 +5,10 @@ import com.torve.presentation.channels.guideProgrammeSlots
 
 internal const val IPTV_EPG_WINDOW_HOURS = 2
 
+/** Keep the same logical selection as the playback dock appears or disappears. */
+internal fun tvGuideFirstRow(selected: Int, first: Int, total: Int, capacity: Int): Int =
+    first.coerceIn(selected - capacity + 1, selected).coerceIn(0, (total - capacity).coerceAtLeast(0))
+
 internal data class EpgWindowCell(
     val startMs: Long,
     val endMs: Long,

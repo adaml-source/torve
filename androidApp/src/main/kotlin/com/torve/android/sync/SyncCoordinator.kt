@@ -33,6 +33,10 @@ import com.torve.android.sync.model.SyncWatchStateReportRequest
 import com.torve.android.sync.network.TorveSyncApiClient
 import com.torve.android.sync.storage.InstallationIdStore
 import com.torve.data.auth.AuthClient
+import com.torve.data.auth.UserIdProvider
+import com.torve.domain.integrations.WatchStateTarget
+import com.torve.domain.model.WatchProgress
+import kotlinx.coroutines.CancellationException
 import com.torve.data.auth.DeviceRegistrationDto
 import com.torve.data.pairing.PairedDeviceDto
 import com.torve.data.pairing.PairingApi
@@ -84,6 +88,7 @@ class SyncCoordinator(
     private val premiumActionGate: PremiumActionGate,
     private val authClient: AuthClient,
     private val pairingApi: PairingApi,
+    private val users: UserIdProvider,
     private val secureStorage: com.torve.domain.security.SecureStorage? = null,
     private val torveSyncApiClient: TorveSyncApiClient? = null,
     private val deviceApi: DeviceApi? = null,
@@ -528,31 +533,40 @@ class SyncCoordinator(
         return Result.success(Unit)
     }
 
-    suspend fun reportWatchState(contentId: String, provider: String, positionMs: Long): Result<Unit> {
-        if (contentId.isBlank()) return Result.failure(IllegalArgumentException("Content id is blank"))
+    internal val watchStateOwner get() = users.currentDataUserIdOrNull()
+
+    private suspend fun watchToken(owner: String): String? {
+        val account = users.currentUserIdOrNull() ?: return null
+        if (watchStateOwner != owner) return null
+        return authClient.getValidAccessTokenForUser(account)?.takeIf { watchStateOwner == owner }
+    }
+
+    suspend fun reportWatchState(owner: String, progress: WatchProgress): Result<Unit> {
+        val target = WatchStateTarget.from(owner, progress) ?: return Result.success(Unit)
+        if (owner != watchStateOwner || progress.positionMs !in 1..progress.durationMs) return Result.success(Unit)
         if (!_state.value.isAuthenticated) return Result.failure(IllegalStateException("Sign in before syncing watch state."))
         val access = premiumActionGate.evaluate(PremiumFeature.DEVICE_SYNC)
         if (!access.allowed) {
             markPremiumBlocked(access.feature, access.message)
             return Result.failure(PremiumAccessDeniedException(access.feature, access.message))
         }
-        val safePosition = positionMs.coerceAtLeast(0L)
-        appendRecentEvent("watch_state:${contentId.trim()}:${provider}:$safePosition")
         // Best-effort POST to /watch_state/report. A failed write falls back
         // silently — the local SQLDelight DB is still authoritative for the
         // current device, and the next successful write will overwrite.
         val api = torveSyncApiClient ?: return Result.success(Unit)
-        val accessToken = authClient.getValidAccessToken() ?: return Result.success(Unit)
+        val accessToken = watchToken(owner) ?: return Result.success(Unit)
         return try {
             api.reportWatchState(
                 accessToken = accessToken,
                 payload = SyncWatchStateReportRequest(
-                    contentId = contentId.trim(),
-                    provider = provider,
-                    positionMs = safePosition,
+                    contentId = target.wireKey(),
+                    provider = WATCH_PROVIDER,
+                    positionMs = progress.positionMs,
                 ),
             )
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "reportWatchState remote write failed: ${e::class.simpleName}")
             Result.success(Unit)
@@ -565,13 +579,15 @@ class SyncCoordinator(
      * this content for this user. Callers merge this with their local
      * SQLDelight row and pick whichever has the greater timestamp.
      */
-    suspend fun getLatestWatchState(contentId: String): SyncWatchStateLatestResponse? {
-        if (contentId.isBlank()) return null
+    suspend fun getLatestWatchState(target: WatchStateTarget): SyncWatchStateLatestResponse? {
         if (!_state.value.isAuthenticated) return null
         val api = torveSyncApiClient ?: return null
-        val accessToken = authClient.getValidAccessToken() ?: return null
+        val accessToken = watchToken(target.owner) ?: return null
         return try {
-            api.getLatestWatchState(accessToken = accessToken, contentId = contentId.trim())
+            api.getLatestWatchState(accessToken = accessToken, contentId = target.wireKey())
+                ?.takeIf { watchStateOwner == target.owner }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "getLatestWatchState failed: ${e::class.simpleName}")
             null

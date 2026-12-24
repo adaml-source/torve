@@ -1,12 +1,9 @@
 ﻿package com.torve.android.ui.detail
 
-import com.torve.android.ui.community.parityLabel as localizedUiText
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
@@ -28,19 +26,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.Composable
 import androidx.annotation.StringRes
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.torve.android.R
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Ash
-import com.torve.android.ui.theme.Emerald
-import com.torve.android.ui.theme.Graphite
-import com.torve.android.ui.theme.Gunmetal
-import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.theme.Torve
+import com.torve.android.player.AndroidSourceTrackInspector
 import com.torve.data.addon.ParsedStream
+import com.torve.data.addon.SourceTrackLanguagePolicy
+import com.torve.data.addon.playbackFileKey
 import com.torve.domain.model.MediaRatings
 import com.torve.domain.model.RatingDisplayPrefs
 import com.torve.domain.model.RatingSource
@@ -49,13 +43,14 @@ import com.torve.domain.model.StartupCandidate
 import com.torve.domain.player.StartupPlaybackPolicy
 import com.torve.presentation.detail.PlaybackStartupPhase
 import com.torve.presentation.detail.PlaybackStartupStatus
+import org.koin.compose.koinInject
 
 internal data class DetailPlaybackOptionGroup(
     @StringRes val titleRes: Int,
     val items: List<ParsedStream>,
 )
 
-private data class DetailPlaybackSummary(
+internal data class DetailPlaybackSummary(
     val total: Int,
     val readyNow: Int,
     val fastStart: Int,
@@ -68,16 +63,17 @@ private data class DetailPlaybackSummary(
 internal fun groupPlaybackOptionStreams(
     streams: List<ParsedStream>,
     startupCandidates: List<StartupCandidate> = emptyList(),
+    canRecommend: (ParsedStream) -> Boolean = { true },
 ): List<DetailPlaybackOptionGroup> {
     val startupCandidateMap = startupCandidates.associateBy { it.streamKey }
     val fastStartKeys = StartupPlaybackPolicy.highConfidenceCandidateKeys(startupCandidates)
-    val fastStart = streams.filter { it.streamUiKey() in fastStartKeys }
+    val fastStart = streams.filter { it.streamUiKey() in fastStartKeys && canRecommend(it) }
     val fastStartKeySet = fastStart.mapTo(linkedSetOf()) { it.streamUiKey() }
 
     val bestFit = streams
         .filterNot { it.streamUiKey() in fastStartKeySet }
         .filter { stream ->
-            stream.score >= 70 || startupCandidateMap[stream.streamUiKey()] != null
+            canRecommend(stream) && (stream.score >= 70 || startupCandidateMap[stream.streamUiKey()] != null)
         }
     val bestFitKeys = bestFit.mapTo(linkedSetOf()) { it.streamUiKey() }
 
@@ -124,13 +120,20 @@ internal fun DetailPlaybackReadinessCard(
     isLoadingMoreSources: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val summary = summarizePlaybackOptions(streams, startupCandidates)
+    val inspector = koinInject<AndroidSourceTrackInspector>()
+    val revision by inspector.revision.collectAsState()
+    val summary = remember(streams, startupCandidates, revision, inspector.owner(), inspector.scanningEnabled()) {
+        summarizePlaybackOptions(streams.map(inspector::cached), startupCandidates) {
+            SourceTrackLanguagePolicy.canRecommend(it, inspector.canInspect(it))
+        }
+    }
     val summaryParts = listOfNotNull(
+        if (summary.fastStart > 0) stringResource(R.string.detail_fast_badge, summary.fastStart) else null,
         if (summary.cached > 0) stringResource(R.string.detail_cached_count, summary.cached) else null,
         if (summary.direct > 0) stringResource(R.string.detail_direct_count, summary.direct) else null,
-        if (summary.recommended > 0) stringResource(R.string.detail_best_fit_count, summary.recommended) else null,
-        if (summary.total > 0) stringResource(R.string.detail_total_count, summary.total) else null,
-    ).joinToString(" • ")
+        if (summary.recommended > 0 && summary.total > 1)
+            stringResource(R.string.detail_best_fit_count, summary.recommended) else null,
+    ).joinToString(" \u00b7 ")
     val primary = when {
         isResolving -> stringResource(R.string.detail_opening_best_option)
         startupStatus?.phase == PlaybackStartupPhase.LOADING_STARTUP_CANDIDATES -> stringResource(R.string.detail_preparing_quick_start)
@@ -141,7 +144,9 @@ internal fun DetailPlaybackReadinessCard(
         summary.total > 0 && summary.fastStart > 0 && isLoadingMoreSources ->
             stringResource(R.string.detail_fast_start_ready_checking_more, summary.fastStart)
         summary.total > 0 ->
-            stringResource(R.string.detail_playback_summary, summary.fastStart, summary.readyNow, summary.more)
+            if (summary.readyNow > 0)
+                stringResource(R.string.detail_ready_badge, summary.readyNow)
+            else stringResource(R.string.detail_total_count, summary.total)
         else -> null
     } ?: return
 
@@ -152,44 +157,30 @@ internal fun DetailPlaybackReadinessCard(
         startupStatus?.phase == PlaybackStartupPhase.FALLING_BACK_TO_FULL_FETCH || isLoadingMoreSources ->
             stringResource(R.string.detail_quick_start_stays_visible)
         isLoadingStreams -> stringResource(R.string.detail_immediate_options_first)
-        else -> summaryParts
+        else -> if (summary.total > 1 && summary.readyNow > 0 && summary.readyNow < summary.total)
+            listOf(summaryParts, stringResource(R.string.detail_total_count, summary.total))
+                .filter { it.isNotBlank() }.joinToString(" \u00b7 ")
+        else summaryParts
     }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Graphite, RoundedCornerShape(14.dp))
-            .border(1.dp, Gunmetal.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
             text = primary,
             style = MaterialTheme.typography.bodyMedium,
-            color = Snow,
+            color = MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.SemiBold,
         )
-        Text(
+        if (secondary.isNotBlank()) Text(
             text = secondary,
             style = MaterialTheme.typography.bodySmall,
-            color = Ash,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (summary.total > 0) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DetailExperienceBadge(
-                    label = stringResource(R.string.detail_fast_badge, summary.fastStart),
-                    tone = if (summary.fastStart > 0) Amber else Gunmetal,
-                )
-                DetailExperienceBadge(
-                    label = stringResource(R.string.detail_ready_badge, summary.readyNow),
-                    tone = if (summary.readyNow > 0) Emerald else Gunmetal,
-                )
-                DetailExperienceBadge(
-                    label = stringResource(R.string.detail_best_fit_badge, summary.recommended),
-                    tone = if (summary.recommended > 0) Snow else Gunmetal,
-                )
-            }
-        }
     }
 }
 
@@ -221,7 +212,7 @@ internal fun DetailRatingsAttribution(
                     activeProviders.joinToString(", ") { it.displayName },
                 ),
                 style = MaterialTheme.typography.bodySmall,
-                color = Ash,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         if (prefs.showTorveScoreOnDetailPage && torveInputs.isNotEmpty()) {
@@ -231,7 +222,7 @@ internal fun DetailRatingsAttribution(
                     torveInputs.joinToString(", ") { it.displayName },
                 ),
                 style = MaterialTheme.typography.bodySmall,
-                color = Amber,
+                color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Medium,
             )
         }
@@ -239,47 +230,25 @@ internal fun DetailRatingsAttribution(
     }, confirmButton = { TextButton(onClick = { expanded = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.common_close)) } })
 }
 
-@Composable
-private fun DetailExperienceBadge(
-    label: String,
-    tone: Color,
-) {
-    Text(
-        text = localizedUiText(label),
-        style = MaterialTheme.typography.labelSmall,
-        color = tone,
-        modifier = Modifier
-            .background(tone.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-    )
-}
-
-private fun summarizePlaybackOptions(
+internal fun summarizePlaybackOptions(
     streams: List<ParsedStream>,
     startupCandidates: List<StartupCandidate>,
+    canRecommend: (ParsedStream) -> Boolean,
 ): DetailPlaybackSummary {
-    val fastStartKeys = StartupPlaybackPolicy.highConfidenceCandidateKeys(startupCandidates)
-    val recommendedKeys = streams
-        .filter { it.score >= 85 }
-        .mapTo(linkedSetOf()) { it.streamUiKey() }
-    val readyNow = streams.count { it.isReadyNow() }
-    val cached = streams.count { it.isCached }
-    val direct = streams.count { it.isDirectCandidate() }
-    val fastStart = streams.count { it.streamUiKey() in fastStartKeys }
-    val recommended = recommendedKeys.size
-    val highlightedKeys = linkedSetOf<String>().apply {
-        addAll(fastStartKeys)
-        addAll(recommendedKeys)
-    }
-    val more = (streams.size - highlightedKeys.size).coerceAtLeast(0)
+    val eligible = streams.filter(canRecommend)
+    val groups = groupPlaybackOptionStreams(eligible, startupCandidates)
+    val fastStart = groups.firstOrNull { it.titleRes == R.string.stream_group_fast_start }?.items?.size ?: 0
+    val recommended = groups.firstOrNull {
+        it.titleRes == R.string.stream_group_best_fit || it.titleRes == R.string.stream_group_more_great_matches
+    }?.items?.size ?: 0
     return DetailPlaybackSummary(
         total = streams.size,
-        readyNow = readyNow,
+        readyNow = eligible.count { it.isReadyNow() },
         fastStart = fastStart,
-        cached = cached,
-        direct = direct,
+        cached = streams.count { it.isCached },
+        direct = streams.count { it.isDirectCandidate() },
         recommended = recommended,
-        more = more,
+        more = streams.size - fastStart - recommended,
     )
 }
 
@@ -287,7 +256,8 @@ private fun activeRatingProviders(
     ratings: MediaRatings,
     prefs: RatingDisplayPrefs,
 ): List<RatingSource> {
-    return prefs.providerOrder.filter { it in prefs.enabledProviders && hasRatingValue(it, ratings) }
+    val providers = prefs.enabledProviders.ifEmpty { listOf(RatingSource.TMDB) }
+    return (prefs.providerOrder + providers).distinct().filter { it in providers && hasRatingValue(it, ratings) }
 }
 
 private fun hasRatingValue(
@@ -301,5 +271,8 @@ private fun ParsedStream.isDirectCandidate(): Boolean = directUrl != null
 
 private fun ParsedStream.isReadyNow(): Boolean = isCached || isDirectCandidate()
 
-internal fun ParsedStream.streamUiKey(): String =
-    accelerationMemoryId ?: accelerationSourceKey ?: directUrl ?: magnetUrl ?: infoHash ?: "$addonName|$title|$quality|${source.orEmpty()}"
+internal fun ParsedStream.streamUiKey(): String = playbackFileKey()
+
+// Compose can persist row keys or expose test tags. Never include a direct locator.
+internal fun ParsedStream.streamRowId(): String =
+    java.util.UUID.nameUUIDFromBytes(streamUiKey().toByteArray()).toString()

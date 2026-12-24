@@ -16,6 +16,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.Color
 import com.torve.android.ui.theme.Obsidian
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,6 +53,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import com.torve.android.tv.tvSafeArea
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -117,9 +122,10 @@ fun TvNavRail(
         animationSpec = tween(if (reduceMotion || !isFocusEnabled) 0 else 160),
         label = "mainMenuAlpha",
     )
+    val safe = tvSafeArea()
     Row(
-        modifier = modifier.fillMaxWidth().height(52.dp).alpha(menuAlpha)
-            .padding(horizontal = 28.dp).zIndex(4f),
+        modifier = modifier.fillMaxWidth().padding(top = safe.navigationOffset).height(52.dp).alpha(menuAlpha)
+            .padding(horizontal = safe.horizontal).zIndex(4f),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -127,6 +133,7 @@ fun TvNavRail(
         Row(
             modifier = Modifier.weight(1f)
                 .testTag("tv_nav_rail_panel")
+                .horizontalScroll(rememberScrollState())
                 .focusRequester(railFocusRequester)
                 .onFocusChanged {
                     railHasFocus = it.hasFocus
@@ -270,7 +277,7 @@ private fun TvNavRailItem(
         if (alert) " · " + localizedUiText("Connection tests") + " · " + localizedUiText("Needs attention") else ""
     Box(
         modifier = modifier
-            .width(if (destination.route == TvRoutes.SETTINGS) 40.dp else if (destination.route == TvRoutes.JELLYFIN) 104.dp else 82.dp)
+            .widthIn(min = if (destination.route == TvRoutes.SETTINGS) 40.dp else if (destination.route == TvRoutes.JELLYFIN) 104.dp else 82.dp)
             .zIndex(if (focused) 2f else 0f)
             .testTag("tv_nav_item_${destination.route}")
             .semantics { contentDescription = accessibleLabel }
@@ -312,16 +319,18 @@ private fun TvNavRailItem(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.fillMaxSize().testTag("tv_nav_bubble_${destination.route}")
-            .then(if (alert && focused) Modifier.border(2.dp, Amber, CircleShape) else Modifier)
-            .background(if (focused && !alert) Amber else Color.Transparent, CircleShape),
+        Box(Modifier.height(38.dp).testTag("tv_nav_bubble_${destination.route}")
+            .then(if (focused) Modifier.border(2.dp, Amber, CircleShape) else Modifier)
+            .padding(4.dp)
+            .background(if (focused && !alert) Snow else Color.Transparent, CircleShape)
+            .padding(horizontal = 4.dp),
             contentAlignment = Alignment.Center) {
             if (destination.route == TvRoutes.SETTINGS) {
                 Icon(destination.icon, null, tint = if (alert) Color(0xFFFF555B) else color, modifier = Modifier.size(21.dp))
                 if (needsAttention && !fireSettings) Box(Modifier.align(Alignment.TopEnd).size(7.dp).background(Color.Red, CircleShape))
             } else {
                 Text(label, color = color, fontSize = 14.sp, lineHeight = 18.sp,
-                    fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (selected && !focused) Box(Modifier.align(Alignment.BottomCenter).width(28.dp).height(2.dp).background(Amber, CircleShape))
@@ -334,6 +343,8 @@ private fun shortNavLabel(destination: TvTopDestination): String = when (destina
     TvRoutes.HOME -> stringResource(R.string.nav_home)
     TvRoutes.SHOWS -> stringResource(R.string.tv_nav_shows_compact)
     TvRoutes.IPTV -> stringResource(R.string.nav_live_tv)
+    TvRoutes.JELLYFIN -> stringResource(if (LocalDensity.current.fontScale > 1.1f)
+        R.string.tv_nav_servers_short else destination.labelResId)
     TvRoutes.LIBRARY -> stringResource(R.string.tv_nav_library_compact)
     TvRoutes.SETTINGS -> stringResource(R.string.tv_nav_settings_compact)
     else -> stringResource(destination.labelResId)
