@@ -20,10 +20,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -51,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
@@ -149,6 +156,9 @@ fun TvClickToEditOutlinedTextField(
         // Keep the navigation target alive during the handoff to/from the editor.
         // Making it unfocusable before the editor takes focus can select Account.
         modifier = modifier.tvSettingsFocusFrame(focused || editMode).focusRequester(navigationFocusRequester)
+            .semantics {
+                if (!editMode && visualTransformation is androidx.compose.ui.text.input.PasswordVisualTransformation) password()
+            }
             .onFocusChanged { focused = it.hasFocus }
             .onPreviewKeyEvent { event ->
                 val isConfirm = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
@@ -192,7 +202,49 @@ fun TvClickToEditOutlinedTextField(
                 },
             ),
     ) {
-        OutlinedTextField(
+        if (LocalFireForm.current) {
+            val colors = MaterialTheme.colorScheme
+            val active = focused || editMode
+            val labelTint = if (active) colors.primary else colors.onSurface
+            // Keep the editor mounted while switching focus. Password transformation
+            // applies to both the resting value and the editable field.
+            Row(Modifier.fillMaxWidth().heightIn(min = 45.dp).padding(horizontal = 13.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(.41f)) {
+                    CompositionLocalProvider(LocalContentColor provides labelTint) {
+                        ProvideTextStyle(MaterialTheme.typography.titleMedium, content = label)
+                    }
+                }
+                BasicTextField(
+                    value = value, onValueChange = { if (editMode) onValueChange(it) },
+                    readOnly = !editMode, singleLine = singleLine, minLines = minLines, maxLines = maxLines,
+                    visualTransformation = visualTransformation, cursorBrush = SolidColor(colors.primary),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = if (editMode) colors.onSurface else colors.onSurfaceVariant,
+                        textAlign = if (editMode) androidx.compose.ui.text.style.TextAlign.Start else androidx.compose.ui.text.style.TextAlign.End),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done,
+                        keyboardType = if (visualTransformation is androidx.compose.ui.text.input.PasswordVisualTransformation)
+                            androidx.compose.ui.text.input.KeyboardType.Password else androidx.compose.ui.text.input.KeyboardType.Text),
+                    keyboardActions = KeyboardActions(onDone = { finishEditing() }),
+                    modifier = Modifier.weight(.59f).focusRequester(internalFocusRequester).focusProperties { canFocus = editMode }
+                        .onFocusChanged { state ->
+                            if (state.isFocused) editingHadFocus = true
+                            else if (editMode && editingHadFocus) finishEditing()
+                        },
+                    decorationBox = { input ->
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                            if (!editMode && value.isBlank()) {
+                                if (placeholder != null) placeholder()
+                                else Icon(androidx.compose.material.icons.Icons.Default.Edit, null,
+                                    tint = if (active) colors.primary else colors.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp))
+                            }
+                            input()
+                        }
+                    },
+                )
+            }
+        } else OutlinedTextField(
             value = value,
             onValueChange = { newValue ->
                 if (editMode) {
@@ -208,6 +260,9 @@ fun TvClickToEditOutlinedTextField(
             placeholder = placeholder,
             visualTransformation = visualTransformation,
             keyboardOptions = KeyboardOptions(
+                keyboardType = if (visualTransformation is androidx.compose.ui.text.input.PasswordVisualTransformation) {
+                    androidx.compose.ui.text.input.KeyboardType.Password
+                } else androidx.compose.ui.text.input.KeyboardType.Text,
                 imeAction = ImeAction.Done,
             ),
             keyboardActions = KeyboardActions(

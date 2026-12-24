@@ -25,6 +25,8 @@ internal data class VodBootstrapCategory(
     val pinned: Boolean = false,
     val movieCount: Long = count,
     val showCount: Long = count,
+    val unopenedMovies: Boolean = false,
+    val unopenedShows: Boolean = false,
 )
 
 @Serializable

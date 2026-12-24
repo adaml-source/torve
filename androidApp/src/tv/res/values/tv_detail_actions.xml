@@ -1,0 +1,12 @@
+<resources>
+    <string name="fire_video_version">Video version</string>
+    <string name="fire_play_episode">Play episode</string>
+    <string name="fire_title">Title</string>
+    <string name="fire_return">Return</string>
+    <string name="fire_watched">%1$d of %2$d watched</string>
+    <string name="fire_synopsis">Full synopsis</string>
+    <string name="fire_not_plex">Not in your Plex library</string>
+    <string name="fire_more_source">Find a source</string>
+    <string name="fire_season_actions">Season actions</string>
+    <string name="fire_buffering_hint">If 4K buffers, try 1080p. Your preferred quality stays the same.</string>
+</resources>

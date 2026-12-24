@@ -8,6 +8,8 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import com.torve.android.tv.components.LocalFireForm
+import com.torve.android.tv.components.fireFormRow
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.semantics
@@ -19,6 +21,8 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.input.key.*
@@ -72,7 +76,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
     client: HttpClient = koinInject(), repository: AddonRepository = koinInject(),
     ownerProvider: UserIdProvider = koinInject(), credentials: TmdbUserCredentials = koinInject(),
     notifier: com.torve.presentation.settings.SettingsRefreshNotifier = koinInject(),
-    embedded: Boolean = false, embeddedEntry: FocusRequester? = null,
+    embedded: Boolean = false, embeddedEntry: FocusRequester? = null, fixedSection: Int? = null,
     onEmbeddedFocus: ((FocusRequester) -> Unit)? = null,
 ) {
     val settingsState by settings.state.collectAsState()
@@ -105,11 +109,11 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
         val installedFocus = remember { FocusRequester() }
         val sectionFocus = remember { List(4) { FocusRequester() } }
         val sectionLabels = listOf("Add extension", "Built-in catalogue", "Metadata", "Installed")
-        var tvSection by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+        var tvSection by androidx.compose.runtime.saveable.rememberSaveable(fixedSection) { mutableIntStateOf(fixedSection ?: 0) }
         var enterSection by remember { mutableStateOf(false) }
         val scroll = rememberLazyListState()
         LaunchedEffect(removeUrl, extensionDetails, dialogOrigin) {
-            if (removeUrl == null && extensionDetails == null) dialogOrigin?.let { origin ->
+            if (fixedSection == null && removeUrl == null && extensionDetails == null) dialogOrigin?.let { origin ->
                 snapshotFlow { window.isWindowFocused }.first { it }
                 withFrameNanos { }
                 runCatching { origin.requestFocus() }.onFailure { sectionFocus[3].requestFocus() }
@@ -128,7 +132,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                 enterSection = false
             }
         }
-        fun Modifier.nextSectionOnDown(index: Int) = if (!isTv) this else onPreviewKeyEvent {
+        fun Modifier.nextSectionOnDown(index: Int) = if (!isTv || fixedSection != null) this else onPreviewKeyEvent {
             if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) {
                 showSection(index); true
             } else false
@@ -165,7 +169,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
             Modifier.focusRequester(embeddedEntry)
                 .onFocusChanged { if (it.hasFocus) onEmbeddedFocus?.invoke(embeddedEntry) }.focusGroup()
             else Modifier).testTag("extensions.screen")) {
-        if (isTv) {
+        if (isTv && fixedSection == null) {
             if (!embedded) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(localizedUiText("Extensions"), style = MaterialTheme.typography.headlineMedium)
@@ -188,9 +192,35 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                 }
             }
         }
-        LazyColumn(Modifier.fillMaxSize(), state = scroll,
-            contentPadding = PaddingValues(horizontal = if (isTv && embedded) 4.dp else if (isTv) 48.dp else 20.dp, vertical = if (isTv && embedded) 12.dp else 24.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isTv && embedded) 12.dp else 18.dp)) {
+        @Composable fun CatalogueFields() {
+                ExtensionSection(if (LocalFireForm.current && fixedSection != null) "" else localizedUiText("Built-in catalogue")) {
+                    if (!LocalFireForm.current) Text(localizedUiText("TMDB catalogue"), style = MaterialTheme.typography.titleMedium)
+                    Text(localizedUiText("Optional movie and TV discovery, search and title details. Playback sources are not included."))
+                    ExtensionToggle("Browse with TMDB", settingsState.tmdbCatalogueEnabled, settings::setTmdbCatalogueEnabled,
+                        Modifier.focusRequester(catalogueFocus).focusProperties { if (isTv && fixedSection == null) up = sectionFocus[1] }.testTag("extensions.tmdb.catalogue"))
+                    ExtensionAction("Personal TMDB API key", secondary = true,
+                        modifier = if (!showKey) Modifier.nextSectionOnDown(2) else Modifier) { showKey = !showKey }
+                    if (showKey) {
+                        if (isTv) com.torve.android.tv.components.TvClickToEditOutlinedTextField(key, { key = it }, label = { Text(localizedUiText("TMDB API key (v3)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        else OutlinedTextField(key, { key = it }, label = { Text(localizedUiText("TMDB API key (v3)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        ExtensionAction("Save key & enable browsing", enabled = !busy && key.isNotBlank()) {
+                            action { credentials.save(key); settings.setTmdbCatalogueEnabled(true); key = ""; personalKey = true; message = "Key saved. TMDB browsing is enabled." }
+                        }
+                        if (personalKey) ExtensionAction("Remove personal key", enabled = !busy, secondary = true) {
+                            action { credentials.clear(); personalKey = false; message = "Personal key removed." }
+                        }
+                    }
+                }
+        }
+        // The small, fixed Fire TV catalogue editor has no lazy focus pins. Enabling
+        // metadata may replace Home data while this control still owns focus.
+        if (fixedSection == 1) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                CatalogueFields()
+            }
+        } else LazyColumn(Modifier.fillMaxSize(), state = scroll,
+            contentPadding = PaddingValues(horizontal = if (LocalFireForm.current && embedded) 0.dp else if (isTv && embedded) 4.dp else if (isTv) 48.dp else 20.dp, vertical = if (isTv && embedded) 12.dp else 24.dp),
+            verticalArrangement = Arrangement.spacedBy(if (LocalFireForm.current && embedded) 2.dp else if (isTv && embedded) 12.dp else 18.dp)) {
             if (!isTv) item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(localizedUiText("Extensions"), style = MaterialTheme.typography.headlineMedium)
@@ -198,12 +228,14 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                 }
             }
             if (!isTv || tvSection == 0) item {
-                ExtensionSection(localizedUiText("Add an extension")) {
-                    Text(localizedUiText("Paste a manifest or collection link supplied by the extension provider you choose. Preview it before installing."))
+                ExtensionSection(if (LocalFireForm.current && fixedSection != null) "" else localizedUiText("Add an extension")) {
+                    Text(localizedUiText("Paste a manifest or collection link supplied by the extension provider you choose. Preview it before installing."),
+                        modifier = if (LocalFireForm.current) Modifier.padding(start = 13.dp, end = 13.dp, bottom = 10.dp) else Modifier,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     if (isTv) com.torve.android.tv.components.TvClickToEditOutlinedTextField(
                         link, { link = it; document = null }, label = { Text(localizedUiText("JSON or manifest URL")) },
                         singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(urlFocus)
-                            .focusProperties { up = sectionFocus[0]; if (link.isNotBlank() && !busy) down = previewFocus }
+                            .focusProperties { up = if (fixedSection == null) sectionFocus[0] else FocusRequester.Cancel; if (link.isNotBlank() && !busy) down = previewFocus }
                             .then(if (link.isBlank() || busy) Modifier.nextSectionOnDown(1) else Modifier).testTag("extensions.url"))
                     else OutlinedTextField(link, { link = it; document = null }, label = { Text(localizedUiText("JSON or manifest URL")) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -265,24 +297,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                 }
             }
             if (!isTv || tvSection == 1) item {
-                ExtensionSection(localizedUiText("Built-in catalogue")) {
-                    Text(localizedUiText("TMDB catalogue"), style = MaterialTheme.typography.titleMedium)
-                    Text(localizedUiText("Optional movie and TV discovery, search and title details. Playback sources are not included."))
-                    ExtensionToggle("Browse with TMDB", settingsState.tmdbCatalogueEnabled, settings::setTmdbCatalogueEnabled,
-                        Modifier.focusRequester(catalogueFocus).focusProperties { if (isTv) up = sectionFocus[1] }.testTag("extensions.tmdb.catalogue"))
-                    ExtensionAction("Personal TMDB API key", secondary = true,
-                        modifier = if (!showKey) Modifier.nextSectionOnDown(2) else Modifier) { showKey = !showKey }
-                    if (showKey) {
-                        if (isTv) com.torve.android.tv.components.TvClickToEditOutlinedTextField(key, { key = it }, label = { Text(localizedUiText("TMDB API key (v3)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                        else OutlinedTextField(key, { key = it }, label = { Text(localizedUiText("TMDB API key (v3)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                        ExtensionAction("Save key & enable browsing", enabled = !busy && key.isNotBlank()) {
-                            action { credentials.save(key); settings.setTmdbCatalogueEnabled(true); key = ""; personalKey = true; message = "Key saved. TMDB browsing is enabled." }
-                        }
-                        if (personalKey) ExtensionAction("Remove personal key", enabled = !busy, secondary = true) {
-                            action { credentials.clear(); personalKey = false; message = "Personal key removed." }
-                        }
-                    }
-                }
+                CatalogueFields()
             }
             if (!isTv || tvSection == 2) item {
                 ExtensionSection(localizedUiText("Built-in metadata enrichment")) {
@@ -294,6 +309,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
             if (isTv && tvSection == 3) {
                 if (state.isLoading || state.addons.isEmpty()) item {
                     if (state.isLoading) CircularProgressIndicator()
+                    else if (fixedSection != null) SettingsPaneAction("No extensions installed", "Back to Extensions", onClick = onBack)
                     else Text(localizedUiText("No extensions installed. Add a link above to get started."))
                 }
                 state.addons.forEachIndexed { index, addon ->
@@ -306,7 +322,7 @@ fun ExtensionsScreen(onBack: () -> Unit, isTv: Boolean = false,
                             isEnabled = addon.isEnabled,
                             canToggle = addons.isInstallAllowed(addon.manifestUrl),
                             detailsModifier = Modifier.focusRequester(details)
-                                .focusProperties { if (index == 0) up = sectionFocus[3] },
+                                .focusProperties { if (index == 0 && fixedSection == null) up = sectionFocus[3] },
                             removeModifier = Modifier.focusRequester(remove),
                             onDetails = {
                                 dialogOrigin = details
@@ -371,15 +387,17 @@ internal fun TvInstalledExtensionCard(
     onRemove: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val flat = LocalFireForm.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = colors.surfaceVariant.copy(alpha = 0.35f),
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(if (flat) 0.dp else 18.dp),
+        color = if (flat) Color.Transparent else colors.surfaceVariant.copy(alpha = 0.35f),
+        border = if (flat) null else BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.55f)),
     ) {
         Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            if (flat) Modifier.fillMaxWidth().fireFormRow(false).padding(start = 13.dp, top = 7.dp, bottom = 7.dp)
+            else Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (flat) 8.dp else 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -410,6 +428,25 @@ internal fun TvInstalledExtensionCard(
 private fun TvExtensionCompactAction(title: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
+    if (LocalFireForm.current) {
+        Surface(onClick = { if (enabled) onClick() }, enabled = enabled || focused,
+            color = if (focused) colors.primaryContainer else Color.Transparent,
+            shape = RoundedCornerShape(6.dp),
+            border = if (focused) BorderStroke(2.dp, colors.primary) else null,
+            modifier = modifier.onFocusChanged { focused = it.isFocused }.widthIn(max = 112.dp).heightIn(min = 42.dp)) {
+            Box(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), contentAlignment = Alignment.Center) {
+                Text(localizedUiText(title), style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, color = when {
+                        focused -> colors.primary
+                        !enabled -> colors.onSurfaceVariant.copy(alpha = .65f)
+                        title == "Enabled" -> Color(0xFF81D9B7)
+                        title == "Details" -> colors.onSurface
+                        else -> colors.onSurfaceVariant
+                    })
+            }
+        }
+        return
+    }
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
@@ -502,8 +539,9 @@ internal fun ExtensionLinkPreview(
 
 @Composable private fun ExtensionSection(title: String, content: @Composable ColumnScope.() -> Unit) {
     if (LocalEmbeddedSettingsControls.current != null) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(localizedUiText(title), style = MaterialTheme.typography.titleMedium)
+        Column(Modifier.fillMaxWidth().padding(horizontal = if (LocalFireForm.current) 0.dp else 4.dp),
+            verticalArrangement = Arrangement.spacedBy(if (LocalFireForm.current) 3.dp else 8.dp)) {
+            if (title.isNotBlank()) Text(localizedUiText(title), style = MaterialTheme.typography.titleMedium)
             content()
         }
     } else Surface(shape = RoundedCornerShape(20.dp), color = com.torve.android.ui.theme.menuPanelColor()) {
@@ -517,7 +555,9 @@ internal fun ExtensionLinkPreview(
 @Composable
 private fun ExtensionAction(title: String, modifier: Modifier = Modifier, enabled: Boolean = true,
     secondary: Boolean = false, onClick: () -> Unit) {
-    if (LocalEmbeddedSettingsControls.current != null) TvExtensionCompactAction(title, modifier, enabled, onClick)
+    if (LocalFireForm.current && LocalEmbeddedSettingsControls.current != null) {
+        SettingsPaneAction(title, enabled = enabled, modifier = modifier, onClick = onClick)
+    } else if (LocalEmbeddedSettingsControls.current != null) TvExtensionCompactAction(title, modifier, enabled, onClick)
     else if (secondary) TextButton(onClick = onClick, enabled = enabled, modifier = modifier) { Text(localizedUiText(title)) }
     else Button(onClick = onClick, enabled = enabled, modifier = modifier) { Text(localizedUiText(title)) }
 }

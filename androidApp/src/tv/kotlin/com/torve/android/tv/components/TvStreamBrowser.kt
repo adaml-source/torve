@@ -38,7 +38,7 @@ import com.torve.android.remote.TorveRemoteDialog
 import com.torve.android.tv.screens.TvSettingsChoice
 import com.torve.android.tv.screens.TvSettingsChoiceDialog
 import com.torve.android.ui.detail.SourceLanguagePicker
-import com.torve.android.ui.detail.streamUiKey
+import com.torve.android.ui.detail.streamRowId
 import com.torve.android.ui.theme.*
 import com.torve.data.addon.*
 import kotlinx.coroutines.flow.first
@@ -212,11 +212,11 @@ internal fun TvStreamBrowserContent(
                     onClick = onPlayPlex,
                 )
             }
-            items(visible, key = { it.streamUiKey() }) { stream ->
-                val requester = remember(stream.streamUiKey()) { FocusRequester() }
+            items(visible, key = { it.streamRowId() }) { stream ->
+                val requester = remember(stream.streamRowId()) { FocusRequester() }
                 TvStreamResultRow(presentation(stream), Modifier.focusRequester(requester)
                     .then(if (!showPlex && stream === visible.firstOrNull()) Modifier.focusRequester(firstSource) else Modifier)
-                    .testTag("tv.source.${stream.streamUiKey()}"),
+                    .testTag("tv.source.${stream.streamRowId()}"),
                     onClick = { onSelect(stream, requester) })
             }
             if (!showPlex && visible.isEmpty() && !loading && !picker.checking) item {

@@ -1,0 +1,13 @@
+<resources>
+    <string name="tv_nav_servers_short">Servers</string>
+    <string name="tv_search_discovery_failed">Recommendations unavailable</string>
+    <string name="tv_search_discovery_hint">Enter a title to search, or retry recommendations.</string>
+    <string name="tv_guest_playlist_hint">Add a playlist on this TV or sign in to restore saved sources.</string>
+    <string name="tv_choose_source">Choose a source</string>
+    <string name="tv_choose_source_hint">Use a playlist for live TV or connect a media server. The optional TMDB catalogue lets you browse titles. Playback requires a source.</string>
+    <string name="tv_catalogue_failed">Couldn’t load the catalogue.</string>
+    <string name="tv_browse_tmdb">Browse with TMDB</string>
+    <string name="tv_add_extension">Add extension</string>
+    <string name="tv_setup_skip">Skip</string>
+    <string name="tv_refresh_catalogues">Refresh catalogues</string>
+</resources>

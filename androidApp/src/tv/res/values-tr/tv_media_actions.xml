@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_settings_playlist_edit">Oynatma listesini düzenle</string>
+    <string name="tv_settings_playlist_saving">Kaydediliyor…</string>
+    <string name="tv_settings_playlist_saved">Oynatma listesi güncellendi</string>
+    <string name="tv_settings_playlist_new_password">Yeni parola</string>
+    <string name="tv_settings_playlist_keep_password">Kayıtlı parolayı korumak için boş bırakın.</string>
+    <string name="tv_menu_play_trailer">Fragmanı izle</string>
+    <string name="tv_preview_trailers">Önizlemede fragmanları oynat</string>
+    <string name="tv_preview_trailers_hint">Tam ekran için önizleme sırasında Oynat/Duraklat’a basın. Karta dönmek için Geri’ye basın.</string>
+    <string name="tv_preview_trailers_on">Önizlemede fragmanları aç</string>
+    <string name="tv_preview_trailers_off">Önizlemede fragmanları kapat</string>
+    <string name="tv_preview_sound">Önizleme fragman sesi</string>
+    <string name="tv_preview_sound_on">Fragman sesini aç</string>
+    <string name="tv_preview_sound_off">Fragman sesini kapat</string>
+    <string name="tv_preview_delay">Fragman gecikmesi</string>
+    <string name="tv_preview_now">Hemen</string>
+    <string name="tv_preview_youtube">Alternatif olarak YouTube’a izin ver</string>
+    <string name="tv_preview_source_hint">Torve önce medya sunucularınızdaki fragmanları oynatır. YouTube kapalıysa ve sunucuda fragman yoksa afiş görünür kalır. Menüden Fragmanı izle seçeneğini kullanabilirsiniz.</string>
+</resources>

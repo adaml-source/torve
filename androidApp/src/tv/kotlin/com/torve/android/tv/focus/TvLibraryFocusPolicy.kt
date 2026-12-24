@@ -16,6 +16,7 @@ internal enum class TvLibraryTab {
  */
 internal object TvLibraryFocusPolicy {
     fun tabsForFeatures(features: com.torve.presentation.settings.OptionalAppFeatures, loaded: Boolean = true): List<TvLibraryTab> = visibleTabs
+    val displayOrder = listOf(TvLibraryTab.WATCHLIST, TvLibraryTab.CONTINUE, TvLibraryTab.FAVORITES, TvLibraryTab.HISTORY, TvLibraryTab.VOD)
     fun restoreTab(key: String, tabs: List<TvLibraryTab>): TvLibraryTab =
         tabs.firstOrNull { it.name == key } ?: TvLibraryTab.WATCHLIST
     fun restoreCanonicalTab(index: Int, tabs: List<TvLibraryTab>): TvLibraryTab = restoreTab(tabAt(index).name, tabs)

@@ -9,9 +9,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.torve.android.R
+import com.torve.presentation.mdblist.MdbListFailure
 import androidx.compose.ui.unit.dp
 import com.torve.presentation.mdblist.MdbListViewModel
 import com.torve.presentation.settings.SettingsViewModel
@@ -25,6 +25,14 @@ fun MdbListManager(onBack: () -> Unit, model: MdbListViewModel = koinInject(), s
     var key by remember(prefs.personalDataUserId) { mutableStateOf("") }
     var section by remember(prefs.personalDataUserId) { mutableStateOf("own") }
     val pane = LocalEmbeddedSettingsControls.current
+    val sections = listOf("own" to "My lists", "popular" to "Popular", "search" to "Search")
+    val sectionName = sections.first { it.first == section }.second
+    val sectionFailure = when (section) {
+        "own" -> state.ownFailure
+        "popular" -> state.popularFailure
+        else -> state.searchFailure
+    }
+    val loading = if (section == "search") state.isSearching else state.isLoadingTop
     val backEntry = if (pane == null) communityEntryFocus() else Modifier
     LaunchedEffect(prefs.personalDataUserId) { model.reload() }
     BackHandler(enabled = pane == null, onBack = onBack)
@@ -37,7 +45,13 @@ fun MdbListManager(onBack: () -> Unit, model: MdbListViewModel = koinInject(), s
                 CommunityAction(localizedUiText("Back"), onBack, backEntry)
                 Text(localizedUiText("MDBList"), style = MaterialTheme.typography.headlineSmall)
             }
-            Text(localizedUiText(if (state.apiKey.isBlank()) "Connect your account to search and save lists." else "Connected · Saved lists appear as Home rows."))
+            Text(when {
+                state.apiKey.isBlank() -> localizedUiText("Connect your account to search and save lists.")
+                state.isLoadingTop && !state.ownVerified -> stringResource(R.string.mdb_checking)
+                state.ownVerified && sectionFailure == null && state.actionFailure == null ->
+                    localizedUiText("Connected · Saved lists appear as Home rows.")
+                else -> stringResource(R.string.mdb_key_saved)
+            })
         }
         item {
             SettingsPaneField(key, { key = it }, if (state.apiKey.isBlank()) "API key" else "Replace API key",
@@ -46,6 +60,10 @@ fun MdbListManager(onBack: () -> Unit, model: MdbListViewModel = koinInject(), s
         item {
             SettingsPaneAction("Save connection", enabled = key.isNotBlank() && !state.isSaving) { model.saveApiKey(key); key = "" }
         }
+        state.actionFailure?.let { failure -> item {
+            Text(stringResource(failure.messageResource()), color = MaterialTheme.colorScheme.error)
+            if (failure == MdbListFailure.LOAD_SETTINGS) SettingsPaneAction("Retry") { model.reload() }
+        } }
         if (state.apiKey.isNotBlank()) {
             item { Text(localizedUiText("Saved lists"), style = MaterialTheme.typography.titleMedium) }
             items(state.savedLists, key = { "saved:${it.listId}" }) { list ->
@@ -65,8 +83,7 @@ fun MdbListManager(onBack: () -> Unit, model: MdbListViewModel = koinInject(), s
             }
             item {
                 if (pane != null) {
-                    val sections = listOf("own" to "My lists", "popular" to "Popular", "search" to "Search")
-                    pane.Choice("Browse lists", sections.first { it.first == section }.second, section, sections) { section = it }
+                    pane.Choice("Browse lists", sectionName, section, sections) { section = it }
                 } else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     CommunityAction(localizedUiText("My lists"), { section = "own" })
                     CommunityAction(localizedUiText("Popular"), { section = "popular" })
@@ -77,6 +94,14 @@ fun MdbListManager(onBack: () -> Unit, model: MdbListViewModel = koinInject(), s
                 SettingsPaneField(state.searchQuery, model::setSearchQuery, "Search lists", modifier = Modifier.fillMaxWidth())
                 SettingsPaneAction("Search lists", enabled = !state.isSearching && state.searchQuery.isNotBlank(), onClick = model::search)
             }
+            if (loading || state.isSaving) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            sectionFailure?.let { failure -> item {
+                Text(localizedUiText(sectionName) + " · " + stringResource(failure.messageResource()),
+                    color = MaterialTheme.colorScheme.error)
+                if (failure != MdbListFailure.KEY_REJECTED) SettingsPaneAction("Retry", enabled = !loading) {
+                    if (section == "search") model.search() else model.retryLists(popular = section == "popular")
+                }
+            } }
             val lists = when (section) { "own" -> state.ownLists; "popular" -> state.topLists; else -> state.searchResults }
             items(lists, key = { "result:${it.id}" }) { list ->
                 val saved = state.savedLists.any { it.listId == list.id }
@@ -85,21 +110,25 @@ fun MdbListManager(onBack: () -> Unit, model: MdbListViewModel = koinInject(), s
                 else CommunityAction(localizedUiText(if (saved) "${list.name} · Saved" else "Add ${list.name}"), { model.addList(list.id, list.name) },
                     Modifier.fillMaxWidth(), enabled = !saved && !state.isSaving)
             }
-            if (!state.isLoadingTop && !state.isSearching && lists.isEmpty() && (pane == null || state.error == null))
+            if (!loading && lists.isEmpty() && sectionFailure == null && (section != "search" || state.searchQuery.isNotBlank()))
                 item { Text(localizedUiText("No lists found."), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        if (state.isLoadingTop || state.isSearching || state.isSaving) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        state.error?.let { error -> item {
-            Text(com.torve.android.error.resolveErrorKey(LocalContext.current, error) ?: error, color = MaterialTheme.colorScheme.error)
-            SettingsPaneAction("Retry") {
-                when {
-                    state.apiKey.isBlank() -> model.reload()
-                    section == "search" && state.searchQuery.isNotBlank() -> model.search()
-                    else -> model.loadTopLists()
-                }
-            }
-        } }
     }
     }
     if (pane == null) PersonalBackground(content) else content()
+}
+
+private fun MdbListFailure.messageResource(): Int = when (this) {
+    MdbListFailure.KEY_REJECTED -> R.string.mdb_key_rejected
+    MdbListFailure.FORBIDDEN -> R.string.mdb_forbidden
+    MdbListFailure.RATE_LIMIT -> R.string.mdb_rate_limit
+    MdbListFailure.TIMEOUT -> R.string.mdb_timeout
+    MdbListFailure.NETWORK -> R.string.mdb_network
+    MdbListFailure.SERVER -> R.string.mdb_server
+    MdbListFailure.BAD_RESPONSE -> R.string.mdb_bad_response
+    MdbListFailure.NOT_FOUND -> R.string.mdb_not_found
+    MdbListFailure.REQUEST -> R.string.mdb_request
+    MdbListFailure.LOAD_SETTINGS -> R.string.mdb_load_settings
+    MdbListFailure.SAVE_SETTINGS -> R.string.mdb_save_settings
+    MdbListFailure.UPDATE_LIST -> R.string.mdb_update_list
 }

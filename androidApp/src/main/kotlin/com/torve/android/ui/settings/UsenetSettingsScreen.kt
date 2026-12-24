@@ -114,6 +114,12 @@ fun UsenetSettingsScreen(onBack: () -> Unit, isTv: Boolean = false, embedded: Bo
 @Composable private fun UsenetAction(title: String, value: String? = null, entry: FocusRequester? = null,
     onFocused: (FocusRequester) -> Unit, click: () -> Unit) {
     val req = entry ?: remember { FocusRequester() }
+    val pane = com.torve.android.ui.community.LocalEmbeddedSettingsControls.current
+    if (pane != null && com.torve.android.tv.components.LocalFireForm.current) {
+        pane.Action(title, value, true, Modifier.focusRequester(req).onFocusChanged { if (it.isFocused) onFocused(req) },
+            false, click)
+        return
+    }
     var focused by remember { mutableStateOf(false) }
     Surface(onClick = click, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.fillMaxWidth().focusRequester(req).onFocusChanged { focused=it.isFocused; if(focused) onFocused(req) }
@@ -131,6 +137,12 @@ fun UsenetSettingsScreen(onBack: () -> Unit, isTv: Boolean = false, embedded: Bo
     val origin = remember { FocusRequester() }
     val window = LocalWindowInfo.current
     LaunchedEffect(open) { if(!open && restore) { snapshotFlow { window.isWindowFocused }.first { it }; withFrameNanos { }; origin.requestFocus(); restore=false } }
+    val pane = com.torve.android.ui.community.LocalEmbeddedSettingsControls.current
+    if (pane != null && com.torve.android.tv.components.LocalFireForm.current) {
+        pane.Choice(title, options.firstOrNull { it.first == selected }?.second.orEmpty(), selected, options,
+            modifier = Modifier.focusRequester(origin).onFocusChanged { if (it.isFocused) onFocused(origin) }, onSelect = select)
+        return
+    }
     UsenetAction(title, options.firstOrNull { it.first == selected }?.second, origin, onFocused) { open=true; restore=true }
     if(open) TorveRemoteDialog({ open=false }, DialogProperties(usePlatformDefaultWidth=false)) {
         val first = remember { FocusRequester() }

@@ -2,17 +2,24 @@ package com.torve.android.catalog
 import com.torve.presentation.settings.OptionalAppFeature
 import com.torve.presentation.settings.isAppFeatureEnabled
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.torve.android.R
 import com.torve.android.background.BackgroundWork
 import com.torve.android.epg.EpgWarmupWorker
 import com.torve.data.auth.AuthClient
@@ -87,6 +94,7 @@ class CatalogWarmupWorker(
                 return Result.success()
             }
 
+            if (visibleProgress && !lightweight && user != null) keepRunningPastJobLimit()
             val defaultBlockNavigation = !lightweight && !credentialImport
             suspend fun progress(
                 label: String,
@@ -101,10 +109,12 @@ class CatalogWarmupWorker(
             if (credentialImport) {
                 progress("Connecting IPTV provider", 0.05f, blockNavigation = true)
                 progress("Loading IPTV catalog", 0.18f, blockNavigation = true)
+                val answeredPlaylist = inputData.getString(KEY_SKIP_PLAYLIST)
                 runCatching { refreshPlaylistsForWarmup(catalogOnly = true) }
 
                 progress("IPTV catalog ready", 0.46f, blockNavigation = false)
-                EpgWarmupWorker.refreshNow(applicationContext, blockNavigation = false)
+                // The country question brings its own channel and guide refresh.
+                if (answeredPlaylist == null) EpgWarmupWorker.refreshNow(applicationContext, blockNavigation = false)
 
                 progress("Preparing live TV shelves", 0.58f, blockNavigation = false)
                 runCatching {
@@ -218,7 +228,8 @@ class CatalogWarmupWorker(
 
     private suspend fun refreshPlaylistsForWarmup(catalogOnly: Boolean) = withContext(Dispatchers.IO) {
         val channelRepo: ChannelRepository = getKoin().get()
-        val playlists = channelRepo.getPlaylists()
+        val skipped = inputData.getString(KEY_SKIP_PLAYLIST)
+        val playlists = channelRepo.getPlaylists().filter { it.id != skipped }
         if (playlists.isEmpty()) return@withContext
         val startedAt = System.currentTimeMillis()
         warmupLog { "CATALOG_WARMUP: refreshing playlists count=${playlists.size} catalogOnly=$catalogOnly" }
@@ -340,6 +351,39 @@ class CatalogWarmupWorker(
         warmupLog {
             "CATALOG_WARMUP: catalog rails saved mediaType=$mediaType " +
                 "refreshed=${rails.size} total=${mergedRails.size}"
+        }
+    }
+
+    /** Android stops ordinary jobs after ten minutes, which restarted large imports from zero. */
+    private suspend fun keepRunningPastJobLimit() {
+        try {
+            setForeground(getForegroundInfo())
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // Android 12+ may refuse this while the app is in the background.
+            android.util.Log.w("CatalogWarmupWorker", "running with the normal job limit: ${error::class.simpleName}")
+        }
+    }
+
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val title = applicationContext.getString(R.string.notif_catalog_import)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            applicationContext.getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(IMPORT_CHANNEL_ID, title, NotificationManager.IMPORTANCE_LOW),
+            )
+        }
+        val notification = NotificationCompat.Builder(applicationContext, IMPORT_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(title)
+            .setProgress(0, 0, true)
+            .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .build()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(IMPORT_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(IMPORT_NOTIFICATION_ID, notification)
         }
     }
 
@@ -753,6 +797,8 @@ class CatalogWarmupWorker(
     }
 
     companion object {
+        private const val IMPORT_CHANNEL_ID = "catalog_import"
+        private const val IMPORT_NOTIFICATION_ID = 42_510
         private const val LEGACY_WORK_NAME = "catalog_warmup_worker"
         private const val LEGACY_IMMEDIATE_WORK_NAME = "catalog_warmup_worker_immediate"
         private const val WORK_NAME = "catalog_warmup_worker_silent_v2"
@@ -760,6 +806,7 @@ class CatalogWarmupWorker(
         private const val KEY_LIGHTWEIGHT = "lightweight"
         private const val KEY_CREDENTIAL_IMPORT = "credential_import"
         private const val KEY_MISSING_ONLY = "missing_only"
+        private const val KEY_SKIP_PLAYLIST = "skip_playlist"
         private const val KEY_VISIBLE_PROGRESS = "visible_progress"
         private const val CATALOG_RAIL_LIMIT = 24
         private const val STAGED_LIVE_SHELF_CATEGORIES = 4
@@ -829,8 +876,10 @@ class CatalogWarmupWorker(
             lightweight: Boolean = false,
             visibleProgress: Boolean = true,
             missingOnly: Boolean = false,
+            skipPlaylistId: String? = null,
         ) {
             enqueueImmediateRefresh(
+                skipPlaylistId = skipPlaylistId,
                 context = context,
                 lightweight = lightweight,
                 credentialImport = false,
@@ -839,8 +888,9 @@ class CatalogWarmupWorker(
             )
         }
 
-        fun refreshAfterCredentialImport(context: Context) {
+        fun refreshAfterCredentialImport(context: Context, skipPlaylistId: String? = null) {
             enqueueImmediateRefresh(
+                skipPlaylistId = skipPlaylistId,
                 context = context,
                 lightweight = false,
                 credentialImport = true,
@@ -855,6 +905,7 @@ class CatalogWarmupWorker(
             credentialImport: Boolean,
             visibleProgress: Boolean,
             missingOnly: Boolean,
+            skipPlaylistId: String?,
         ) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -867,6 +918,7 @@ class CatalogWarmupWorker(
                         KEY_CREDENTIAL_IMPORT to credentialImport,
                         KEY_MISSING_ONLY to missingOnly,
                         KEY_VISIBLE_PROGRESS to visibleProgress,
+                        KEY_SKIP_PLAYLIST to skipPlaylistId,
                     ),
                 )
             if (visibleProgress) {
@@ -880,9 +932,14 @@ class CatalogWarmupWorker(
             )
         }
 
-        fun cancel(context: Context) {
+        /** Stops the automatic refreshes but not an import that sign-in or the user started. */
+        fun cancelScheduled(context: Context) {
             WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
             WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE_WORK_NAME)
+        }
+
+        fun cancel(context: Context) {
+            cancelScheduled(context)
             WorkManager.getInstance(context).cancelUniqueWork("${IMMEDIATE_WORK_NAME}_refresh")
         }
     }
@@ -904,6 +961,8 @@ private data class WarmVodCounts(
     val rawNames: Set<String> = emptySet(),
     val movieCount: Long = 0,
     val showCount: Long = 0,
+    val unopenedMovies: Boolean = false,
+    val unopenedShows: Boolean = false,
 )
 
 private fun buildVodBootstrapCategories(
@@ -918,10 +977,12 @@ private fun buildVodBootstrapCategories(
             ChannelContentType.VOD_SERIES -> existing.copy(
                 rawNames = existing.rawNames + rawName,
                 showCount = existing.showCount + row.count,
+                unopenedShows = existing.unopenedShows || !row.opened,
             )
             ChannelContentType.VOD_MOVIE -> existing.copy(
                 rawNames = existing.rawNames + rawName,
                 movieCount = existing.movieCount + row.count,
+                unopenedMovies = existing.unopenedMovies || !row.opened,
             )
             else -> existing
         }
@@ -942,7 +1003,7 @@ private fun buildVodBootstrapCategories(
                 showCount = 0,
             ),
         )
-        if (movieTotal > 0) {
+        if (movieTotal > 0 && grouped.values.none { it.unopenedMovies }) {
             add(
                 VodBootstrapCategory(
                     id = "all_movies",
@@ -956,7 +1017,7 @@ private fun buildVodBootstrapCategories(
                 ),
             )
         }
-        if (showTotal > 0) {
+        if (showTotal > 0 && grouped.values.none { it.unopenedShows }) {
             add(
                 VodBootstrapCategory(
                     id = "all_shows",
@@ -980,6 +1041,8 @@ private fun buildVodBootstrapCategories(
                     type = VodBootstrapCategoryType.PROVIDER,
                     movieCount = counts.movieCount,
                     showCount = counts.showCount,
+                    unopenedMovies = counts.unopenedMovies,
+                    unopenedShows = counts.unopenedShows,
                 )
             }.sortedBy { it.label.lowercase() },
         )

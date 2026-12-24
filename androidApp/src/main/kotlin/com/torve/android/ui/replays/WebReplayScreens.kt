@@ -5,6 +5,8 @@ import com.torve.android.ui.community.parityLabel as localizedUiText
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -71,7 +73,8 @@ fun NavGraphBuilder.webReplayRoutes(nav: NavHostController, isTv: Boolean,
         WebReplaySettings(isTv, { nav.popBackStack() }, { nav.navigate("web_replays") })
     }
     composable("web_replay/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
-        WebReplayDetail(entry.arguments?.getString("id").orEmpty(), isTv, { nav.popBackStack() }, onPlay)
+        WebReplayDetail(entry.arguments?.getString("id").orEmpty(), isTv, { nav.popBackStack() }, onPlay,
+            onRelated = { nav.navigate("web_replay/" + Uri.encode(it)) })
     }
 }
 
@@ -87,6 +90,11 @@ internal enum class ReplayActionTone { STANDARD, PLAY, HIGHLIGHTS }
     tone: ReplayActionTone = ReplayActionTone.STANDARD, icon: ImageVector? = null, detail: String? = null,
     onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
+    val pane = com.torve.android.ui.community.LocalEmbeddedSettingsControls.current
+    if (pane != null && com.torve.android.tv.components.LocalFireForm.current) {
+        pane.Action(label, detail, enabled, modifier, false, onClick)
+        return
+    }
     val symbol = icon ?: when (tone) {
         ReplayActionTone.PLAY -> Icons.Default.PlayArrow
         ReplayActionTone.HIGHLIGHTS -> Icons.Default.Slideshow
@@ -134,8 +142,24 @@ internal enum class ReplayActionTone { STANDARD, PLAY, HIGHLIGHTS }
     }
 }
 
-@Composable private fun ReplayFilter(selected: Boolean, label: String, onClick: () -> Unit) {
-    ReplayAction(label, tone = ReplayActionTone.STANDARD, icon = if (selected) Icons.Default.Check else null, onClick = onClick)
+@Composable private fun ReplayControl(text: String, modifier: Modifier = Modifier,
+    selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    var focus by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(9.dp)
+    val gold = Color(0xFFFFCE60)
+    Row(modifier.heightIn(min = 40.dp).onFocusChanged { focus = it.isFocused }
+        .background(if (focus) gold else if (selected) gold.copy(alpha = .14f) else Color.White.copy(alpha = .065f), shape)
+        .clip(shape).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 13.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (selected) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = if (focus) Color.Black else gold)
+        Text(text, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, color = when {
+                focus -> Color.Black
+                selected -> gold
+                !enabled -> Color.LightGray
+                else -> Color.White
+            })
+    }
 }
 
 @Composable internal fun ReplayTopBar(title: String, isTv: Boolean, onBack: () -> Unit, backModifier: Modifier = Modifier,
@@ -143,7 +167,7 @@ internal enum class ReplayActionTone { STANDARD, PLAY, HIGHLIGHTS }
     val focus = remember { FocusRequester() }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         com.torve.android.ui.components.BackButton(onClick = onBack, modifier = Modifier.focusRequester(focus).then(backModifier))
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Text(title, Modifier.weight(1f), color = MaterialTheme.colorScheme.onBackground, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         trailing()
     }
     LaunchedEffect(isTv, requestInitialFocus) { if (isTv && requestInitialFocus) focus.requestFocus() }
@@ -154,12 +178,12 @@ internal enum class ReplayActionTone { STANDARD, PLAY, HIGHLIGHTS }
     OutlinedCard(onClick, modifier.onFocusChanged { focused = it.hasFocus }.tvSettingsFocusFrame(focused),
         shape = RoundedCornerShape(20.dp), border = BorderStroke(0.dp, Color.Transparent),
         colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .28f))) {
-        AsyncImage(event.artwork, contentDescription = event.title, contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .35f)))
+        val badges = remember(event) { ReplayPresentation.badges(event, null) }
+        ReplayCardArtwork(event, badges)
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(event.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
+            if (badges.size != 2) Text(ReplayPresentation.title(event, null), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold)
-            Text(listOf(event.competition.ifBlank { event.sport }, event.date).filter { it.isNotBlank() }.joinToString(" · "),
+            Text(listOf(ReplayPresentation.competition(event), replayDate(event.date)).filter { it.isNotBlank() }.joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -219,6 +243,12 @@ internal enum class ReplayActionTone { STANDARD, PLAY, HIGHLIGHTS }
     val scopeModifier = if (embedded) Modifier else Modifier.background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()
     @Composable fun setting(title: String, detail: String, requester: FocusRequester, enabled: Boolean = true, click: () -> Unit) {
         var focused by remember { mutableStateOf(false) }
+        val pane = com.torve.android.ui.community.LocalEmbeddedSettingsControls.current
+        if (pane != null && com.torve.android.tv.components.LocalFireForm.current) {
+            pane.Action(title, detail, enabled, Modifier.focusRequester(requester)
+                .onFocusChanged { if (it.isFocused) onFocused(requester) }, requester != homeFocus, click)
+            return
+        }
         OutlinedCard(click, modifier = Modifier.fillMaxWidth().focusRequester(requester)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused(requester) }
             .tvSettingsFocusFrame(focused),
@@ -236,7 +266,8 @@ internal enum class ReplayActionTone { STANDARD, PLAY, HIGHLIGHTS }
     }
     @Composable fun dialog(title: String, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
         Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = !isTv)) {
-            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
+            Surface(shape = RoundedCornerShape(if (com.torve.android.tv.components.LocalFireForm.current) 6.dp else 24.dp),
+                color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.widthIn(max = if (isTv) 760.dp else 560.dp).fillMaxWidth(if (isTv) .9f else 1f).heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
@@ -327,128 +358,255 @@ internal enum class ReplayActionTone { STANDARD, PLAY, HIGHLIGHTS }
 @Composable fun WebReplayBrowser(isTv: Boolean, onBack: () -> Unit, onSettings: () -> Unit, onEvent: (String) -> Unit,
     catalogue: WebReplayCatalogue = koinInject()) {
     val state = replayState(catalogue)
+    ReplayBrowserContent(state, isTv, onBack, onSettings, onEvent, catalogue::refresh, catalogue::reload, catalogue::loadMore)
+}
+
+@Composable internal fun ReplayBrowserContent(state: WebReplayState, isTv: Boolean,
+    onBack: () -> Unit, onSettings: () -> Unit, onEvent: (String) -> Unit, refresh: () -> Unit,
+    onReload: () -> Unit, onMore: () -> Unit) {
+    // Capture once on re-entry. A tap before navigation must not steal focus on the way out.
+    var opened by rememberSaveable(state.owner) { mutableStateOf<String?>(null) }
+    var openedIndex by rememberSaveable(state.owner) { mutableIntStateOf(0) }
+    val returning = remember(state.owner) { opened }
+    LaunchedEffect(state.owner) {
+        if (returning == null || !state.loaded) refresh()
+    }
     var query by rememberSaveable(state.owner) { mutableStateOf("") }
     var site by rememberSaveable(state.owner) { mutableStateOf("") }
     var sport by rememberSaveable(state.owner) { mutableStateOf("") }
-    val events = remember(state.events, query, site, sport) { state.events.filter {
-        (site.isBlank() || site == it.websiteId) && (sport.isBlank() || sport == it.sport) &&
-            (query.isBlank() || it.title.contains(query.trim(), true) || it.competition.contains(query.trim(), true)) } }
-    LaunchedEffect(catalogue) { catalogue.refresh() }
+    val events = remember(state.events, query, site, sport) {
+        val term = query.trim()
+        state.events.filter { event ->
+            (site.isBlank() || site == event.websiteId) &&
+                (sport.isBlank() || if (sport == "NFL") ReplayPresentation.competition(event) == sport
+                    else sport == ReplayPresentation.sport(event)) &&
+                (term.isEmpty() || event.title.contains(term, true) || event.competition.contains(term, true) ||
+                    ReplayPresentation.competition(event).contains(term, true))
+        }
+    }
     if (!isTv) {
         MobileReplayBrowserContent(state, query, site, sport, { query = it }, { site = it }, { sport = it },
-            onBack, onSettings, catalogue::reload, onEvent, catalogue::loadMore)
+            onBack, onSettings, onReload, onEvent, onMore)
         return
     }
+    var filters by remember(state.owner) { mutableStateOf(false) }
+    var search by rememberSaveable(state.owner) { mutableStateOf(query.isNotBlank()) }
+    val count = listOf(site, sport).count { it.isNotBlank() }
+    val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val card = remember { FocusRequester() }
+    var cardFocused by remember { mutableStateOf(false) }
+    val back = remember { FocusRequester() }
+    var pending by remember(state.owner) { mutableStateOf(returning) }
+    val criteria = Triple(query, site, sport)
+    var previous by remember(state.owner) { mutableStateOf(criteria) }
+    LaunchedEffect(criteria) {
+        if (previous != criteria) {
+            previous = criteria
+            pending = null
+            opened = null
+            grid.scrollToItem(0)
+        }
+    }
+    val target = remember(events, pending, state.loaded, state.loading) {
+        if (pending == null) -1 else events.indexOfFirst { it.id == pending }.let {
+            if (it >= 0 || !state.loaded || state.loading) it else minOf(openedIndex, events.lastIndex)
+        }
+    }
+    val targetId = events.getOrNull(target)?.id
+    LaunchedEffect(pending, target, targetId, state.loaded, state.loading) {
+        if (pending == null || (target < 0 && (!state.loaded || state.loading))) return@LaunchedEffect
+        if (target >= 0) {
+            // Navigation Compose restores both the grid index and the pixel offset.
+            // Only reposition if the refreshed catalogue moved the event out of view.
+            withFrameNanos { }
+            if (grid.layoutInfo.visibleItemsInfo.none { it.key == targetId }) grid.scrollToItem(target)
+            repeat(8) {
+                withFrameNanos { }
+                runCatching { card.requestFocus() }
+                if (cardFocused) {
+                    pending = null
+                    opened = null
+                    return@LaunchedEffect
+                }
+            }
+        }
+        pending = null
+        opened = null
+        back.requestFocus()
+    }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()
-        .padding(horizontal = if (isTv) 48.dp else 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ReplayTopBar(localizedUiText("Sports Replays"), isTv, onBack) { ReplayAction(localizedUiText("Websites"), onClick = onSettings) }
-        if (isTv) TvClickToEditOutlinedTextField(query, { query = it }, { Text(localizedUiText("Find a replay")) }, true, Modifier.fillMaxWidth())
-        else OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(localizedUiText("Find a replay")) })
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { ReplayFilter(site.isBlank(), localizedUiText("All websites")) { site = "" } }
-            items(state.websites.filter { it.enabled }, key = { it.id }) { value ->
-                ReplayFilter(site == value.id, value.name) { site = value.id } }
+        .padding(horizontal = 32.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ReplayTopBar(localizedUiText("Sports Replays"), true, onBack,
+            backModifier = Modifier.focusRequester(back), requestInitialFocus = returning == null) {
+            ReplayControl(localizedUiText("Search"), selected = search) {
+                search = !search
+                if (!search) query = ""
+            }
+            ReplayControl(localizedUiText("Filters") + when {
+                sport == "NFL" && count == 1 -> "  ·  NFL"
+                count > 0 -> "  ·  $count"
+                else -> ""
+            }, selected = count > 0) { filters = true }
+            ReplayControl(localizedUiText(if (state.loading) "Updating…" else "Refresh"), enabled = !state.loading) { onReload() }
+            ReplayControl(localizedUiText("Websites"), onClick = onSettings)
         }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { ReplayFilter(sport.isBlank(), localizedUiText("All sports")) { sport = "" } }
-            items(state.events.map { it.sport }.distinct().sorted()) { value -> ReplayFilter(sport == value, value) { sport = value } }
+        if (search) {
+            TvClickToEditOutlinedTextField(query, { query = it }, { Text(localizedUiText("Find a replay")) }, true, Modifier.fillMaxWidth())
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            ReplayAction(localizedUiText("Refresh"), enabled = !state.loading) { catalogue.reload() }
-            if (state.loading) Text(localizedUiText("Updating replays…"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val websiteIssue = state.error?.takeIf { !state.loading && state.enabled && it.isNotBlank() }
+        if (websiteIssue != null) {
+            Text(localizedUiText(websiteIssue), color = Color(0xFFFFCE60), style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        if (events.isEmpty()) {
+        if (events.isEmpty() && websiteIssue == null) {
             Text(localizedUiText(if (!state.enabled) "Enable Sports Replays in Websites to begin." else if (state.loading) "Finding replays…"
-                else if (query.isNotBlank() || sport.isNotBlank()) "No replays match these filters." else "Your websites may need to open in a browser. You can refresh or manage them in Websites."))
+                else if (query.isNotBlank() || count > 0) "No replays match these filters." else "Your websites may need to open in a browser. You can refresh or manage them in Websites."))
         }
-        LazyVerticalGrid(GridCells.Adaptive(if (isTv) 240.dp else 160.dp), Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = 112.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            gridItems(events, key = { it.id }) { event -> ReplayCard(event) { onEvent(event.id) } }
-            if (state.hasMore) item { ReplayAction(localizedUiText(if (state.loading) "Updating…" else "Load more replays"), enabled = !state.loading) { catalogue.loadMore() } }
+        LazyVerticalGrid(GridCells.Fixed(4), Modifier.weight(1f).testTag("replay.grid"), state = grid,
+            contentPadding = PaddingValues(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            gridItems(events, key = { it.id }) { event ->
+                var focused by remember { mutableStateOf(false) }
+                val shape = RoundedCornerShape(10.dp)
+                val accent = Color(0xFFFFCE60)
+                Column(Modifier.fillMaxWidth().testTag("replay.grid." + event.id)
+                    .then(if (event.id == targetId) Modifier.focusRequester(card) else Modifier)
+                    .onFocusChanged {
+                        focused = it.isFocused
+                        if (event.id == targetId) cardFocused = it.isFocused
+                    }.clickable {
+                        opened = event.id
+                        openedIndex = events.indexOf(event).coerceAtLeast(0)
+                        onEvent(event.id)
+                    }) {
+                    Box(Modifier.fillMaxWidth().clip(shape).then(if (focused) Modifier.border(3.dp, accent, shape) else Modifier)) {
+                        ReplayCardArtwork(event)
+                    }
+                    Text(replayCaption(event), Modifier.padding(top = 5.dp), color = if (focused) accent else Color(0xFFC1C5CE),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, lineHeight = 17.sp)
+                }
+            }
+            if (state.hasMore) item { ReplayControl(localizedUiText(if (state.loading) "Updating…" else "Load more replays"), enabled = !state.loading) { onMore() } }
         }
+    }
+    if (filters) Dialog(onDismissRequest = { filters = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val first = remember { FocusRequester() }
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.End) {
+            Column(Modifier.width(350.dp).fillMaxHeight().background(Color(0xFF151820)).padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(localizedUiText("Filters"), Modifier.weight(1f), color = Color.White, fontSize = 22.sp)
+                    ReplayControl(localizedUiText("Done"), Modifier.focusRequester(first)) { filters = false }
+                }
+                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item { ReplayControl(localizedUiText("All sports"), Modifier.fillMaxWidth(), sport.isBlank()) { sport = "" } }
+                    if (state.events.any { ReplayPresentation.competition(it) == "NFL" }) {
+                        item { ReplayControl("NFL", Modifier.fillMaxWidth(), sport == "NFL") { sport = "NFL" } }
+                    }
+                    items(state.events.map { ReplayPresentation.sport(it) }.filter { it.isNotBlank() }.distinct().sorted()) { value ->
+                        ReplayControl(localizedUiText(value), Modifier.fillMaxWidth(), sport == value) { sport = value }
+                    }
+                    item { Spacer(Modifier.height(8.dp)) }
+                    item { ReplayControl(localizedUiText("All websites"), Modifier.fillMaxWidth(), site.isBlank()) { site = "" } }
+                    items(state.websites.filter { it.enabled }, key = { it.id }) { value ->
+                        ReplayControl(value.name, Modifier.fillMaxWidth(), site == value.id) { site = value.id }
+                    }
+                }
+                ReplayControl(localizedUiText("Reset filters"), Modifier.fillMaxWidth()) { site = ""; sport = ""; query = "" }
+            }
+        }
+        LaunchedEffect(Unit) { first.requestFocus() }
     }
 }
 
 @Composable fun WebReplayDetail(id: String, isTv: Boolean, onBack: () -> Unit,
     onPlay: (ReplayEvent, ResolvedReplay, Long) -> Unit, catalogue: WebReplayCatalogue = koinInject(),
-    playback: ReplayPlaybackStore = koinInject()) {
+    playback: ReplayPlaybackStore = koinInject(), onRelated: (String) -> Unit) {
     val state = replayState(catalogue)
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val eventState = produceState<ReplayEvent?>(null, id, state.owner, state.enabled) {
-        value = if (state.enabled) catalogue.event(id) else null
+    if (!state.loaded) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
     }
-    val event = eventState.value
-    var showHighlights by remember(id, state.owner) { mutableStateOf(false) }
-    var highlightGame by remember(id, state.owner) { mutableStateOf<String?>(null) }
-    var options by remember(id, state.owner) { mutableStateOf<List<ReplaySourceOption>>(emptyList()) }
-    var busy by remember(id, state.owner) { mutableStateOf(false) }
-    var needsWebsite by remember(id, state.owner) { mutableStateOf(false) }
-    fun find() { scope.launch {
-        busy = true; needsWebsite = false
-        try { options = event?.let { catalogue.sources(it) }.orEmpty(); needsWebsite = options.isEmpty() }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { needsWebsite = true }
-        finally { busy = false }
-    } }
-    fun play(preferred: ReplaySourceOption) { if (event == null || busy) return
-        scope.launch {
-            busy = true; needsWebsite = false
+    key(id, state.owner, state.enabled) {
+        val scope = rememberCoroutineScope()
+        val context = LocalContext.current
+        var event by remember { mutableStateOf<ReplayEvent?>(null) }
+        var options by remember { mutableStateOf<List<ReplaySourceOption>>(emptyList()) }
+        var selection by rememberSaveable { mutableStateOf<String?>(null) }
+        var preferredId by rememberSaveable { mutableStateOf<String?>(null) }
+        var loading by remember { mutableStateOf(true) }
+        var resolving by remember { mutableStateOf(false) }
+        var issue by remember { mutableStateOf<ReplayIssue?>(null) }
+        var refresh by remember { mutableIntStateOf(0) }
+        var highlights by remember { mutableStateOf(false) }
+        val current = event
+        val games = remember(current, options) { current?.let { ReplayPresentation.games(it, options) }.orEmpty() }
+        val game = games.firstOrNull { it.mediaId == selection } ?: games.firstOrNull()
+        val source = game?.options?.let { group -> group.firstOrNull { it.id == preferredId } ?: group.firstOrNull() }
+        val related = remember(current, state.events) {
+            current?.let { ReplayPresentation.recordings(it, state.events) }.orEmpty()
+        }
+        var progress by remember(game?.mediaId) { mutableStateOf<ReplayProgress?>(null) }
+        var bookmarkReady by remember(game?.mediaId) { mutableStateOf(false) }
+        LaunchedEffect(game?.mediaId) {
+            if (game != null) {
+                try { progress = playback.progress(game.mediaId) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { progress = null }
+                bookmarkReady = true
+            }
+        }
+        LaunchedEffect(refresh) {
+            loading = true
+            issue = null
             try {
-                val stream = catalogue.resolveAvailable(event, preferred, options)
-                if (stream == null) needsWebsite = true else {
-                    val start = playback.startPosition(id)
-                    if (catalogue.state.value.owner == state.owner && catalogue.event(id) != null) {
-                        playback.stage(stream); onPlay(event, stream, start)
+                val value = if (state.enabled) catalogue.event(id) else null
+                if (value != event) options = emptyList()
+                event = value
+                if (value == null) issue = ReplayIssue.Unavailable
+                else {
+                    val results = catalogue.sources(value)
+                    if (selection != null && results.none { ReplayPresentation.mediaId(value, it.gameTitle) == selection }) {
+                        selection = null
+                        preferredId = null
                     }
+                    options = results
+                    if (results.isEmpty()) issue = ReplayIssue.Empty
                 }
-            } finally { busy = false }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { issue = ReplayIssue.Lookup }
+            finally { loading = false }
         }
-    }
-    LaunchedEffect(id, state.owner, event?.id) { if (event != null) find() }
-    ReplayDetailContent(event, isTv, options, busy, needsWebsite, onBack, ::play,
-        onHighlights = { game -> highlightGame = game; showHighlights = true }, onRefresh = ::find,
-        onOpenWebsite = {
-            event?.let { current ->
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(current.pageUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                    .onFailure { needsWebsite = true }
-            }
-        })
-    if (showHighlights && event != null) ReplayHighlightsChooser(event, highlightGame, isTv, catalogue) { showHighlights = false }
-}
-
-/** Artwork has a real measured height; an aspect-ratio child cannot draw over the actions. */
-@Composable internal fun ReplayDetailHeader(event: ReplayEvent, isTv: Boolean, highlightsModifier: Modifier = Modifier, onHighlights: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val artworkHeight = (maxWidth * 9f / 16f).coerceAtMost(if (isTv) 220.dp else 260.dp)
-            Box(Modifier.fillMaxWidth().height(artworkHeight).clip(RoundedCornerShape(16.dp)).testTag("replay.hero")) {
-                AsyncImage(event.artwork, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-            }
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(event.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            ReplayMetadata(listOf(event.competition.ifBlank { event.sport }, event.date))
-        }
-        ReplayAction(localizedUiText("Highlights"), Modifier.fillMaxWidth().then(highlightsModifier).testTag("replay.highlights"), tone = ReplayActionTone.HIGHLIGHTS, detail = localizedUiText("Short and extended videos from YouTube"), onClick = onHighlights)
-    }
-}
-
-@Composable internal fun ReplaySourcesCard(options: List<ReplaySourceOption>, busy: Boolean,
-    actionModifier: (String) -> Modifier = { Modifier },
-    onPlay: (ReplaySourceOption) -> Unit, onHighlights: (String) -> Unit) {
-    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .2f)) {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            options.firstOrNull()?.gameTitle?.let { Text(it, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) }
-            options.forEach { option ->
-                ReplayAction(localizedUiText("Play · ${com.torve.data.replays.ReplaySourceLabels.title(option, options)}"), Modifier.fillMaxWidth().then(actionModifier("source:${option.id}")).testTag("replay.source.${option.id}"), enabled = !busy, tone = ReplayActionTone.PLAY,
-                    detail = com.torve.data.replays.ReplaySourceLabels.detail(option)) { onPlay(option) }
-            }
-            options.firstOrNull()?.gameTitle?.let { game ->
-                ReplayAction(localizedUiText("Game highlights"), Modifier.fillMaxWidth().then(actionModifier("game:$game")).testTag("replay.game.$game"), tone = ReplayActionTone.HIGHLIGHTS,
-                    detail = localizedUiText("Choose a shorter version")) { onHighlights(game) }
+        fun play(restart: Boolean) {
+            if (current == null || game == null || source == null || resolving || loading || !bookmarkReady) return
+            resolving = true
+            issue = null
+            scope.launch {
+                try {
+                    val result = catalogue.attempt(current, source, game.options)
+                    val stream = result.stream
+                    if (stream == null) issue = if (result.timedOut) ReplayIssue.Timeout else ReplayIssue.Playback
+                    else if (catalogue.event(id) == current && catalogue.state.value.owner == state.owner) {
+                        val start = if (restart) 0L else progress?.positionMs ?: 0L
+                        playback.stage(stream)
+                        onPlay(current.copy(id = game.mediaId, title = game.label, artwork = null), stream, start)
+                    } else issue = ReplayIssue.Unavailable
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { issue = ReplayIssue.Playback }
+                finally { resolving = false }
             }
         }
+        ReplayDetailContent(current, isTv, games, game, source, related,
+            loading || resolving || (game != null && !bookmarkReady), resolving, issue, progress, onBack,
+            onPlay = ::play, onHighlights = { highlights = true }, onRefresh = { refresh++ },
+            onGame = { selection = it.mediaId; preferredId = null; issue = null },
+            onSource = { preferredId = it.id; issue = null }, onRelated = onRelated,
+            onOpenWebsite = {
+                if (current != null) runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(current.pageUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure { issue = ReplayIssue.Website }
+            })
+        if (highlights && current != null) ReplayHighlightsChooser(current, game?.name, isTv, catalogue) { highlights = false }
     }
 }
 
@@ -471,16 +629,17 @@ internal enum class ReplayActionTone { STANDARD, PLAY, HIGHLIGHTS }
     }
     Dialog(dismiss, properties = DialogProperties(usePlatformDefaultWidth = !isTv)) {
         val secondary = if (isTv) Color.White.copy(alpha = .72f) else MaterialTheme.colorScheme.onSurfaceVariant
-        Surface(shape = RoundedCornerShape(28.dp),
-            modifier = if (isTv) Modifier.border(1.dp, Color.White.copy(alpha = .18f), RoundedCornerShape(28.dp)) else Modifier,
-            color = if (isTv) Color(0xE51B2230) else MaterialTheme.colorScheme.surface,
+        Box(if (isTv) Modifier.fillMaxSize().background(Color.Black.copy(.35f)) else Modifier, contentAlignment = Alignment.CenterEnd) {
+        Surface(shape = RoundedCornerShape(if (isTv) 0.dp else 24.dp),
+            modifier = if (isTv) Modifier.fillMaxHeight().fillMaxWidth(.49f) else Modifier,
+            color = if (isTv) Color(0xFF15181F) else MaterialTheme.colorScheme.surface,
             contentColor = if (isTv) Color.White else MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.widthIn(max = 900.dp).fillMaxWidth().heightIn(max = if (isTv) 480.dp else 700.dp).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(localizedUiText("Highlights"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-                        Text(game ?: event.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        Text(ReplayPresentation.title(event, game), style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             color = secondary)
                     }
                     ReplayAction(localizedUiText("Close"), Modifier.focusRequester(closeFocus), icon = Icons.Default.Close, onClick = dismiss)
@@ -506,6 +665,7 @@ internal enum class ReplayActionTone { STANDARD, PLAY, HIGHLIGHTS }
         }
         LaunchedEffect(isTv) { if (isTv) { withFrameNanos { }; closeFocus.requestFocus() } }
     }
+    }
     playingHighlight?.let { video ->
         ReplayHighlightPlayer(video, onDismiss = { playingHighlight = null }, onOpenExternal = { playingHighlight = null; open(video.url) }, isTv = isTv)
     }
@@ -520,9 +680,9 @@ internal enum class ReplayActionTone { STANDARD, PLAY, HIGHLIGHTS }
                 Icon(Icons.Default.PlayArrow, null, Modifier.size(30.dp), tint = Color.White)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(video.matchupLabel.ifBlank { video.contentLabel }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text(ReplayPresentation.matchup(video.matchupLabel).ifBlank { video.contentLabel }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Text(video.contentLabel, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = .9f))
-                Text(localizedUiText(listOf(video.channel, localizedUiText(if (video.isOfficial) "Official channel" else "YouTube creator"), video.contextLabel)
+                Text(localizedUiText(listOf(localizedUiText(if (video.isOfficial) "Official channel" else "YouTube creator"), video.contextLabel)
                     .filter { it.isNotBlank() }.joinToString(" · ")), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .65f),
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -543,10 +703,10 @@ internal enum class ReplayActionTone { STANDARD, PLAY, HIGHLIGHTS }
                 Icon(Icons.Default.PlayArrow, null, Modifier.size(28.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(video.matchupLabel.ifBlank { video.contentLabel }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(ReplayPresentation.matchup(video.matchupLabel).ifBlank { video.contentLabel }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text("${video.contentLabel} · ${video.durationLabel}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                 if (video.contextLabel.isNotBlank()) Text(video.contextLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(localizedUiText(listOf(video.channel, if (video.isOfficial) "Official channel" else "YouTube creator", video.publishedLabel).filter { it.isNotBlank() }.joinToString(" · ")),
+                Text(localizedUiText(listOf(if (video.isOfficial) "Official channel" else "YouTube creator").filter { it.isNotBlank() }.joinToString(" · ")),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Icon(Icons.Default.PlayArrow, localizedUiText("Play highlights"), Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)

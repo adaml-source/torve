@@ -108,6 +108,7 @@ fun ChannelsLiveContent(
                 expandedCategories = expandedCategories,
                 recentChannels = recentChannels,
                 favoriteChannels = favoriteChannels,
+                viewMode = viewMode,
                 onToggleCategory = onToggleCategory,
                 onChannelPlay = onChannelPlay,
                 onChannelFavorite = onChannelFavorite,
@@ -151,7 +152,7 @@ private fun ChannelsSearchActions(
                 } else {
                     Icons.AutoMirrored.Rounded.ViewList
                 },
-                contentDescription = localizedUiText("Toggle channel layout"),
+                contentDescription = stringResource(if (viewMode == ChannelsViewMode.LIST) R.string.live_use_grid else R.string.live_use_list),
                 tint = Torve.colors.textSecondary,
                 modifier = Modifier.size(20.dp),
             )
@@ -241,6 +242,7 @@ private fun ChannelsPortraitBrowser(
                     ) { enriched ->
                         ChannelRow(
                             enriched = enriched,
+                            compact = true,
                             onPlay = { onChannelPlay(enriched.channel) },
                             onFavorite = { onChannelFavorite(enriched.channel) },
                         )
@@ -271,6 +273,7 @@ private fun ChannelsPortraitBrowser(
 
 @Composable
 private fun ChannelsLandscapeBrowser(
+    viewMode: ChannelsViewMode,
     categories: List<ChannelCategory>,
     expandedCategories: Set<String>,
     recentChannels: List<Channel>,
@@ -335,15 +338,23 @@ private fun ChannelsLandscapeBrowser(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     )
                 }
-                items(
-                    category.channels.filter { it.channel.isDisplayableIptvChannel() },
-                    key = { "wide_ch_${category.name}_${it.channel.playlistId}_${it.channel.url}" },
-                ) { enriched ->
-                    ChannelRow(
-                        enriched = enriched,
-                        onPlay = { onChannelPlay(enriched.channel) },
-                        onFavorite = { onChannelFavorite(enriched.channel) },
-                    )
+                val channels = category.channels.filter { it.channel.isDisplayableIptvChannel() }
+                if (viewMode == ChannelsViewMode.GRID) {
+                    item(key = "wide_row_${category.name}") {
+                        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(channels, key = { "${it.channel.playlistId}_${it.channel.url}" }) { enriched ->
+                                ChannelGridCard(enriched, { onChannelPlay(enriched.channel) }, { onChannelFavorite(enriched.channel) })
+                            }
+                        }
+                    }
+                } else {
+                    items(channels, key = { "wide_ch_${category.name}_${it.channel.playlistId}_${it.channel.url}" }) { enriched ->
+                        ChannelRow(
+                            enriched = enriched,
+                            onPlay = { onChannelPlay(enriched.channel) },
+                            onFavorite = { onChannelFavorite(enriched.channel) },
+                        )
+                    }
                 }
             }
         }
@@ -375,6 +386,7 @@ private fun QuickChannelRail(
                     enriched = EnrichedChannel(channel),
                     onPlay = { onChannelPlay(channel) },
                     onFavorite = { onChannelFavorite(channel) },
+                    compact = true,
                 )
             }
         }

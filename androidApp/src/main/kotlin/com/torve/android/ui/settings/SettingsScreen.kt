@@ -653,6 +653,7 @@ fun SettingsScreen(
                         failed = false,
                     )
                     scope.launch {
+                        val askedPlaylist = channelsViewModel.askCountriesBeforeRefresh()
                         val accountRefresh = runCatching {
                             accountSessionCoordinator.refreshAccountDataAfterCredentialTransfer(
                                 initialMessage = "Refreshing account data...",
@@ -665,7 +666,7 @@ fun SettingsScreen(
                         syncCoordinator.refreshDevices()
                         channelsViewModel.loadPlaylists(recoverEmptyCatalog = true)
                         channelsViewModel.loadFavorites()
-                        PostSignInRefresh.enqueueFullRefreshAfterCredentialImport(settingsContext)
+                        PostSignInRefresh.enqueueFullRefreshAfterCredentialImport(settingsContext, askedPlaylist)
                         refreshAllRunId += 1
                     }
             }),
@@ -2464,7 +2465,7 @@ private fun LiveTvSettingsSection(
                             Text(
                                 text = "$channelCountText - $guideStatusText",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Torve.colors.textTertiary,
+                                color = Torve.colors.textSecondary,
                             )
                         }
                         TextButton(
@@ -2527,6 +2528,7 @@ private fun LiveTvSettingsSection(
             isCheckingEpg = channelsState.isCheckingEpg,
             epgCheckMessage = channelsState.epgCheckMessage,
             epgCheckSuccess = channelsState.epgCheckSuccess,
+            importErrorKey = channelsState.error,
             onNameChange = { channelsViewModel.setNewPlaylistName(it) },
             onUrlChange = { channelsViewModel.setNewPlaylistUrl(it) },
             onEpgUrlChange = { channelsViewModel.setNewPlaylistEpgUrl(it) },

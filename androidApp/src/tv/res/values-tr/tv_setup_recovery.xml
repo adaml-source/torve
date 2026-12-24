@@ -1,0 +1,13 @@
+<resources>
+    <string name="tv_nav_servers_short">Sunucular</string>
+    <string name="tv_search_discovery_failed">Öneriler kullanılamıyor</string>
+    <string name="tv_search_discovery_hint">Bir başlık arayın veya önerileri yeniden yükleyin.</string>
+    <string name="tv_guest_playlist_hint">Bu TV’ye bir oynatma listesi ekleyin veya kayıtlı kaynaklarınızı geri yüklemek için oturum açın.</string>
+    <string name="tv_choose_source">Kaynak seçin</string>
+    <string name="tv_choose_source_hint">Canlı TV için bir oynatma listesi ekleyin veya bir medya sunucusuna bağlanın. İsteğe bağlı TMDB kataloğuna göz atabilirsiniz. Oynatmak için bir kaynak gerekir.</string>
+    <string name="tv_catalogue_failed">Katalog yüklenemedi.</string>
+    <string name="tv_browse_tmdb">TMDB’ye göz at</string>
+    <string name="tv_add_extension">Eklenti ekle</string>
+    <string name="tv_setup_skip">Atla</string>
+    <string name="tv_refresh_catalogues">Katalogları yenile</string>
+</resources>

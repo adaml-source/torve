@@ -49,12 +49,13 @@ object PostSignInRefresh {
         enqueueCredentialImportRefresh(context, force = true)
     }
 
-    fun enqueueFullRefreshAfterCredentialImport(context: Context) {
-        enqueueFullAppRefresh(context, reason = "credential_import_manual", force = true)
+    /** [skipPlaylistId] is refreshed by the answer to its country question instead. */
+    fun enqueueFullRefreshAfterCredentialImport(context: Context, skipPlaylistId: String? = null) {
+        enqueueFullAppRefresh(context, reason = "credential_import_manual", force = true, skipPlaylistId = skipPlaylistId)
     }
 
-    fun enqueueContentWarmupAfterAccountActivation(context: Context) {
-        enqueueActivatedContentWarmup(context, force = true)
+    fun enqueueContentWarmupAfterAccountActivation(context: Context, skipPlaylistId: String? = null) {
+        enqueueActivatedContentWarmup(context, force = true, skipPlaylistId = skipPlaylistId)
     }
 
     fun enqueueAfterAccountRestore(
@@ -112,7 +113,7 @@ object PostSignInRefresh {
         TraktSyncWorker.syncNow(appContext)
     }
 
-    private fun enqueueActivatedContentWarmup(context: Context, force: Boolean = false) {
+    private fun enqueueActivatedContentWarmup(context: Context, force: Boolean = false, skipPlaylistId: String? = null) {
         val now = System.currentTimeMillis()
         val previous = lastEnqueueAtMs.get()
         if (now - previous < DUPLICATE_ENQUEUE_WINDOW_MS) return
@@ -124,13 +125,14 @@ object PostSignInRefresh {
 
         val appContext = context.applicationContext
         android.util.Log.i("PostSignInRefresh", "enqueueActivatedContentWarmup force=$force catalogOnly=true stagedEpg=true")
-        CatalogWarmupWorker.refreshAfterCredentialImport(appContext)
+        CatalogWarmupWorker.refreshAfterCredentialImport(appContext, skipPlaylistId)
     }
 
     private fun enqueueFullAppRefresh(
         context: Context,
         reason: String,
         force: Boolean = false,
+        skipPlaylistId: String? = null,
     ) {
         val now = System.currentTimeMillis()
         val previous = lastEnqueueAtMs.get()
@@ -148,6 +150,7 @@ object PostSignInRefresh {
             lightweight = false,
             visibleProgress = true,
             missingOnly = false,
+            skipPlaylistId = skipPlaylistId,
         )
         TraktSyncWorker.syncNow(appContext)
     }

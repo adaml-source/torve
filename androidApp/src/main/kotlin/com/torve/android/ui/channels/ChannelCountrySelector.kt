@@ -30,7 +30,8 @@ import java.util.Locale
 
 @Composable
 internal fun ChannelCountryDialog(availableCountries: List<String>, selectedCountries: Set<String>,
-    onCountryToggle: (String) -> Unit, onClearCountries: () -> Unit, onDismiss: () -> Unit) {
+    onCountryToggle: (String) -> Unit, onClearCountries: () -> Unit, onDismiss: () -> Unit,
+    onChooseImport: (() -> Unit)? = null) {
     var query by rememberSaveable { mutableStateOf("") }
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     val options = remember(availableCountries, locale) {
@@ -69,6 +70,9 @@ internal fun ChannelCountryDialog(availableCountries: List<String>, selectedCoun
                             if (selected) Icon(Icons.Rounded.Check, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                         }
                     }
+                }
+                if (onChooseImport != null) TextButton(onChooseImport, Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.playlist_countries_setting))
                 }
                 MobileGlassButton(onDismiss, Modifier.fillMaxWidth().testTag("channel_country_done"), accented = true) {
                     Text(stringResource(R.string.common_done))

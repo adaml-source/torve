@@ -15,6 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.torve.android.ui.theme.Silver
@@ -34,13 +37,14 @@ internal fun TvSearchFeedbackState(
 ) {
     val secondary = remember { FocusRequester() }
     Column(Modifier.fillMaxWidth().padding(top = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(localizedUiText(title), color = Snow, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        Text(localizedUiText(title), color = Snow, style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Text(localizedUiText(description), color = Silver, style = MaterialTheme.typography.bodyMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TvActionButton(primaryLabel, Modifier.focusRequester(firstRequester).focusProperties {
+            TvActionButton(localizedUiText(primaryLabel), Modifier.focusRequester(firstRequester).focusProperties {
                 up = upRequester; left = firstRequester; right = secondary
             }, isPrimary = true, onFocused = { onContentFocused(firstRequester) }, onClick = onPrimary)
-            TvActionButton(secondaryLabel, Modifier.focusRequester(secondary).focusProperties {
+            TvActionButton(localizedUiText(secondaryLabel), Modifier.focusRequester(secondary).focusProperties {
                 up = upRequester; left = firstRequester; right = secondary
             }, onFocused = { onContentFocused(secondary) }, onClick = onSecondary)
         }

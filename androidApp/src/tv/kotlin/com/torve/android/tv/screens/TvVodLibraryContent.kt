@@ -154,6 +154,9 @@ private data class TvVodCategory(
     val pinned: Boolean = false,
     val movieCount: Long = count,
     val showCount: Long = count,
+    /** Provider groups whose contents load when opened, so they have no count yet. */
+    val unopenedMovies: Boolean = false,
+    val unopenedShows: Boolean = false,
 )
 
 private enum class VodCategoryType {
@@ -192,6 +195,7 @@ private enum class VodYearFilter(val label: String) {
 
 @Composable
 internal fun TvVodLibraryContent(
+    previewEnabled: Boolean = false,
     railFocusRequester: FocusRequester,
     headerFocusRequester: FocusRequester?,
     onVodItemPlay: (Channel, MediaItem) -> Unit,
@@ -423,7 +427,7 @@ internal fun TvVodLibraryContent(
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (_: Throwable) {
-            loadedEntriesByCategoryId = loadedEntriesByCategoryId + (cacheKey to emptyList())
+            // Not remembered, so selecting the group again retries.
         } finally {
             loadingCategoryKeys = loadingCategoryKeys - cacheKey
         }
@@ -711,7 +715,7 @@ internal fun TvVodLibraryContent(
                             .weight(1f)
                             .fillMaxHeight(),
                     ) {
-                        TvVodPreviewPanel(
+                        if (!previewEnabled) TvVodPreviewPanel(
                             entry = focusedEntry,
                             categoryLabel = activeShelfLabel,
                             loading = isSelectedCategoryLoading,
@@ -748,6 +752,7 @@ internal fun TvVodLibraryContent(
                         Spacer(Modifier.height(10.dp))
 
                         TvVodPosterStrip(
+                            previewEnabled = previewEnabled,
                             entries = visibleEntries,
                             listState = posterListState,
                             firstRequester = firstPosterRequester,
@@ -1785,6 +1790,7 @@ private fun VodRatingLine(item: MediaItem) {
 
 @Composable
 private fun TvVodPosterStrip(
+    previewEnabled: Boolean,
     entries: List<TvVodEntry>,
     listState: androidx.compose.foundation.lazy.LazyListState,
     firstRequester: FocusRequester,
@@ -1830,7 +1836,9 @@ private fun TvVodPosterStrip(
                 ?: 0
             BoxWithConstraints(modifier = modifier) {
             // Include row padding and the focused card's scale in its budget.
-            val posterWidth = ((maxHeight - 46.dp) / 1.5f / 1.08f).coerceIn(72.dp, VodPosterWidth)
+            val posterWidth = ((maxHeight - 46.dp - if (previewEnabled) 85.dp else 0.dp) / 1.5f / 1.08f)
+                .coerceIn(72.dp, VodPosterWidth)
+            val posterHeight = posterWidth * 1.5f
             LazyRow(
                 state = listState,
                 modifier = Modifier.fillMaxSize()
@@ -1855,12 +1863,15 @@ private fun TvVodPosterStrip(
                 itemsIndexed(entries, key = { _, entry -> entry.sourceId }) { index, entry ->
                     val isFocusRestoreTarget = entry.sourceId == focusedSourceId || (focusedSourceId == null && index == 0)
                     val requester = if (isFocusRestoreTarget) firstRequester else remember(entry.sourceId) { FocusRequester() }
+                    val expanded = previewEnabled && focusZone == VodFocusZone.POSTERS && index == focusedIndex
+                    val width = if (expanded) posterHeight * 16f / 9f else posterWidth
+                    Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvVodPosterCard(
-                        entry = entry,
+                        entry = entry, expanded = expanded,
                         favorite = stableChannelId(entry.channel) in favoriteChannelIds,
                         modifier = Modifier
-                            .width(posterWidth)
-                            .aspectRatio(2f / 3f)
+                            .width(width)
+                            .height(posterHeight)
                             .focusRequester(requester)
                             .onFocusChanged { onPosterFocusChanged(entry, it.isFocused) }
                             .focusProperties {
@@ -1885,6 +1896,15 @@ private fun TvVodPosterStrip(
                         },
                         onClick = { onClick(entry) },
                     )
+                    if (expanded) {
+                        Text(entry.item.title, color = Snow, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium)
+                        entry.item.overview?.let { synopsis ->
+                            Text(synopsis, color = Silver, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    }
                 }
             }
             }
@@ -1894,6 +1914,7 @@ private fun TvVodPosterStrip(
 
 @Composable
 private fun TvVodPosterCard(
+    expanded: Boolean,
     entry: TvVodEntry,
     favorite: Boolean,
     modifier: Modifier,
@@ -1901,7 +1922,7 @@ private fun TvVodPosterCard(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(targetValue = if (focused) 1.08f else 1f, label = "vodPosterScale")
+    val scale by animateFloatAsState(targetValue = if (focused && !expanded) 1.08f else 1f, label = "vodPosterScale")
     val borderColor by animateColorAsState(
         targetValue = if (focused) AmberLight else Color.Transparent,
         label = "vodPosterBorder",
@@ -1929,7 +1950,7 @@ private fun TvVodPosterCard(
             ),
     ) {
         val item = entry.item
-        val poster = item.posterUrl ?: item.backdropUrl
+        val poster = if (expanded) item.backdropUrl ?: item.posterUrl else item.posterUrl ?: item.backdropUrl
         if (poster.isNullOrBlank()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
@@ -2077,6 +2098,8 @@ private data class TvVodCounts(
     val rawNames: Set<String> = emptySet(),
     val movieCount: Long = 0,
     val showCount: Long = 0,
+    val unopenedMovies: Boolean = false,
+    val unopenedShows: Boolean = false,
 )
 
 private fun buildTvVodCategories(typeCounts: List<VodCategoryTypeCount>): List<TvVodCategory> {
@@ -2089,10 +2112,12 @@ private fun buildTvVodCategories(typeCounts: List<VodCategoryTypeCount>): List<T
             ChannelContentType.VOD_MOVIE -> existing.copy(
                 rawNames = existing.rawNames + rawName,
                 movieCount = existing.movieCount + row.count,
+                unopenedMovies = existing.unopenedMovies || !row.opened,
             )
             ChannelContentType.VOD_SERIES -> existing.copy(
                 rawNames = existing.rawNames + rawName,
                 showCount = existing.showCount + row.count,
+                unopenedShows = existing.unopenedShows || !row.opened,
             )
             else -> existing
         }
@@ -2112,7 +2137,7 @@ private fun buildTvVodCategories(typeCounts: List<VodCategoryTypeCount>): List<T
                 showCount = 0,
             ),
         )
-        if (movieTotal > 0) {
+        if (movieTotal > 0 && grouped.values.none { it.unopenedMovies }) {
             add(
                 TvVodCategory(
                     id = "all_movies",
@@ -2126,7 +2151,7 @@ private fun buildTvVodCategories(typeCounts: List<VodCategoryTypeCount>): List<T
                 ),
             )
         }
-        if (showTotal > 0) {
+        if (showTotal > 0 && grouped.values.none { it.unopenedShows }) {
             add(
                 TvVodCategory(
                     id = "all_shows",
@@ -2150,8 +2175,10 @@ private fun buildTvVodCategories(typeCounts: List<VodCategoryTypeCount>): List<T
                     type = VodCategoryType.PROVIDER,
                     movieCount = counts.movieCount,
                     showCount = counts.showCount,
+                    unopenedMovies = counts.unopenedMovies,
+                    unopenedShows = counts.unopenedShows,
                 )
-            }.filter { it.count > 0 }
+            }.filter { it.count > 0 || it.unopenedMovies || it.unopenedShows }
                 .sortedBy { it.label.lowercase() },
         )
     }
@@ -2270,7 +2297,8 @@ private fun filterVodCategoriesForSection(
             VodCategoryType.ALL_SHOWS -> category.takeIf { category.type == allCategoryType }
             VodCategoryType.PROVIDER -> {
                 val count = category.countForSection(section)
-                category.copy(count = count).takeIf { count > 0 }
+                val unopened = if (section == VodMediaSection.MOVIES) category.unopenedMovies else category.unopenedShows
+                category.copy(count = count).takeIf { count > 0 || unopened }
             }
         }
     }.ifEmpty {

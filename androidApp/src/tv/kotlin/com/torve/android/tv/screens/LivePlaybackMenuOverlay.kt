@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
@@ -121,7 +122,8 @@ enum class LiveBufferPreset(
 private enum class LiveOsdPanel(val ownerControlId: String, val title: String) {
     AUDIO("audio", "Audio track"),
     SUBTITLES("subtitles", "Subtitles"),
-    SUBTITLE_DELAY("sync", "Subtitle sync"),
+    SUBTITLE_DELAY("sync", "Subtitle delay"),
+    AUDIO_DELAY("audio", "Audio delay"),
     ASPECT_RATIO("aspect", "Aspect ratio"),
     SLEEP_TIMER("timer", "Sleep timer"),
     STREAM("stream", "Stream options"),
@@ -176,6 +178,7 @@ internal fun LivePlaybackMenuOverlay(
     canStartFromBeginning: Boolean,
     isPlaying: Boolean,
     subtitleDelayMs: Int,
+    audioDelayMs: Int,
     externalInteractionId: Long,
     onDismiss: () -> Unit,
     onOpenChannelList: () -> Unit,
@@ -192,6 +195,7 @@ internal fun LivePlaybackMenuOverlay(
     onTogglePlayPause: () -> Unit,
     onStopPlayback: () -> Unit,
     onSetSubtitleDelay: (Int) -> Unit,
+    onSetAudioDelay: (Int) -> Unit,
     onSelectPictureFormat: (String) -> Unit,
     onSelectAudioTrack: (Int) -> Unit,
     onSelectSubtitleTrack: (Int) -> Unit,
@@ -199,6 +203,7 @@ internal fun LivePlaybackMenuOverlay(
     onSelectAudioOutputMode: (LiveAudioOutputMode) -> Unit,
     onSelectBufferSize: (LiveBufferPreset) -> Unit,
     onSelectSleepTimer: (Int?) -> Unit,
+    onLock: () -> Unit,
 ) {
     var openPanel by remember { mutableStateOf<LiveOsdPanel?>(null) }
     var focusedControlId by remember { mutableStateOf(LivePlaybackOsdPolicy.DEFAULT_CONTROL_ID) }
@@ -324,8 +329,8 @@ internal fun LivePlaybackMenuOverlay(
         }
         add(LiveOsdControl("audio", "Audio", selectedAudio?.language ?: selectedAudio?.label ?: "Auto", Icons.Filled.Audiotrack, onClick = { showPanel(LiveOsdPanel.AUDIO) }))
         add(LiveOsdControl("subtitles", "Subtitles", selectedSubtitle?.language ?: selectedSubtitle?.label ?: "Off", Icons.Filled.Subtitles, onClick = { showPanel(LiveOsdPanel.SUBTITLES) }))
-        add(LiveOsdControl("sync", "Sync", formatDelayMs(subtitleDelayMs), Icons.Filled.Sync, onClick = { showPanel(LiveOsdPanel.SUBTITLE_DELAY) }))
-        add(LiveOsdControl("aspect", "Aspect", selectedAspect, Icons.Filled.AspectRatio, onClick = { showPanel(LiveOsdPanel.ASPECT_RATIO) }))
+        add(LiveOsdControl("sync", "Subtitle delay", formatDelayMs(subtitleDelayMs), Icons.Filled.Sync, onClick = { showPanel(LiveOsdPanel.SUBTITLE_DELAY) }))
+        add(LiveOsdControl("aspect", "Video", if (selectedPictureFormatKey == "source") "Fit" else selectedAspect, Icons.Filled.AspectRatio, onClick = { showPanel(LiveOsdPanel.ASPECT_RATIO) }))
         add(LiveOsdControl("timer", "Timer", sleepTimerRemainingLabel ?: "Off", Icons.Filled.Timer, onClick = { showPanel(LiveOsdPanel.SLEEP_TIMER) }))
         add(
             LiveOsdControl(
@@ -339,7 +344,7 @@ internal fun LivePlaybackMenuOverlay(
         add(
             LiveOsdControl(
                 "stream",
-                "Stream",
+                "More",
                 resolutionLabel.ifBlank { selectedBufferPreset.label },
                 Icons.Filled.Settings,
                 onClick = { showPanel(LiveOsdPanel.STREAM) },
@@ -354,6 +359,7 @@ internal fun LivePlaybackMenuOverlay(
                 onClick = { showPanel(LiveOsdPanel.INFO) },
             ),
         )
+        add(LiveOsdControl("lock", "Lock", "Back to unlock", Icons.Filled.Lock, onClick = onLock))
         if (pipSupported) {
             add(
                 LiveOsdControl("pip", "Picture in picture", "Open", Icons.Filled.PictureInPicture) {
@@ -438,8 +444,12 @@ internal fun LivePlaybackMenuOverlay(
         pendingRailFocusId = null
     }
 
+    val audioDelayLabel = androidx.compose.ui.res.stringResource(com.torve.android.R.string.player_audio_delay)
     val panelOptions = when (openPanel) {
         LiveOsdPanel.AUDIO -> buildList {
+            add(LiveOsdOption("audio_delay", audioDelayLabel, formatDelayMs(audioDelayMs)) {
+                showPanel(LiveOsdPanel.AUDIO_DELAY)
+            })
             if (audioTracks.isEmpty()) {
                 add(LiveOsdOption("audio_none", "No audio tracks detected", enabled = false, onClick = {}))
             } else {
@@ -474,7 +484,7 @@ internal fun LivePlaybackMenuOverlay(
             add(backOption(::closePanelOrOsd))
         }
 
-        LiveOsdPanel.SUBTITLE_DELAY -> emptyList()
+        LiveOsdPanel.SUBTITLE_DELAY, LiveOsdPanel.AUDIO_DELAY -> emptyList()
 
         LiveOsdPanel.ASPECT_RATIO -> buildList {
             pictureFormats.forEach { format ->
@@ -564,7 +574,7 @@ internal fun LivePlaybackMenuOverlay(
     val preferredPanelOptionId = when (openPanel) {
         LiveOsdPanel.AUDIO -> selectedAudio?.let { "audio_${it.id}" }
         LiveOsdPanel.SUBTITLES -> selectedSubtitle?.let { "subtitle_${it.id}" } ?: "subtitles_off"
-        LiveOsdPanel.SUBTITLE_DELAY -> "delay_reset"
+        LiveOsdPanel.SUBTITLE_DELAY, LiveOsdPanel.AUDIO_DELAY -> null
         LiveOsdPanel.ASPECT_RATIO -> "aspect_$selectedPictureFormatKey"
         LiveOsdPanel.SLEEP_TIMER -> sleepTimerMinutes?.let { "timer_$it" } ?: "timer_off"
         LiveOsdPanel.STREAM -> "buffer_${selectedBufferPreset.key}"
@@ -585,6 +595,17 @@ internal fun LivePlaybackMenuOverlay(
         }.filter { it }.first()
         androidx.compose.runtime.withFrameNanos { }
         runCatching { panelFocusRequesters["${panel.name}:$target"]?.requestFocus() }
+    }
+
+    if (openPanel == LiveOsdPanel.AUDIO_DELAY) {
+        com.torve.android.ui.player.TvAudioDelayOverlay(
+            currentDelayMs = audioDelayMs,
+            onPreviewDelay = onSetAudioDelay,
+            onSave = { onSetAudioDelay(it); onDismiss() },
+            onReset = { onSetAudioDelay(0) },
+            onDismiss = ::closePanelOrOsd,
+        )
+        return
     }
 
     if (openPanel == LiveOsdPanel.SUBTITLE_DELAY) {
@@ -917,7 +938,7 @@ private fun LiveOsdControlButton(
         ) {
             Icon(
                 imageVector = control.icon,
-                contentDescription = control.label,
+                contentDescription = null,
                 tint = if (control.enabled) Snow else Silver.copy(alpha = 0.45f),
                 modifier = Modifier.size(25.dp),
             )
@@ -926,8 +947,9 @@ private fun LiveOsdControlButton(
                 text = localizedUiText(control.label),
                 color = if (control.enabled) Snow else Silver.copy(alpha = 0.45f),
                 fontSize = 11.sp,
+                lineHeight = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
+                maxLines = if (control.id == "sync") 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(

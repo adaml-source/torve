@@ -4,6 +4,7 @@ import com.torve.android.ui.community.parityLabel as localizedUiText
 import com.torve.android.ui.components.mobileGlassSurface
 
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -248,7 +249,7 @@ private fun ResolveExternalDetailRoute(
     onResolved: (String, Int) -> Unit,
     onBack: () -> Unit,
 ) {
-    var resolutionError by remember(imdbId, type) { mutableStateOf<String?>(null) }
+    var resolutionFailed by remember(imdbId, type) { mutableStateOf(false) }
 
     LaunchedEffect(imdbId, type) {
         val resolved = runCatching {
@@ -259,7 +260,7 @@ private fun ResolveExternalDetailRoute(
             val resolvedType = if (resolved.type == MediaType.SERIES) "tv" else "movie"
             onResolved(resolvedType, resolvedTmdbId)
         } else {
-            resolutionError = ""
+            resolutionFailed = true
         }
     }
 
@@ -274,7 +275,7 @@ private fun ResolveExternalDetailRoute(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(24.dp),
         ) {
-            if (resolutionError == null) {
+            if (!resolutionFailed) {
                 androidx.compose.material3.CircularProgressIndicator(color = Amber)
                 Text(
                     text = stringResource(R.string.detail_resolving),
@@ -283,7 +284,7 @@ private fun ResolveExternalDetailRoute(
                 )
             } else {
                 Text(
-                    text = resolutionError ?: stringResource(R.string.detail_open_failed),
+                    text = stringResource(R.string.detail_open_failed),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
@@ -471,6 +472,8 @@ fun TorveNavGraph(
                 catch (e: Exception) { requestSnackbar.showSnackbar("Unable to open library copy") }
             }
         } else {
+            val seed = progress.extensionMovieSeed(mobileSettings.tmdbCatalogueEnabled)
+            if (seed != null && navController.openExtensionDetailIfNeeded(seed)) return
             val type = if (progress.mediaType == MediaType.SERIES) "tv" else "movie"
             val id = progress.mediaId.extractTmdbIdOrNull()
             if (id == null) {
@@ -495,6 +498,14 @@ fun TorveNavGraph(
             }
             delay(30_000L)
         }
+    }
+    val countrySetup by remember {
+        org.koin.mp.KoinPlatform.getKoin().get<com.torve.presentation.channels.CountryImport>()
+    }.setup.collectAsState()
+    countrySetup?.let { setup ->
+        val channels = remember { org.koin.mp.KoinPlatform.getKoin().get<com.torve.presentation.channels.ChannelsViewModel>() }
+        com.torve.android.ui.channels.PlaylistCountriesDialog(setup, channels::toggleSetupCountry,
+            channels::confirmCountrySetup, channels::dismissCountrySetup)
     }
     LaunchedEffect(mobileSettings.personalDataUserId, mobileSettings.optionalAppFeaturesLoaded, mobileSettings.optionalAppFeatures.channels) {
         if (!mobileSettings.optionalAppFeaturesLoaded) return@LaunchedEffect
@@ -908,7 +919,15 @@ fun TorveNavGraph(
     // so its total rendered height = row content + system nav inset.
     // Content must clear: 56dp (row) + nav inset. The 12dp scrim overlaps content intentionally.
     val navBarInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val contentBottomPadding = if (showBottomBar) 68.dp + navBarInsetBottom else navBarInsetBottom
+    var playbackBarHeightPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val hasMobileBar = !isTvMode && currentRoute?.startsWith("player") != true && ActivePlaybackState.session != null
+    val contentBottomPadding = when {
+        hasMobileBar -> with(androidx.compose.ui.platform.LocalDensity.current) {
+            playbackBarHeightPx.toDp() + (if (showBottomBar) 100.dp + navBarInsetBottom else 26.dp + navBarInsetBottom)
+        }
+        showBottomBar -> 68.dp + navBarInsetBottom
+        else -> navBarInsetBottom
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         com.torve.android.ui.community.CatalogueNoticeHost { navController.navigate("addon_catalog") }
@@ -1228,7 +1247,7 @@ fun TorveNavGraph(
                                         "player?url=${Uri.encode(channel.url)}" +
                                             "&title=${Uri.encode(channel.name)}" +
                                             "&mediaId=" +
-                                            "&mediaType=live" +
+                                            "&mediaType=${channel.contentType.playerMediaType()}" +
                                             "&posterUrl=${Uri.encode(channel.tvgLogo ?: "")}" +
                                             "&backdropUrl=",
                                     )
@@ -1459,7 +1478,7 @@ fun TorveNavGraph(
                                 "player?url=${Uri.encode(channel.url)}" +
                                     "&title=${Uri.encode(channel.name)}" +
                                     "&mediaId=" +
-                                    "&mediaType=live" +
+                                    "&mediaType=${channel.contentType.playerMediaType()}" +
                                     "&posterUrl=${Uri.encode(channel.tvgLogo ?: "")}" +
                                     "&backdropUrl=",
                             )
@@ -1756,15 +1775,19 @@ fun TorveNavGraph(
             ) { backStackEntry ->
                 val detailType = backStackEntry.arguments?.getString("type") ?: "movie"
                 val detailId = backStackEntry.arguments?.getInt("id") ?: 0
+                val extensionSeed = navController.extensionDetailSeed(backStackEntry)
                 val detailSession = rememberMobileDetailSession(backStackEntry,
                     mobileSettings.personalDataUserId ?: com.torve.data.auth.UserIdProvider.SIGNED_OUT_USER_ID)
                 DetailScreen(
                     onDevicesClick = { navController.navigate("sync_devices") },
+                    onWatchlistSignIn = { navController.navigate("login") },
                     onCollectionsClick = { item -> navController.navigate("collections?movie=${item.tmdbId ?: 0}&franchise=${item.collectionId ?: 0}&name=${Uri.encode(item.collectionName.orEmpty())}") },
                     viewModel = detailSession,
                     type = detailType,
                     id = detailId,
-                    extensionSeedJson = navController.extensionDetailSeed(backStackEntry),
+                    extensionSeedJson = extensionSeed,
+                    guestExtensionMovie = extensionSeed != null && detailType == "movie" &&
+                        authUser == null && mobileSettings.personalDataUserId == null,
                     detailSelection = backStackEntry.detailSelection(),
                     playFromHome = backStackEntry.savedStateHandle.get<Boolean>("playFromHome") == true,
                     onHomePlayConsumed = { backStackEntry.savedStateHandle.remove<Boolean>("playFromHome") },
@@ -1774,7 +1797,15 @@ fun TorveNavGraph(
                     accessTier = accessTier,
                     onLockedFeatureClick = requestLifetimeUnlock,
                     onPlayClick = { url, fallbackUrl, season, episode, imdbId, autoSourceSelection ->
-                        val artwork = detailSession.state.value.mediaItem
+                        val currentDetail = detailSession.state.value
+                        val artwork = currentDetail.mediaItem
+                        val startMs = currentDetail.guestExtensionStartMs(
+                            seedId = extensionSeed?.let { com.torve.presentation.apple.AppleCatalogueDetail.decodeCached(it)?.id },
+                            isGuest = detailType == "movie" && authClient.authUserFlow.value == null &&
+                                mobileSettings.personalDataUserId == null,
+                            season = season,
+                            episode = episode,
+                        )
                         navController.navigate(
                             "player?url=${Uri.encode(url)}" +
                                 "&title=${Uri.encode(artwork?.title.orEmpty())}" +
@@ -1787,7 +1818,8 @@ fun TorveNavGraph(
                                 "&showTmdbId=${if (detailType == "tv") artwork?.tmdbId ?: -1 else -1}" +
                                 "&showImdbId=${Uri.encode(imdbId ?: "")}" +
                                 "&fallbackUrl=${Uri.encode(fallbackUrl)}" +
-                                "&autoSourceSelection=$autoSourceSelection",
+                                "&autoSourceSelection=$autoSourceSelection" +
+                                (if (startMs > 0) "&startPositionMs=$startMs&guestExtension=true" else ""),
                         )
                     },
                     onBack = { navController.popBackStack() },
@@ -1874,7 +1906,7 @@ fun TorveNavGraph(
                     "&posterUrl={posterUrl}&backdropUrl={backdropUrl}" +
                     "&seasonNumber={seasonNumber}&episodeNumber={episodeNumber}" +
                     "&showTmdbId={showTmdbId}&showImdbId={showImdbId}" +
-                    "&fallbackUrl={fallbackUrl}&autoSourceSelection={autoSourceSelection}&startPositionMs={startPositionMs}",
+                    "&fallbackUrl={fallbackUrl}&autoSourceSelection={autoSourceSelection}&startPositionMs={startPositionMs}&guestExtension={guestExtension}",
                 arguments = listOf(
                     navArgument("url") { type = NavType.StringType; defaultValue = "" },
                     navArgument("title") { type = NavType.StringType; defaultValue = "" },
@@ -1889,6 +1921,7 @@ fun TorveNavGraph(
                     navArgument("fallbackUrl") { type = NavType.StringType; defaultValue = "" },
                     navArgument("autoSourceSelection") { type = NavType.BoolType; defaultValue = false },
                     navArgument("startPositionMs") { type = NavType.LongType; defaultValue = 0L },
+                    navArgument("guestExtension") { type = NavType.BoolType; defaultValue = false },
                 ),
                 // Player startup is already CPU-, codec-, and allocation-heavy on
                 // older Fire TV hardware. Avoid composing the details screen and
@@ -1910,6 +1943,7 @@ fun TorveNavGraph(
                 } else {
                     PlayerScreen(
                         startPositionMs = backStackEntry.arguments?.getLong("startPositionMs") ?: 0L,
+                        guestExtension = backStackEntry.arguments?.getBoolean("guestExtension") == true,
                         url = backStackEntry.arguments?.getString("url") ?: "",
                         fallbackUrl = backStackEntry.arguments?.getString("fallbackUrl") ?: "",
                         autoSourceSelection = backStackEntry.arguments?.getBoolean("autoSourceSelection") ?: false,
@@ -2490,6 +2524,7 @@ fun TorveNavGraph(
                     end = if (isTvMode) 24.dp else 8.dp,
                     bottom = if (showBottomBar) 92.dp + navBarInsetBottom else 18.dp,
                 )
+                .onSizeChanged { if (!isTvMode) playbackBarHeightPx = it.height }
                 .zIndex(4f),
             enter = slideInVertically { it },
             exit = slideOutVertically { it },

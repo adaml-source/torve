@@ -27,6 +27,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.List
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -486,99 +489,41 @@ internal fun CountryBadge(code: String, size: Int = 24, color: Color = Silver) {
 internal fun IptvCategoryItem(
     category: ChannelCategory,
     isSelected: Boolean,
-    guideOwnsFocus: Boolean = false,
+    allChannels: Boolean,
     onFocused: () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(42.dp)
-            .onFocusChanged {
-                focused = it.isFocused
-                if (it.isFocused) onFocused()
-            }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            )
-            .zIndex(if (focused) 1f else 0f)
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-            .tvLiquidGlass(focused, selected = isSelected, cornerRadius = 12.dp, focusScale = 1f, quiet = true)
-            .padding(horizontal = 12.dp, vertical = 0.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val countryCode = category.countryCode
-        when (countryCode) {
-            "\u2764" -> {
-                Icon(
-                    imageVector = Icons.Filled.Favorite,
-                    contentDescription = null,
-                    tint = Amber,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.size(10.dp))
-            }
-
-            "\u23F2" -> {
-                Icon(
-                    imageVector = Icons.Filled.History,
-                    contentDescription = null,
-                    tint = Silver,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.size(10.dp))
-            }
-
-            else -> if (countryCode != null && countryCode.length in 2..3 && countryCode.all { it.isLetter() }) {
-                CountryBadge(code = countryCode, size = 22, color = if (focused) Amber else Silver)
-                Spacer(Modifier.size(10.dp))
-            }
+    val color = when { focused -> liveBase; isSelected -> liveGold; else -> Snow }
+    Row(modifier.fillMaxWidth().height(34.dp)
+        .onFocusChanged { focused = it.isFocused; if (focused) onFocused() }
+        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+        .padding(vertical = 1.dp)
+        .background(when { focused -> liveGold; isSelected -> liveGold.copy(alpha = .14f); else -> Color.Transparent }, RoundedCornerShape(6.dp)),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(3.dp).height(22.dp).background(if (isSelected && !focused) liveGold else Color.Transparent))
+        Spacer(Modifier.width(9.dp))
+        val icon = when {
+            allChannels -> Icons.Default.List
+            category.countryCode == "❤" -> Icons.Default.StarBorder
+            category.countryCode == "⏲" -> Icons.Default.History
+            else -> null
         }
-
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = remember(category.name, countryCode) {
-                    channelCategoryLabel(DisplayTextDecoder.decode(category.name), countryCode)
-                },
-                color = if (focused || isSelected) Snow else Silver,
-                fontSize = 12.sp,
-                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 2,
-                lineHeight = 14.sp,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (category.qualityTags.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    category.qualityTags.take(1).forEach { tag ->
-                        QualityBadge(tag = tag)
-                    }
-                }
-            }
+        if (icon != null) {
+            Icon(icon, null, Modifier.size(14.dp), color)
+            Spacer(Modifier.width(6.dp))
         }
-
-        Text(
-            text = remember(category.channelCount) { NumberFormat.getIntegerInstance().format(category.channelCount) },
-            color = if (focused) Snow else Silver,
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(start = 8.dp),
-        )
+        LiveText(if (category.countryCode == "⏲") localizedUiText("Recent") else liveGroupLabel(category),
+            12, color, Modifier.weight(1f), bold = isSelected || focused)
+        LiveText(remember(category.channelCount) { NumberFormat.getIntegerInstance().format(category.channelCount) },
+            11, if (focused || isSelected) color else liveGray, Modifier.padding(start = 4.dp, end = 10.dp))
     }
 }
+
+internal fun liveGroupLabel(category: ChannelCategory): String =
+    channelCategoryLabel(DisplayTextDecoder.decode(category.name), category.countryCode)
+        .trimEnd(' ', '/', '|').ifBlank { category.name }
 
 @Composable
 internal fun QualityBadge(tag: String) {

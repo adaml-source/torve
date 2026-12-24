@@ -133,7 +133,7 @@ fun TvDocumentModal(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Obsidian.copy(alpha = 0.92f))
+                .background(Obsidian.copy(alpha = if (LocalFireForm.current) .74f else .92f))
                 .onFocusChanged { contentHasFocus = it.hasFocus }
                 .focusGroup()
                 .onPreviewKeyEvent { event ->
@@ -158,12 +158,12 @@ fun TvDocumentModal(
                         else -> false
                     }
                 },
-            contentAlignment = Alignment.Center,
+            contentAlignment = if (LocalFireForm.current) Alignment.CenterEnd else Alignment.Center,
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth(0.84f)
-                    .fillMaxHeight(0.88f)
+                modifier = if (LocalFireForm.current) Modifier.fillMaxWidth(.7f).fillMaxHeight()
+                    .background(TvSettingsDialogSurface).padding(horizontal = 24.dp, vertical = 22.dp)
+                else Modifier.fillMaxWidth(.84f).fillMaxHeight(.88f)
                     .clip(RoundedCornerShape(28.dp))
                     .background(Charcoal.copy(alpha = 0.98f))
                     .border(2.dp, Steel.copy(alpha = 0.55f), RoundedCornerShape(28.dp))
@@ -173,7 +173,7 @@ fun TvDocumentModal(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = localizedUiText(title),
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = if (LocalFireForm.current) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium,
                         color = Snow,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -185,7 +185,7 @@ fun TvDocumentModal(
                 }
 
                 Box(
-                    modifier = Modifier
+                    modifier = if (LocalFireForm.current) Modifier.fillMaxSize() else Modifier
                         .fillMaxSize()
                         .clip(RoundedCornerShape(20.dp))
                         .background(Obsidian.copy(alpha = 0.45f))

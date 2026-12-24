@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="search_checking_sources">Checking sources…</string>
+    <string name="search_source_check_failed">Source check incomplete</string>
+    <string name="search_source_check_recovery">Try again or clear the Ready filter.</string>
+    <string name="picker_language_unconfirmed">No source has a confirmed language match. Show all languages for this selection only.</string>
+    <string name="picker_language_once">Any language this time</string>
+    <string name="search_public_catalogue">TMDB catalogue</string>
+    <string name="search_in_extensions">Search extensions</string>
+</resources>

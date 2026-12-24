@@ -58,7 +58,8 @@ fun ExtensionBrowserScreen(initialShelfId: String = "", searchMode: Boolean = fa
     onBack: (() -> Unit)? = null, onMedia: (MediaItem) -> Unit, onManage: () -> Unit,
     ratings: RatingsEnricher = koinInject(), settings: SettingsViewModel = koinInject(), repository: AddonRepository = koinInject(),
     client: StremioAddonClient = koinInject(), ids: UserIdProvider = koinInject(),
-    policy: ContentPolicyRepository = koinInject(), contentFilter: ContentPolicyFilter = koinInject()) {
+    policy: ContentPolicyRepository = koinInject(), contentFilter: ContentPolicyFilter = koinInject(),
+    searchDraft: String = "") {
     val preferences by settings.state.collectAsState()
     val policyState by policy.state.collectAsState()
     key(preferences.personalDataUserId, searchMode, initialShelfId, mediaType) {
@@ -66,7 +67,7 @@ fun ExtensionBrowserScreen(initialShelfId: String = "", searchMode: Boolean = fa
             factory = remember { viewModelFactory { initializer { BrowserPageCache() } } })
         var catalogues by remember { mutableStateOf<List<BrowserCatalogue>>(emptyList()) }
         var selected by rememberSaveable { mutableStateOf(initialShelfId.removePrefix("addon:")) }
-        var query by rememberSaveable { mutableStateOf("") }
+        var query by rememberSaveable(searchDraft) { mutableStateOf(searchDraft) }
         var submitted by rememberSaveable { mutableStateOf("") }
         var genre by rememberSaveable { mutableStateOf<String?>(null) }
         var skip by rememberSaveable { mutableIntStateOf(0) }

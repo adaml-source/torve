@@ -3,6 +3,8 @@ package com.torve.android.ui.tv
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.torve.android.test.TorveTestHostActivity
 import com.torve.android.tv.screens.TvIptvScreen
@@ -27,7 +29,7 @@ class TvIptvStartupRecoveryTest {
     val composeRule = createAndroidComposeRule<TorveTestHostActivity>()
 
     @Test
-    fun startup_renders_local_catalog_while_background_refresh_is_in_flight() {
+    fun startup_renders_local_catalog_before_and_during_explicit_refresh() {
         val refreshGate = CompletableDeferred<Unit>()
         val channel = sampleChannel("playlist-1", "News One", "news.one")
         val repo = AndroidFakeChannelRepository(
@@ -49,29 +51,37 @@ class TvIptvStartupRecoveryTest {
             TvIptvHarness(viewModel)
         }
 
-        composeRule.waitUntil(timeoutMillis = 5_000) { repo.refreshStarted }
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            viewModel.state.value.channels.singleOrNull()?.channel?.name == "News One" &&
+            viewModel.state.value.categoryChannels.singleOrNull()?.channel?.name == "News One" &&
                 viewModel.state.value.selectedChannel?.name == "News One" &&
                 viewModel.state.value.selectedGroup == "News"
         }
 
+        // Startup hydrates only the chosen group. Verify the actual rendered
+        // channel too, before allowing the remote response to complete.
+        assertChannelVisible("News One")
+        // Android owns the periodic refresh. Drive the real explicit refresh action
+        // without enabling a second ViewModel startup fetch or running a system worker.
+        composeRule.runOnIdle { viewModel.refreshChannelsCatalog() }
+        composeRule.waitUntil(timeoutMillis = 5_000) { repo.refreshStarted }
+        assertChannelVisible("News One")
+        check(viewModel.state.value.selectedChannel?.name == "News One")
         refreshGate.complete(Unit)
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            viewModel.state.value.channels.singleOrNull()?.channel?.name == "News One HD" &&
+            viewModel.state.value.categoryChannels.singleOrNull()?.channel?.name == "News One HD" &&
                 viewModel.state.value.selectedChannel?.name == "News One HD"
         }
 
         val restartedViewModel = ChannelsViewModel(repo, prefs)
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            restartedViewModel.state.value.channels.singleOrNull()?.channel?.name == "News One HD" &&
+            restartedViewModel.state.value.categoryChannels.singleOrNull()?.channel?.name == "News One HD" &&
                 restartedViewModel.state.value.selectedChannel?.name == "News One HD" &&
                 restartedViewModel.state.value.selectedGroup == "News"
         }
     }
 
     @Test
-    fun activity_recreate_restores_persisted_channel_selection_on_tv() {
+    fun new_view_model_restores_persisted_channel_selection_on_tv() {
         val firstChannel = sampleChannel("playlist-1", "News One", "news.one")
         val secondChannel = sampleChannel("playlist-1", "News Two", "news.two")
         val repo = AndroidFakeChannelRepository(
@@ -95,15 +105,22 @@ class TvIptvStartupRecoveryTest {
         composeRule.waitUntil(timeoutMillis = 5_000) {
             viewModel.state.value.selectedChannel?.name == "News Two" &&
                 viewModel.state.value.selectedGroup == "News" &&
-                viewModel.state.value.channels.size == 2
+                viewModel.state.value.categoryChannels.size == 2
         }
 
+        assertChannelVisible("News Two")
         val restartedViewModel = ChannelsViewModel(repo, prefs)
         composeRule.waitUntil(timeoutMillis = 5_000) {
             restartedViewModel.state.value.selectedChannel?.name == "News Two" &&
                 restartedViewModel.state.value.selectedGroup == "News" &&
-                restartedViewModel.state.value.channels.size == 2
+                restartedViewModel.state.value.categoryChannels.size == 2
         }
+    }
+
+    private fun assertChannelVisible(name: String) {
+        val matches = composeRule.onAllNodesWithText(name, ignoreCase = true, useUnmergedTree = true)
+        composeRule.waitUntil(timeoutMillis = 5_000) { matches.fetchSemanticsNodes().isNotEmpty() }
+        matches[0].assertIsDisplayed()
     }
 
     @Composable

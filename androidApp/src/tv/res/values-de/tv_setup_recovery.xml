@@ -1,0 +1,13 @@
+<resources>
+    <string name="tv_nav_servers_short">Server</string>
+    <string name="tv_search_discovery_failed">Empfehlungen nicht verfügbar</string>
+    <string name="tv_search_discovery_hint">Suche nach einem Titel oder lade die Empfehlungen erneut.</string>
+    <string name="tv_guest_playlist_hint">Füge hier eine Playlist hinzu oder melde dich an, um gespeicherte Quellen wiederherzustellen.</string>
+    <string name="tv_choose_source">Quelle auswählen</string>
+    <string name="tv_choose_source_hint">Nutze eine Playlist für Live-TV oder verbinde einen Medienserver. Im optionalen TMDB-Katalog kannst du Titel suchen. Zum Abspielen brauchst du eine Quelle.</string>
+    <string name="tv_catalogue_failed">Der Katalog konnte nicht geladen werden.</string>
+    <string name="tv_browse_tmdb">TMDB durchsuchen</string>
+    <string name="tv_add_extension">Erweiterung hinzufügen</string>
+    <string name="tv_setup_skip">Überspringen</string>
+    <string name="tv_refresh_catalogues">Kataloge aktualisieren</string>
+</resources>

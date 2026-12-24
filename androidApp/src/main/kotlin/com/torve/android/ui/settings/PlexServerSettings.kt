@@ -188,8 +188,12 @@ internal fun JellyfinServerSettings(settings: SettingsUiState, viewModel: Settin
             saving = false
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(parityLabel("Jellyfin playback servers"), style = if (LocalEmbeddedSettingsControls.current != null)
+    val flat = com.torve.android.tv.components.LocalFireForm.current
+    Column(verticalArrangement = Arrangement.spacedBy(if (flat) 1.dp else 8.dp)) {
+        Text(parityLabel("Jellyfin playback servers"),
+            modifier = if (flat) Modifier.padding(horizontal = 13.dp, vertical = 6.dp) else Modifier,
+            color = if (flat) MaterialTheme.colorScheme.onSurfaceVariant else androidx.compose.ui.graphics.Color.Unspecified,
+            style = if (LocalEmbeddedSettingsControls.current != null)
             MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall)
         for (server in settings.jellyfinServers) key(server.url) {
             SavedMediaServerSetting(server.name, server.url, !settings.jellyfinBusy) { viewModel.removeJellyfinServer(server.url) }

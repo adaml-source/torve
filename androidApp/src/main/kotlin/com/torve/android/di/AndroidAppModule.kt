@@ -21,7 +21,15 @@ import com.torve.presentation.subscription.PurchaseStringResolver
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
 
+/** The time zone names the country better than the language: many people use a device in English. */
+private fun deviceCountry(): String? {
+    val zone = runCatching { android.icu.util.TimeZone.getRegion(java.util.TimeZone.getDefault().id) }.getOrNull()
+    return listOf(zone, java.util.Locale.getDefault().country)
+        .firstOrNull { code -> code?.length == 2 && code.all(Char::isLetter) }
+}
+
 val androidAppModule = module {
+    single { com.torve.presentation.channels.CountryImport(::deviceCountry) }
     single { ActiveProfileIdCache.observing(get()) }
     single {
         com.torve.data.auth.UserIdProvider(
@@ -44,7 +52,7 @@ val androidAppModule = module {
     single<PurchaseStringResolver> { AndroidPurchaseStringResolver(androidContext()) }
     single { PremiumActionGate(get(), get(), androidContext()) }
     single { TorveSyncApiClient(httpClient = get()) }
-    single { SyncCoordinator(androidContext(), get(), get(), get(), get(), get(), get()) }
+    single { SyncCoordinator(androidContext(), get(), get(), get(), get(), get(), get(), get()) }
     single<WatchStateRemoteSource> { SyncCoordinatorWatchStateRemoteSource(get()) }
 
     // ── Phase 3 credential transfer (Android sender) ─────────────────

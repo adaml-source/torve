@@ -32,6 +32,7 @@ class SourceLanguagePicker internal constructor(
     private val scope: CoroutineScope,
     initialInspectionBudget: Int = AndroidSourceTrackInspector.BATCH_SIZE,
     private val inspectionBatchSize: Int = AndroidSourceTrackInspector.BATCH_SIZE,
+    private val verifyForBrowsing: Boolean = true,
 ) {
     var language by mutableStateOf("SETTING")
     var provider by mutableStateOf("ALL")
@@ -49,8 +50,12 @@ class SourceLanguagePicker internal constructor(
     val effectiveLanguage get() = if (language == "SETTING") preferredLanguage else language
     val visible get() = streams.filter {
         SourceFilters.matches(it, provider) &&
-            SourceTrackLanguagePolicy.matchesForBrowsing(it, effectiveLanguage, allowSubtitles)
+            SourceTrackLanguagePolicy.matchesForPicker(it, effectiveLanguage, allowSubtitles,
+                readable = verifyForBrowsing && inspector.canInspect(it))
     }
+    fun canRecommend(stream: ParsedStream): Boolean =
+        SourceTrackLanguagePolicy.canRecommend(stream, inspector.canInspect(stream))
+
     fun select(stream: ParsedStream, onSelected: (ParsedStream) -> Unit) {
         stop()
         inspector.selectLanguage(stream, effectiveLanguage, allowSubtitles)
@@ -99,7 +104,8 @@ fun rememberSourceLanguagePicker(streams: List<ParsedStream>, enabled: Boolean =
     val picker = remember(owner, sessionKey, autoInspect) {
         SourceLanguagePicker(inspector, scope,
             initialInspectionBudget = if (autoInspect) AndroidSourceTrackInspector.BATCH_SIZE else 0,
-            inspectionBatchSize = if (autoInspect) AndroidSourceTrackInspector.BATCH_SIZE else 2)
+            inspectionBatchSize = if (autoInspect) AndroidSourceTrackInspector.BATCH_SIZE else 2,
+            verifyForBrowsing = autoInspect)
     }
     picker.streams = remember(streams, revision, owner) { streams.map(inspector::cached) }
     picker.preferredLanguage = PlaybackLanguagePolicy.preferredLanguage(settings.preferredAudioLanguage, settings.appLanguage.code)

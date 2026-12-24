@@ -1,0 +1,4 @@
+<resources>
+    <string name="error_playlist_too_large">Sınır 50.000 satır ve 32 MiB. Listeyi bölüp tekrar deneyin.</string>
+    <string name="error_playlist_invalid">Liste boş, eksik veya desteklenmiyor. Bağlantıyı kontrol edip tekrar deneyin.</string>
+</resources>

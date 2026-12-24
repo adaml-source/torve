@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="search_checking_sources">Kaynaklar kontrol ediliyor…</string>
+    <string name="search_source_check_failed">Kaynak kontrolü tamamlanamadı</string>
+    <string name="search_source_check_recovery">Tekrar deneyin veya Hazır filtresini kaldırın.</string>
+    <string name="picker_language_unconfirmed">Hiçbir kaynakta dil doğrulanmadı. Yalnızca bu seçim için tüm dilleri gösterin.</string>
+    <string name="picker_language_once">Bu kez tüm diller</string>
+    <string name="search_public_catalogue">TMDB kataloğu</string>
+    <string name="search_in_extensions">Eklentilerde ara</string>
+</resources>

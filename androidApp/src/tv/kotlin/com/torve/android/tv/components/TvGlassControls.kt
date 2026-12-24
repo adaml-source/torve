@@ -25,6 +25,7 @@ internal fun Modifier.tvGlassControl(
     cornerRadius: Dp = 12.dp,
     focusBorderWidth: Dp = 2.dp,
 ): Modifier {
+    if (LocalFireForm.current) return this.fireFormRow(focused, selected)
     val light by animateFloatAsState(if (focused) 1f else 0f, label = "tvGlassLight")
     val opacity = if (enabled) 1f else 0.55f
     val shape = RoundedCornerShape(cornerRadius)

@@ -1,6 +1,9 @@
 package com.torve.android.tv.screens
 
 import androidx.compose.foundation.focusGroup
+import com.torve.android.tv.components.LocalFireForm
+import com.torve.android.tv.components.fireFormRow
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -69,7 +72,9 @@ internal fun TvMediaServerSettingsDialog(title: String, entry: FocusRequester, o
 private class TvEmbeddedSettingsControls(private val entry: FocusRequester) : EmbeddedSettingsControls {
     @Composable
     override fun Action(title: String, detail: String?, enabled: Boolean, modifier: Modifier, navigates: Boolean, onClick: () -> Unit) {
-        TvSettingsActionRow(title, detail, enabled, modifier, navigates = navigates, onClick = onClick)
+        TvSettingsActionRow(title, detail, enabled, modifier, navigates = navigates,
+            checked = if (navigates) null else when (detail) { "On" -> true; "Off" -> false; else -> null },
+            onClick = onClick)
     }
 
     @Composable
@@ -77,14 +82,21 @@ private class TvEmbeddedSettingsControls(private val entry: FocusRequester) : Em
         val transformation = if (secure) PasswordVisualTransformation() else VisualTransformation.None
         if (enabled) TvClickToEditOutlinedTextField(value, onChange, { Text(tvSettingsLabel(label)) }, true,
             modifier = modifier.fillMaxWidth(), visualTransformation = transformation)
-        else OutlinedTextField(value, onChange, modifier = modifier.fillMaxWidth(), enabled = false, singleLine = true,
+        else if (LocalFireForm.current) {
+            Row(modifier.fillMaxWidth().heightIn(min = 45.dp).fireFormRow(false).padding(horizontal = 13.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(tvSettingsLabel(label), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (value.isNotEmpty()) Text(if (secure) "••••••" else value, Modifier.weight(1f), textAlign = TextAlign.End)
+            }
+        } else OutlinedTextField(value, onChange, modifier = modifier.fillMaxWidth(), enabled = false, singleLine = true,
             label = { Text(tvSettingsLabel(label)) }, visualTransformation = transformation)
     }
 
     @Composable
     override fun SectionTab(title: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
         var focused by remember { mutableStateOf(false) }
-        Surface(onClick = onClick, shape = RoundedCornerShape(16.dp), color = Color.Transparent,
+        Surface(onClick = onClick, shape = RoundedCornerShape(if (LocalFireForm.current) 6.dp else 16.dp), color = Color.Transparent,
+            contentColor = if (LocalFireForm.current && (focused || selected)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
             modifier = modifier.semantics { role = Role.Tab; this.selected = selected }
                 .onFocusChanged { focused = it.isFocused }.tvLiquidGlass(focused, selected, cornerRadius = 16.dp)) {
             Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
@@ -100,16 +112,23 @@ private class TvEmbeddedSettingsControls(private val entry: FocusRequester) : Em
         TorveRemoteDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             val window = LocalWindowInfo.current
             val cancel = remember { FocusRequester() }
-            val shape = RoundedCornerShape(20.dp)
-            Surface(shape = shape, color = TvSettingsDialogSurface, contentColor = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(20.dp).width(460.dp).heightIn(max = 460.dp)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)) {
-                Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(tvSettingsLabel(title), style = MaterialTheme.typography.headlineSmall)
-                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
-                    if (confirmLabel != null) Action(confirmLabel, null, confirmEnabled, Modifier, false, onConfirm)
-                    Action(dismissLabel, null, true, Modifier.focusRequester(cancel), false, onDismiss)
+            val panel = LocalFireForm.current
+            val shape = RoundedCornerShape(if (panel) 0.dp else 20.dp)
+            val bounds = if (panel) Modifier.fillMaxHeight().width(390.dp) else
+                Modifier.padding(20.dp).width(460.dp).heightIn(max = 460.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            Box(Modifier.fillMaxSize(), contentAlignment = if (panel) Alignment.CenterEnd else Alignment.Center) {
+
+                Surface(shape = shape, color = TvSettingsDialogSurface, contentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = bounds) {
+                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(tvSettingsLabel(title), style = MaterialTheme.typography.headlineSmall)
+                        if (panel) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Column(Modifier.weight(1f, fill = panel).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+                        if (panel) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        if (confirmLabel != null) Action(confirmLabel, null, confirmEnabled, Modifier, false, onConfirm)
+                        Action(dismissLabel, null, true, Modifier.focusRequester(cancel), false, onDismiss)
+                    }
                 }
             }
             LaunchedEffect(initialFocus) {

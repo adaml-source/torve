@@ -86,7 +86,7 @@ class ExoTerminalFailureDeviceTest {
 
         Log.i(
             VALIDATION_TAG,
-            "Scenario=repeated_dts_terminal_failure " +
+            "compatibility=injected Scenario=repeated_dts_terminal_failure " +
                 "firstMs=${firstOutcome.elapsedMs} secondMs=${secondOutcome.elapsedMs} " +
                 "firstStates=${firstOutcome.stateSummary()} secondStates=${secondOutcome.stateSummary()} " +
                 "firstRecovery=${firstOutcome.recoveryModes.joinToString()} " +
@@ -144,7 +144,7 @@ class ExoTerminalFailureDeviceTest {
                 engine.play(channel.url)
             }
 
-            terminal.await(timeoutMs, TimeUnit.MILLISECONDS)
+            assertTrue("Terminal audio classification timed out", terminal.await(timeoutMs, TimeUnit.MILLISECONDS))
             lateinit var runtimeInfo: PlaybackRuntimeInfo
             instrumentation.runOnMainSync {
                 runtimeInfo = engine.getPlaybackRuntimeInfo()

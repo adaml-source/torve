@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.torve.android.tv.components.LocalFireForm
+import com.torve.android.tv.components.fireFormRow
 import androidx.compose.material3.Button as MaterialButton
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
@@ -48,8 +50,9 @@ internal fun AutomationControlMode(
 
 @Composable
 private fun Modifier.automationFocusHighlight(shape: Shape): Modifier {
-    if (!LocalAutomationTvControls.current) return this
+    if (!LocalAutomationTvControls.current && !LocalFireForm.current) return this
     var focused by remember { mutableStateOf(false) }
+    if (LocalFireForm.current) return this.onFocusChanged { focused = it.isFocused }.fireFormRow(focused)
     return this
         .onFocusChanged { focused = it.isFocused }
         .zIndex(if (focused) 1f else 0f)
@@ -67,7 +70,7 @@ internal fun Button(
     colors: ButtonColors = ButtonDefaults.buttonColors(),
     content: @Composable RowScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(percent = 50)
+    val shape = if (LocalFireForm.current) RoundedCornerShape(6.dp) else RoundedCornerShape(percent = 50)
     MaterialButton(
         onClick = onClick,
         modifier = modifier.automationFocusHighlight(shape),
@@ -86,7 +89,7 @@ internal fun OutlinedButton(
     colors: ButtonColors = ButtonDefaults.outlinedButtonColors(),
     content: @Composable RowScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(percent = 50)
+    val shape = if (LocalFireForm.current) RoundedCornerShape(6.dp) else RoundedCornerShape(percent = 50)
     MaterialOutlinedButton(
         onClick = onClick,
         modifier = modifier.automationFocusHighlight(shape),
@@ -104,7 +107,7 @@ internal fun TextButton(
     enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(percent = 50)
+    val shape = if (LocalFireForm.current) RoundedCornerShape(6.dp) else RoundedCornerShape(percent = 50)
     MaterialTextButton(
         onClick = onClick,
         modifier = modifier.automationFocusHighlight(shape),

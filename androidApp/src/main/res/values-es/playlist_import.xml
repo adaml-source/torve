@@ -1,0 +1,4 @@
+<resources>
+    <string name="error_playlist_too_large">El límite es de 50.000 líneas y 32 MiB. Divide la lista e inténtalo de nuevo.</string>
+    <string name="error_playlist_invalid">La lista está vacía, incompleta o no es compatible. Comprueba el enlace e inténtalo de nuevo.</string>
+</resources>

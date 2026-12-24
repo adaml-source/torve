@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.torve.android.tv.components.LocalFireForm
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -165,7 +166,7 @@ fun TvWatchStatsScreen(
                 ),
             ),
     ) {
-        Box(
+        if (!LocalFireForm.current) Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
@@ -183,7 +184,8 @@ fun TvWatchStatsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 64.dp, top = 36.dp, end = 64.dp, bottom = 24.dp),
+                .then(if (LocalFireForm.current) Modifier.padding(horizontal = 32.dp, vertical = 18.dp)
+                    else Modifier.padding(start = 64.dp, top = 36.dp, end = 64.dp, bottom = 24.dp)),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             TvWatchStatsDashboard(
@@ -470,6 +472,10 @@ private fun TvWatchStatsDashboardFrame(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    if (LocalFireForm.current) {
+        Box(modifier) { content() }
+        return
+    }
     val shape = RoundedCornerShape(30.dp)
     Box(
         modifier = modifier

@@ -212,7 +212,7 @@ data class SyncWatchStateLatestResponse(
     @SerialName("reported_at")
     val reportedAt: String,
     @SerialName("device_id")
-    val deviceId: String,
+    val deviceId: String? = null,
 )
 
 @Serializable

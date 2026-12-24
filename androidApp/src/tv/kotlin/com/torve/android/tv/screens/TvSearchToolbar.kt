@@ -134,7 +134,18 @@ internal fun TvSearchToolbar(
             searchOpen = true
         }
     }
-    Row(Modifier.fillMaxWidth().height(44.dp).testTag("search_toolbar"),
+    if (fireSearch) {
+        FireSearchToolbar(query, filterType, activeFilterCount, searchRequester, clearRequester,
+            allRequester, movieRequester, tvRequester, filtersRequester, sizeRequester, railRequester, onMoveDown,
+            onFocus = { target ->
+                if (target === searchRequester) controller.markFocused(searchTarget)
+                if (target === sizeRequester) controller.markFocused(viewTarget)
+                onContentFocused(target)
+            },
+            onSearch = { controller.captureOrigin(searchTarget, reason = "search_query_open"); searchOpen = true },
+            onClear = { onQueryCommitted("") }, onScope = onFilterTypeChange, onFilters = onOpenFilters,
+            onView = { controller.captureOrigin(viewTarget, reason = "search_view_open"); viewOpen = true })
+    } else Row(Modifier.fillMaxWidth().height(44.dp).testTag("search_toolbar"),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         TvSearchToolbarButton(
             label = localizedUiText(query.ifBlank { "Search" }), icon = true,
@@ -188,7 +199,8 @@ internal fun TvSearchToolbar(
             onToggleAi = onToggleAi, onDismiss = ::dismiss, suggestTitles = suggestTitles)
     }
     if (viewOpen) {
-        TvSearchViewPopup(density, onSelect = { onDensityChange(it); dismiss() }, onDismiss = ::dismiss)
+        if (fireSearch) FireSearchView(density, { onDensityChange(it); dismiss() }, ::dismiss)
+        else TvSearchViewPopup(density, onSelect = { onDensityChange(it); dismiss() }, onDismiss = ::dismiss)
     }
 }
 
@@ -204,7 +216,12 @@ internal fun TvSearchToolbarButton(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    Row(modifier.height(44.dp).tvGlassControl(focused, selected, enabled = enabled, cornerRadius = 10.dp)
+    val surface = if (fireSearch) {
+        val shape = RoundedCornerShape(7.dp)
+        Modifier.background(if (focused) androidx.compose.ui.graphics.Color(0xFF302A1D) else Gunmetal, shape)
+            .then(if (focused) Modifier.border(1.5.dp, liveGold, shape) else Modifier)
+    } else Modifier.tvGlassControl(focused, selected, enabled = enabled, cornerRadius = 10.dp)
+    Row(modifier.height(44.dp).then(surface)
         .semantics { this.selected = selected }
         .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
         .onPreviewKeyEvent { event ->
@@ -244,11 +261,12 @@ internal fun TvSearchQueryPopup(
     LaunchedEffect(draft, aiMode) {
         val text = draft.trim()
         if (aiMode || text.length < 2) return@LaunchedEffect
-        delay(250)
+        delay(if (fireSearch) 190 else 250)
         try {
             withTimeoutOrNull(2_500) {
                 suggestionSource(text).collect { items ->
-                    suggestions = mergeTvTitleSearch(text, emptyList(), items).take(4)
+                    suggestions = if (fireSearch) items.distinctBy { it.title.trim().lowercase() }.take(4)
+                        else mergeTvTitleSearch(text, emptyList(), items).take(4)
                 }
             }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { suggestions = emptyList() }
@@ -274,17 +292,21 @@ internal fun TvSearchQueryPopup(
         }
     }
     TvSearchPopup(input, onDismiss) {
-        Text(localizedUiText("Search"), color = Snow, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        Text(localizedUiText(if (aiMode) "Describe what you would like to watch" else "Find a movie or show by title"),
-            color = Silver, style = MaterialTheme.typography.bodyMedium)
-        TvSearchCompactInput(draft, { draft = it }, localizedUiText("Enter a title or description"),
-            onMoveDown = { firstChoice.requestFocus(); true }, restingFocusRequester = input,
-            modifier = Modifier.testTag("search_query_input").fillMaxWidth().height(48.dp).background(Gunmetal, RoundedCornerShape(10.dp))
-                .focusRequester(input).focusProperties {
-                    down = firstChoice
-                    right = if (firstRecent != null) clear else if (hasAiKey) mode else cancel
-                },
-            onSubmit = { onSubmit(draft.trim()) })
+        if (fireSearch) {
+            FireSearchEditor(draft, { draft = it }, input, firstChoice) { onSubmit(draft.trim()) }
+        } else {
+            Text(localizedUiText("Search"), color = Snow, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text(localizedUiText(if (aiMode) "Describe what you would like to watch" else "Find a movie or show by title"),
+                color = Silver, style = MaterialTheme.typography.bodyMedium)
+            TvSearchCompactInput(draft, { draft = it }, localizedUiText("Enter a title or description"),
+                onMoveDown = { firstChoice.requestFocus(); true }, restingFocusRequester = input,
+                modifier = Modifier.testTag("search_query_input").fillMaxWidth().height(48.dp).background(Gunmetal, RoundedCornerShape(10.dp))
+                    .focusRequester(input).focusProperties {
+                        down = firstChoice
+                        right = if (firstRecent != null) clear else if (hasAiKey) mode else cancel
+                    },
+                onSubmit = { onSubmit(draft.trim()) })
+        }
         if (suggestions.isNotEmpty()) {
             Text(localizedUiText("Suggestions"), color = Silver, style = MaterialTheme.typography.labelLarge)
             Column(Modifier.fillMaxWidth().heightIn(max = 174.dp).verticalScroll(rememberScrollState()),
@@ -414,10 +436,12 @@ internal fun TvSearchPopup(initialRequester: FocusRequester, onDismiss: () -> Un
                     Key.Back, Key.Escape -> { if (event.type == KeyEventType.KeyUp) onDismiss(); true }
                     else -> false
                 }
-            }, contentAlignment = Alignment.Center) {
+            }, contentAlignment = if (fireSearch) Alignment.TopCenter else Alignment.Center) {
             if (framed) {
                 Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                    .background(Charcoal).border(1.dp, Steel, RoundedCornerShape(16.dp)).padding(20.dp),
+                    .background(Charcoal).border(1.dp, Steel, RoundedCornerShape(16.dp))
+                    .then(if (fireSearch) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                    .padding(if (fireSearch) 14.dp else 20.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp), content = { content() })
             } else content()
         }

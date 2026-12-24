@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.torve.android.tv.components.LocalFireForm
+import com.torve.android.tv.components.fireFormRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
@@ -146,12 +148,14 @@ internal fun TvStatsFocusCard(
 
     Column(
         modifier = modifier
-            .background(background, shape)
-            .border(
-                width = if (focused) 1.5.dp else 1.dp,
-                color = borderColor,
-                shape = shape,
-            )
+            .then(if (LocalFireForm.current) Modifier.background(Color(0xFF161920), RoundedCornerShape(6.dp))
+                .fireFormRow(focused, selected) else Modifier
+                .background(background, shape)
+                .border(
+                    width = if (focused) 1.5.dp else 1.dp,
+                    color = borderColor,
+                    shape = shape,
+                ))
             .focusProperties {
                 left?.let { this.left = it }
                 right?.let { this.right = it }
@@ -309,8 +313,10 @@ internal fun TvStatsPill(
         modifier = modifier
             .height(36.dp)
             .widthIn(min = 58.dp)
-            .background(backgroundColor, shape)
-            .border(if (focused) 1.5.dp else 1.dp, borderColor, shape)
+            .then(if (LocalFireForm.current) Modifier.background(Color(0xFF161920), RoundedCornerShape(6.dp))
+                .fireFormRow(focused, selected) else Modifier
+                .background(backgroundColor, shape)
+                .border(if (focused) 1.5.dp else 1.dp, borderColor, shape))
             .focusProperties {
                 left?.let { this.left = it }
                 right?.let { this.right = it }

@@ -27,6 +27,10 @@ internal fun TvExtensionSearchFilterDialog(
     apply: (TvExtensionSearchFilters) -> Unit,
     dismiss: () -> Unit,
 ) {
+    if (fireSearch) {
+        FireExtensionFilters(filters, genres, apply, dismiss)
+        return
+    }
     var draft by remember { mutableStateOf(filters) }
     var picker by remember { mutableStateOf<TvSettingsChoice?>(null) }
     val rows = remember { List(8) { FocusRequester() } }

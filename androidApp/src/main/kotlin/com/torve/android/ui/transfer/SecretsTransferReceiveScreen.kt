@@ -193,6 +193,8 @@ fun SecretsTransferReceiveScreen(
                         scope.launch {
                             try {
                                 val koin = org.koin.java.KoinJavaComponent.getKoin()
+                                val askedPlaylist = koin.get<com.torve.presentation.channels.ChannelsViewModel>()
+                                    .askCountriesBeforeRefresh()
                                 runCatching {
                                     koin.get<com.torve.presentation.session.AccountSessionCoordinator>()
                                         .refreshAccountDataAfterCredentialTransfer()
@@ -208,7 +210,7 @@ fun SecretsTransferReceiveScreen(
                                 runCatching {
                                     koin.get<com.torve.presentation.watchlist.WatchlistViewModel>().loadWatchlist()
                                 }
-                                PostSignInRefresh.enqueueContentWarmupAfterAccountActivation(context)
+                                PostSignInRefresh.enqueueContentWarmupAfterAccountActivation(context, askedPlaylist)
                             } finally {
                                 fullRefreshStarted = false
                             }

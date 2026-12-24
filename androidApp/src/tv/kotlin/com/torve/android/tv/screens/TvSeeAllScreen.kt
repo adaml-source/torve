@@ -1,5 +1,6 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.ScreenPart
 import com.torve.android.tv.components.tvPosterLeftBoundary
 
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
@@ -450,7 +451,26 @@ internal fun TvSeeAllScreen(
             )
         }
     }
-    val renderedItems = displayedItems
+    // Group after filtering. The original items still carry each episode's navigation ID.
+    val schedule = remember(railKey, displayedItems) {
+        if (railKey.startsWith("upcoming_schedule")) scheduleGroups(displayedItems) else emptyMap()
+    }
+    val renderedItems = remember(displayedItems, schedule) {
+        if (schedule.isEmpty()) displayedItems else schedule.values.map { it.first() }
+    }
+    var selectedSchedule by remember(railKey, settingsState.personalDataUserId) { mutableStateOf<String?>(null) }
+    fun openItem(item: MediaItem) {
+        val key = item.scheduleKey()
+        if ((schedule[key]?.size ?: 0) > 1) selectedSchedule = key else onMediaClick(item)
+    }
+    selectedSchedule?.let { key ->
+        schedule[key]?.let { episodes ->
+            ScheduleDialog(episodes, { selectedSchedule = null }) { episode ->
+                selectedSchedule = null
+                onMediaClick(episode)
+            }
+        }
+    }
     var initialFocusHandled by remember(railKey, mediaType) { mutableStateOf(false) }
     var focusedMediaItem by remember { mutableStateOf<MediaItem?>(null) }
     val enrichedSeeAllItemsByKey = remember(railKey, mediaType) { mutableStateMapOf<String, MediaItem>() }
@@ -1080,6 +1100,8 @@ internal fun TvSeeAllScreen(
         }
     }
 
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     LaunchedEffect(railKey, mediaType, providerQuerySignature, catalogQuerySignature, customSection,
         watchlist?.items, watchlist?.isLoading,
         currentContinuing?.upNext, currentContinuing?.hiddenContinueWatchingKeys) {
@@ -1382,6 +1404,8 @@ internal fun TvSeeAllScreen(
         delay(450L)
         backgroundMediaItem = requestedBackgroundItem
     }
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     val cinematicBackgroundUrl = (backgroundMediaItem ?: renderedItems.firstOrNull())
         ?.let { it.backdropUrl?.takeIf { url -> url.isNotBlank() } ?: it.posterUrl?.takeIf { url -> url.isNotBlank() } }
 
@@ -1864,7 +1888,7 @@ internal fun TvSeeAllScreen(
                             focusedMediaItem = item; lastFocusedIndex = index; lastFocusedKey = item.seeAllStableKey()
                             posterBackTargetsFilters = isProviderSearchRail
                             if (showFilters) showFilters = false
-                        }, onClick = onMediaClick)
+                        }, onClick = ::openItem)
                 } else
                 Row(
                     modifier = Modifier
@@ -1930,6 +1954,7 @@ internal fun TvSeeAllScreen(
 
                             SeeAllPosterCard(
                                 item = item,
+                                scheduleCount = schedule[item.scheduleKey()]?.size ?: 0,
                                 showRatings = showPosterRatings,
                                 maxPosterRatings = if (posterColumns >= 5) 1 else 2,
                                 ratingPrefs = settingsState.ratingPrefs,
@@ -1977,7 +2002,7 @@ internal fun TvSeeAllScreen(
                                     focusRestoreController.markFocused(target)
                                     lastFocusedIndex = index
                                     lastFocusedKey = itemKey
-                                    onMediaClick(item)
+                                    openItem(item)
                                 },
                             )
                         }
@@ -2004,6 +2029,8 @@ internal fun TvSeeAllScreen(
     }
     }
 
+    } // ScreenPart
+    } // ScreenPart
 }
 
 private data class TvPersonPanelInfo(
@@ -2332,7 +2359,7 @@ internal fun sortSeeAllItems(
     sortKey: TvSeeAllSortKey,
 ): List<MediaItem> {
     fun MediaItem.latestKnownReleaseDate(): String? =
-        seasons.mapNotNull { it.airDate }.maxOrNull()
+        if (id.startsWith("trakt-calendar:")) releaseDate else seasons.mapNotNull { it.airDate }.maxOrNull()
             ?: releaseDate
             ?: year?.toString()
     fun MediaItem.latestKnownReleaseDateOrHigh(): String =
@@ -2598,17 +2625,60 @@ private fun genreLabelForId(id: Int): String? = when (id) {
     else -> null
 }
 
-private fun MediaItem.upcomingScheduleMetadata(): String? {
+private fun MediaItem.scheduleKey(): String = if (id.startsWith("trakt-calendar:"))
+    "show:" + (tmdbId?.takeIf { it > 0 }?.toString() ?: id.substringAfter(':').substringBefore(':').lowercase())
+else seeAllStableKey()
+
+private val scheduleEpisode = Regex("""^trakt-calendar:.*?:(\d+):(\d+):""")
+internal fun MediaItem.scheduleCode(): String = scheduleEpisode.find(id)?.destructured?.let { (season, episode) ->
+    "S" + season + " E" + episode
+} ?: title
+
+internal fun scheduleGroups(items: List<MediaItem>): Map<String, List<MediaItem>> =
+    items.groupBy { it.scheduleKey() }.mapValues { (_, entries) ->
+        entries.sortedBy { it.releaseDate.orEmpty().ifBlank { "9999" } }
+            .distinctBy { if (scheduleEpisode.containsMatchIn(it.id)) it.scheduleCode() else it.id }
+    }
+
+internal fun MediaItem.upcomingScheduleMetadata(short: Boolean = false): String? {
     if (!id.startsWith("trakt-calendar:")) return null
     val raw = releaseDate?.trim()?.takeIf { it.isNotEmpty() }
         ?: id.split(":", limit = 5).getOrNull(4)?.trim()?.takeIf { it.isNotEmpty() }
         ?: return null
     return runCatching {
-        java.time.ZonedDateTime.parse(raw)
-            .withZoneSameInstant(java.time.ZoneId.systemDefault())
-            .format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy, h:mm a", java.util.Locale.US))
-    }.getOrElse {
-        raw.take(16).replace('T', ' ').removeSuffix("Z").takeIf { it.isNotBlank() }
+        val locale = java.util.Locale.getDefault()
+        val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, if (short) "MMMd" else "EMMMdjm")
+        java.time.ZonedDateTime.parse(raw).withZoneSameInstant(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern(pattern, locale))
+    }.getOrElse { raw.take(if (short) 10 else 16).replace('T', ' ') }
+}
+
+@Composable
+private fun ScheduleDialog(entries: List<MediaItem>, close: () -> Unit, open: (MediaItem) -> Unit) {
+    val first = remember { FocusRequester() }
+    androidx.compose.ui.window.Dialog(onDismissRequest = close) {
+        Column(Modifier.fillMaxWidth().background(Graphite, RoundedCornerShape(18.dp)).padding(20.dp)) {
+            Text(entries.first().title.substringBefore(" - S"), style = MaterialTheme.typography.headlineSmall,
+                color = Snow, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.padding(top = 12.dp).weight(1f, fill = false)) {
+                items(entries.size, key = { entries[it].id }) { index ->
+                    val entry = entries[index]
+                    var focus by remember { mutableStateOf(false) }
+                    val name = entry.title.substringAfter(" - S", "").substringAfter(" - ", "")
+                    Column(Modifier.fillMaxWidth().then(if (index == 0) Modifier.focusRequester(first) else Modifier)
+                        .onFocusChanged { focus = it.isFocused }
+                        .background(if (focus) AmberLight else Color.Transparent, RoundedCornerShape(10.dp))
+                        .clickable { open(entry) }.padding(12.dp)) {
+                        Text(listOf(entry.scheduleCode(), name).filter(String::isNotBlank).joinToString("  ·  "),
+                            color = if (focus) Color.Black else Snow, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        entry.upcomingScheduleMetadata()?.let {
+                            Text(it, color = if (focus) Color.Black else Silver, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+        LaunchedEffect(Unit) { first.requestFocus() }
     }
 }
 
@@ -2700,6 +2770,7 @@ internal fun SeeAllPosterCard(
     onFocused: () -> Unit,
     onClick: () -> Unit,
     onContextMenu: (() -> Unit)? = null,
+    scheduleCount: Int = 0,
 ) {
     if (item.catalogueNotice != null) {
         com.torve.android.ui.community.CatalogueNoticeCard(item, modifier, onFocused)
@@ -2767,6 +2838,16 @@ internal fun SeeAllPosterCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+        if (item.id.startsWith("trakt-calendar:")) {
+            Column(Modifier.align(Alignment.TopStart).padding(6.dp)
+                .background(Color.Black.copy(alpha = .88f), RoundedCornerShape(8.dp)).padding(horizontal = 7.dp, vertical = 4.dp)) {
+                Text(item.scheduleCode() + if (scheduleCount > 1) "  +"+(scheduleCount - 1) else "",
+                    color = AmberLight, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                item.upcomingScheduleMetadata(short = true)?.let {
+                    Text(it, color = Snow, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
         }
         if (showRatings) {
             TvPosterRatingPills(item, ratingPrefs, Modifier.align(Alignment.BottomStart).padding(start = 4.dp, bottom = 8.dp), maxRatings = maxPosterRatings)

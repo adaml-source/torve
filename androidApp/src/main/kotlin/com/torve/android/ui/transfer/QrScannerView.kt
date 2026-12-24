@@ -10,7 +10,6 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -18,7 +17,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -49,8 +47,8 @@ fun cameraPermissionGranted(context: Context): Boolean =
 
 /**
  * CameraX preview with ML Kit barcode analysis. Calls [onQrDetected]
- * with the raw QR-code text the first time a barcode is recognized;
- * the caller is expected to flip a "scanned" flag and stop calling
+ * once with the first value accepted by [decode]. Defaults to raw text.
+ * The caller is expected to flip a "scanned" flag and stop calling
  * this composable.
  *
  * Requires the CAMERA permission to be granted before invocation.
@@ -61,10 +59,14 @@ fun cameraPermissionGranted(context: Context): Boolean =
 fun QrScannerView(
     onQrDetected: (String) -> Unit,
     modifier: Modifier = Modifier,
+    decode: (String) -> String? = { it },
+    onRejected: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val onDetected by rememberUpdatedState(onQrDetected)
+    val decodeCurrent by rememberUpdatedState(decode)
+    val rejectCurrent by rememberUpdatedState(onRejected)
     val executor = remember { Executors.newSingleThreadExecutor() }
     val scanner = remember {
         // TV skips ML Kit's eager ContentProvider at process launch.
@@ -75,10 +77,13 @@ fun QrScannerView(
                 .build(),
         )
     }
-    var alreadyDelivered by remember { mutableStateOf(false) }
+    val delivery = remember { QrDelivery() }
+    val release = remember { mutableStateOf<(() -> Unit)?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
+            delivery.cancel()
+            release.value?.invoke()
             executor.shutdown()
             runCatching { scanner.close() }
         }
@@ -90,6 +95,7 @@ fun QrScannerView(
             val previewView = PreviewView(ctx)
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             cameraProviderFuture.addListener({
+                if (delivery.closed) return@addListener
                 val cameraProvider = cameraProviderFuture.get()
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
@@ -99,7 +105,7 @@ fun QrScannerView(
                     .build()
                 analysis.setAnalyzer(executor) { proxy ->
                     val media = proxy.image
-                    if (media == null || alreadyDelivered) {
+                    if (media == null || delivery.closed) {
                         proxy.close()
                         return@setAnalyzer
                     }
@@ -109,15 +115,14 @@ fun QrScannerView(
                     )
                     scanner.process(image)
                         .addOnSuccessListener { barcodes ->
-                            val first = barcodes.firstNotNullOfOrNull { it.rawValue }
-                            if (first != null && !alreadyDelivered) {
-                                alreadyDelivered = true
-                                onDetected(first)
-                            }
+                            delivery.offer(barcodes.mapNotNull { it.rawValue }, decodeCurrent, rejectCurrent, onDetected)
                         }
                         .addOnCompleteListener { proxy.close() }
                 }
-                cameraProvider.unbindAll()
+                release.value = {
+                    analysis.clearAnalyzer()
+                    cameraProvider.unbind(preview, analysis)
+                }
                 runCatching {
                     cameraProvider.bindToLifecycle(
                         lifecycleOwner,

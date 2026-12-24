@@ -1,5 +1,6 @@
 package com.torve.android.tv.components
 
+import com.torve.android.tv.screens.upcomingScheduleMetadata
 import android.util.Log
 import com.torve.android.tv.withResolvedTvTitle
 import com.torve.android.tv.withFullTvSynopsis
@@ -449,7 +450,10 @@ fun TvBrowsePreviewPanel(
     val imageUrl = item?.backdropUrl?.takeIf { it.isNotBlank() }
         ?: item?.posterUrl?.takeIf { it.isNotBlank() }
     val overviewScrollState = rememberScrollState()
-    val overview = item?.overview?.takeIf { it.isNotBlank() }
+    val overview = if (sourceItem != null && sourceItem.id.startsWith("trakt-calendar:")) {
+        listOfNotNull(sourceItem.title.substringAfter(" - ", sourceItem.title),
+            sourceItem.upcomingScheduleMetadata(), item?.overview?.takeIf { it.isNotBlank() }).joinToString("\n\n")
+    } else item?.overview?.takeIf { it.isNotBlank() }
     LaunchedEffect(sourceKey, overview) {
         overviewScrollState.scrollTo(0)
         if (overview.isNullOrBlank()) return@LaunchedEffect

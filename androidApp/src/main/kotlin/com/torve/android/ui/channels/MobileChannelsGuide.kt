@@ -58,7 +58,7 @@ internal fun MobileChannelsGuide(
         }
         if (channels.isNotEmpty()) {
             ChannelsGuideContent(channels, state.guideProgrammes, false, onChannelPlay,
-                modifier = Modifier.weight(1f))
+                modifier = Modifier.weight(1f), returnGroup = state.selectedGroup.orEmpty())
         } else if (!loading && state.guideError == null && state.epgState !is EpgState.Error) {
             Text(stringResource(R.string.tv_iptv_no_channels_in_group), Modifier.padding(16.dp),
                 color = Torve.colors.textSecondary)

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
@@ -40,7 +41,10 @@ import com.torve.android.ui.theme.Graphite
 import com.torve.android.ui.theme.Gunmetal
 import com.torve.android.ui.theme.Snow
 import com.torve.android.ui.theme.Torve
+import com.torve.android.player.AndroidSourceTrackInspector
 import com.torve.data.addon.ParsedStream
+import com.torve.data.addon.SourceTrackLanguagePolicy
+import com.torve.data.addon.playbackFileKey
 import com.torve.domain.model.MediaRatings
 import com.torve.domain.model.RatingDisplayPrefs
 import com.torve.domain.model.RatingSource
@@ -49,13 +53,14 @@ import com.torve.domain.model.StartupCandidate
 import com.torve.domain.player.StartupPlaybackPolicy
 import com.torve.presentation.detail.PlaybackStartupPhase
 import com.torve.presentation.detail.PlaybackStartupStatus
+import org.koin.compose.koinInject
 
 internal data class DetailPlaybackOptionGroup(
     @StringRes val titleRes: Int,
     val items: List<ParsedStream>,
 )
 
-private data class DetailPlaybackSummary(
+internal data class DetailPlaybackSummary(
     val total: Int,
     val readyNow: Int,
     val fastStart: Int,
@@ -68,16 +73,17 @@ private data class DetailPlaybackSummary(
 internal fun groupPlaybackOptionStreams(
     streams: List<ParsedStream>,
     startupCandidates: List<StartupCandidate> = emptyList(),
+    canRecommend: (ParsedStream) -> Boolean = { true },
 ): List<DetailPlaybackOptionGroup> {
     val startupCandidateMap = startupCandidates.associateBy { it.streamKey }
     val fastStartKeys = StartupPlaybackPolicy.highConfidenceCandidateKeys(startupCandidates)
-    val fastStart = streams.filter { it.streamUiKey() in fastStartKeys }
+    val fastStart = streams.filter { it.streamUiKey() in fastStartKeys && canRecommend(it) }
     val fastStartKeySet = fastStart.mapTo(linkedSetOf()) { it.streamUiKey() }
 
     val bestFit = streams
         .filterNot { it.streamUiKey() in fastStartKeySet }
         .filter { stream ->
-            stream.score >= 70 || startupCandidateMap[stream.streamUiKey()] != null
+            canRecommend(stream) && (stream.score >= 70 || startupCandidateMap[stream.streamUiKey()] != null)
         }
     val bestFitKeys = bestFit.mapTo(linkedSetOf()) { it.streamUiKey() }
 
@@ -124,7 +130,13 @@ internal fun DetailPlaybackReadinessCard(
     isLoadingMoreSources: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val summary = summarizePlaybackOptions(streams, startupCandidates)
+    val inspector = koinInject<AndroidSourceTrackInspector>()
+    val revision by inspector.revision.collectAsState()
+    val summary = remember(streams, startupCandidates, revision, inspector.owner(), inspector.scanningEnabled()) {
+        summarizePlaybackOptions(streams.map(inspector::cached), startupCandidates) {
+            SourceTrackLanguagePolicy.canRecommend(it, inspector.canInspect(it))
+        }
+    }
     val summaryParts = listOfNotNull(
         if (summary.cached > 0) stringResource(R.string.detail_cached_count, summary.cached) else null,
         if (summary.direct > 0) stringResource(R.string.detail_direct_count, summary.direct) else null,
@@ -254,32 +266,25 @@ private fun DetailExperienceBadge(
     )
 }
 
-private fun summarizePlaybackOptions(
+internal fun summarizePlaybackOptions(
     streams: List<ParsedStream>,
     startupCandidates: List<StartupCandidate>,
+    canRecommend: (ParsedStream) -> Boolean,
 ): DetailPlaybackSummary {
-    val fastStartKeys = StartupPlaybackPolicy.highConfidenceCandidateKeys(startupCandidates)
-    val recommendedKeys = streams
-        .filter { it.score >= 85 }
-        .mapTo(linkedSetOf()) { it.streamUiKey() }
-    val readyNow = streams.count { it.isReadyNow() }
-    val cached = streams.count { it.isCached }
-    val direct = streams.count { it.isDirectCandidate() }
-    val fastStart = streams.count { it.streamUiKey() in fastStartKeys }
-    val recommended = recommendedKeys.size
-    val highlightedKeys = linkedSetOf<String>().apply {
-        addAll(fastStartKeys)
-        addAll(recommendedKeys)
-    }
-    val more = (streams.size - highlightedKeys.size).coerceAtLeast(0)
+    val eligible = streams.filter(canRecommend)
+    val groups = groupPlaybackOptionStreams(eligible, startupCandidates)
+    val fastStart = groups.firstOrNull { it.titleRes == R.string.stream_group_fast_start }?.items?.size ?: 0
+    val recommended = groups.firstOrNull {
+        it.titleRes == R.string.stream_group_best_fit || it.titleRes == R.string.stream_group_more_great_matches
+    }?.items?.size ?: 0
     return DetailPlaybackSummary(
         total = streams.size,
-        readyNow = readyNow,
+        readyNow = eligible.count { it.isReadyNow() },
         fastStart = fastStart,
-        cached = cached,
-        direct = direct,
+        cached = streams.count { it.isCached },
+        direct = streams.count { it.isDirectCandidate() },
         recommended = recommended,
-        more = more,
+        more = streams.size - fastStart - recommended,
     )
 }
 
@@ -301,5 +306,8 @@ private fun ParsedStream.isDirectCandidate(): Boolean = directUrl != null
 
 private fun ParsedStream.isReadyNow(): Boolean = isCached || isDirectCandidate()
 
-internal fun ParsedStream.streamUiKey(): String =
-    accelerationMemoryId ?: accelerationSourceKey ?: directUrl ?: magnetUrl ?: infoHash ?: "$addonName|$title|$quality|${source.orEmpty()}"
+internal fun ParsedStream.streamUiKey(): String = playbackFileKey()
+
+// Compose can persist row keys or expose test tags. Never include a direct locator.
+internal fun ParsedStream.streamRowId(): String =
+    java.util.UUID.nameUUIDFromBytes(streamUiKey().toByteArray()).toString()

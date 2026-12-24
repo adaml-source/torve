@@ -103,8 +103,10 @@ object ActivePlaybackState {
         override fun onError(message: String) {
             // Defer removal and release until PlayerEngine finishes dispatching
             // the current listener callback.
+            val owner = retainedEngine ?: return
+            val failedSession = session
             mainHandler.post {
-                if (retainedEngine != null) stopAndClear()
+                if (retainedEngine === owner && session?.url == failedSession?.url && !owner.canRetain()) stopAndClear()
             }
         }
     }
@@ -150,7 +152,8 @@ object ActivePlaybackState {
         val current = session?.takeIf { isLiveSession } ?: return false
         val request = channel.toRetainedLiveRequest()
         if (request.url.isBlank()) return false
-        if (request.headers.isNotEmpty()) engine.setNextRequestHeaders(request.headers)
+        engine.setLivePlaybackContext(channel)
+        engine.setNextRequestHeaders(request.headers)
         engine.play(request.url)
         session = current.copy(
             url = channel.url,
@@ -258,6 +261,8 @@ private fun ExoPlayerEngine.hasActivePlayIntent(stateIsPlaying: Boolean): Boolea
     val player = getExoPlayer()
     return stateIsPlaying || (
         player?.playWhenReady == true &&
+            player.playerError == null &&
+            player.playbackState != androidx.media3.common.Player.STATE_IDLE &&
             player.playbackState != androidx.media3.common.Player.STATE_ENDED
         )
 }

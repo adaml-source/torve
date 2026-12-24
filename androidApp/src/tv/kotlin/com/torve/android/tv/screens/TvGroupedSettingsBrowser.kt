@@ -37,7 +37,16 @@ internal val tvSettingsGroups = listOf(
     SettingsMenuEntry("account", "Account", "Sign-in, profiles and devices", children = listOf(
         SettingsMenuEntry("account_devices", "Account & devices", "Sign-in and paired devices", "account"),
         SettingsMenuEntry("profiles", "Profiles", "Manage your household", "profiles"))),
-    SettingsMenuEntry("connections", "Sources", "Playback, tracking and connected libraries", children = SettingsMenus.sources(tv = true).filterNot { it.id == "lists" } + listOf(
+    SettingsMenuEntry("connections", "Sources", "Playback, tracking and connected libraries", children = SettingsMenus.sources(tv = true).filterNot { it.id == "lists" }.map { group ->
+        // The regular Extensions page keeps all its tabs. Home can enter either
+        // editor directly, using the same fixed sections as the Fire menu.
+        if (group.id != "streaming") group else group.copy(children = group.children.map { item ->
+            if (item.id != "extensions") item else item.copy(children = listOf(
+                SettingsMenuEntry("manifest", "Add extension", action = "manifest"),
+                SettingsMenuEntry("catalogue", "Built-in catalogue", action = "catalogue"),
+            ))
+        })
+    } + listOf(
         SettingsMenuEntry("source_tools", "Additional sources", "Ratings and Kodi devices", children = listOf(
             SettingsMenuEntry("omdb", "OMDb", "Additional ratings and full plots", "OMDb"),
             SettingsMenuEntry("kodi", "Kodi devices", "Connect a Kodi player", "Kodi"))))),
@@ -68,6 +77,9 @@ internal val tvSettingsGroups = listOf(
         SettingsMenuEntry("about", "About & help", "App version and support", "about"))),
 )
 
+internal fun tvSettingsEntry(menu: List<SettingsMenuEntry>, action: String?): SettingsMenuEntry? =
+    if (action == "servers") SettingsMenus.find(menu, action) else SettingsMenus.leafForAction(menu, action)
+
 /** Menu focus previews its section; Right enters it and Back restores the clicked row. */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -77,20 +89,24 @@ internal fun TvGroupedSettingsBrowser(
     openAction: (String) -> Boolean,
     initialAction: String? = null, entryNonce: Int = 0, onInitialActionHandled: () -> Unit = {},
     onInitialBack: (() -> Unit)? = null,
+    fireValue: @Composable (SettingsMenuEntry) -> String = { it.summary },
+    fireToggle: @Composable (SettingsMenuEntry) -> Boolean? = { null },
+    issues: Int = 0, firstIssue: String? = null, issueTitle: String? = null,
     form: @Composable (action: String, first: FocusRequester, categoryFocus: FocusRequester,
         focused: (FocusRequester) -> Unit, openSetting: (String) -> Unit, back: () -> Unit) -> Unit,
 ) {
-    var pageId by rememberSaveable { mutableStateOf(SettingsMenus.leafForAction(tvSettingsGroups, initialAction)?.id ?: "account") }
+    val menu = remember { if (fireSettings) fireSettingsGroups.withFireForms() else tvSettingsGroups }
+    var pageId by rememberSaveable { mutableStateOf(tvSettingsEntry(menu, initialAction)?.id ?: "account") }
     var lastFocusId by rememberSaveable { mutableStateOf("root:account") }
     var focusByPage by rememberSaveable { mutableStateOf<Map<String, String>>(emptyMap()) }
     var history by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var linkedPageId by rememberSaveable { mutableStateOf<String?>(null) }
     val pageState = rememberSaveableStateHolder()
-    val page = SettingsMenus.find(tvSettingsGroups, pageId) ?: tvSettingsGroups.first()
-    val group = tvSettingsGroups.first { it.id == page.id || SettingsMenus.find(it.children, page.id) != null }
+    val page = SettingsMenus.find(menu, pageId) ?: menu.first()
+    val group = menu.first { it.id == page.id || SettingsMenus.find(it.children, page.id) != null }
     val leaf = page.action != null
     val entries = page.children
-    val roots = remember { tvSettingsGroups.associate { it.id to FocusRequester() } }
+    val roots = remember { menu.associate { it.id to FocusRequester() } }
     val rows = remember(pageId) { entries.associate { it.id to FocusRequester() } }
     val first = remember(pageId) { FocusRequester() }
     var lastFormRequester by remember(pageId) { mutableStateOf<FocusRequester?>(null) }
@@ -101,7 +117,7 @@ internal fun TvGroupedSettingsBrowser(
     var pendingFocus by remember { mutableStateOf(!railFocused && (leaf || lastFocusId in rows)) }
     val validEntry = if (leaf) lastFormRequester ?: first else rows[lastFocusId] ?: roots[group.id]!!
     LaunchedEffect(initialAction, entryNonce) {
-        SettingsMenus.leafForAction(tvSettingsGroups, initialAction)?.let {
+        tvSettingsEntry(menu, initialAction)?.let {
             history = emptyList(); pageId = it.id; lastFocusId = ""; pendingFocus = true
             lastFormRequester = null
             linkedPageId = it.id.takeIf { onInitialBack != null }
@@ -110,7 +126,7 @@ internal fun TvGroupedSettingsBrowser(
     }
     LaunchedEffect(isActive, railFocused, initialAction) {
         if (isActive && railFocused && initialAction == null && !pendingFocus) {
-            pageId = tvSettingsGroups.first().id
+            pageId = menu.first().id
             lastFocusId = "root:$pageId"
             history = emptyList()
             linkedPageId = null
@@ -156,12 +172,12 @@ internal fun TvGroupedSettingsBrowser(
             onInitialBack()
             return
         }
-        val parent = previous?.let { SettingsMenus.find(tvSettingsGroups, it) }
-            ?: SettingsMenus.parent(tvSettingsGroups, pageId)
+        val parent = previous?.let { SettingsMenus.find(menu, it) }
+            ?: SettingsMenus.parent(menu, pageId)
         if (parent == null) toRail()
         else {
             if (previous != null) history = history.dropLast(1)
-            if (parent.action == null) focusByPage = focusByPage + (parent.id to pageId)
+            if (parent.action == null && parent.children.any { it.id == pageId }) focusByPage = focusByPage + (parent.id to pageId)
             lastFocusId = focusByPage[parent.id].orEmpty(); pageId = parent.id
             pendingFocus = true
         }
@@ -173,12 +189,12 @@ internal fun TvGroupedSettingsBrowser(
         rows[item.id]?.let(contentFocused)
         if (item.action != null && openAction(item.action)) return
         history = history + pageId
-        pageId = item.id
-        lastFocusId = focusByPage[item.id].orEmpty(); pendingFocus = true
+        pageId = if (item.action == "open_automation") "automation_stack" else item.id
+        lastFocusId = focusByPage[pageId].orEmpty(); pendingFocus = true
     }
     fun openSetting(action: String) {
-        val target = SettingsMenus.leafForAction(tvSettingsGroups, action) ?: return
         if (openAction(action)) return
+        val target = SettingsMenus.leafForAction(menu, action) ?: return
         history = history + pageId
         pageId = target.id; lastFocusId = ""; pendingFocus = true
     }
@@ -204,10 +220,41 @@ internal fun TvGroupedSettingsBrowser(
 
     com.torve.android.tv.components.TvSettingsStyle {
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-    Row(Modifier.fillMaxSize().testTag("settings.grouped").padding(top = 16.dp, end = 24.dp)) {
+    if (fireSettings) {
+        FireSettingsLayout(
+            menu, group, if (page.id == "issue" && issueTitle != null) page.copy(title = issueTitle) else page,
+            entries, roots, rows, entry, validEntry, issues, firstIssue,
+            railFocused && issues > 0 && !pendingFocus && page.id == "account",
+            fireValue, fireToggle, ::open, ::chooseGroup, ::toRail,
+            onRootFocus = { item ->
+                contentOwnedFocus = false
+                expectedRoot = null
+                if (!pendingFocus) previewGroup(item)
+                contentFocused(roots.getValue(item.id))
+            },
+            onItemFocus = { item ->
+                contentOwnedFocus = true
+                lastFocusId = item.id
+                if (focusByPage[pageId] != item.id) focusByPage = focusByPage + (pageId to item.id)
+                contentFocused(rows.getValue(item.id))
+            },
+            onContentFocus = { contentHasFocus = it },
+        ) {
+            pageState.SaveableStateProvider(pageId) {
+                Box(Modifier.fillMaxSize().then(if (entry != null) Modifier.focusRequester(entry) else Modifier)
+                    .focusGroup().testTag("settings.form.$pageId")) {
+                    form(page.action!!, first, roots.getValue(group.id), { requester ->
+                        contentOwnedFocus = true
+                        lastFormRequester = requester
+                        contentFocused(requester)
+                    }, ::openSetting, ::up)
+                }
+            }
+        }
+    } else Row(Modifier.fillMaxSize().testTag("settings.grouped").padding(top = 16.dp, end = 24.dp)) {
         LazyColumn(Modifier.width(204.dp).fillMaxHeight().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item { Text(parityLabel("Settings"), style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(12.dp)) }
-            itemsIndexed(tvSettingsGroups, key = { _, item -> item.id }) { index, item ->
+            itemsIndexed(menu, key = { _, item -> item.id }) { index, item ->
                 var focused by remember { mutableStateOf(false) }
                 val requester = roots.getValue(item.id)
                 Row(verticalAlignment = Alignment.CenterVertically,
@@ -216,8 +263,8 @@ internal fun TvGroupedSettingsBrowser(
                             .then(if (entry != null && validEntry === requester) Modifier.focusRequester(entry) else Modifier)
                             .focusProperties {
                                 left = rail
-                                up = if (index == 0) FocusRequester.Cancel else roots.getValue(tvSettingsGroups[index - 1].id)
-                                down = if (index == tvSettingsGroups.lastIndex) FocusRequester.Cancel else roots.getValue(tvSettingsGroups[index + 1].id)
+                                up = if (index == 0) FocusRequester.Cancel else roots.getValue(menu[index - 1].id)
+                                down = if (index == menu.lastIndex) FocusRequester.Cancel else roots.getValue(menu[index + 1].id)
                             }
                             .onFocusChanged { focused = it.isFocused; if (it.isFocused) {
                                 if (contentOwnedFocus && expectedRoot != item.id) {
@@ -232,8 +279,8 @@ internal fun TvGroupedSettingsBrowser(
                                 if (event.type != KeyEventType.KeyDown) false else when(event.key) {
                                     Key.DirectionRight -> { chooseGroup(item); true }
                                     Key.DirectionLeft -> { toRail(); true }
-                                    Key.DirectionUp -> { expectedRoot = tvSettingsGroups.getOrNull(index - 1)?.id; false }
-                                    Key.DirectionDown -> { expectedRoot = tvSettingsGroups.getOrNull(index + 1)?.id; false }
+                                    Key.DirectionUp -> { expectedRoot = menu.getOrNull(index - 1)?.id; false }
+                                    Key.DirectionDown -> { expectedRoot = menu.getOrNull(index + 1)?.id; false }
                                     else -> false
                                 }
                             }
@@ -259,7 +306,7 @@ internal fun TvGroupedSettingsBrowser(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                     if (page.id != group.id) Text(listOfNotNull(group.title,
-                        SettingsMenus.parent(tvSettingsGroups, pageId)?.takeIf { it.id != group.id }?.title)
+                        SettingsMenus.parent(menu, pageId)?.takeIf { it.id != group.id }?.title)
                         .map { parityLabel(it) }.joinToString(" / "), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(parityLabel(page.title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
                     if (!leaf) Text(parityLabel(page.summary), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)

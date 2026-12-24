@@ -36,7 +36,7 @@ internal fun MobileReplayBrowserContent(
     onEvent: (String) -> Unit, onMore: () -> Unit, modifier: Modifier = Modifier,
 ) {
     val events = remember(state.events, query, site, sport) { state.events.filter {
-        (site.isBlank() || it.websiteId == site) && (sport.isBlank() || it.sport == sport) &&
+        (site.isBlank() || it.websiteId == site) && (sport.isBlank() || ReplayPresentation.sport(it) == sport) &&
             (query.isBlank() || it.title.contains(query.trim(), true) || it.competition.contains(query.trim(), true))
     } }
     var showErrors by remember { mutableStateOf(false) }
@@ -64,7 +64,7 @@ internal fun MobileReplayBrowserContent(
             ReplayChoice(localizedUiText(state.websites.firstOrNull { it.id == site }?.name ?: "All websites"),
                 listOf("" to "All websites") + state.websites.filter { it.enabled }.map { it.id to it.name }, site, onSite,
                 Modifier.weight(1f).testTag("replays.site"))
-            val sports = state.events.map { it.sport }.distinct().sorted()
+            val sports = state.events.map { ReplayPresentation.sport(it) }.filter { it.isNotBlank() }.distinct().sorted()
             if (sports.size > 1 || sport.isNotBlank()) ReplayChoice(localizedUiText(sport.ifBlank { "All sports" }),
                 listOf("" to "All sports") + sports.map { it to it }, sport, onSport,
                 Modifier.weight(1f).testTag("replays.sport"))
@@ -90,17 +90,18 @@ internal fun MobileReplayBrowserContent(
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             if (!state.loading) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MobileGlassOutlinedButton(if (state.enabled) onRefresh else onSettings) { Text(localizedUiText(if (state.enabled) "Try again" else "Website settings")) }
+                if (state.hasMore) TextButton(onClick = onMore) { Text(localizedUiText("Load more replays")) }
                 if (state.error != null) TextButton({ showErrors = true }) { Text(localizedUiText("Website details")) }
             }
         } else LazyVerticalGrid(GridCells.Adaptive(156.dp), Modifier.weight(1f).testTag("replays.grid"),
             contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             items(events, key = { it.id }) { event ->
                 MobileGlassCard(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable { onEvent(event.id) }) {
-                    AsyncImage(event.artwork, event.title, contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9).background(colors.surfaceVariant.copy(alpha = .35f)))
+                    val badges = remember(event) { ReplayPresentation.badges(event, null) }
+                    ReplayCardArtwork(event, badges)
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(event.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                        Text(listOf(event.competition.ifBlank { event.sport }, event.date).filter { it.isNotBlank() }.joinToString(" · "),
+                        if (badges.size != 2) Text(ReplayPresentation.title(event, null), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(listOf(ReplayPresentation.competition(event), replayDate(event.date)).filter { it.isNotBlank() }.joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }

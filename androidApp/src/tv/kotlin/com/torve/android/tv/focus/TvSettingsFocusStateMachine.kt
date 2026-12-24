@@ -78,6 +78,7 @@ internal object TvSettingsItemIds {
     const val LIBRARY_ADD_PLAYLIST = "settings/library/add_playlist"
     const val LIBRARY_REFRESH_CHANNELS = "settings/library/refresh_channels"
     const val LIBRARY_REFRESH_EPG = "settings/library/refresh_epg"
+    const val LIBRARY_COUNTRIES = "settings/library/countries"
     const val LIBRARY_MANAGE_CHANNELS = "settings/library/manage_channels"
     const val LIBRARY_CHANNEL_MANAGER_SHOW_ALL = "settings/library/channel_manager/show_all"
     const val LIBRARY_CHANNEL_MANAGER_HIDE_ALL = "settings/library/channel_manager/hide_all"

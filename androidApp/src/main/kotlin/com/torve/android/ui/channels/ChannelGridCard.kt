@@ -37,6 +37,7 @@ fun ChannelGridCard(
     onPlay: () -> Unit,
     onFavorite: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val channel = enriched.channel
     val displayName = channel.iptvDisplayName()
@@ -50,12 +51,12 @@ fun ChannelGridCard(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier.padding(if (compact) 6.dp else 10.dp),
         ) {
             // Logo
             Box(
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(if (compact) 32.dp else 64.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Torve.colors.inputBackground),
                 contentAlignment = Alignment.Center,
@@ -64,7 +65,7 @@ fun ChannelGridCard(
                     AsyncImage(
                         model = channel.tvgLogo,
                         contentDescription = displayName,
-                        modifier = Modifier.size(64.dp),
+                        modifier = Modifier.size(if (compact) 32.dp else 64.dp),
                         contentScale = ContentScale.Fit,
                     )
                 } else {

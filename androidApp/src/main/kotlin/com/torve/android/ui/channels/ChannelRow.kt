@@ -50,24 +50,27 @@ fun ChannelRow(
     onPlay: () -> Unit,
     onFavorite: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val channel = enriched.channel
     val displayName = channel.iptvDisplayName()
     val hasProgramme = enriched.currentProgramme != null
+    // Let programme text grow past the favourite target at larger font scales.
+    val logoSize = if (compact) 40.dp else 52.dp
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 3.dp)
             .mobileGlassSurface(quiet = true)
             .clickable(onClick = onPlay)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Channel logo — rounded rectangle, not circle
         Box(
             modifier = Modifier
-                .size(52.dp)
+                .size(logoSize)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Torve.colors.inputBackground),
             contentAlignment = Alignment.Center,
@@ -76,7 +79,7 @@ fun ChannelRow(
                 AsyncImage(
                     model = channel.tvgLogo,
                     contentDescription = displayName,
-                    modifier = Modifier.size(52.dp),
+                    modifier = Modifier.size(logoSize),
                     contentScale = ContentScale.Fit,
                 )
             } else {
@@ -170,7 +173,7 @@ fun ChannelRow(
         }
 
         // Favorite button
-        IconButton(onClick = onFavorite, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onFavorite, modifier = Modifier.size(48.dp)) {
             Icon(
                 if (channel.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 contentDescription = stringResource(R.string.channels_favorite_cd),

@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_use_list">Senderliste anzeigen</string>
+    <string name="live_use_grid">Senderraster anzeigen</string>
+    <string name="playlist_check_url">Prüfe die Adresse oder die Zugangsdaten und versuche es erneut.</string>
+</resources>

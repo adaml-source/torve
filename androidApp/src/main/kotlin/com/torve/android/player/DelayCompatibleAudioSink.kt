@@ -9,7 +9,21 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 
 /** Nonzero audio delay requires PCM; keep normal HDMI capabilities at zero. */
 @UnstableApi
-internal class DelayCompatibleAudioSink(sink: AudioSink, private val forcePcm: () -> Boolean) : ForwardingAudioSink(sink) {
+internal class DelayCompatibleAudioSink(
+    sink: AudioSink,
+    private val onPcm: (Boolean) -> Unit,
+    private val forcePcm: () -> Boolean,
+) : ForwardingAudioSink(sink) {
+    override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+        super.configure(inputFormat, specifiedBufferSize, outputChannels)
+        onPcm(inputFormat.sampleMimeType == MimeTypes.AUDIO_RAW)
+    }
+
+    override fun reset() {
+        onPcm(false)
+        super.reset()
+    }
+
     override fun supportsFormat(format: Format): Boolean =
         getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
 

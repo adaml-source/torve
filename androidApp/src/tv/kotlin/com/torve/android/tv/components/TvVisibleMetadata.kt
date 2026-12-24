@@ -56,6 +56,8 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
         // Poster composition already uses the in-memory cells. Coalesce
         // adjacent D-pad moves before touching disk or querying the library.
         delay(300)
+        // Let the focused item's fast path run. Defer adjacent posters while the remote is moving.
+        com.torve.data.replays.BrowseInput.yieldToNavigation()
         val prefs = context.getSharedPreferences("tv_visible_metadata", Context.MODE_PRIVATE)
         val storageKey = "localized_v2:$profileScope".hashCode().toString()
         val saved = disk.items ?: withContext(Dispatchers.IO) {
@@ -70,7 +72,7 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
         val localArtwork = withContext(Dispatchers.IO) { ids.withPersonalDataScope {
             val missing = candidates.map(::withCachedTvBrowsePreviewEnrichment).filter { it.posterUrl.isNullOrBlank() || it.backdropUrl.isNullOrBlank() }
             if (missing.isEmpty()) emptyList() else {
-                val library = koin.get<WatchlistRepository>().getAll()
+                val library = disk.artworkLibrary(ids.currentDataUserId()) { koin.get<WatchlistRepository>().getAll() }
                 val history = koin.get<WatchHistoryRepository>()
                 missing.map { item ->
                     val fromLibrary = tvSavedArtwork(item, library, emptyList())
@@ -85,8 +87,12 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
         // Let focus and cached tiles render first. Rapidly passing a row cancels
         // its work before it joins the bounded network queue.
         delay(600)
-        val enabledAddons = withContext(Dispatchers.IO) { ids.withPersonalDataScope { addons.getEnabledAddons() } }
         supervisorScope {
+            // Most tiles already have a catalogue ID. Avoid scanning every enabled extension
+            // unless at least one of them really needs a metadata lookup.
+            val enabledAddons by lazy {
+                async(Dispatchers.IO) { ids.withPersonalDataScope { addons.getEnabledAddons() } }
+            }
             launch {
                 val ratingTargets = candidates.map(::withCachedTvBrowsePreviewEnrichment).filter {
                     (it.ratings?.hasValueFor(RatingSource.IMDB) != true || it.ratings?.rottenTomatoesScore == null) &&
@@ -94,6 +100,7 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
                 }
                 if (ratingTargets.isNotEmpty()) {
                     for (batch in ratingTargets.chunked(4)) {
+                        com.torve.data.replays.BrowseInput.yieldToNavigation()
                         try {
                             val loaded = withTimeoutOrNull(8_000) { ratings.enrichList(batch, state.mdblistApiKey) }
                             loaded?.forEach { item ->
@@ -139,7 +146,7 @@ internal fun rememberTvVisibleMetadata(items: List<MediaItem>, scope: String, ne
                                 }
                                 if (imdb != null) {
                                     val addonType = if (original.type == MediaType.MOVIE) "movie" else "series"
-                                    for (addon in enabledAddons.filter { "meta" in it.manifest.resources &&
+                                    for (addon in enabledAddons.await().filter { "meta" in it.manifest.resources &&
                                         (it.manifest.types.isEmpty() || addonType in it.manifest.types) }.take(2)) {
                                         val value = client.fetchMeta(addon.manifestUrl.removeSuffix("/manifest.json").trimEnd('/'), addonType, imdb).meta?.toMediaItem()
                                         if (value != null && !value.posterUrl.isNullOrBlank() && value.catalogueNotice == null) return@withContext value
@@ -207,6 +214,24 @@ internal fun rememberTvPosterItem(item: MediaItem, owner: String?, language: Str
 // Composition-local and scoped by profile and language. Never deserialize
 // the same 100–120 titles on every change of the focused card.
 private class TvMetadataSnapshot {
+    // Only a presentation hint. Library membership and actions still read the live repository.
+    private var library: List<com.torve.domain.model.WatchlistItem>? = null
+    private var libraryOwner: String? = null
+    private var lastRead = 0L
+
+    suspend fun artworkLibrary(
+        owner: String?,
+        read: suspend () -> List<com.torve.domain.model.WatchlistItem>,
+    ): List<com.torve.domain.model.WatchlistItem> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (owner != null && owner == libraryOwner && now - lastRead < 30_000L) library?.let { return it }
+        return read().also {
+            library = it
+            libraryOwner = owner
+            lastRead = now
+        }
+    }
+
     var items: List<MediaItem>? = null
     var timestamp: Long = 0L
 }
@@ -261,7 +286,9 @@ internal fun RememberFocusedTvPreviewDetails(item: MediaItem?, screen: String) {
             withContext(Dispatchers.IO) {
                 ids.withPersonalDataScope {
                     if ((current.imdbId ?: current.id.extractImdbIdOrNull()).isNullOrBlank()) {
-                        current = current.withSavedTvPreviewIdentity(org.koin.mp.KoinPlatform.getKoin().get<WatchlistRepository>().getAll())
+                        current = current.withSavedTvPreviewIdentity(disk.artworkLibrary(ids.currentDataUserId()) {
+                            org.koin.mp.KoinPlatform.getKoin().get<WatchlistRepository>().getAll()
+                        })
                     }
                     if (current != original) publish(current)
                     if (state.tmdbCatalogueEnabled || state.tmdbEnrichmentEnabled) {

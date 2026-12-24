@@ -48,12 +48,10 @@ internal fun buildLiveAudioPathLog(snapshot: LiveAudioPathSnapshot): String {
         append(snapshot.surface.storageValue)
         append(" engine=")
         append(snapshot.engineId.storageValue)
-        append(" channel=")
-        append(snapshot.channelName)
         append(" trackCount=")
         append(snapshot.trackCount)
         append(" selectedTrack=")
-        append(snapshot.selectedTrack.toDiagnosticSummary())
+        append(snapshot.selectedTrack != null)
         append(" passthrough=")
         append(snapshot.passthroughEnabled)
         append(" preferSurround=")
@@ -61,17 +59,11 @@ internal fun buildLiveAudioPathLog(snapshot: LiveAudioPathSnapshot): String {
         append(" outputMode=")
         append(snapshot.outputMode.storageValue)
         append(" rememberedHint=")
-        append(snapshot.rememberedHint.toDiagnosticSummary())
+        append(snapshot.rememberedHint != null)
         append(" tuneState=")
         append(snapshot.tuneState.name)
         append(" recoveryMode=")
         append(snapshot.recoveryMode.name)
-        append(" inventory=")
-        append(snapshot.audioTracks.joinToString(separator = " | ") { it.toDiagnosticSummary() }.ifBlank { "none" })
-        if (!snapshot.note.isNullOrBlank()) {
-            append(" note=")
-            append(snapshot.note)
-        }
     }
 }
 

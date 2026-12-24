@@ -2,6 +2,9 @@ package com.torve.android.tv.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import com.torve.android.tv.components.LocalFireForm
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -29,7 +32,7 @@ import kotlinx.coroutines.flow.first
 @Composable
 internal fun TvMediaServerSettings(provider: String, settings: SettingsUiState, model: SettingsViewModel, signIn: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        verticalArrangement = Arrangement.spacedBy(if (LocalFireForm.current) 18.dp else 12.dp)) {
         when (provider) {
             "Jellyfin" -> {
                 JellyfinServerSettings(settings, model)
@@ -60,10 +63,14 @@ private fun TvJellyfinLibrarySettings(settings: SettingsUiState, model: Settings
             returnFocus = null
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(tvSettingsLabel("Jellyfin browsing and account connection"), style = MaterialTheme.typography.titleMedium)
-        Text(tvSettingsLabel(if (settings.jellyfinConnected) "Connected" else "Not connected"),
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(verticalArrangement = Arrangement.spacedBy(if (LocalFireForm.current) 1.dp else 8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = if (LocalFireForm.current) 13.dp else 0.dp, vertical = 6.dp)) {
+            Text(tvSettingsLabel("Jellyfin browsing and account connection"), Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(tvSettingsLabel(if (settings.jellyfinConnected) "Connected" else "Not connected"),
+                style = MaterialTheme.typography.bodyMedium, color = if (settings.jellyfinConnected)
+                    androidx.compose.ui.graphics.Color(0xFF81D9B7) else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         SettingsPaneField(settings.jellyfinServerUrl, model::setJellyfinServerUrl, "Server URL",
             modifier = Modifier.focusRequester(serverField))
         SettingsPaneField(settings.jellyfinApiKey, model::updateJellyfinApiKeyInput, "API key", secure = true)

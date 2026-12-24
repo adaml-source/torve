@@ -1,6 +1,7 @@
 package com.torve.android.update
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -196,6 +197,14 @@ internal object AppUpdateNotifier {
     private const val LAST_NOTIFIED_RELEASE = "last_notified_release"
 
     @Synchronized
+    fun recordTvPrompt(context: Context, update: AvailableAppUpdate) {
+        AppUpdateHandoffStore(context).save(update)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(LAST_NOTIFIED_RELEASE, "${update.version}:${update.versionCode}").apply()
+        NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+    }
+
+    @Synchronized
     fun showSystemNotificationIfNew(context: Context, update: AvailableAppUpdate): Boolean {
         // Persist before creating or launching cross-application intents. This also makes the
         // validated URL recoverable if Torve is killed while Downloader owns the foreground.
@@ -266,7 +275,13 @@ class AppUpdateWorker(
         if (!usesVpsReleaseUpdates(BuildConfig.FLAVOR)) return Result.success()
         val update = AppUpdateChecker.checkForUpdate()
         if (update != null) {
-            AppUpdateNotifier.showSystemNotificationIfNew(applicationContext, update)
+            // The launch worker races the TV root's foreground check. Leave the
+            // prompt to that root, including its Later action, while it is visible.
+            val info = ActivityManager.RunningAppProcessInfo()
+            ActivityManager.getMyMemoryState(info)
+            if (info.importance != ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
+                AppUpdateNotifier.showSystemNotificationIfNew(applicationContext, update)
+            }
         } else {
             AppUpdateDownloader.cleanupInstalledUpdateFiles(applicationContext)
         }

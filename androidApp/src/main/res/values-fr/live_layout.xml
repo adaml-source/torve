@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_use_list">Afficher la liste des chaînes</string>
+    <string name="live_use_grid">Afficher la grille des chaînes</string>
+    <string name="playlist_check_url">Vérifiez le lien ou les identifiants puis réessayez.</string>
+</resources>

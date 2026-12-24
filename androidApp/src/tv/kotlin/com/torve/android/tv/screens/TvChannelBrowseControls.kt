@@ -1,136 +1,60 @@
 package com.torve.android.tv.screens
 
-import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
-
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Surface
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.torve.android.R
-import com.torve.android.ui.theme.Amber
-import com.torve.android.ui.theme.Graphite
-import com.torve.android.ui.theme.Obsidian
-import com.torve.android.ui.theme.Silver
-import com.torve.android.ui.theme.Snow
-import com.torve.android.tv.components.tvLiquidGlass
+import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 import com.torve.domain.model.ChannelPlaylist
 import com.torve.presentation.channels.ChannelsFilterType
 import com.torve.presentation.channels.EpgState
-import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@Composable
-internal fun TvChannelGuideToolbar(
-    showGuide: Boolean,
-    windowStartMs: Long,
-    firstFocusRequester: FocusRequester,
-    dayFocusRequester: FocusRequester,
-    isFocusEnabled: Boolean,
-    onFocused: (FocusRequester) -> Unit,
-    onMoveDown: () -> Unit,
-    onMoveLeft: () -> Unit,
-    onSelectList: () -> Unit,
-    onSelectGuide: () -> Unit,
-    onNow: () -> Unit,
-    onTonight: () -> Unit,
-    onDay: () -> Unit,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val requesters = remember { List(7) { FocusRequester() } }
-    val labels = if (showGuide) {
-        listOf("List", "Guide", "Now", "Tonight", SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(windowStartMs)), "‹", "›")
-    } else listOf("List", "Guide")
-    val actions = listOf(onSelectList, onSelectGuide, onNow, onTonight, onDay, onPrevious, onNext)
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        labels.forEachIndexed { index, label ->
-            val requester = when (index) { 0 -> firstFocusRequester; 4 -> dayFocusRequester; else -> requesters[index] }
-            TvChannelControl(
-                label = label,
-                onClick = actions[index],
-                isSelected = (index == 0 && !showGuide) || (index == 1 && showGuide),
-                modifier = Modifier
-                    .testTag("channels-guide-tool-$index")
-                    .focusRequester(requester)
-                    .focusProperties { canFocus = isFocusEnabled; up = requester }
-                    .onFocusChanged { if (it.isFocused) onFocused(requester) }
-                    .onPreviewKeyEvent { event ->
-                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        when {
-                            event.key == Key.DirectionDown -> { onMoveDown(); true }
-                            event.key == Key.DirectionLeft && index == 0 -> { onMoveLeft(); true }
-                            event.key == Key.DirectionRight && index == labels.lastIndex -> true
-                            else -> false
-                        }
-                    },
-            )
-        }
-    }
+private enum class BrowsePage(val heading: String) {
+    MAIN(""), QUALITY("Quality"), COUNTRY("Country"), EVENTS("Events"), SORT("Sort by"), SOURCE("Channel source")
 }
 
-@Composable
-internal fun TvChannelControl(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, isSelected: Boolean = false) {
-    var focused by remember { mutableStateOf(false) }
-    Surface(
-        onClick = onClick,
-        modifier = modifier.semantics { selected = isSelected }.onFocusChanged { focused = it.isFocused }
-            .tvLiquidGlass(focused, isSelected, cornerRadius = 12.dp, focusScale = 1.02f),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
-    ) {
-        Text(localizedUiText(label), color = Snow, fontSize = 11.sp, lineHeight = 14.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp), maxLines = 1)
-    }
-}
+internal data class BrowseItem(
+    val label: String,
+    val value: String? = null,
+    val page: Enum<*>? = null,
+    val toggle: Boolean? = null,
+    val chosen: Boolean? = null,
+    val divider: Boolean = false,
+    val refresh: Boolean = false,
+    val action: () -> Unit,
+)
 
 @Composable
 internal fun TvChannelBrowseOptions(
+    more: Boolean,
+    contextLabel: String,
+    previews: Boolean, muted: Boolean,
+    onTogglePreviews: () -> Unit, onToggleMute: () -> Unit,
     quality: ChannelsFilterType,
     country: String?,
     countries: List<String>,
@@ -147,93 +71,189 @@ internal fun TvChannelBrowseOptions(
     onShowAdultChannels: (Boolean) -> Unit,
     onPlaylist: (String) -> Unit,
     onRetryGuide: () -> Unit,
-    onSearchChannels: () -> Unit,
     onManageSources: () -> Unit,
     onManageGroups: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var panel by remember { mutableStateOf("main") }
-    val playlistName = playlists.firstOrNull { it.id == selectedPlaylistId }?.name.orEmpty()
-    val adultChannelsLabel = stringResource(R.string.tv_live_show_adult)
-    val options = when (panel) {
-        "countries" -> listOf("All countries" to { onCountry(null); panel = "main" }) + countries.map { code ->
-            "${countryPrimaryLabel(code)} · ${resolveCountryName(code) ?: code}${if (country.equals(code, true)) "  ✓" else ""}" to
-                { onCountry(code); panel = "main" }
+    var page by remember { mutableStateOf(BrowsePage.MAIN) }
+    var origin by remember { mutableStateOf(BrowsePage.MAIN) }
+    val playlistName = playlists.firstOrNull { it.id == selectedPlaylistId }?.name
+    val adultLabel = stringResource(R.string.tv_live_show_adult)
+    val context = remember { contextLabel.ifBlank { playlistName.orEmpty() } }
+    fun open(target: BrowsePage) { origin = target; page = target }
+    fun back() { if (page == BrowsePage.MAIN) onDismiss() else page = BrowsePage.MAIN }
+    fun qualityLabel(q: ChannelsFilterType) = if (q == ChannelsFilterType.ALL) "All qualities" else filterLabel(q)
+    fun countryLabel(code: String?) = if (code == null) "All countries" else resolveCountryName(code) ?: code
+    val entries = when (page) {
+        BrowsePage.QUALITY -> listOf(ChannelsFilterType.ALL, ChannelsFilterType.HD, ChannelsFilterType.FHD, ChannelsFilterType.UHD)
+            .map { q -> BrowseItem(qualityLabel(q), chosen = q == quality) { onQuality(q); back() } }
+        BrowsePage.COUNTRY -> (listOf<String?>(null) + countries.sortedBy { countryLabel(it) }).map { code ->
+            BrowseItem(countryLabel(code), chosen = code.equals(country, true)) { onCountry(code); back() }
         }
-        "sources" -> playlists.map { playlist ->
-            "${playlist.name}${if (playlist.id == selectedPlaylistId) "  ✓" else ""}" to
-                { onPlaylist(playlist.id); onDismiss() }
+        BrowsePage.EVENTS -> TvChannelEventFilter.entries.map { e ->
+            BrowseItem(e.label, chosen = e == eventFilter) { onEvents(e); back() }
         }
-        else -> buildList<Pair<String, () -> Unit>> {
-            add("Quality: ${if (quality == ChannelsFilterType.ALL) "All qualities" else filterLabel(quality)}" to {
-                val values = listOf(ChannelsFilterType.ALL, ChannelsFilterType.HD, ChannelsFilterType.FHD, ChannelsFilterType.UHD)
-                onQuality(values[(values.indexOf(quality).coerceAtLeast(0) + 1) % values.size])
-            })
-            add("Search channels" to onSearchChannels)
-            add("Country: ${country?.let { resolveCountryName(it) ?: it } ?: "All countries"}" to { panel = "countries" })
-            add("Events: ${eventFilter.label}" to { onEvents(TvChannelEventFilter.entries[(eventFilter.ordinal + 1) % TvChannelEventFilter.entries.size]) })
-            add("Sort: ${sort.label}" to { onSort(if (sort == TvChannelBrowseSort.RECOMMENDED) TvChannelBrowseSort.NAME else TvChannelBrowseSort.RECOMMENDED) })
-            add(adultChannelsLabel + (if (showAdultChannels) "  ✓" else "") to {
-                onShowAdultChannels(!showAdultChannels)
-            })
-            if (playlists.size > 1) add("Source: $playlistName" to { panel = "sources" })
-            if (epgState != EpgState.NotConfigured && epgState != EpgState.Loading) add("Refresh programme guide" to { onRetryGuide(); onDismiss() })
-            add("Channel sources & programme guide" to onManageSources)
-            add("Manage channel groups" to onManageGroups)
+        BrowsePage.SORT -> TvChannelBrowseSort.entries.map { order ->
+            BrowseItem(order.label, chosen = order == sort) { onSort(order); back() }
+        }
+        BrowsePage.SOURCE -> playlists.map { source ->
+            BrowseItem(source.name, chosen = source.id == selectedPlaylistId) {
+                if (source.id != selectedPlaylistId) { onPlaylist(source.id); onDismiss() } else back()
+            }
+        }
+        BrowsePage.MAIN -> buildList {
+            if (more) {
+                add(BrowseItem("Channel previews", toggle = previews, action = onTogglePreviews))
+                if (previews) add(BrowseItem("Mute previews", toggle = muted, action = onToggleMute))
+                if (playlists.isNotEmpty()) add(BrowseItem("Channel source", playlistName, BrowsePage.SOURCE,
+                    divider = true) { open(BrowsePage.SOURCE) })
+                if (epgState != EpgState.NotConfigured && epgState != EpgState.Loading)
+                    add(BrowseItem("Refresh guide", refresh = true) { onRetryGuide(); onDismiss() })
+                add(BrowseItem("Manage groups", action = onManageGroups))
+                add(BrowseItem("Sources and guide", action = onManageSources))
+                add(BrowseItem(adultLabel, toggle = showAdultChannels, divider = true) { onShowAdultChannels(!showAdultChannels) })
+            } else {
+                add(BrowseItem("Quality", qualityLabel(quality), BrowsePage.QUALITY) { open(BrowsePage.QUALITY) })
+                add(BrowseItem("Country", countryLabel(country), BrowsePage.COUNTRY) { open(BrowsePage.COUNTRY) })
+                add(BrowseItem("Events", eventFilter.label, BrowsePage.EVENTS) { open(BrowsePage.EVENTS) })
+                add(BrowseItem("Sort by", sort.label, BrowsePage.SORT) { open(BrowsePage.SORT) })
+                add(BrowseItem("Reset filters", divider = true, refresh = true) {
+                    onQuality(ChannelsFilterType.ALL)
+                    onCountry(null)
+                    onEvents(TvChannelEventFilter.ACTIVE)
+                    onSort(TvChannelBrowseSort.RECOMMENDED)
+                })
+            }
         }
     }
-    TvChannelChoiceDialog(
-        title = localizedUiText(when (panel) { "countries" -> "Country"; "sources" -> "Channel source"; else -> "Browse options" }),
-        subtitle = (if (panel == "main") playlistName.takeIf(String::isNotBlank) else null)?.let { localizedUiText(it) },
-        options = options,
-        hint = localizedUiText(if (panel == "main") "Select to change · Back to return to channels" else "Back to browse options"),
-        onDismiss = { if (panel != "main") panel = "main" else onDismiss() },
-    )
+    val root = page == BrowsePage.MAIN
+    val heading = if (!root) page.heading else if (more) "More" else "Filters"
+    BrowsePanel(heading, context, entries, root, entries.indexOfFirst { if (root) it.page == origin else it.chosen == true },
+        onBack = ::back)
 }
 
 @Composable
 internal fun TvChannelGuideDayPicker(nowMs: Long, onDay: (Long?) -> Unit, onDismiss: () -> Unit) {
     val format = remember { SimpleDateFormat("EEE d MMM", Locale.getDefault()) }
-    TvChannelChoiceDialog(
-        title = localizedUiText("Programme guide"),
-        subtitle = localizedUiText("Browse schedules; replay is available where the source supports it."),
-        options = listOf("Now" to { onDay(null) }) + (-2..3).map { offset ->
-            val start = tvGuideDayStart(nowMs, offset)
-            val label = when (offset) { -1 -> "Yesterday"; 0 -> "Today"; 1 -> "Tomorrow"; else -> format.format(Date(start)) }
-            "$label · ${format.format(Date(start))}" to { onDay(start) }
-        },
-        hint = localizedUiText("Back to return to the guide"),
-        onDismiss = onDismiss,
-    )
+    val choices = listOf(BrowseItem("Now", chosen = true) { onDay(null) }) + (-2..3).map { offset ->
+        val start = tvGuideDayStart(nowMs, offset)
+        val day = format.format(Date(start))
+        val label = when (offset) { -1 -> "Yesterday"; 0 -> "Today"; 1 -> "Tomorrow"; else -> day }
+        BrowseItem(label, day.takeUnless { it == label }, chosen = false) { onDay(start) }
+    }
+    BrowsePanel("Date", localizedUiText("Programme guide"), choices, true, 0, onBack = onDismiss)
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-internal fun TvChannelChoiceDialog(
-    title: String,
-    options: List<Pair<String, () -> Unit>>,
-    onDismiss: () -> Unit,
-    subtitle: String? = null,
-    hint: String = "Back to close",
-) {
-    val firstFocus = remember { FocusRequester() }
-    BackHandler(onBack = onDismiss)
-    LaunchedEffect(title) { delay(60); runCatching { firstFocus.requestFocus() } }
-    Box(Modifier.fillMaxSize().background(Obsidian.copy(alpha = 0.64f)), contentAlignment = Alignment.Center) {
-        Column(Modifier.width(480.dp).heightIn(max = 460.dp)
-            .tvLiquidGlass(cornerRadius = 24.dp, baseTint = Graphite.copy(alpha = .94f))
-            .focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()
-            .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, color = Snow, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            subtitle?.let { Text(it, color = Silver, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-            LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                itemsIndexed(options) { index, option ->
-                    TvChannelControl(option.first, option.second, Modifier.fillMaxWidth()
-                        .then(if (index == 0) Modifier.focusRequester(firstFocus).focusProperties { up = firstFocus } else Modifier))
+internal fun BrowsePanel(title: String, context: String, entries: List<BrowseItem>, root: Boolean,
+    initial: Int, compact: Boolean = false, onBack: () -> Unit) {
+    Dialog(onDismissRequest = onBack, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+            key(title) {
+                val start = remember { initial.coerceIn(0, entries.lastIndex.coerceAtLeast(0)) }
+                val first = remember { FocusRequester() }
+                var focusPending by remember { mutableStateOf(true) }
+                var focused by remember { mutableIntStateOf(start) }
+                val state = rememberLazyListState(initialFirstVisibleItemIndex = if (compact && entries.size <= 9) 0 else (start - 3).coerceAtLeast(0))
+                Column(Modifier.width(338.dp).fillMaxHeight().background(Color(0xFF151820))
+                    .onPreviewKeyEvent {
+                        when (it.key) {
+                            Key.DirectionLeft, Key.Menu -> {
+                                if (it.type == KeyEventType.KeyUp) onBack()
+                                true
+                            }
+                            Key.DirectionRight -> {
+                                if (it.type == KeyEventType.KeyUp && entries.getOrNull(focused)?.page != null)
+                                    entries[focused].action()
+                                true
+                            }
+                            else -> false
+                        }
+                    }.padding(horizontal = 19.dp)) {
+                    Spacer(Modifier.height(32.dp))
+                    LiveText(localizedUiText(title), 23, modifier = Modifier.padding(start = 11.dp), bold = true)
+                    Spacer(Modifier.height(7.dp))
+                    LiveText(context, 13, liveGray, Modifier.padding(horizontal = 11.dp))
+                    Spacer(Modifier.height(15.dp))
+                    PanelRule()
+                    Spacer(Modifier.height(9.dp))
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        val limit = if (compact && !root) Modifier.heightIn(max = 351.dp) else Modifier
+                        LazyColumn(Modifier.fillMaxWidth().then(limit), state = state) {
+                            itemsIndexed(entries) { index, item ->
+                                if (item.divider) {
+                                    Spacer(Modifier.height(5.dp))
+                                    PanelRule()
+                                    Spacer(Modifier.height(5.dp))
+                                }
+                                PanelOption(item, if (index == start) Modifier.focusRequester(first) else Modifier, compact) {
+                                    focused = index
+                                }
+                                // A dialog can start its effects before the lazy list attaches this row.
+                                // Request once per page, never when the row scrolls back into view.
+                                if (index == start && focusPending) {
+                                    LaunchedEffect(first) {
+                                        first.requestFocus()
+                                        focusPending = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    PanelRule()
+                    val toggle = entries.getOrNull(focused)?.toggle != null
+                    Row(Modifier.height(60.dp).padding(start = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                        PanelHint("OK", if (toggle) "Toggle" else "Choose")
+                        Spacer(Modifier.width(29.dp))
+                        PanelHint("Back", if (root) "Close" else "Return")
+                    }
                 }
             }
-            Text(hint, color = Silver, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun PanelRule() {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 11.dp).height(1.dp).background(Color(0xFF30343D)))
+}
+
+@Composable
+internal fun PanelHint(key: String, action: String) {
+    val keyLabel = localizedUiText(key)
+    val actionLabel = localizedUiText(action)
+    LiveText(keyLabel, 10, Color.White, Modifier.background(Color(0xFF2C303A), RoundedCornerShape(4.dp))
+        .padding(horizontal = 6.dp, vertical = 2.dp))
+    if (keyLabel != actionLabel && !(key == "Back" && action == "Return")) LiveText(actionLabel, 11, liveGray, Modifier.padding(start = 7.dp))
+}
+
+@Composable
+private fun PanelOption(item: BrowseItem, modifier: Modifier, compact: Boolean, onFocus: () -> Unit) {
+    var active by remember { mutableStateOf(false) }
+    val focusShape = RoundedCornerShape(6.dp)
+    val labelColor = if (active) liveGold else Color(0xFFF4F4F7)
+    val valueColor = if (active) liveGold else liveGray
+    Row(modifier.fillMaxWidth().height(if (compact) 39.dp else 48.dp).padding(vertical = 1.dp)
+        .onFocusChanged { active = it.isFocused; if (active) onFocus() }
+        .then(if (active) Modifier.background(Color(0xFF302A1D), focusShape).border(1.5.dp, liveGold, focusShape) else Modifier)
+        .semantics {
+            item.chosen?.let { selected = it }
+            item.toggle?.let { role = Role.Switch; toggleableState = ToggleableState(it) }
+        }
+        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = item.action)
+        .padding(horizontal = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        LiveText(localizedUiText(item.label), 15, labelColor, Modifier.weight(1f).padding(end = 4.dp), active, 2)
+        item.value?.let { LiveText(localizedUiText(it), 13, valueColor, Modifier.widthIn(max = 132.dp), lines = 2) }
+        when {
+            item.toggle != null -> {
+                Box(Modifier.size(32.dp, 18.dp).background(if (item.toggle) Color(0xFFF1C15C) else Color(0xFF474C57), CircleShape)
+                    .padding(horizontal = 2.dp), contentAlignment = if (item.toggle) Alignment.CenterEnd else Alignment.CenterStart) {
+                    Box(Modifier.size(13.dp).background(if (item.toggle) Color(0xFF221F19) else Color(0xFFDBDEE5), CircleShape))
+                }
+            }
+            item.refresh -> Icon(Icons.Default.Refresh, null, Modifier.size(15.dp), valueColor)
+            item.chosen == true -> Icon(Icons.Default.Check, null, Modifier.size(16.dp), liveGold)
+            item.chosen == null -> Icon(Icons.Default.ChevronRight, null, Modifier.padding(start = 6.dp).size(14.dp), valueColor)
         }
     }
 }

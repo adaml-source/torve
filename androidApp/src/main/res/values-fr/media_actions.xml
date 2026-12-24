@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_browse">Explorer</string>
+    <string name="nav_live_tv">TV en direct</string>
+    <string name="home_minutes_left">Encore %1$d min</string>
+    <string name="detail_download_source">Choisir la source du téléchargement</string>
+    <string name="detail_download_browse_sources">Parcourir les sources des extensions</string>
+    <string name="detail_download_episode">Télécharger S%1$d E%2$d</string>
+    <string name="detail_download_season">Télécharger la saison %1$d</string>
+    <string name="detail_download_show">Télécharger toute la série</string>
+    <string name="detail_download_no_sources">Aucune source de téléchargement disponible.</string>
+    <string name="detail_download_insufficient_space">Espace libre insuffisant.</string>
+    <string name="detail_download_already_saved">Déjà dans les téléchargements.</string>
+    <string name="detail_download_batch_scope">Ajouter les épisodes disponibles via cette extension à la file d’attente.</string>
+    <string name="detail_download_batch_result">%1$d épisodes sur %2$d en attente. Les téléchargements existants sont conservés.</string>
+    <string name="detail_download_preparing">Préparation des téléchargements…</string>
+    <string name="download_delete_active_title">Supprimer les téléchargements incomplets</string>
+    <string name="download_delete_active_desc">Arrêter les téléchargements sélectionnés et supprimer les fichiers incomplets.</string>
+    <string name="download_delete_active_action">Supprimer la sélection (%1$d)</string>
+    <string name="download_active_episode_label">S%1$d E%2$d</string>
+    <string name="tv_home_layout_ai_title_count">%1$d titres prêts à enregistrer</string>
+    <string name="tv_home_layout_ai_ready">Résultats prêts à enregistrer</string>
+    <string name="tv_home_layout_duplicate_custom">Une section utilise déjà ces résultats.</string>
+    <string name="tv_settings_add_playlist_action">Ajouter une playlist</string>
+    <string name="tv_settings_choose_playlist">Choisir une playlist</string>
+    <string name="tv_settings_remove_playlist_action">Supprimer la playlist</string>
+    <string name="tv_settings_remove_playlist_title">Supprimer la playlist %1$s ?</string>
+    <string name="tv_settings_add_epg_source">Ajouter une source EPG</string>
+    <string name="tv_settings_sync_channel_sources">Synchroniser les playlists et les sources EPG</string>
+    <string name="tv_settings_sync_channel_sources_running">Synchronisation des playlists et des sources EPG…</string>
+    <string name="tv_settings_sync_channel_sources_failed">Impossible de synchroniser les playlists et les sources EPG. Réessayez.</string>
+    <string name="tv_settings_no_epg_sources">Aucune source EPG enregistrée</string>
+    <string name="channels_saved_epg_sources">Sources EPG</string>
+    <string name="channels_playlist_guide">Guide TV</string>
+    <string name="channels_use_default_epg">EPG par défaut de la playlist</string>
+    <string name="channels_epg_source_name">Nom de l’EPG</string>
+    <string name="channels_edit_epg_source">Modifier</string>
+    <string name="channels_epg_source_url">URL XMLTV</string>
+    <string name="channels_no_saved_epg_sources">Ajoutez des sources réutilisables dans Sources EPG.</string>
+    <string name="channels_remove_epg_source">Supprimer %1$s ?</string>
+    <string name="channels_remove_epg_from_playlists">La source sera retirée de toutes les playlists qui l’utilisent.</string>
+</resources>

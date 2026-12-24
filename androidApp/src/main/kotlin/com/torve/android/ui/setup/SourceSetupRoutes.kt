@@ -8,7 +8,7 @@ object SourceSetupRoutes {
 
     fun destination(action: String): String = when (action) {
         "usenet_setup" -> USENET
-        "extensions" -> "extensions"
+        "extensions" -> "addon_catalog"
         "Connections" -> "integrations?service=debrid"
         "NzbDAV", "Jellyfin", "Plex", "Emby" -> "integrations?service=${action.lowercase()}"
         else -> error("Unknown source setup action: $action")

@@ -153,9 +153,9 @@ android {
         }
         create("tv") {
             dimension = "formFactor"
-            versionName = "1.9.0"
+            versionName = "1.9.2"
             val tvBaseVersionCode = providers.gradleProperty("torveUpdaterFixtureBaseVersionCode")
-                .orNull?.toIntOrNull() ?: 300
+                .orNull?.toIntOrNull() ?: 317
             versionCode = 20000 + tvBaseVersionCode
             proguardFile("proguard-tv-rules.pro")
         }
@@ -362,6 +362,7 @@ dependencies {
     implementation("com.google.mlkit:text-recognition:16.0.1") // bundled: no Play Services model download on Fire TV
     implementation(libs.coil.compose)
     implementation(libs.coil.network)
+    implementation(libs.coil.svg)
 
     // Activity
     implementation(libs.activity.compose)

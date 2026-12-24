@@ -244,7 +244,7 @@ internal object LiveTvPlaybackProfileStore {
         val resolved = persisted ?: LiveTvPlaybackHeuristics.defaultProfile(channel, playbackContext)
         Log.d(
             tag,
-            "Resolved live TV profile channel=${playbackContext.displayName} " +
+            "Resolved live TV profile " +
                 "sync=${resolved.videoSyncMode} deinterlace=${resolved.deinterlaceMode} " +
                 "cache=${resolved.steadyCacheSecs}s back=${resolved.backBufferMiB}MiB " +
                 "ts=${resolved.likelyTransportStream}",
@@ -266,7 +266,7 @@ internal object LiveTvPlaybackProfileStore {
         saveProfile(context, merged)
         Log.i(
             tag,
-            "Stored live TV profile success channel=${playbackContext.displayName} " +
+            "Stored live TV profile success " +
                 "sync=${merged.videoSyncMode} deinterlace=${merged.deinterlaceMode} " +
                 "interlaced=${merged.interlacedSeen} fps=${merged.frameRateHint ?: -1f}",
         )
@@ -289,8 +289,8 @@ internal object LiveTvPlaybackProfileStore {
         saveProfile(context, merged)
         Log.w(
             tag,
-            "Stored live TV profile issue channel=${playbackContext.displayName} " +
-                "reason=${merged.lastFailureReason ?: "unknown"} sync=${merged.videoSyncMode} " +
+            "Stored live TV profile issue " +
+                "sync=${merged.videoSyncMode} " +
                 "cache=${merged.steadyCacheSecs}s back=${merged.backBufferMiB}MiB failures=${merged.failureCount}",
         )
         return merged

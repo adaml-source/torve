@@ -1,5 +1,7 @@
 package com.torve.android.ui.detail
 
+import com.torve.android.ui.navigation.guestMoviePresentation
+
 import com.torve.android.ui.community.parityLabel as localizedUiText
 
 import androidx.compose.foundation.layout.RowScope
@@ -172,6 +174,7 @@ fun DetailScreen(
     type: String,
     id: Int,
     extensionSeedJson: String? = null,
+    guestExtensionMovie: Boolean = false,
     detailSelection: MediaItem? = null,
     accessTier: AccessTier = AccessTier.FREE,
     onLockedFeatureClick: (PremiumFeature) -> Unit = {},
@@ -182,6 +185,7 @@ fun DetailScreen(
     onSettingsClick: (() -> Unit)? = null,
     onSeerrSetup: (() -> Unit)? = null,
     onDevicesClick: (() -> Unit)? = null,
+    onWatchlistSignIn: (() -> Unit)? = null,
     onCollectionsClick: ((MediaItem) -> Unit)? = null,
     onOpenAddonCatalog: (() -> Unit)? = null,
     onOpenTraktLists: (() -> Unit)? = null,
@@ -208,7 +212,8 @@ fun DetailScreen(
     // background poll).
     com.torve.android.ui.components.LanAvailabilityBootstrap()
     val coroutineScope = rememberCoroutineScope()
-    val state by viewModel.state.collectAsState()
+    val rawDetail by viewModel.state.collectAsState()
+    val state = rawDetail.guestMoviePresentation(guestExtensionMovie)
     var cinematicLogoUrl by remember(type, id) { mutableStateOf<String?>(null) }
     LaunchedEffect(state.mediaItem?.id, state.mediaItem?.logoUrl) {
         val item = state.mediaItem ?: return@LaunchedEffect
@@ -238,6 +243,23 @@ fun DetailScreen(
     var seerrRequestSeason by remember(type, id, settingsState.personalDataUserId, seerrAllowed) { mutableStateOf<Int?>(null) }
     val runtimeFilterFeedbackEnabled = true
     val watchlistState by watchlistViewModel.state.collectAsState()
+    var showWatchlistSignIn by remember(type, id, extensionSeedJson) { mutableStateOf(false) }
+    if (showWatchlistSignIn && onWatchlistSignIn != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showWatchlistSignIn = false },
+            text = { Text(stringResource(R.string.watchlist_sign_in_reason)) },
+            confirmButton = {
+                TextButton(onClick = { showWatchlistSignIn = false; onWatchlistSignIn() }) {
+                    Text(stringResource(R.string.login_sign_in))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWatchlistSignIn = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
     val favoritesState by mediaFavoritesRepository.state.collectAsState()
     val addonState by addonViewModel.state.collectAsState()
     val hasEnabledStreamAddon = remember(addonState.addons) {
@@ -875,7 +897,7 @@ fun DetailScreen(
                             }
 
                             }
-                            if (state.isLoadingStreams || state.isResolving || state.streams.isNotEmpty()) {
+                            if (!state.showStreamPicker && (state.isLoadingStreams || state.isResolving || state.streams.isNotEmpty())) {
                                 Spacer(Modifier.height(10.dp))
                                 DetailPlaybackReadinessCard(
                                     streams = state.streams,
@@ -926,6 +948,8 @@ fun DetailScreen(
                                         onClick = {
                                             if (watchlistEditLocked) {
                                                 onLockedFeatureClick(PremiumFeature.WATCHLIST_EDIT)
+                                            } else if (onWatchlistSignIn != null && users.currentDataUserIdOrNull() == null) {
+                                                showWatchlistSignIn = true
                                             } else {
                                                 state.mediaItem?.let { watchlistViewModel.toggleWatchlist(it) }
                                             }

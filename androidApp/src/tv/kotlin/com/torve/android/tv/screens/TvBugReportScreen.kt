@@ -17,6 +17,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import com.torve.android.tv.components.LocalFireForm
+import com.torve.android.tv.components.fireFormRow
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -129,7 +132,7 @@ fun TvBugReportScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Obsidian)
+            .background(if (LocalFireForm.current) Color(0xFF0B0D12) else Obsidian)
             .padding(56.dp),
     ) {
         Column(
@@ -292,19 +295,20 @@ private fun TvBugReportChoice(
     }
     Column(
         modifier = modifier
-            .background(
-                when {
-                    focused -> Charcoal.copy(alpha = 0.95f)
-                    selected -> Charcoal.copy(alpha = 0.78f)
-                    else -> Charcoal.copy(alpha = 0.45f)
-                },
-                RoundedCornerShape(12.dp),
-            )
-            .border(
-                if (focused || selected) 2.dp else 1.dp,
-                if (focused || selected) Amber else Silver.copy(alpha = 0.16f),
-                RoundedCornerShape(12.dp),
-            )
+            .then(if (LocalFireForm.current) Modifier.fireFormRow(focused, selected) else Modifier
+                .background(
+                    when {
+                        focused -> Charcoal.copy(alpha = 0.95f)
+                        selected -> Charcoal.copy(alpha = 0.78f)
+                        else -> Charcoal.copy(alpha = 0.45f)
+                    },
+                    RoundedCornerShape(12.dp),
+                )
+                .border(
+                    if (focused || selected) 2.dp else 1.dp,
+                    if (focused || selected) Amber else Silver.copy(alpha = 0.16f),
+                    RoundedCornerShape(12.dp),
+                ))
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .focusRequester(requester)
             .onFocusChanged { focused = it.isFocused }
@@ -349,8 +353,9 @@ private fun TvBugReportAction(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (focused) Charcoal.copy(alpha = 0.9f) else Charcoal.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-            .border(if (focused) 2.dp else 1.dp, if (focused) Amber else Silver.copy(alpha = 0.18f), RoundedCornerShape(14.dp))
+            .then(if (LocalFireForm.current) Modifier.fireFormRow(focused) else Modifier
+                .background(if (focused) Charcoal.copy(alpha = 0.9f) else Charcoal.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                .border(if (focused) 2.dp else 1.dp, if (focused) Amber else Silver.copy(alpha = 0.18f), RoundedCornerShape(14.dp)))
             .padding(horizontal = 22.dp, vertical = 18.dp)
             .focusRequester(requester)
             .onFocusChanged { focused = it.isFocused }

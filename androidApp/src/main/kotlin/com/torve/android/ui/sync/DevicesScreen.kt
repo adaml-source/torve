@@ -35,7 +35,6 @@ import androidx.compose.ui.unit.dp
 import com.torve.android.sync.SyncCoordinator
 import com.torve.android.sync.model.SecureChannelState
 import com.torve.android.sync.model.SyncDeviceDto
-import com.torve.android.ui.transfer.QrScannerView
 import com.torve.android.ui.transfer.cameraPermissionGranted
 import com.torve.android.ui.transfer.deviceHasAnyCamera
 import com.torve.domain.sync.SyncRepository
@@ -46,7 +45,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import com.torve.android.R
-import com.torve.presentation.pairing.TvPairingSignInViewModel
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -139,20 +137,15 @@ fun DevicesScreen(
                                 .aspectRatio(1f)
                                 .clip(RoundedCornerShape(16.dp)),
                         ) {
-                            QrScannerView(
-                                onQrDetected = { payload ->
-                                    val code = TvPairingSignInViewModel
-                                        .extractCodeFromQrPayload(payload)
-                                    if (code != null) {
-                                        scannerOpen = false
-                                        syncCoordinator.claimTvSigninCode(
-                                            code = code,
-                                            onDeviceLimitReached = onDeviceLimitReached,
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                            TvSignInScanner { code ->
+                                if (scannerOpen) {
+                                    scannerOpen = false
+                                    syncCoordinator.claimTvSigninCode(
+                                        code = code,
+                                        onDeviceLimitReached = onDeviceLimitReached,
+                                    )
+                                }
+                            }
                         }
                         OutlinedButton(
                             onClick = { scannerOpen = false },

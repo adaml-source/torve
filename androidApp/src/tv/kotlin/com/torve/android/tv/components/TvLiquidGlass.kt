@@ -35,6 +35,7 @@ internal fun Modifier.tvLiquidGlass(
     baseTint: Color = Color.Transparent,
     reduceMotion: Boolean = rememberTvReduceMotionPreference(),
 ): Modifier {
+    if (LocalFireForm.current) return this.fireFormRow(focused, selected)
     val settings = LocalTvSettingsStyle.current
     val targetLight = if (focused) 1f else 0f
     val focusLight by if (reduceMotion) rememberUpdatedState(targetLight) else animateFloatAsState(

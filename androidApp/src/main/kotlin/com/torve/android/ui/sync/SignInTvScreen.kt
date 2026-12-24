@@ -40,11 +40,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.torve.android.R
 import com.torve.android.sync.SyncCoordinator
-import com.torve.android.ui.transfer.QrScannerView
 import com.torve.android.ui.transfer.cameraPermissionGranted
 import com.torve.android.ui.transfer.deviceHasAnyCamera
 import com.torve.data.auth.AuthClient
-import com.torve.presentation.pairing.TvPairingSignInViewModel
 import org.koin.compose.koinInject
 
 /**
@@ -149,20 +147,15 @@ fun SignInTvScreen(
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(16.dp)),
                     ) {
-                        QrScannerView(
-                            onQrDetected = { payload ->
-                                val code = TvPairingSignInViewModel
-                                    .extractCodeFromQrPayload(payload)
-                                if (code != null) {
-                                    scannerOpen = false
-                                    syncCoordinator.claimTvSigninCode(
-                                        code = code,
-                                        onDeviceLimitReached = onDeviceLimitReached,
-                                    )
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        TvSignInScanner { code ->
+                            if (scannerOpen) {
+                                scannerOpen = false
+                                syncCoordinator.claimTvSigninCode(
+                                    code = code,
+                                    onDeviceLimitReached = onDeviceLimitReached,
+                                )
+                            }
+                        }
                     }
                     OutlinedButton(
                         onClick = { scannerOpen = false },

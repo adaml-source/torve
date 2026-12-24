@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="search_checking_sources">Comprobando fuentes…</string>
+    <string name="search_source_check_failed">Comprobación de fuentes incompleta</string>
+    <string name="search_source_check_recovery">Vuelve a intentarlo o quita el filtro Listo.</string>
+    <string name="picker_language_unconfirmed">Ninguna fuente confirma el idioma. Muestra todos los idiomas solo para esta selección.</string>
+    <string name="picker_language_once">Cualquier idioma esta vez</string>
+    <string name="search_public_catalogue">Catálogo de TMDB</string>
+    <string name="search_in_extensions">Buscar en extensiones</string>
+</resources>

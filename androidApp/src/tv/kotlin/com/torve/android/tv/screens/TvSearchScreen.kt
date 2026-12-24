@@ -1,5 +1,6 @@
 package com.torve.android.tv.screens
 
+import com.torve.android.tv.components.ScreenPart
 import com.torve.android.tv.components.tvPosterLeftBoundary
 
 import com.torve.android.ui.community.parityLabel
@@ -229,7 +230,7 @@ private const val TV_SEARCH_MAX_CANDIDATES = 10_000
 internal const val TV_SEARCH_TOP_RATED_FILTER = -1.0
 internal const val TV_SEARCH_TOP_RATED_MIN_SCORE = 7.0
 internal const val TV_SEARCH_TOP_RATED_MIN_VOTES = 500
-private val TV_SEARCH_IMDB_VOTE_THRESHOLDS = listOf(1_000, 5_000, 10_000, 25_000, 50_000, 100_000)
+internal val TV_SEARCH_IMDB_VOTE_THRESHOLDS = listOf(1_000, 5_000, 10_000, 25_000, 50_000, 100_000)
 private val TV_SEARCH_YEAR_RANGE_STARTS = listOf(2020, 2010, 2000, 1990, 1980, 1970, 0)
 
 private data class TvSearchCandidatePage(
@@ -365,7 +366,7 @@ internal fun TvSearchScreen(
             shouldAutoFocus = shouldAutoFocus, onContentFocused = onContentFocused,
             onFirstContentRequester = onFirstContentRequester, railFocusRequester = railFocusRequester,
             onMediaClick = onMediaClick, onManage = { manage = true }, initialQuery = initialQuery, initialFilterType = initialFilterType,
-            onPosterMenuRequested = posterMenu.open)
+            onPosterMenuRequested = posterMenu.open, screenActive = isScreenActive && !posterMenu.showing)
         return
     }
 
@@ -412,7 +413,16 @@ internal fun TvSearchScreen(
     var selectedRuntimeFilter by remember { mutableStateOf(restoredContentCache?.selectedRuntimeFilter) }
     var selectedLanguageFilter by remember { mutableStateOf(restoredContentCache?.selectedLanguageFilter) }
     var selectedAvailabilityFilter by remember { mutableStateOf(restoredContentCache?.selectedAvailabilityFilter) }
-    var sourceAvailabilityByTmdbId by remember { mutableStateOf<Map<Int, SourceAvailabilityRecord>>(emptyMap()) }
+    val searchOwner = discoveryVisibility.profileOwnerKey()
+    var browseRefreshNonce by remember { mutableStateOf(0) }
+    var availabilityByTitle by remember(query, searchMode, selectedAvailabilityFilter, searchOwner, browseRefreshNonce) {
+        mutableStateOf<Map<Pair<Int, MediaType>, SourceAvailabilityRecord>>(emptyMap())
+    }
+    val readyKeys = if (selectedAvailabilityFilter == TvSearchAvailabilityFilter.READY) {
+        baseResults.mapNotNull { item -> item.tmdbId?.let { it to item.type } }.distinct()
+    } else emptyList()
+    val checkingAvailability = readyKeys.any { it !in availabilityByTitle }
+    val availabilityFailed = readyKeys.any { availabilityByTitle[it]?.probeFailed == true }
     var selectedSort by remember { mutableStateOf(restoredContentCache?.selectedSort ?: TvSearchSort.RELEVANCE) }
     var sortApplyNonce by remember { mutableStateOf(0) }
     var aiResultTitle by remember { mutableStateOf(restoredContentCache?.aiResultTitle) }
@@ -421,8 +431,10 @@ internal fun TvSearchScreen(
     var aiPagingPlan by remember { mutableStateOf(restoredContentCache?.aiPagingPlan) }
     val searchResultLimit = aiPagingPlan?.takeIf { searchMode == SearchMode.AI && it.query == query.trim() }
         ?.resultLimit ?: TV_SEARCH_MAX_RESULTS
-    val visibleResults = remember(results, searchResultLimit, watchedRevision, settingsState.hideWatched) {
-        results.filter { discoveryVisibility.discoveryAllows(it, com.torve.domain.model.ContentAccessContext.DIRECT_SEARCH) }
+    val visibleResults = remember(results, searchResultLimit, watchedRevision, settingsState.hideWatched,
+        selectedAvailabilityFilter, availabilityByTitle) {
+        results.filter { it.matchesTvSearchAvailability(selectedAvailabilityFilter, availabilityByTitle) &&
+            discoveryVisibility.discoveryAllows(it, com.torve.domain.model.ContentAccessContext.DIRECT_SEARCH) }
             .take(searchResultLimit)
     }
     var filtersVisible by rememberSaveable { mutableStateOf(restoredContentCache?.filtersVisible ?: false) }
@@ -446,7 +458,9 @@ internal fun TvSearchScreen(
     }
     val searchActionScope = rememberCoroutineScope()
     var openSearchNonce by remember { mutableStateOf(0) }
-    var browseRefreshNonce by remember { mutableStateOf(0) }
+    var filterOrigin by remember { mutableStateOf<String?>(null) }
+    var gridFocused by remember { mutableStateOf(false) }
+    val trailer = remember(screenId, settingsState.personalDataUserId) { com.torve.android.tv.components.TvPreviewControls() }
     var focusResultsAfterClosingFilters by remember { mutableStateOf(false) }
     var focusCompactFiltersAfterHide by remember { mutableStateOf(false) }
     var focusFirstFilterAfterShow by remember { mutableStateOf(false) }
@@ -501,10 +515,7 @@ internal fun TvSearchScreen(
         val scores = enriched.associateBy { it.tvSearchStableKey() }
         fun MediaItem.withVisibleImdb(): MediaItem {
             val fresh = scores[tvSearchStableKey()] ?: return this
-            val score = fresh.ratings?.imdbScore ?: return this
-            return copy(imdbId = imdbId ?: fresh.imdbId,
-                ratings = (ratings ?: com.torve.domain.model.MediaRatings()).copy(
-                    imdbScore = score, imdbVotes = fresh.ratings?.imdbVotes))
+            return mergeTvSearchEnrichment(this, fresh)
         }
         baseResults = baseResults.map { it.withVisibleImdb() }
         results = results.map { it.withVisibleImdb() }
@@ -527,9 +538,11 @@ internal fun TvSearchScreen(
         }
     }
 
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     fun requestSearchBodyFocus(): Boolean {
-        if (!showFilters && results.isNotEmpty()) {
-            focusedResultKey = null
+        if (!showFilters && visibleResults.isNotEmpty()) {
+            if (!fireSearch) focusedResultKey = null
             resultFocusRequestNonce += 1
             return true
         }
@@ -576,7 +589,8 @@ internal fun TvSearchScreen(
                 .mapNotNull { it.key as? String }
                 .distinct()
                 .ifEmpty { listOf(results.first().tvSearchStableKey()) }
-            for (itemKey in visibleResultKeys) {
+            val preferred = selectedResultKey?.takeIf { fireSearch && it in visibleResultKeys }
+            for (itemKey in (listOfNotNull(preferred) + visibleResultKeys).distinct()) {
                 val requester = resultRequesters[itemKey]
                     ?: firstResultRequester.takeIf { itemKey == results.first().tvSearchStableKey() }
                     ?: continue
@@ -616,7 +630,7 @@ internal fun TvSearchScreen(
             results.firstOrNull { it.tvSearchStableKey() == key }
         } ?: results.firstOrNull()
         selectedResultKey = selectedResult?.tvSearchStableKey()
-        if (focusedKeyWasRemoved && results.isNotEmpty()) {
+        if (focusedKeyWasRemoved && results.isNotEmpty() && !(fireSearch && showFilters)) {
             // A filter/hydration race can legitimately remove a focused row.
             // Keep focus inside the visible grid instead of allowing the root
             // navigation rail's default requester to take ownership.
@@ -625,12 +639,26 @@ internal fun TvSearchScreen(
         }
     }
 
-    // Sorting is an explicit user action. Re-sorting whenever ratings or other
-    // metadata hydrate moves posters underneath the current D-pad focus.
-    val sortingResultKeys = results.map { it.tvSearchStableKey() }.sorted()
-    LaunchedEffect(selectedSort, sortApplyNonce, sortingResultKeys) {
+    // A selected score order follows late enrichment. Request the new visible range before
+    // recomposition can dispose the focused poster. Stable grid keys keep the same node focused.
+    val sortingInputs = results.associate { it.tvSearchStableKey() to (it.ratings to it.rating) }
+    LaunchedEffect(selectedSort, sortApplyNonce, sortingInputs) {
         val sorted = results.sortedForTvSearch(selectedSort)
-        if (sorted != results) results = sorted
+        if (sorted != results) {
+            val focused = focusedResultKey
+            if (gridFocused && focused != null && !showFilters) {
+                val visible = sorted.filter { item -> visibleResults.any { it.tvSearchStableKey() == item.tvSearchStableKey() } }
+                val posters = if (groupMediaTypes) visible.sortedBy { it.type != MediaType.MOVIE } else visible
+                val index = posters.indexOfFirst { it.tvSearchStableKey() == focused }
+                if (index >= 0) {
+                    val destination = gridPositions.getOrNull(index)?.lazyIndex ?: index
+                    if (resultsGridState.layoutInfo.visibleItemsInfo.none { it.index == destination }) {
+                        resultsGridState.requestScrollToItem(destination)
+                    }
+                }
+            }
+            results = sorted
+        }
     }
 
     LaunchedEffect(focusRestoreController.pendingRestore?.restoreToken, results.size) {
@@ -643,8 +671,31 @@ internal fun TvSearchScreen(
     }
 
     val searchWindowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
-    LaunchedEffect(showFilters, focusResultsAfterClosingFilters, searchWindowInfo.isWindowFocused) {
+    LaunchedEffect(showFilters, focusResultsAfterClosingFilters, searchWindowInfo.isWindowFocused, loading) {
         if (showFilters || !focusResultsAfterClosingFilters || !searchWindowInfo.isWindowFocused) return@LaunchedEffect
+        val origin = filterOrigin
+        if (fireSearch && origin != null) {
+            if (loading) return@LaunchedEffect
+            filterOrigin = null
+            focusResultsAfterClosingFilters = false
+            if (gridPosters.isNotEmpty() && error == null) {
+                val index = gridPosters.indexOfFirst { it.tvSearchStableKey() == origin }.coerceAtLeast(0)
+                val target = gridPosters[index].tvSearchStableKey()
+                selectedResultKey = target
+                if (resultsGridState.layoutInfo.visibleItemsInfo.none { it.key == target }) {
+                    resultsGridState.scrollToItem(gridPositions.getOrNull(index)?.lazyIndex ?: index)
+                }
+                // Dialog dismissal can leave the poster focused. Re-requesting it would not
+                // fire another focus event, so never clear that state to hunt through the grid.
+                if (gridFocused && focusedResultKey == target) return@LaunchedEffect
+                repeat(6) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    val requester = resultRequesters[target] ?: return@repeat
+                    runCatching { requester.requestFocus() }
+                    if (focusedResultKey == target && gridFocused) return@LaunchedEffect
+                }
+            }
+        }
         repeat(8) {
             androidx.compose.runtime.withFrameNanos { }
             if (runCatching { filterToggleRequester.requestFocus() }.isSuccess) {
@@ -678,7 +729,7 @@ internal fun TvSearchScreen(
     }
 
     LaunchedEffect(showFilters) {
-        if (showFilters) {
+        if (showFilters && !fireSearch) {
             kotlinx.coroutines.delay(90)
             runCatching { firstFilterRequester.requestFocus() }
         }
@@ -717,7 +768,7 @@ internal fun TvSearchScreen(
                 minImdbVotes = selectedMinImdbVotes,
                 runtimeFilter = selectedRuntimeFilter,
                 availabilityFilter = selectedAvailabilityFilter,
-                sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+                availabilityByTitle = availabilityByTitle,
             )
             results = stableTvSearchProjection(results, filtered, searchResultLimit)
         }
@@ -759,7 +810,7 @@ internal fun TvSearchScreen(
                     minImdbVotes = selectedMinImdbVotes,
                     runtimeFilter = selectedRuntimeFilter,
                     availabilityFilter = selectedAvailabilityFilter,
-                    sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+                    availabilityByTitle = availabilityByTitle,
                 )
                 results = stableTvSearchProjection(results, filtered, searchResultLimit)
             }
@@ -784,7 +835,7 @@ internal fun TvSearchScreen(
     }
     LaunchedEffect(focusedResultEnrichmentKey) {
         val itemKey = focusedResultKey ?: return@LaunchedEffect
-        delay(320)
+        delay(if (fireSearch) 85L else 320L)
         val currentItem = results.firstOrNull { it.tvSearchStableKey() == itemKey }
             ?: return@LaunchedEffect
         if (!currentItem.needsTvSearchPrimaryRatingEnrichment()) return@LaunchedEffect
@@ -795,6 +846,14 @@ internal fun TvSearchScreen(
                     ?: MdbListApi.DEFAULT_API_KEY
             }.getOrDefault(MdbListApi.DEFAULT_API_KEY)
         }
+        if (fireSearch) {
+            val cached = withContext(Dispatchers.IO) { ratingsEnricher.hydrateFromCache(currentItem) }
+            if (cached.ratings != currentItem.ratings) {
+                baseResults = baseResults.map { if (it.tvSearchStableKey() == itemKey) mergeTvSearchEnrichment(it, cached) else it }
+                results = results.map { if (it.tvSearchStableKey() == itemKey) mergeTvSearchEnrichment(it, cached) else it }
+                if (!cached.needsTvSearchPrimaryRatingEnrichment()) return@LaunchedEffect
+            }
+        }
         val enriched = withContext(Dispatchers.IO) {
             ratingsEnricher.enrichList(
                 items = listOf(currentItem),
@@ -803,8 +862,8 @@ internal fun TvSearchScreen(
             ).firstOrNull()
         } ?: return@LaunchedEffect
         if (enriched.ratings == currentItem.ratings) return@LaunchedEffect
-        baseResults = baseResults.map { if (it.tvSearchStableKey() == itemKey) it.copy(ratings = enriched.ratings, imdbId = it.imdbId ?: enriched.imdbId) else it }
-        results = results.map { if (it.tvSearchStableKey() == itemKey) it.copy(ratings = enriched.ratings, imdbId = it.imdbId ?: enriched.imdbId) else it }
+        baseResults = baseResults.map { if (it.tvSearchStableKey() == itemKey) mergeTvSearchEnrichment(it, enriched) else it }
+        results = results.map { if (it.tvSearchStableKey() == itemKey) mergeTvSearchEnrichment(it, enriched) else it }
     }
 
     LaunchedEffect(resultHydrationKey, selectedMinRating, selectedMinImdbVotes) {
@@ -854,7 +913,7 @@ internal fun TvSearchScreen(
                         minImdbVotes = selectedMinImdbVotes,
                         runtimeFilter = selectedRuntimeFilter,
                         availabilityFilter = selectedAvailabilityFilter,
-                        sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+                        availabilityByTitle = availabilityByTitle,
                     )
                 results = stableTvSearchProjection(results, filtered, searchResultLimit)
             }
@@ -864,11 +923,15 @@ internal fun TvSearchScreen(
         }
     }
 
-    BackHandler(enabled = showFilters) {
+    BackHandler(enabled = showFilters && !fireSearch) {
         showFilters = false
         focusResultsAfterClosingFilters = true
     }
-    BackHandler(enabled = onClose != null && !showFilters) {
+    BackHandler(enabled = fireSearch && isScreenActive && gridFocused && !showFilters &&
+        !posterMenu.showing && !trailer.full && searchWindowInfo.isWindowFocused) {
+        inputFocusRequester.requestFocus()
+    }
+    BackHandler(enabled = onClose != null && !showFilters && (!fireSearch || !gridFocused)) {
         if (focusedResultKey != null) {
             focusedResultKey = null
             runCatching { filterToggleRequester.requestFocus() }
@@ -904,7 +967,7 @@ internal fun TvSearchScreen(
         selectedMinImdbVotes,
         selectedRuntimeFilter,
         selectedAvailabilityFilter,
-        sourceAvailabilityByTmdbId,
+        availabilityByTitle,
     ) {
         val filtered = baseResults.filterTvSearchItems(
             genreIds = selectedGenreIds,
@@ -914,7 +977,7 @@ internal fun TvSearchScreen(
             minImdbVotes = selectedMinImdbVotes,
             runtimeFilter = selectedRuntimeFilter,
             availabilityFilter = selectedAvailabilityFilter,
-            sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+            availabilityByTitle = availabilityByTitle,
         )
         results = if (selectedMinRating == TV_SEARCH_TOP_RATED_FILTER) {
             val visibleLimit = maxOf(
@@ -980,21 +1043,20 @@ internal fun TvSearchScreen(
         browseRefreshNonce += 1
     }
 
-    LaunchedEffect(baseResults, selectedAvailabilityFilter) {
-        if (selectedAvailabilityFilter != TvSearchAvailabilityFilter.READY || baseResults.isEmpty()) {
-            return@LaunchedEffect
-        }
-        val lookupItems = baseResults
-            .mapNotNull { item -> item.tmdbId?.let { it to item.type } }
-            .distinctBy { it.first }
-            .filterNot { (tmdbId, _) -> tmdbId in sourceAvailabilityByTmdbId }
-            .take(80)
-        if (lookupItems.isEmpty()) return@LaunchedEffect
-        val records = withContext(Dispatchers.IO) {
-            runCatching { availabilityAggregator.lookupBatch(lookupItems) }.getOrDefault(emptyMap())
-        }
-        if (records.isNotEmpty()) {
-            sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId + records
+    LaunchedEffect(readyKeys, query, searchMode, selectedAvailabilityFilter, searchOwner, browseRefreshNonce) {
+        // Publish bounded batches as they finish. Ratings updates do not restart an identical lookup.
+        for (batch in readyKeys.filterNot { it in availabilityByTitle }.chunked(12)) {
+            val records = try {
+                withContext(Dispatchers.IO) { availabilityAggregator.lookupForSearch(batch) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            if (!isActive || searchOwner != discoveryVisibility.profileOwnerKey()) return@LaunchedEffect
+            availabilityByTitle = availabilityByTitle + batch.associateWith { key ->
+                records[key] ?: SourceAvailabilityRecord(key.first, key.second, emptyList(), probeFailed = true)
+            }
         }
     }
 
@@ -1069,7 +1131,7 @@ internal fun TvSearchScreen(
                     languageFilter = selectedLanguageFilter,
                     availabilityFilter = selectedAvailabilityFilter,
                     regionCode = settingsState.regionCode,
-                    sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+                    availabilityByTitle = availabilityByTitle,
                 )
                 baseResults = batch.candidates
                 results = batch.results
@@ -1091,7 +1153,7 @@ internal fun TvSearchScreen(
                         year = selectedYear, minRating = selectedMinRating,
                         minImdbVotes = selectedMinImdbVotes, runtimeFilter = selectedRuntimeFilter,
                         availabilityFilter = selectedAvailabilityFilter,
-                        sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+                        availabilityByTitle = availabilityByTitle,
                     ).take(TV_SEARCH_MAX_RESULTS)
                     loading = false
                 }
@@ -1099,7 +1161,8 @@ internal fun TvSearchScreen(
                     var initialKeys: Set<String>? = null
                     var pagingInitialized = false
                     searchCanLoadMore = false
-                    metadataRepo.searchTvTitles(tvSearchEffectiveQuery(trimmedQuery, selectedAvailabilityFilter), filterType) { items, page ->
+                    metadataRepo.searchTvTitles(tvSearchEffectiveQuery(trimmedQuery, selectedAvailabilityFilter), filterType,
+                        known = if (fireSearch) visibleResults else null) { items, page ->
                         // Preserve pages the viewer reached while completions were resolving.
                         val appended = initialKeys?.let { keys -> baseResults.filter { it.tvSearchStableKey() !in keys } }.orEmpty()
                         initialKeys = items.map { it.tvSearchStableKey() }.toSet()
@@ -1157,6 +1220,7 @@ internal fun TvSearchScreen(
         selectedRuntimeFilter,
         selectedLanguageFilter,
         selectedAvailabilityFilter,
+        browseRefreshNonce,
     ) {
         if (searchMode != SearchMode.AI) return@LaunchedEffect
         val trimmedQuery = query.trim()
@@ -1205,7 +1269,7 @@ internal fun TvSearchScreen(
                 minImdbVotes = selectedMinImdbVotes,
                 runtimeFilter = selectedRuntimeFilter,
                 availabilityFilter = selectedAvailabilityFilter,
-                sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+                availabilityByTitle = availabilityByTitle,
             )
 
         suspend fun loadFallbackFirstPage() {
@@ -1255,7 +1319,7 @@ internal fun TvSearchScreen(
                     languageFilter = selectedLanguageFilter,
                     availabilityFilter = selectedAvailabilityFilter,
                     regionCode = settingsState.regionCode,
-                    sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+                    availabilityByTitle = availabilityByTitle,
                     candidatePageLoader = { requestedPage ->
                         metadataRepo.loadTvAiSearchPage(
                             plan = plan,
@@ -1398,6 +1462,8 @@ internal fun TvSearchScreen(
             try {
                 loadFallbackFirstPage()
                 lastLoadedSearchStateKey = loadStateKey
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (t: Throwable) {
                 Log.w("TvSearchInitial", "search_initial_failed loadKey=$loadStateKey", t)
                 nextSearchPage = 2
@@ -1408,7 +1474,7 @@ internal fun TvSearchScreen(
                 error = tvSearchSafeError(t)
             }
         } finally {
-            loading = false
+            if (isActive) loading = false
         }
     }
 
@@ -1420,11 +1486,12 @@ internal fun TvSearchScreen(
         (if (selectedRuntimeFilter != null) 1 else 0) +
         (if (selectedLanguageFilter != null) 1 else 0) +
         (if (selectedAvailabilityFilter != null) 1 else 0) +
-        (if (filterType != null) 1 else 0)
+        (if (fireSearch) { if (selectedSort != TvSearchSort.RELEVANCE) 1 else 0 } else if (filterType != null) 1 else 0)
 
     LaunchedEffect(
         selectedResultKey,
         lastVisibleResultIndex,
+        checkingAvailability,
         results.size,
         baseResults.size,
         searchCanLoadMore,
@@ -1452,7 +1519,7 @@ internal fun TvSearchScreen(
         val supportsPaging = searchMode == SearchMode.STANDARD ||
             (searchMode == SearchMode.AI && (activeAiPlan != null || aiFallback))
         if (!supportsPaging) return@LaunchedEffect
-        if (loading || loadingMoreResults || loadMoreRequestPending || !searchCanLoadMore) return@LaunchedEffect
+        if (checkingAvailability || loading || loadingMoreResults || loadMoreRequestPending || !searchCanLoadMore) return@LaunchedEffect
         if (results.size >= searchResultLimit || baseResults.size >= TV_SEARCH_MAX_CANDIDATES) return@LaunchedEffect
         val trimmedQuery = query.trim()
         val isTopRated = selectedMinRating == TV_SEARCH_TOP_RATED_FILTER
@@ -1559,7 +1626,7 @@ internal fun TvSearchScreen(
                     languageFilter = selectedLanguageFilter,
                     availabilityFilter = selectedAvailabilityFilter,
                     regionCode = settingsState.regionCode,
-                    sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+                    availabilityByTitle = availabilityByTitle,
                     candidatePageLoader = aiCandidatePageLoader,
                 )
                 baseResults = batch.candidates
@@ -1625,7 +1692,7 @@ internal fun TvSearchScreen(
                     minImdbVotes = selectedMinImdbVotes,
                     runtimeFilter = selectedRuntimeFilter,
                     availabilityFilter = selectedAvailabilityFilter,
-                    sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+                    availabilityByTitle = availabilityByTitle,
                 )
                 baseResults = merged
                 results = stableTvSearchProjection(results, filtered, searchResultLimit)
@@ -1693,7 +1760,7 @@ internal fun TvSearchScreen(
                     minImdbVotes = selectedMinImdbVotes,
                     runtimeFilter = selectedRuntimeFilter,
                     availabilityFilter = selectedAvailabilityFilter,
-                    sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+                    availabilityByTitle = availabilityByTitle,
                 )
                 baseResults = merged
                 results = stableTvSearchProjection(results, filtered, TV_SEARCH_MAX_RESULTS)
@@ -1741,7 +1808,7 @@ internal fun TvSearchScreen(
                     minImdbVotes = selectedMinImdbVotes,
                     runtimeFilter = selectedRuntimeFilter,
                     availabilityFilter = selectedAvailabilityFilter,
-                    sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+                    availabilityByTitle = availabilityByTitle,
                 )
                 results = stableTvSearchProjection(results, filtered, TV_SEARCH_MAX_RESULTS)
                 nextSearchPage = page.page + 1
@@ -1764,7 +1831,48 @@ internal fun TvSearchScreen(
         }
     }
 
-    LaunchedEffect(selectedResultKey, selectedResult?.tmdbId) {
+    fun acceptLogo(key: String, url: String) {
+        fun MediaItem.fillLogo() =
+            if (logoUrl.isNullOrBlank() && tvSearchStableKey() == key) copy(logoUrl = url) else this
+        results = results.map { it.fillLogo() }
+        baseResults = baseResults.map { it.fillLogo() }
+    }
+
+    // Only the two neighbours of a settled focus get speculative work. Moving
+    // cancels it, and we never replace newer data or change the grid keys.
+    LaunchedEffect(isScreenActive, gridFocused, focusedResultKey, resultHydrationKey, settingsState.personalDataUserId) {
+        val key = focusedResultKey ?: return@LaunchedEffect
+        if (!fireSearch || !isScreenActive || !gridFocused) return@LaunchedEffect
+        delay(210)
+        val nearby = tvSearchNeighbours(visibleResults, key)
+        if (nearby.isEmpty()) return@LaunchedEffect
+        for (next in nearby) launch {
+            val id = next.tmdbId ?: next.id.extractTmdbIdOrNull() ?: return@launch
+            val url = next.logoUrl?.takeIf { it.isNotBlank() } ?: try {
+                withContext(Dispatchers.IO) {
+                    metadataRepo.getLogoUrl(if (next.type == MediaType.SERIES) "tv" else "movie", id)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+            if (url.isNullOrBlank()) return@launch
+            if (next.logoUrl.isNullOrBlank()) acceptLogo(next.tvSearchStableKey(), url)
+            TvImagePrefetcher.prefetchMediaItems(context, "search_neighbour",
+                listOf(next.copy(logoUrl = url, backdropUrl = null, titlelessBackdropUrl = null)), maxImages = 1)
+        }
+        // The initial results page is already enriched together above.
+        val outside = nearby.filter { it.needsTvSearchPrimaryRatingEnrichment() && it !in results.take(TV_SEARCH_RATING_ENRICH_COUNT) }
+        if (outside.isNotEmpty()) {
+            try {
+                val extras = ratingsEnricher.enrichList(outside, "").associateBy { it.tvSearchStableKey() }
+                fun MediaItem.plusScores() = extras[tvSearchStableKey()]?.let { mergeTvSearchEnrichment(this, it) } ?: this
+                results = results.map { it.plusScores() }
+                baseResults = baseResults.map { it.plusScores() }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Optional, the normal focused lookup can retry. */ }
+        }
+    }
+
+    LaunchedEffect(selectedResultKey, selectedResult?.tmdbId, settingsState.personalDataUserId) {
         val key = selectedResultKey ?: return@LaunchedEffect
         val item = results.firstOrNull { it.tvSearchStableKey() == key } ?: return@LaunchedEffect
         if (item.tmdbId == null && item.id.extractTmdbIdOrNull() == null &&
@@ -1772,12 +1880,15 @@ internal fun TvSearchScreen(
         if (!item.logoUrl.isNullOrBlank() && !item.overview.isNullOrBlank()) return@LaunchedEffect
         var lookupFinished = false
         try {
-            delay(250)
+            delay(if (fireSearch) 65L else 250L)
             val detail = kotlinx.coroutines.withTimeoutOrNull(7_000L) {
                 withContext(Dispatchers.IO) {
                     loadTvSearchPreviewArtwork(item,
                         presentation = { type, id -> metadataRepo.getPresentation(type, id) },
                         logo = metadataRepo::getLogoUrl,
+                        onLogoReady = { url ->
+                            if (fireSearch) withContext(Dispatchers.Main.immediate) { acceptLogo(key, url) }
+                        },
                         findByImdb = { imdb, type -> metadataRepo.findByImdbId(imdb, type) })
                 }
             }
@@ -1882,21 +1993,44 @@ internal fun TvSearchScreen(
         Log.d("TvSearchCache", "search_cache_store queryLength=${query.length} results=${results.size}")
     }
 
+    val previewItem = visibleResults.firstOrNull { it.tvSearchStableKey() == selectedResultKey }
+        ?: visibleResults.firstOrNull()
+    val previewActive = fireSearch && isScreenActive && gridFocused && !showFilters && !posterMenu.showing &&
+        !loading && error == null && focusedResultKey != null && focusedResultKey == previewItem?.tvSearchStableKey()
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (drawBackground) Modifier.background(Obsidian) else Modifier),
+            .then(if (drawBackground || fireSearch) Modifier.background(Obsidian) else Modifier)
+            .onPreviewKeyEvent { event ->
+                when {
+                    !fireSearch || !isScreenActive || showFilters || posterMenu.showing -> false
+                    previewActive && trailer.key(event.nativeKeyEvent) -> true
+                    event.key == Key.Menu -> {
+                        if (event.type == KeyEventType.KeyUp) {
+                            filterOrigin = focusedResultKey.takeIf { gridFocused }
+                            showFilters = true
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            },
     ) {
+        if (fireSearch && previewItem != null && !loading && error == null) {
+            if (!trailer.started) FireSearchArtwork(previewItem, Modifier.align(Alignment.TopEnd))
+            if (previewActive) FireSearchTrailer(previewItem, settingsState.personalDataUserId,
+                settingsState.appLanguage.code, trailer, Modifier.align(Alignment.TopEnd))
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
-                    start = TV_PAGE_CONTENT_GUTTER,
-                    top = TV_PAGE_TOP_GUTTER,
-                    end = TV_PAGE_END_GUTTER,
-                    bottom = TV_PAGE_BOTTOM_GUTTER,
+                    start = if (fireSearch) 32.dp else TV_PAGE_CONTENT_GUTTER,
+                    top = if (fireSearch) 11.dp else TV_PAGE_TOP_GUTTER,
+                    end = if (fireSearch) 32.dp else TV_PAGE_END_GUTTER,
+                    bottom = if (fireSearch) 0.dp else TV_PAGE_BOTTOM_GUTTER,
                 ),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (fireSearch) 6.dp else 10.dp),
         ) {
             TvSearchToolbar(
                 screenId = screenId,
@@ -1918,7 +2052,11 @@ internal fun TvSearchScreen(
                 openSearchNonce = openSearchNonce,
                 onMoveDown = { requestSearchBodyFocus() },
                 onQueryCommitted = ::commitSearch,
-                suggestTitles = { metadataRepo.titleSuggestions(it, filterType) },
+                suggestTitles = { text ->
+                    if (fireSearch) metadataRepo.fireTitleCompletions(text, filterType, visibleResults) { item ->
+                        discoveryVisibility.discoveryAllows(item, com.torve.domain.model.ContentAccessContext.DIRECT_SEARCH)
+                    } else metadataRepo.titleSuggestions(text, filterType)
+                },
                 onRemoveRecent = { term -> replaceRecentSearches(recentSearches.filterNot { it.equals(term, true) }) },
                 onClearRecent = { replaceRecentSearches(emptyList()) },
                 onToggleAi = { if (hasAiKey) searchMode = if (searchMode == SearchMode.AI) SearchMode.STANDARD else SearchMode.AI },
@@ -1942,8 +2080,6 @@ internal fun TvSearchScreen(
             )
 
             // Preserve this width when focus moves to the toolbar or another poster.
-            val previewItem = visibleResults.firstOrNull { it.tvSearchStableKey() == selectedResultKey }
-                ?: visibleResults.firstOrNull()
             val previewHistory by produceState<List<WatchHistoryEntry>>(emptyList(), previewItem?.id, previewItem?.type) {
                 value = emptyList()
                 val media = previewItem ?: return@produceState
@@ -1953,40 +2089,48 @@ internal fun TvSearchScreen(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 showPreview = previewItem != null,
                 preview = { previewModifier ->
-                    TvSearchSelectedPreviewV2(item = previewItem, history = previewHistory,
+                    if (fireSearch && previewItem != null) {
+                        FireSearchDetails(previewItem, previewHistory.isNotEmpty(),
+                            previewItem.tmdbId?.let { availabilityByTitle[it to previewItem.type] },
+                            trailer.started, previewModifier,
+                            artworkLookupPending = previewItem.logoUrl.isNullOrBlank() &&
+                                previewItem.tvSearchStableKey() == selectedResultKey &&
+                                previewItem.hasExternalRatingLookupIdentity() &&
+                                !previewArtworkLookupsCompleted.containsKey(previewItem.tvSearchStableKey()))
+                    } else TvSearchSelectedPreviewV2(item = previewItem, history = previewHistory,
                         artworkLookupPending = previewItem?.let {
                             (it.tmdbId != null || it.id.extractTmdbIdOrNull() != null) && it.logoUrl.isNullOrBlank() &&
                                 !previewArtworkLookupsCompleted.containsKey(it.tvSearchStableKey())
                         } == true,
-                        availability = previewItem?.tmdbId?.let { sourceAvailabilityByTmdbId[it] }
-                            ?.takeIf { it.mediaType == previewItem?.type }, modifier = previewModifier)
+                        availability = previewItem?.let { item -> item.tmdbId?.let { availabilityByTitle[it to item.type] } }, modifier = previewModifier)
                 },
             ) {
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (fireSearch) 5.dp else 10.dp),
                 ) {
+                    // Settled failures and empty results already own a headline and actions.
                     val resultTitle = when {
                         loading -> if (query.isBlank()) "Loading recommendations" else "Searching"
-                        error != null -> "Search unavailable"
-                        visibleResults.isEmpty() && activeFilterCount > 0 -> "No matches for these filters"
-                        visibleResults.isEmpty() -> if (query.isBlank()) "Discover" else "No results for “${query.trim()}”"
+                        checkingAvailability -> stringResource(R.string.search_checking_sources)
+                        error != null || visibleResults.isEmpty() -> null
                         aiResultTitle != null && searchMode == SearchMode.AI -> stringResource(R.string.tv_search_ai_label, aiResultTitle!!)
                         aiFallback -> stringResource(R.string.tv_search_ai_fallback)
                         query.isBlank() -> "Discover · ${visibleResults.size} titles"
                         else -> "${visibleResults.size} results · ${selectedSort.label}"
                     }
-                    Row(
+                    if (resultTitle != null) Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = resultTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (error != null) Ruby.copy(alpha = 0.82f) else Snow,
+                            style = if (fireSearch) MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp, lineHeight = 18.sp)
+                                else MaterialTheme.typography.titleMedium,
+                            color = Snow,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1994,9 +2138,20 @@ internal fun TvSearchScreen(
                         )
                     }
                     when {
-                        loading -> TvSearchLoadingSkeletonGrid(columns = density.columns)
+                        loading || (checkingAvailability && visibleResults.isEmpty()) -> TvSearchLoadingSkeletonGrid(columns = density.columns)
+                        availabilityFailed && visibleResults.isEmpty() -> TvSearchFeedbackState(
+                            title = stringResource(R.string.search_source_check_failed),
+                            description = stringResource(R.string.search_source_check_recovery),
+                            primaryLabel = "Retry", onPrimary = { browseRefreshNonce += 1 },
+                            secondaryLabel = "Clear filters", onSecondary = { clearFilters() },
+                            firstRequester = firstExploreRequester, upRequester = inputFocusRequester,
+                            onContentFocused = onContentFocused,
+                        )
                         error != null -> TvSearchFeedbackState(
-                            title = localizedUiText("Search unavailable"), description = error.orEmpty(),
+                            title = if (query.isBlank()) stringResource(R.string.tv_search_discovery_failed)
+                                else localizedUiText("Search unavailable"),
+                            description = if (query.isBlank()) stringResource(R.string.tv_search_discovery_hint)
+                                else error.orEmpty(),
                             primaryLabel = "Retry", onPrimary = { lastLoadedSearchStateKey = null; browseRefreshNonce += 1 },
                             secondaryLabel = "Edit search", onSecondary = { openSearchNonce += 1 },
                             firstRequester = firstExploreRequester, upRequester = inputFocusRequester,
@@ -2030,10 +2185,15 @@ internal fun TvSearchScreen(
                         else -> LazyVerticalGrid(
                             columns = GridCells.Fixed(density.columns),
                             state = resultsGridState,
-                            verticalArrangement = Arrangement.spacedBy(18.dp),
-                            horizontalArrangement = Arrangement.spacedBy(if (density.columns >= 10) 8.dp else 12.dp),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp, start = 2.dp, end = 4.dp),
-                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(if (fireSearch) 10.dp else 18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(when {
+                                density.columns >= 10 -> 8.dp
+                                fireSearch -> 14.dp
+                                else -> 12.dp
+                            }),
+                            contentPadding = if (fireSearch) PaddingValues(vertical = 3.dp)
+                                else PaddingValues(top = 4.dp, bottom = 28.dp, start = 2.dp, end = 4.dp),
+                            modifier = Modifier.fillMaxSize().onFocusChanged { gridFocused = it.hasFocus }.focusGroup(),
                         ) {
                             var sectionStart = 0
                             resultSections.forEach { (sectionTitle, posters) ->
@@ -2077,7 +2237,7 @@ internal fun TvSearchScreen(
                                         modifier = Modifier
                                             .focusRequester(registeredRequester)
                                             .then(if (index == 0) Modifier.focusRequester(firstResultRequester) else Modifier)
-                                            .aspectRatio(2f / 3f)
+                                            .then(if (fireSearch) Modifier else Modifier.aspectRatio(2f / 3f))
                                             .testTag("search_result:${item.id}")
                                             .tvSearchGridNavigation(
                                                 index = index, count = gridPosters.size, columns = density.columns,
@@ -2151,8 +2311,25 @@ internal fun TvSearchScreen(
                     }
                 }
             }
+            if (fireSearch) FireSearchLegend(gridFocused, trailer.started)
         }
-        if (showFilters) {
+        if (showFilters && fireSearch) {
+            val scopeLabel = localizedUiText(when (filterType) { "movie" -> "Movies"; "tv" -> "Shows"; else -> "All" })
+            val discover = localizedUiText("Discover")
+            FireSearchFilters(
+                context = query.ifBlank { discover } + "  /  " + scopeLabel,
+                genres = availableGenres, selectedGenres = selectedGenreIds, onGenres = { selectedGenreIds = it },
+                years = availableYears, year = selectedYear, onYear = { selectedYear = it },
+                rating = selectedMinRating, onRating = { selectedMinRating = it },
+                sort = selectedSort, onSort = { selectedSort = it; sortApplyNonce += 1 },
+                votes = selectedMinImdbVotes, onVotes = { selectedMinImdbVotes = it },
+                runtime = selectedRuntimeFilter, onRuntime = { selectedRuntimeFilter = it },
+                language = selectedLanguageFilter, onLanguage = { selectedLanguageFilter = it },
+                availability = selectedAvailabilityFilter, onAvailability = { selectedAvailabilityFilter = it },
+                onReset = { clearFilters(); searchMode = SearchMode.STANDARD },
+                onDismiss = { showFilters = false; focusResultsAfterClosingFilters = true },
+            )
+        } else if (showFilters) {
             TvSearchPopup(
                 initialRequester = firstFilterRequester,
                 framed = false,
@@ -2237,7 +2414,6 @@ internal fun TvSearchScreen(
             }
         }
     }
-    return
 /*
     Column(
         modifier = Modifier
@@ -2647,6 +2823,7 @@ internal fun TvSearchScreen(
     }
 */
 }
+    } // ScreenPart
 
 @Composable
 private fun TvSearchHeader(
@@ -2739,13 +2916,13 @@ private fun TvSearchHeader(
     }
 }
 
-private enum class TvSearchRuntimeFilter(val label: String, val minMinutes: Int?, val maxMinutes: Int?) {
+internal enum class TvSearchRuntimeFilter(val label: String, val minMinutes: Int?, val maxMinutes: Int?) {
     UNDER_90("Under 90m", null, 89),
     BETWEEN_90_120("90-120m", 90, 120),
     OVER_120("2h+", 121, null),
 }
 
-private enum class TvSearchLanguageFilter(val label: String, val code: String) {
+internal enum class TvSearchLanguageFilter(val label: String, val code: String) {
     ENGLISH("English", "en"),
     GERMAN("German", "de"),
     SPANISH("Spanish", "es"),
@@ -2754,7 +2931,7 @@ private enum class TvSearchLanguageFilter(val label: String, val code: String) {
     KOREAN("Korean", "ko"),
 }
 
-private enum class TvSearchAvailabilityFilter(val label: String) {
+internal enum class TvSearchAvailabilityFilter(val label: String) {
     READY("Ready"),
     STREAMING("Streaming"),
 }
@@ -3830,7 +4007,7 @@ private fun TvSearchTitleArtwork(item: MediaItem, artworkLookupPending: Boolean)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun TvSearchProviderRatingCards(item: MediaItem) {
+internal fun TvSearchProviderRatingCards(item: MediaItem, inline: Boolean = false) {
     val ratings = item.ratings.withFallbackTmdbScore(item.rating)
     val cards = buildList {
         ratings?.imdbScore?.takeIf { it.isFinite() && it > 0f && it <= 10f }?.let { score ->
@@ -3883,6 +4060,22 @@ internal fun TvSearchProviderRatingCards(item: MediaItem) {
                 ),
             )
         }
+    }
+    if (inline) {
+        val genres = item.genres.flatMap { it.name.tvSearchSplitGenreName() }.distinct().take(2)
+        if (cards.isNotEmpty() || genres.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                cards.forEach { card ->
+                    card.iconRes?.let { Image(painterResource(it), card.provider, modifier = Modifier.size(19.dp)) }
+                    LiveText(card.value.removeSuffix("/10"), 14, Snow, bold = true)
+                    if (cards.size == 1 && card.detail != null && card.provider in listOf("IMDb", "TMDB"))
+                        LiveText(card.detail + " " + localizedUiText("votes"), 12, Silver)
+                }
+                if (genres.isNotEmpty()) LiveText(genres.joinToString(" · "), 12, Silver, Modifier.weight(1f))
+            }
+        }
+        return
     }
     if (cards.isEmpty()) {
         Text(
@@ -3972,7 +4165,7 @@ private fun String.tvSearchSplitGenreName(): List<String> =
         .map { it.trim() }
         .filter { it.isNotBlank() }
 
-private fun Int.tvSearchCompactCount(): String =
+internal fun Int.tvSearchCompactCount(): String =
     when {
         this >= 1_000_000 -> "%.1fM".format(this / 1_000_000f)
         this >= 1_000 -> "${this / 1_000}K"
@@ -4604,6 +4797,10 @@ internal fun TvSearchResultCard(
     onClick: () -> Unit,
     onContextMenuRequested: ((Rect?) -> Unit)? = null,
 ) {
+    if (fireSearch) {
+        FireSearchPoster(item, density, modifier, onFocused, onClick, onContextMenuRequested)
+        return
+    }
     var focused by remember { mutableStateOf(false) }
     var anchorBounds by remember { mutableStateOf<Rect?>(null) }
     val scale by animateFloatAsState(targetValue = if (focused) 1.025f else 1f, label = "resultScale")
@@ -4840,8 +5037,15 @@ internal fun mergeTvSearchDuplicate(primary: MediaItem, other: MediaItem): Media
 internal fun mergeTvSearchEnrichment(current: MediaItem, enriched: MediaItem): MediaItem =
     mergeTvSearchDuplicate(current, enriched).copy(ratings = enriched.ratings?.let { fresh ->
         fresh.copy(imdbScore = fresh.imdbScore ?: current.ratings?.imdbScore,
-            imdbVotes = fresh.imdbVotes ?: current.ratings?.imdbVotes)
+            imdbVotes = fresh.imdbVotes ?: current.ratings?.imdbVotes,
+            rottenTomatoesScore = fresh.rottenTomatoesScore ?: current.ratings?.rottenTomatoesScore)
     } ?: current.ratings)
+
+internal fun tvSearchNeighbours(visible: List<MediaItem>, focusedKey: String): List<MediaItem> {
+    val index = visible.indexOfFirst { it.tvSearchStableKey() == focusedKey }
+    if (index < 0) return emptyList()
+    return listOfNotNull(visible.getOrNull(index + 1), visible.getOrNull(index - 1))
+}
 
 private fun List<MediaItem>.dedupeTvSearchResults(): List<MediaItem> {
     val byKey = LinkedHashMap<String, MediaItem>()
@@ -5053,7 +5257,7 @@ private suspend fun MetadataRepository.loadVerifiedBrowseBatch(
     languageFilter: TvSearchLanguageFilter?,
     availabilityFilter: TvSearchAvailabilityFilter?,
     regionCode: String,
-    sourceAvailabilityByTmdbId: Map<Int, SourceAvailabilityRecord>,
+    availabilityByTitle: Map<Pair<Int, MediaType>, SourceAvailabilityRecord>,
     resultLimit: Int = TV_SEARCH_MAX_RESULTS,
     candidatePageLoader: (suspend (Int) -> TvSearchCandidatePage)? = null,
 ): TvSearchVerifiedBrowseBatch {
@@ -5080,7 +5284,7 @@ private suspend fun MetadataRepository.loadVerifiedBrowseBatch(
         minImdbVotes = minImdbVotes,
         runtimeFilter = runtimeFilter,
         availabilityFilter = availabilityFilter,
-        sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+        availabilityByTitle = availabilityByTitle,
     ).take(resultLimit)
     var page = startPage.coerceAtLeast(1)
     var totalPages = Int.MAX_VALUE
@@ -5139,7 +5343,7 @@ private suspend fun MetadataRepository.loadVerifiedBrowseBatch(
             minImdbVotes = minImdbVotes,
             runtimeFilter = runtimeFilter,
             availabilityFilter = availabilityFilter,
-            sourceAvailabilityByTmdbId = sourceAvailabilityByTmdbId,
+            availabilityByTitle = availabilityByTitle,
         ).take(resultLimit)
         visible = stableTvSearchProjection(existingResults, verified, target)
         page = candidatePage.page + 1
@@ -5275,7 +5479,7 @@ private fun List<MediaItem>.filterTvSearchItems(
     minImdbVotes: Int?,
     runtimeFilter: TvSearchRuntimeFilter?,
     availabilityFilter: TvSearchAvailabilityFilter?,
-    sourceAvailabilityByTmdbId: Map<Int, SourceAvailabilityRecord>,
+    availabilityByTitle: Map<Pair<Int, MediaType>, SourceAvailabilityRecord>,
 ): List<MediaItem> =
     filter { item ->
             (genreIds.isEmpty() || item.genreIds.any { it in genreIds } || item.genres.any { it.id in genreIds }) &&
@@ -5283,7 +5487,7 @@ private fun List<MediaItem>.filterTvSearchItems(
             item.matchesTvSearchYear(year) &&
             item.matchesTvSearchMinRating(minRating, minImdbVotes) &&
             item.matchesTvSearchRuntime(runtimeFilter) &&
-            item.matchesTvSearchAvailability(availabilityFilter, sourceAvailabilityByTmdbId)
+            item.matchesTvSearchAvailability(availabilityFilter, availabilityByTitle)
         }
         .dedupeTvSearchResults()
 
@@ -5298,7 +5502,7 @@ private fun MediaItem.matchesTvSearchYear(selectedYear: Int?): Boolean {
     }
 }
 
-private fun tvSearchYearRangeLabel(start: Int): String = when (start) {
+internal fun tvSearchYearRangeLabel(start: Int): String = when (start) {
     2020 -> "2020+"
     0 -> "Before 1970"
     else -> "${start}–${start + 9}"
@@ -5335,26 +5539,22 @@ internal fun MediaItem.matchesTvSearchMinRating(minRating: Double?, minImdbVotes
     return minRating < 9.0 && (rating ?: 0.0) >= minRating
 }
 
-private fun MediaItem.matchesTvSearchRuntime(filter: TvSearchRuntimeFilter?): Boolean {
+internal fun MediaItem.matchesTvSearchRuntime(filter: TvSearchRuntimeFilter?): Boolean {
     filter ?: return true
-    val value = runtime ?: return true
+    val value = runtime ?: return false
     val min = filter.minMinutes
     val max = filter.maxMinutes
     return (min == null || value >= min) && (max == null || value <= max)
 }
 
-private fun MediaItem.matchesTvSearchAvailability(
+internal fun MediaItem.matchesTvSearchAvailability(
     filter: TvSearchAvailabilityFilter?,
-    sourceAvailabilityByTmdbId: Map<Int, SourceAvailabilityRecord>,
+    availabilityByTitle: Map<Pair<Int, MediaType>, SourceAvailabilityRecord>,
 ): Boolean {
-    return when (filter) {
-        null,
-        TvSearchAvailabilityFilter.STREAMING,
-        TvSearchAvailabilityFilter.READY -> {
-            val tmdb = tmdbId ?: return false
-            sourceAvailabilityByTmdbId[tmdb]?.isAvailable ?: sourceAvailabilityByTmdbId.isEmpty()
-        }
-    }
+    if (filter != TvSearchAvailabilityFilter.READY) return true
+    val id = tmdbId ?: return false
+    val record = availabilityByTitle[id to type] ?: return false
+    return record.tmdbId == id && record.mediaType == type && record.isAvailable
 }
 
 private fun tvSearchGenreLabel(id: Int): String? = when (id) {

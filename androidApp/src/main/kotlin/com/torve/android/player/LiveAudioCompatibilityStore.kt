@@ -194,7 +194,7 @@ internal object LiveAudioCompatibilityStore {
 
         Log.d(
             TAG,
-            "Resolved playback profile channel=${playbackContext.displayName} " +
+            "Resolved playback profile " +
                 "engine=${match.preferredEngine ?: "none"} recovery=${match.recoveryKind.name} " +
                 "failures=${match.failureCount} softwareAudio=${match.softwareAudioRequired}",
         )
@@ -232,7 +232,7 @@ internal object LiveAudioCompatibilityStore {
 
         Log.i(
             TAG,
-            "Resolved terminal playback failure channel=${playbackContext.displayName} " +
+            "Resolved terminal playback failure " +
                 "kind=${match.terminalFailureKind} recovery=${match.finalRecoveryMode} " +
                 "mime=${match.selectedMime ?: "unknown"} failures=${match.failureCount}",
         )
@@ -290,7 +290,7 @@ internal object LiveAudioCompatibilityStore {
         clearTerminalFailure(context, playbackContext)
         Log.i(
             TAG,
-            "Stored playback profile channel=${playbackContext.displayName} " +
+            "Stored playback profile " +
                 "engine=${hint.preferredEngine ?: "none"} recovery=${hint.recoveryKind.name} " +
                 "track=${hint.preferredTrack?.formatKey ?: "none"} " +
                 "softwareAudio=${hint.softwareAudioRequired} successes=${hint.successCount}",
@@ -328,9 +328,8 @@ internal object LiveAudioCompatibilityStore {
         saveHints(context, updatedHints)
         Log.w(
             TAG,
-            "Recorded playback profile failure channel=${playbackContext.displayName} " +
-                "engine=${failureHint.preferredEngine ?: "none"} failures=${failureHint.failureCount} " +
-                "reason=${failureHint.lastFailureReason ?: "unknown"}",
+            "Recorded playback profile failure " +
+                "engine=${failureHint.preferredEngine ?: "none"} failures=${failureHint.failureCount}",
         )
         sessionState[playbackContext.sessionKey] = SessionState(
             hint = failureHint,
@@ -381,7 +380,7 @@ internal object LiveAudioCompatibilityStore {
         saveTerminalFailures(context, updatedFailures)
         Log.w(
             TAG,
-            "Stored terminal playback failure channel=${playbackContext.displayName} " +
+            "Stored terminal playback failure " +
                 "kind=${failure.terminalFailureKind} recovery=${failure.finalRecoveryMode} " +
                 "mime=${failure.selectedMime ?: "unknown"} failures=${failure.failureCount}",
         )
@@ -421,8 +420,7 @@ internal object LiveAudioCompatibilityStore {
         saveHints(context, updatedHints)
         Log.i(
             TAG,
-            "Invalidated playback profile channel=${playbackContext.displayName} " +
-                "sessionKey=${playbackContext.sessionKey.takeLast(12)}",
+            "Invalidated playback profile",
         )
     }
 
@@ -441,8 +439,7 @@ internal object LiveAudioCompatibilityStore {
         saveTerminalFailures(context, updatedFailures)
         Log.i(
             TAG,
-            "Cleared terminal playback failure channel=${playbackContext.displayName} " +
-                "sessionKey=${playbackContext.sessionKey.takeLast(12)}",
+            "Cleared terminal playback failure",
         )
     }
 

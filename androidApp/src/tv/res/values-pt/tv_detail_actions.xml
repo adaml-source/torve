@@ -1,0 +1,12 @@
+<resources>
+    <string name="fire_video_version">Versão do vídeo</string>
+    <string name="fire_play_episode">Reproduzir episódio</string>
+    <string name="fire_title">Título</string>
+    <string name="fire_return">Voltar</string>
+    <string name="fire_watched">%1$d de %2$d vistos</string>
+    <string name="fire_synopsis">Sinopse completa</string>
+    <string name="fire_not_plex">Fora da sua biblioteca Plex</string>
+    <string name="fire_more_source">Procurar fonte</string>
+    <string name="fire_season_actions">Opções da temporada</string>
+    <string name="fire_buffering_hint">Se o vídeo em 4K travar, tente 1080p. Sua qualidade preferida não muda.</string>
+</resources>

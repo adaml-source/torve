@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.torve.android.R
 import com.torve.android.ui.theme.AmberLight
+import com.torve.android.ui.theme.Obsidian
 import com.torve.android.ui.theme.Silver
 import com.torve.android.ui.theme.Snow
 
@@ -72,11 +73,11 @@ internal fun TvDelayAdjustmentStrip(
         }
     }
     val shape = RoundedCornerShape(24.dp)
-    Box(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 28.dp), contentAlignment = Alignment.TopCenter) {
         Row(
             Modifier.testTag("tv_delay_strip")
                 .onFocusChanged { stripHasFocus = it.hasFocus }.focusGroup()
-                .background(Color.Black.copy(alpha = .32f), shape)
+                .background(Obsidian, shape)
                 .border(1.dp, Color.White.copy(alpha = .16f), shape)
                 .padding(horizontal = 14.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
@@ -89,7 +90,7 @@ internal fun TvDelayAdjustmentStrip(
                     .focusRequester(valueRequester)
                     .focusProperties { down = saveRequester; up = saveRequester }
                     .onFocusChanged { valueFocused = it.isFocused }
-                    .border(1.dp, if (valueFocused) AmberLight else Color.Transparent, RoundedCornerShape(18.dp))
+                    .border(2.dp, if (valueFocused) AmberLight else Color.Transparent, RoundedCornerShape(18.dp))
                     .semantics { stateDescription = "$title: $value. Left or right changes 50 milliseconds. OK saves. Down opens actions." }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyUp && event.key in listOf(Key.DirectionLeft, Key.DirectionRight,
@@ -125,7 +126,7 @@ private fun DelayStripAction(label: String, requester: FocusRequester, modifier:
     val shape = RoundedCornerShape(18.dp)
     Box(modifier.height(40.dp).focusRequester(requester)
         .onFocusChanged { focused = it.isFocused }
-        .border(1.dp, if (focused) AmberLight else Color.Transparent, shape)
+        .border(2.dp, if (focused) AmberLight else Color.Transparent, shape)
         .background(if (focused) AmberLight.copy(alpha = .12f) else Color.Transparent, shape)
         .clickable(onClick = action).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
         Text(localizedUiText(label), color = if (focused) AmberLight else Snow, style = MaterialTheme.typography.titleSmall, maxLines = 1)

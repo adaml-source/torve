@@ -1846,6 +1846,17 @@
     <string name="notif_download_started">Download started</string>
     <string name="notif_download_starting">Downloading \"%1$s\" for offline access</string>
     <string name="notif_download_progress">\"%1$s\" — %2$d%% complete</string>
+    <string name="playlist_countries_title">Which countries do you want?</string>
+    <string name="playlist_countries_subtitle">Only these channels are loaded. Films and series load when you open them. You can change this later.</string>
+    <string name="playlist_countries_load">Load selected (%1$d)</string>
+    <string name="playlist_countries_everything">Load everything</string>
+    <string name="playlist_countries_later">Later</string>
+    <string name="playlist_countries_other">Other</string>
+    <string name="playlist_countries_groups">%1$d channel groups, %2$d film and series groups</string>
+    <string name="playlist_countries_setting">Countries to load</string>
+    <string name="playlist_countries_setting_subtitle">Choose which countries are loaded from this list</string>
+    <string name="playlist_countries_pending">Choose your countries to start loading channels</string>
+    <string name="notif_catalog_import">Loading TV channels, movies and series</string>
     <string name="notif_download_progress_title">Downloading</string>
     <string name="notif_download_complete_title">Download complete</string>
     <string name="notif_download_complete">\"%1$s\" is ready offline</string>

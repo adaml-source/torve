@@ -1,5 +1,6 @@
 package com.torve.android.tv
 
+import com.torve.android.tv.components.ScreenPart
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 
 import android.content.Context
@@ -42,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -540,13 +542,18 @@ fun TvRoot(
     var settingsDestination by rememberSaveable { mutableStateOf(TvSettingsDestination.MAIN) }
     var openSettingsToChannels by remember { mutableStateOf(false) }
     var channelSettingsEntryItemId by remember { mutableStateOf<String?>(null) }
+    var settingsFromHome by remember { mutableStateOf(false) }
     LaunchedEffect(selectedTopRoute) {
-        if (selectedTopRoute != TvRoutes.SETTINGS) channelSettingsEntryItemId = null
+        if (selectedTopRoute != TvRoutes.SETTINGS) {
+            channelSettingsEntryItemId = null
+            settingsFromHome = false
+        }
     }
     var openSettingsToSubscription by remember { mutableStateOf(false) }
     var pendingSettingsAppLinkItemId by remember { mutableStateOf<String?>(null) }
     var canonicalSettingsEntryAction by remember { mutableStateOf<String?>(null) }
     var canonicalSettingsEntryNonce by remember { mutableIntStateOf(0) }
+    var attentionShortcutNonce by remember { mutableIntStateOf(0) }
     var pendingUnlockFeature by remember { mutableStateOf<TvEntitledFeature?>(null) }
     var suppressBackToHome by remember { mutableStateOf(false) }
     val requestLifetimeUnlock: (TvEntitledFeature) -> Unit = remember {
@@ -632,7 +639,8 @@ fun TvRoot(
     // Use the same persisted feature policy for the menu and mounted content.
     val topLevelRoutes = remember(settingsState.optionalAppFeatures, settingsState.optionalAppFeaturesLoaded, serverLibrariesConfigured) {
         com.torve.android.tv.nav.enabledTvNavigationRoutes(tvTopDestinations.map { it.route },
-            settingsState.optionalAppFeatures, settingsState.optionalAppFeaturesLoaded, serverLibrariesConfigured).toSet()
+            settingsState.optionalAppFeatures, settingsState.optionalAppFeaturesLoaded, serverLibrariesConfigured,
+            respectLivePreference = com.torve.android.tv.screens.fireSettings).toSet()
     }
     val visibleTopDestinations = tvTopDestinations.filter { it.route in topLevelRoutes }
     LaunchedEffect(settingsState.optionalAppFeaturesLoaded, settingsState.optionalAppFeatures.channels) {
@@ -1173,6 +1181,14 @@ fun TvRoot(
     LaunchedEffect(backgroundWorkStatus.visible) {
         if (backgroundWorkWasVisible && !backgroundWorkStatus.visible) {
             runCatching { settingsViewModel.refreshSettings() }
+            val asksForCountries = withContext(Dispatchers.IO) {
+                runCatching {
+                    val channels = org.koin.java.KoinJavaComponent.getKoin().get<com.torve.domain.repository.ChannelRepository>()
+                    channels.getPlaylistSummaries().any { channels.awaitsCountryChoice(it.id) }
+                }.getOrDefault(false)
+            }
+            // The question belongs to the import, so ask it without waiting for Live TV to be opened.
+            if (asksForCountries) channelScreen.get()
             reloadTvChannelShell(reason = "background_cache_ready", clearScreenCache = false,
                 dedupe = false, refreshSettings = false)
         }
@@ -1293,7 +1309,7 @@ fun TvRoot(
             Log.d("TvSettingsFocus", "root_focus_restore_suppressed pendingToken=$pendingSettingsModalRestoreToken")
             return@LaunchedEffect
         }
-        if (selectedTopRoute == TvRoutes.SETTINGS && channelSettingsEntryItemId != null) {
+        if (selectedTopRoute == TvRoutes.SETTINGS && (channelSettingsEntryItemId != null || settingsFromHome)) {
             Log.d("TvSettingsFocus", "root_focus_restore_suppressed channelSettingsOwnsFocus=true")
             return@LaunchedEffect
         }
@@ -1386,6 +1402,8 @@ fun TvRoot(
         )
     }
 
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     /* ── Focus watchdog: re-arm the active destination contract ───────────────────── */
     // Reduced polling frequency from 250+150ms to 1500+500ms to lower CPU overhead.
     // Focus is typically restored by the focusRestoreTrigger LaunchedEffect above;
@@ -1586,7 +1604,7 @@ fun TvRoot(
                 previousIsRailFocused = previousIsRailFocused,
                 isRailFocused = isRailFocused,
                 hasSettingsEntryRequester = true,
-                hasExplicitReturnFocus = channelSettingsEntryItemId != null,
+                hasExplicitReturnFocus = channelSettingsEntryItemId != null || settingsFromHome,
                 hasPendingExactRestore = pendingSettingsModalRestoreToken != null,
             ),
         )
@@ -1971,28 +1989,16 @@ fun TvRoot(
         }
     }
 
-    // Fire TV does not consistently surface Android notifications while the app
-    // is foregrounded, so mirror a newly published VPS release into Torve's TV
-    // notification surface as soon as the interactive root is available and
-    // re-check while a long-running TV session remains open.
-    var availableAppUpdate by remember { mutableStateOf<AvailableAppUpdate?>(null) }
-    LaunchedEffect(Unit) {
-        if (!usesVpsReleaseUpdates(BuildConfig.FLAVOR)) return@LaunchedEffect
-        var lastBannerVersion: String? = null
+    // The modal owns foreground announcements. The worker handles background updates.
+    val updatePrompt = rememberTvUpdatePrompt()
+    LaunchedEffect(requestLifecycleState) {
+        if (!usesVpsReleaseUpdates(BuildConfig.FLAVOR) || requestLifecycleState != Lifecycle.State.RESUMED) return@LaunchedEffect
         while (true) {
             val update = runCatching {
                 withContext(Dispatchers.IO) { AppUpdateChecker.checkForUpdate() }
             }.getOrNull()
-            if (update != null && update.version != lastBannerVersion) {
-                availableAppUpdate = update
-                AppUpdateNotifier.showSystemNotificationIfNew(context, update)
-                TvNotificationQueue.post(
-                    message = context.getString(R.string.tv_update_available, update.version),
-                    type = NotificationType.INFO,
-                    tag = "app_update_${update.version}",
-                    durationMs = 8_000L,
-                )
-                lastBannerVersion = update.version
+            updatePrompt.offer(update) { accepted ->
+                withContext(Dispatchers.IO) { AppUpdateNotifier.recordTvPrompt(context, accepted) }
             }
             delay(15 * 60 * 1_000L)
         }
@@ -2693,8 +2699,15 @@ fun TvRoot(
         navController.popBackStack(TvRoutes.SUB_NAV_START, inclusive = false)
         selectedTopRoute = TvRoutes.SETTINGS
     }
+    var playbackDockHeight by remember { mutableStateOf(0.dp) }
     TvScaffold(
         isFullscreen = isPlayerRoute || isSubRouteActive,
+        // Existing content padding already protects part of the focus bounds.
+        pageGutter = when (contentTopRoute) {
+            TvRoutes.HOME -> 22.dp
+            TvRoutes.SETTINGS -> 12.dp
+            else -> null
+        },
         contentFocusEnabled = !isRailFocused || pendingContentEntryRoute != null || isSubRouteActive,
         showRail = showRail,
         showInfoPanel = showInfoPanel,
@@ -2774,6 +2787,12 @@ fun TvRoot(
                             pendingSettingsDestinationReturnItemId = null
                         }
                         selectedTopRoute = route
+                        if (route == TvRoutes.SETTINGS && providersNeedAttention && com.torve.android.tv.screens.fireSettings) {
+                            settingsDestination = TvSettingsDestination.MAIN
+                            canonicalSettingsEntryAction = "tests"
+                            canonicalSettingsEntryNonce++
+                            attentionShortcutNonce = canonicalSettingsEntryNonce
+                        }
                         // Move focus into the content area — same as onMoveToContent.
                         // Previously Enter/Center only selected the tab but left focus
                         // on the rail, so the user couldn't enter content pages.
@@ -2943,6 +2962,33 @@ fun TvRoot(
                             }
 
                         TvHomeScreen(
+                            onSkipSetup = { moveFocusToRailForRoute(TvRoutes.HOME) },
+                            onOpenSetup = setup@{ action ->
+                                pendingNavJob?.cancel()
+                                pendingNavJob = null
+                                if (action == com.torve.android.tv.screens.TvSetupAction.LIVE) {
+                                    if (TvRoutes.IPTV !in topLevelRoutes) return@setup
+                                    selectedTopRoute = TvRoutes.IPTV
+                                    highlightedTopRoute = TvRoutes.IPTV
+                                    confirmedTopRoute = TvRoutes.IPTV
+                                    pendingRailEntryRoute = null
+                                    requestContentFocusFromRail(TvRoutes.IPTV)
+                                    return@setup
+                                }
+                                settingsFromHome = true
+                                settingsDestination = TvSettingsDestination.MAIN
+                                pendingSettingsAppLinkItemId = null
+                                channelSettingsEntryItemId = if (action == com.torve.android.tv.screens.TvSetupAction.PLAYLIST)
+                                    TvSettingsItemIds.LIBRARY_ADD_PLAYLIST else null
+                                canonicalSettingsEntryAction = action.settingsAction
+                                canonicalSettingsEntryNonce++
+                                selectedTopRoute = TvRoutes.SETTINGS
+                                highlightedTopRoute = TvRoutes.SETTINGS
+                                confirmedTopRoute = TvRoutes.SETTINGS
+                                pendingRailEntryRoute = null
+                                pendingContentEntryRoute = null
+                                focusRestoreTrigger++
+                            },
                             onWebReplayClick = { navController.navigate("web_replay/${android.net.Uri.encode(it)}") },
                             onWebReplaySettingsClick = { navController.navigate("web_replay_settings") },
                             onWebReplaysClick = { navController.navigate("web_replays") },
@@ -3223,7 +3269,10 @@ fun TvRoot(
                                             pendingContentEntryRoute = null
                                             focusRestoreTrigger++
                                         }
+                                        Box(Modifier.fillMaxSize().padding(bottom =
+                                            if (ActivePlaybackState.session != null && isTabVisible) playbackDockHeight else 0.dp)) {
                                         TvIptvScreen(
+                                            previewAllowed = !TvPremiumAccess.isPremiumLocked(TvEntitledFeature.STREAM_PLAYBACK, accessTier),
                                             drawBackground = false,
                                             viewModel = channelsViewModel,
                                             railFocusRequester = railFocusRequester,
@@ -3266,6 +3315,9 @@ fun TvRoot(
                                             onOpenEpgSettings = {
                                                 openChannelSettings(TvSettingsItemIds.LIBRARY_MANAGE_CHANNELS)
                                             },
+                                            onAddPlaylist = {
+                                                openChannelSettings(TvSettingsItemIds.LIBRARY_ADD_PLAYLIST)
+                                            },
                                             onOpenChannelSources = {
                                                 val playlistId = channelsViewModel.state.value.selectedPlaylistId
                                                     ?: channelsViewModel.state.value.playlists.firstOrNull()?.id
@@ -3305,6 +3357,7 @@ fun TvRoot(
                                                 moveFocusToRailForRoute(TvRoutes.IPTV)
                                             },
                                         )
+                                        }
                                     }
 
                                     TvRoutes.JELLYFIN -> com.torve.android.tv.screens.TvServerLibraryScreen(
@@ -3324,6 +3377,13 @@ fun TvRoot(
                                     )
 
                                     TvRoutes.LIBRARY -> TvLibraryScreen(
+                                        onFindTitle = {
+                                            selectedTopRoute = TvRoutes.SEARCH
+                                            highlightedTopRoute = TvRoutes.SEARCH
+                                            confirmedTopRoute = TvRoutes.SEARCH
+                                            pendingContentEntryRoute = TvRoutes.SEARCH
+                                            focusRestoreTrigger++
+                                        },
                                         onOpenEpisode = { item, season, episode ->
                                             pushFocusReturnEntry(TvRoutes.LIBRARY)
                                             if (!navController.openExtensionDetailIfNeeded(item, tv = true, season = season, episode = episode)) {
@@ -3407,7 +3467,10 @@ fun TvRoot(
                                         },
                                     )
 
-                                    TvRoutes.SETTINGS -> when (settingsDestination) {
+                                    TvRoutes.SETTINGS -> com.torve.android.tv.components.TvSettingsStyle(
+                                        enabled = com.torve.android.BuildConfig.FLAVOR.startsWith("amazon", true)
+                                    ) {
+                                    when (settingsDestination) {
                                         TvSettingsDestination.PAIRED_DEVICES -> {
                                             TvPairedDevicesScreen(
                                                 onBack = {
@@ -3450,6 +3513,7 @@ fun TvRoot(
                                             settingsMainState.SaveableStateProvider("settings-main:$signedInUserId:$activeProfileId") {
                                             TvSettingsScreen(
                                                 entryAction = canonicalSettingsEntryAction,
+                                                providerAttentionEntryNonce = attentionShortcutNonce,
                                                 entryNonce = canonicalSettingsEntryNonce,
                                                 onEntryConsumed = { canonicalSettingsEntryAction = null },
                             onWebReplaySettingsClick = { navController.navigate("web_replay_settings") },
@@ -3462,6 +3526,12 @@ fun TvRoot(
                             },
                             onCloudBackupClick = { navController.navigate("tv_cloud_backup") },
                             onProfilesClick = { navController.navigate(TvRoutes.PROFILES) },
+                            onProfileChanged = {
+                                selectedTopRoute = TvRoutes.HOME
+                                highlightedTopRoute = TvRoutes.HOME
+                                confirmedTopRoute = TvRoutes.HOME
+                                pendingContentEntryRoute = TvRoutes.HOME
+                            },
                             onJellyfinClick = {
                                 selectedTopRoute = TvRoutes.JELLYFIN; highlightedTopRoute = TvRoutes.JELLYFIN; confirmedTopRoute = TvRoutes.JELLYFIN
                                 pendingContentEntryRoute = TvRoutes.JELLYFIN; focusRestoreTrigger++
@@ -3556,7 +3626,7 @@ fun TvRoot(
                                                 onRequestLifetimeUnlock = requestLifetimeUnlock,
                                                 openToChannelsTab = openSettingsToChannels,
                                                 channelSettingsEntryItemId = channelSettingsEntryItemId,
-                                                onChannelSettingsBack = if (channelSettingsEntryItemId == null) null else {
+                                                onChannelSettingsBack = if (channelSettingsEntryItemId == null && !settingsFromHome) null else {
                                                     {
                                                         Log.i("TvSettingsFocus", "channel_link_return")
                                                         pendingNavJob?.cancel()
@@ -3566,11 +3636,13 @@ fun TvRoot(
                                                         channelSettingsEntryItemId = null
                                                         pendingSettingsAppLinkItemId = null
                                                         openSettingsToChannels = false
-                                                        selectedTopRoute = TvRoutes.IPTV
-                                                        highlightedTopRoute = TvRoutes.IPTV
-                                                        confirmedTopRoute = TvRoutes.IPTV
+                                                        val caller = if (settingsFromHome) TvRoutes.HOME else TvRoutes.IPTV
+                                                        settingsFromHome = false
+                                                        selectedTopRoute = caller
+                                                        highlightedTopRoute = caller
+                                                        confirmedTopRoute = caller
                                                         pendingRailEntryRoute = null
-                                                        pendingContentEntryRoute = TvRoutes.IPTV
+                                                        pendingContentEntryRoute = caller
                                                         focusRestoreTrigger++
                                                     }
                                                 },
@@ -3585,6 +3657,7 @@ fun TvRoot(
                                             )
                                             }
                                         }
+                                    }
                                     }
                                 }
                         }
@@ -3611,6 +3684,7 @@ fun TvRoot(
                 ) {
                     com.torve.android.tv.components.TvSettingsStyle(enabled = selectedTopRoute == TvRoutes.SETTINGS) {
                     TvNavHost(
+                        onPlaybackDockMeasured = { playbackDockHeight = it },
                         personalScopeKey = "$signedInUserId:$activeProfileId",
                         navController = navController,
                         railFocusRequester = railFocusRequester,
@@ -3889,6 +3963,22 @@ fun TvRoot(
         }
     }
 
+    val countrySetup by remember {
+        org.koin.java.KoinJavaComponent.getKoin().get<com.torve.presentation.channels.CountryImport>()
+    }.setup.collectAsState()
+    countrySetup?.takeIf { !isPlayerRoute }?.let { setup ->
+        val channels = remember { channelScreen.get() }
+        com.torve.android.tv.screens.TvPlaylistCountriesDialog(
+            setup = setup,
+            onToggle = channels::toggleSetupCountry,
+            onConfirm = { everything ->
+                TvScreenCache.clearAccountScoped()
+                channels.confirmCountrySetup(everything)
+            },
+            onDismiss = channels::dismissCountrySetup,
+        )
+    }
+
     if (showRail && !isPlayerRoute) {
         TvBackgroundWorkOverlay(
             status = backgroundWorkStatus,
@@ -3924,39 +4014,15 @@ fun TvRoot(
         )
     }
 
-    availableAppUpdate?.let { update ->
-        AlertDialog(
-            onDismissRequest = { availableAppUpdate = null },
-            title = {
-                Text(context.getString(R.string.app_update_notification_title, update.version))
-            },
-            text = {
-                com.torve.android.remote.TorveRemoteInputSurface { availableAppUpdate = null }
-                Text(stringResource(R.string.app_update_notification_body))
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        availableAppUpdate = null
-                        runCatching {
-                            context.startActivity(AppUpdateActivity.createIntent(context, update))
-                        }.onFailure {
-                            TvNotificationQueue.post(
-                                context.getString(R.string.app_update_download_failed),
-                                NotificationType.ERROR,
-                            )
-                        }
-                    },
-                ) {
-                    Text(stringResource(R.string.app_update_download_install))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { availableAppUpdate = null }) {
-                    Text(stringResource(R.string.app_update_later))
-                }
-            },
-        )
+    TvUpdateDialog(updatePrompt) { update ->
+        runCatching {
+            context.startActivity(AppUpdateActivity.createIntent(context, update))
+        }.onFailure {
+            TvNotificationQueue.post(
+                context.getString(R.string.app_update_download_failed),
+                NotificationType.ERROR,
+            )
+        }
     }
 
     activeNotification?.let { notification ->
@@ -3978,6 +4044,62 @@ fun TvRoot(
         }
     }
     } // end rootHasFocus Box
+    } // ScreenPart
+}
+
+@Composable
+internal fun rememberTvUpdatePrompt(): TvUpdatePromptState {
+    val deferredCode = rememberSaveable { mutableStateOf<Long?>(null) }
+    return remember { TvUpdatePromptState(deferredCode) }
+}
+
+internal class TvUpdatePromptState(private val deferredCode: MutableState<Long?>) {
+    var availableAppUpdate by mutableStateOf<AvailableAppUpdate?>(null)
+        private set
+
+    suspend fun offer(update: AvailableAppUpdate?, record: suspend (AvailableAppUpdate) -> Unit) {
+        if (update == null || update.versionCode == deferredCode.value ||
+            update.versionCode == availableAppUpdate?.versionCode) return
+        record(update)
+        availableAppUpdate = update
+    }
+
+    fun defer() {
+        deferredCode.value = availableAppUpdate?.versionCode
+        availableAppUpdate = null
+    }
+}
+
+@Composable
+internal fun TvUpdateDialog(prompt: TvUpdatePromptState, onDownload: (AvailableAppUpdate) -> Unit) {
+    val context = LocalContext.current
+    prompt.availableAppUpdate?.let { update ->
+        AlertDialog(
+            onDismissRequest = prompt::defer,
+            title = {
+                Text(context.getString(R.string.app_update_notification_title, update.version))
+            },
+            text = {
+                com.torve.android.remote.TorveRemoteInputSurface(prompt::defer)
+                Text(stringResource(R.string.app_update_notification_body))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        prompt.defer()
+                        onDownload(update)
+                    },
+                ) {
+                    Text(stringResource(R.string.app_update_download_install))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = prompt::defer) {
+                    Text(stringResource(R.string.app_update_later))
+                }
+            },
+        )
+    }
 }
 
 private data class TvBackgroundWorkStatus(
@@ -4135,11 +4257,8 @@ private fun TvBackgroundWorkOverlay(status: TvBackgroundWorkStatus, loadingHome:
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            androidx.compose.material3.CircularProgressIndicator(
-                modifier = Modifier.size(14.dp).clearAndSetSemantics {},
-                strokeWidth = 2.dp,
-                color = com.torve.android.ui.theme.Amber,
-            )
+            // Deliberately still: a spinner redraws the whole screen for as long as the import runs.
+            Box(Modifier.size(8.dp).background(com.torve.android.ui.theme.Amber, androidx.compose.foundation.shape.CircleShape))
             Text(label, color = Snow, style = MaterialTheme.typography.labelMedium,
                 maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }

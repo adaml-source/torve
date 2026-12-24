@@ -1,0 +1,7 @@
+<resources>
+    <string name="player_video_source">Video</string>
+    <string name="player_playback_failed">Impossibile avviare %1$s. Riprova o scegli un’altra sorgente.</string>
+    <string name="player_format_unsupported">Il formato di %1$s non è supportato. Scegli un’altra sorgente.</string>
+    <string name="player_output_stalled">%1$s non risponde. Riprova o scegli un’altra sorgente.</string>
+    <string name="player_network_unavailable">%1$s non è raggiungibile. Verifica la connessione e riprova.</string>
+</resources>

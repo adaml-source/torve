@@ -84,7 +84,7 @@ class ExoLiveRecoveryDeviceTest {
 
             Log.i(
                 VALIDATION_TAG,
-                "Scenario=good_channel confirmedMs=${outcome.confirmedPlaybackMs} " +
+                "compatibility=injected Scenario=good_channel confirmedMs=${outcome.confirmedPlaybackMs} " +
                     "states=${outcome.stateSummary()} messages=${outcome.messages.joinToString()}",
             )
             appendReport(
@@ -173,7 +173,7 @@ class ExoLiveRecoveryDeviceTest {
 
         Log.i(
             VALIDATION_TAG,
-            "Scenario=stalled_primary_audio firstConfirmedMs=${firstOutcome.confirmedPlaybackMs} " +
+            "compatibility=injected Scenario=stalled_primary_audio firstConfirmedMs=${firstOutcome.confirmedPlaybackMs} " +
                 "secondConfirmedMs=${secondOutcome.confirmedPlaybackMs} " +
                 "firstTracks=${firstOutcome.audioTrackSummary} secondTracks=${secondOutcome.audioTrackSummary} " +
                 "firstStates=${firstOutcome.stateSummary()} secondStates=${secondOutcome.stateSummary()} " +
@@ -632,7 +632,7 @@ class ExoLiveRecoveryDeviceTest {
 
     private fun appendReport(line: String) {
         context.openFileOutput(REPORT_FILE_NAME, Context.MODE_APPEND).bufferedWriter().use { writer ->
-            writer.appendLine(line)
+            writer.appendLine("compatibility=injected $line")
         }
     }
 }

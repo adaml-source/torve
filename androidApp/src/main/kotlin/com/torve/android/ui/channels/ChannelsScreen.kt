@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Refresh
@@ -68,10 +70,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.torve.android.R
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import com.torve.android.error.resolvePlaylistError
 import com.torve.android.ui.theme.Amber
 import com.torve.android.ui.theme.AmberSubtle
 import com.torve.android.ui.theme.Gunmetal
@@ -84,6 +94,7 @@ import com.torve.domain.model.ChannelCategory
 import com.torve.domain.model.EnrichedChannel
 import com.torve.presentation.channels.ChannelsSubTab
 import com.torve.presentation.channels.ChannelsViewModel
+import com.torve.presentation.error.UserFacingError
 import org.koin.compose.koinInject
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,6 +111,18 @@ fun ChannelsScreen(
         MobileChannelCountryFilter.categories(state.categories, state.selectedCountries)
     }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // Settings can switch playlists while this tab's saved state is detached.
+    // Only an explicit collapse should suppress opening a playlist's first group.
+    var collapsedPlaylists by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(emptySet<String>())
+    }
+    val playlistId = state.selectedPlaylistId
+    androidx.compose.runtime.LaunchedEffect(playlistId, state.selectedSubTab, countryCategories, state.selectedGroup) {
+        val current = viewModel.state.value
+        if (current.selectedPlaylistId == playlistId) {
+            current.initialMobileLiveGroup(countryCategories, collapsedPlaylists)?.let(viewModel::toggleCategoryExpanded)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -249,6 +272,16 @@ fun ChannelsScreen(
                     }
                 }
 
+                state.manualRefreshError?.let { failure ->
+                    if (!state.showAddPlaylist && state.playlists.any { it.id == playlistId }) {
+                        PlaylistRefreshNotice(failure, viewModel::retryRefresh, viewModel::dismissRefreshError)
+                    }
+                }
+
+                if (state.countrySetupPending && !state.isLoadingChannels) {
+                    PlaylistCountriesPending(viewModel::openCountrySetup)
+                }
+
                 // ── Sub-Tab Bar ──
                 ChannelsSubTabBar(
                     selectedTab = state.selectedSubTab,
@@ -266,7 +299,16 @@ fun ChannelsScreen(
                         favoriteChannels = state.favorites.filter { MobileChannelCountryFilter.matches(it, state.selectedCountries) },
                         isLoading = state.isLoadingChannels,
                         viewMode = state.viewMode,
-                        onToggleCategory = { viewModel.toggleCategoryExpanded(it) },
+                        onToggleCategory = { group ->
+                            viewModel.toggleCategoryExpanded(group)
+                            if (playlistId != null) {
+                                collapsedPlaylists = if (viewModel.state.value.expandedCategories.isEmpty()) {
+                                    collapsedPlaylists + playlistId
+                                } else {
+                                    collapsedPlaylists - playlistId
+                                }
+                            }
+                        },
                         onSearchQueryChange = { viewModel.updateSearchQuery(it) },
                         onClearSearch = { viewModel.clearSearch() },
                         onToggleViewMode = { viewModel.toggleViewMode() },
@@ -326,6 +368,7 @@ fun ChannelsScreen(
                 isCheckingEpg = state.isCheckingEpg,
                 epgCheckMessage = state.epgCheckMessage,
                 epgCheckSuccess = state.epgCheckSuccess,
+                importErrorKey = state.error,
                 onNameChange = { viewModel.setNewPlaylistName(it) },
                 onUrlChange = { viewModel.setNewPlaylistUrl(it) },
                 onEpgUrlChange = { viewModel.setNewPlaylistEpgUrl(it) },
@@ -360,6 +403,12 @@ fun ChannelsScreen(
                 },
                 onClearCountries = { viewModel.clearCountryFilter() },
                 onDismiss = { viewModel.setCountryFilterVisible(false) },
+                onChooseImport = if (state.playlists.any {
+                        it.id == state.selectedPlaylistId && it.type == com.torve.domain.model.PlaylistType.XTREAM
+                    }) ({
+                    viewModel.setCountryFilterVisible(false)
+                    viewModel.openCountrySetup()
+                }) else null,
             )
         }
 
@@ -375,6 +424,50 @@ fun ChannelsScreen(
                 onShowCountry = { viewModel.showCountryCategories(it) },
                 onDismiss = { viewModel.toggleCategoryManager() },
             )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistRefreshNotice(error: UserFacingError, onRetry: () -> Unit, onDismiss: () -> Unit) {
+    val message = stringResource(when (error) {
+        UserFacingError.PLAYLIST_INVALID -> R.string.playlist_refresh_invalid
+        UserFacingError.PLAYLIST_TOO_LARGE -> R.string.error_playlist_too_large
+        UserFacingError.NETWORK_FAILURE -> R.string.error_network_failure
+        UserFacingError.TIMEOUT -> R.string.error_timeout
+        UserFacingError.INTEGRATION_INVALID_KEY -> R.string.error_integration_invalid_key
+        UserFacingError.INTEGRATION_AUTH_DENIED -> R.string.error_integration_auth_denied
+        else -> R.string.playlist_refresh_failed
+    })
+    val label: @Composable (Modifier) -> Unit = { modifier ->
+        Text(
+            text = message,
+            modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMedium,
+            color = Torve.colors.textPrimary,
+        )
+    }
+    val actions: @Composable () -> Unit = {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = onRetry, contentPadding = PaddingValues(horizontal = 12.dp), accented = true) {
+                Text(stringResource(R.string.common_retry))
+            }
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.common_close))
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        if (maxWidth < 320.dp * LocalDensity.current.fontScale) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                label(Modifier.fillMaxWidth())
+                Row(Modifier.align(Alignment.End)) { actions() }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                label(Modifier.weight(1f))
+                actions()
+            }
         }
     }
 }
@@ -397,6 +490,7 @@ internal fun AddPlaylistDialog(
     isCheckingEpg: Boolean,
     epgCheckMessage: String?,
     epgCheckSuccess: Boolean?,
+    importErrorKey: String?,
     onNameChange: (String) -> Unit,
     onUrlChange: (String) -> Unit,
     onEpgUrlChange: (String) -> Unit,
@@ -421,15 +515,25 @@ internal fun AddPlaylistDialog(
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurface,
         title = {
-            Text(
-                stringResource(R.string.channels_add_title),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    stringResource(R.string.channels_add_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                resolvePlaylistError(LocalContext.current, importErrorKey)?.let { message ->
+                    Text(
+                        text = message,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = !isXtream,
@@ -462,7 +566,6 @@ internal fun AddPlaylistDialog(
                             Text(
                                 if (isCheckingEpg) stringResource(R.string.channels_check_epg_checking)
                                 else stringResource(R.string.channels_check_epg),
-                                color = Amber,
                             )
                         }
                         if (isCheckingEpg) {
@@ -495,7 +598,6 @@ internal fun AddPlaylistDialog(
                             Text(
                                 if (isCheckingEpg) stringResource(R.string.channels_check_epg_checking)
                                 else stringResource(R.string.channels_check_epg),
-                                color = Amber,
                             )
                         }
                         if (isCheckingEpg) {
@@ -560,7 +662,7 @@ private fun StyledTextField(
         Text(
             text = localizedUiText(label),
             style = MaterialTheme.typography.labelMedium,
-            color = Torve.colors.textTertiary,
+            color = Torve.colors.textSecondary,
             modifier = Modifier.padding(bottom = 4.dp),
         )
         Row(

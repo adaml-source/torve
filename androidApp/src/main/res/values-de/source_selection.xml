@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="search_checking_sources">Quellen werden geprüft…</string>
+    <string name="search_source_check_failed">Quellenprüfung unvollständig</string>
+    <string name="search_source_check_recovery">Versuche es erneut oder entferne den Filter „Bereit“.</string>
+    <string name="picker_language_unconfirmed">Keine Quelle hat eine bestätigte passende Sprache. Zeige für diese Auswahl alle Sprachen an.</string>
+    <string name="picker_language_once">Diesmal alle Sprachen</string>
+    <string name="search_public_catalogue">TMDB-Katalog</string>
+    <string name="search_in_extensions">Erweiterungen durchsuchen</string>
+</resources>

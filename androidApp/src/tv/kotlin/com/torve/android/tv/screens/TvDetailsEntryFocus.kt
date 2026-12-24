@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -30,13 +31,31 @@ internal fun TvDetailsPrimaryEntryFocus(
     sourcePickerVisible: Boolean,
     playRequester: FocusRequester,
 ) {
+    val window = LocalWindowInfo.current
     var assigned by rememberSaveable(contentId) { mutableStateOf(false) }
     LaunchedEffect(contentId, episodeEntry, sourcePickerVisible) {
         if (contentId == null || assigned || sourcePickerVisible) return@LaunchedEffect
-        assigned = true
-        if (episodeEntry) return@LaunchedEffect
-        withFrameNanos { }
-        runCatching { playRequester.requestFocus() }
+        if (episodeEntry) {
+            assigned = true
+            return@LaunchedEffect
+        }
+        // A preloaded title can arrive before the window or its lazy hero is ready.
+        // Retry only on entry. Progress changes must never take focus back.
+        snapshotFlow { window.isWindowFocused }.first { it }
+        repeat(5) {
+            withFrameNanos { }
+            if (!window.isWindowFocused) return@LaunchedEffect
+            val requested = try {
+                playRequester.requestFocus()
+                true
+            } catch (_: IllegalStateException) {
+                false // The lazy action is not attached yet.
+            }
+            if (requested) {
+                assigned = true
+                return@LaunchedEffect
+            }
+        }
     }
 }
 

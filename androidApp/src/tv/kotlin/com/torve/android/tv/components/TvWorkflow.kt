@@ -125,6 +125,7 @@ fun TvWorkflowPage(title: String, subtitle: String, onBack: () -> Unit,
     }
     val controller = workflow.controller
     val settings = LocalTvSettingsStyle.current
+    val inFireSettings = settings && com.torve.android.tv.screens.fireSettings
     val listState = workflow.listState
     DisposableEffect(workflow) { workflow.pageActive = true; onDispose { workflow.pageActive = false } }
     SideEffect { workflow.entry = entry }
@@ -142,8 +143,8 @@ fun TvWorkflowPage(title: String, subtitle: String, onBack: () -> Unit,
     }
     CompositionLocalProvider(LocalWorkflowFocus provides workflow) {
     Column(Modifier.fillMaxSize().then(if (settings) Modifier.focusRequester(entry).focusGroup() else Modifier)
-        .background(if (settings) Color.Transparent else Charcoal).padding(horizontal = if (compactHeader) 32.dp else 44.dp,
-        vertical = if (compactHeader) 24.dp else 28.dp)) {
+        .background(if (settings) Color.Transparent else Charcoal).padding(horizontal = if (inFireSettings) 0.dp else if (compactHeader) 32.dp else 44.dp,
+        vertical = if (inFireSettings) 0.dp else if (compactHeader) 24.dp else 28.dp)) {
         CompositionLocalProvider(LocalWorkflowToolbar provides true) {
         Row(horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 16.dp else 24.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!settings) TvWorkflowAction(stringResource(R.string.common_back_cd), onBack, modifier = Modifier.size(48.dp),
@@ -153,16 +154,16 @@ fun TvWorkflowPage(title: String, subtitle: String, onBack: () -> Unit,
                     Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back_cd), tint = Snow, modifier = Modifier.size(24.dp))
                 } })
             Column(Modifier.weight(1f)) {
-                Text(localizedUiText(title), color = Snow, style = if (compactHeader) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+                if (!inFireSettings) Text(localizedUiText(title), color = Snow, style = if (compactHeader) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
                 Text(localizedUiText(subtitle), color = Silver, style = if (compactHeader) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium, maxLines = if (compactHeader) 1 else 2,
                     modifier = Modifier.padding(top = 4.dp))
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = if (compactHeader) 16.dp else 22.dp, bottom = if (compactHeader) 14.dp else 18.dp),
+        Row(Modifier.fillMaxWidth().padding(top = if (inFireSettings) 8.dp else if (compactHeader) 16.dp else 22.dp, bottom = if (inFireSettings) 8.dp else if (compactHeader) 14.dp else 18.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, content = toolbar)
         }
         CompositionLocalProvider(LocalBringIntoViewSpec provides remember { TvChannelCenterBringIntoViewSpec() }) {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, verticalArrangement = Arrangement.spacedBy(if (compactHeader) 10.dp else 14.dp), content = content)
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, verticalArrangement = Arrangement.spacedBy(if (inFireSettings) 3.dp else if (compactHeader) 10.dp else 14.dp), content = content)
         }
     }
     }
@@ -208,8 +209,9 @@ fun TvWorkflowDialog(title: String, onDismiss: () -> Unit, origin: FocusRequeste
                 (initialFocusRequester ?: entry).requestFocus()
             }
         }
-        Column(Modifier.width(width).heightIn(max = 470.dp).background(Charcoal, RoundedCornerShape(20.dp))
-            .border(1.dp, Steel.copy(alpha = .4f), RoundedCornerShape(20.dp))
+        val frame = if (LocalFireForm.current) Modifier.background(TvSettingsDialogSurface, RoundedCornerShape(6.dp))
+            else Modifier.background(Charcoal, RoundedCornerShape(20.dp)).border(1.dp, Steel.copy(alpha = .4f), RoundedCornerShape(20.dp))
+        Column(Modifier.width(width).heightIn(max = 470.dp).then(frame)
             .onPreviewKeyEvent { event ->
                 when (event.key) {
                     Key.Back, Key.Escape -> {

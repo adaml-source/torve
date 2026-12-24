@@ -5,6 +5,8 @@ import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import com.torve.android.tv.components.fireFormRow
+import com.torve.android.tv.components.LocalFireForm
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -110,7 +112,7 @@ fun TvManageDevicesScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF121212))
+            .background(if (LocalFireForm.current) Color(0xFF0B0D12) else Color(0xFF121212))
             .padding(48.dp),
     ) {
         TvBackButton(
@@ -244,7 +246,7 @@ fun TvPairedDevicesScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF121212))
+            .background(if (LocalFireForm.current) Color(0xFF0B0D12) else Color(0xFF121212))
             .padding(48.dp),
     ) {
         TvBackButton(
@@ -336,7 +338,7 @@ fun TvDeviceLimitReachedScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF121212))
+            .background(if (LocalFireForm.current) Color(0xFF0B0D12) else Color(0xFF121212))
             .padding(48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -428,15 +430,16 @@ private fun TvActivatedDeviceCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .border(
-                width = if (isFocused) 2.dp else 0.dp,
-                color = if (isFocused) Amber else Color.Transparent,
-                shape = RoundedCornerShape(12.dp),
-            )
-            .background(
-                if (device.is_active) Color(0xFF1E1E1E) else Color(0xFF151515),
-                RoundedCornerShape(12.dp),
-            )
+            .then(if (LocalFireForm.current) Modifier.fireFormRow(isFocused) else Modifier
+                .border(
+                    width = if (isFocused) 2.dp else 0.dp,
+                    color = if (isFocused) Amber else Color.Transparent,
+                    shape = RoundedCornerShape(12.dp),
+                )
+                .background(
+                    if (device.is_active) Color(0xFF1E1E1E) else Color(0xFF151515),
+                    RoundedCornerShape(12.dp),
+                ))
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable(
@@ -541,15 +544,16 @@ private fun TvPairedDeviceCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .border(
-                width = if (isFocused) 2.dp else 0.dp,
-                color = if (isFocused) Amber else Color.Transparent,
-                shape = RoundedCornerShape(12.dp),
-            )
-            .background(
-                if (isPaired) Color(0xFF1E1E1E) else Color(0xFF151515),
-                RoundedCornerShape(12.dp),
-            )
+            .then(if (LocalFireForm.current) Modifier.fireFormRow(isFocused) else Modifier
+                .border(
+                    width = if (isFocused) 2.dp else 0.dp,
+                    color = if (isFocused) Amber else Color.Transparent,
+                    shape = RoundedCornerShape(12.dp),
+                )
+                .background(
+                    if (isPaired) Color(0xFF1E1E1E) else Color(0xFF151515),
+                    RoundedCornerShape(12.dp),
+                ))
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable(
@@ -650,15 +654,16 @@ private fun TvLimitDeviceCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .border(
-                width = if (isFocused) 2.dp else 0.dp,
-                color = if (isFocused) Amber else Color.Transparent,
-                shape = RoundedCornerShape(12.dp),
-            )
-            .background(
-                if (device.is_active) Color(0xFF1E1E1E) else Color(0xFF151515),
-                RoundedCornerShape(12.dp),
-            )
+            .then(if (LocalFireForm.current) Modifier.fireFormRow(isFocused) else Modifier
+                .border(
+                    width = if (isFocused) 2.dp else 0.dp,
+                    color = if (isFocused) Amber else Color.Transparent,
+                    shape = RoundedCornerShape(12.dp),
+                )
+                .background(
+                    if (device.is_active) Color(0xFF1E1E1E) else Color(0xFF151515),
+                    RoundedCornerShape(12.dp),
+                ))
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .padding(16.dp),

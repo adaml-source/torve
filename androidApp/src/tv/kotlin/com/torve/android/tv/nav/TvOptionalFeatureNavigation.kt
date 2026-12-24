@@ -14,9 +14,11 @@ internal fun enabledTvNavigationRoutes(
     features: OptionalAppFeatures,
     loaded: Boolean,
     serverConfigured: Boolean = false,
+    respectLivePreference: Boolean = false,
 ): List<String> = allRoutes.filter { route ->
     when (route) {
         TvRoutes.SPORTS -> false
+        TvRoutes.IPTV -> !respectLivePreference || !loaded || features.channels
         TvRoutes.JELLYFIN -> loaded && serverConfigured
         else -> true
     }

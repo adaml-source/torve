@@ -1,0 +1,7 @@
+<resources>
+    <string name="player_video_source">Video</string>
+    <string name="player_playback_failed">%1$s could not start. Retry or choose another source.</string>
+    <string name="player_format_unsupported">%1$s uses an unsupported format. Choose another source.</string>
+    <string name="player_output_stalled">%1$s stopped responding. Retry or choose another source.</string>
+    <string name="player_network_unavailable">%1$s is unreachable. Check your connection and retry.</string>
+</resources>

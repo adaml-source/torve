@@ -2,6 +2,7 @@ package com.torve.android.tv.screens
 
 import com.torve.android.ui.community.parityLabel
 
+import com.torve.android.tv.components.ScreenPart
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
 
 import android.content.Context
@@ -315,6 +316,7 @@ internal fun TvSettingsScreen(
     onContentFocused: (FocusRequester) -> Unit,
     onMoveFocusToRail: () -> Unit = {},
     embeddedCategory: TvSettingsCategory? = null,
+    embeddedAction: String? = null,
     entryAction: String? = null, entryNonce: Int = 0, onEntryConsumed: () -> Unit = {},
     mainEntryFocusRequester: FocusRequester? = null,
     homeLayoutFocusRequester: FocusRequester? = null,
@@ -359,6 +361,7 @@ internal fun TvSettingsScreen(
     onCollectionMediaClick: (com.torve.domain.model.MediaItem) -> Unit = {},
     onCloudBackupClick: () -> Unit = {},
     onProfilesClick: () -> Unit = {},
+    onProfileChanged: () -> Unit = {},
     onJellyfinClick: () -> Unit = {},
     mdbListViewModel: MdbListViewModel = koinInject(),
     subscriptionViewModel: SubscriptionViewModel = koinInject(),
@@ -386,12 +389,14 @@ internal fun TvSettingsScreen(
             onFirstContentRequester, onContentFocused, onMoveFocusToRail,
             onNavigateToHomeLayout, onNavigateToRatings, onProfilesClick, onNavigateToReceiveCredentials,
             onCollectionMediaClick = onCollectionMediaClick, signIn = onNavigateToPairingSignIn,
+            report = onNavigateToReportIssue, watchStats = onNavigateToWatchStats, onProfileChanged = onProfileChanged,
             channels = channelsViewModel,
-            legacyForm = { category, first, categoryFocus, focused ->
+            legacyForm = { category, selection, first, categoryFocus, focused ->
                 val controller = rememberTvSettingsFocusStateMachine("settings_detail_${category.name}", category)
                 TvSettingsScreen(railFocusRequester = categoryFocus,
                     onFirstContentRequester = {}, onContentFocused = focused, onMoveFocusToRail = onMoveFocusToRail,
-                    embeddedCategory = category, mainEntryFocusRequester = first,
+                    embeddedCategory = category, embeddedAction = selection, mainEntryFocusRequester = first,
+                    channelSettingsEntryItemId = channelSettingsEntryItemId.takeIf { selection == "Channels" },
                     settingsFocusController = controller, isActive = isActive, isRailFocused = isRailFocused,
                     onNavigateToPandaSetup = onNavigateToPandaSetup, onNavigateToAutomationAdmin = onNavigateToAutomationAdmin,
                     onNavigateToAutomationConnections = onNavigateToAutomationConnections,
@@ -472,6 +477,7 @@ internal fun TvSettingsScreen(
     var authError by remember { mutableStateOf<String?>(null) }
     var authUser by remember { mutableStateOf<com.torve.data.auth.AuthUser?>(null) }
     var authShowRegister by remember { mutableStateOf(false) }
+    var resetEmailDialog by remember { mutableStateOf(false) }
     var authEntryStep by remember { mutableStateOf<TvAccountEntryStep?>(null) }
     var importedSetupRefreshRunning by remember { mutableStateOf(false) }
     val accountRefreshProgress by accountSessionCoordinator.restoreProgress.collectAsState()
@@ -592,7 +598,21 @@ internal fun TvSettingsScreen(
     var expandedInput by remember { mutableStateOf<String?>(null) }
 
     // Playlist add form
-    var showAddPlaylist by remember { mutableStateOf(false) }
+    val directPlaylistEntry = channelSettingsEntryItemId == TvSettingsItemIds.LIBRARY_ADD_PLAYLIST
+    var showAddPlaylist by remember { mutableStateOf(directPlaylistEntry) }
+    // This inline form bypasses the mobile dialog's dismissal callback. Clear
+    // the draft on close or navigation, not when a row scrolls out of view.
+    if (showAddPlaylist) {
+        androidx.compose.runtime.DisposableEffect(channelsViewModel) {
+            // Refreshes must preserve errors for the inline TV form just as for the mobile sheet.
+            if (!channelsViewModel.state.value.showAddPlaylist) channelsViewModel.showAddPlaylistDialog()
+            onDispose {
+                if (!channelsViewModel.state.value.isAddingPlaylist) {
+                    channelsViewModel.dismissAddPlaylistDialog()
+                }
+            }
+        }
+    }
     var showEditSelectedPlaylistEpg by remember { mutableStateOf(false) }
     var showPlaylistChoice by remember { mutableStateOf(false) }
     var editingPlaylist by remember { mutableStateOf<com.torve.domain.model.ChannelPlaylist?>(null) }
@@ -625,8 +645,11 @@ internal fun TvSettingsScreen(
     var kodiIp by remember { mutableStateOf("") }
     var kodiPort by remember { mutableStateOf("8080") }
 
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     // Channel manager
-    var showChannelManager by remember { mutableStateOf(false) }
+    val groupsOnly = fireSettings && embeddedAction == "channel_groups"
+    var showChannelManager by remember { mutableStateOf(groupsOnly) }
     var expandedCountry by remember(channelsState.selectedPlaylistId) { mutableStateOf<String?>(null) }
     val managedCountries = remember(channelsState.allCategories) {
         channelsState.allCategories.groupBy { it.countryCode?.uppercase() ?: "OTHER" }
@@ -850,6 +873,8 @@ internal fun TvSettingsScreen(
         }
     }
 
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     LaunchedEffect(selectedCategory) {
         logSettingsFocus(
             "selected_category_changed category=${selectedCategory.name} " +
@@ -896,6 +921,7 @@ internal fun TvSettingsScreen(
     }
 
     // Stable focus anchor for settings content.
+    } // ScreenPart
     // This requester is attached to the first actionable card in each settings mode,
     // so moving focus right from the nav rail always lands on a real focus target.
     val settingsContentRequester = mainEntryFocusRequester ?: remember { FocusRequester() }
@@ -962,6 +988,8 @@ internal fun TvSettingsScreen(
     // was removed/added, the disposed card's DisposableEffect has already run unregisterItem().
     // requestRestore() finds the nearest valid fallback in the same category.
     val prevAddonCount = remember { mutableStateOf(addonState.addons.size) }
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     LaunchedEffect(addonState.addons.size) {
         if (prevAddonCount.value > addonState.addons.size) {
             confirmRemoveAddonUrl = null
@@ -1103,6 +1131,7 @@ internal fun TvSettingsScreen(
             confirmHideAllChannelGroups = false
         }
     }
+    } // ScreenPart
     val pairedDevicesTarget = remember(attentionRowOffset) {
         TvSettingsFocusTarget(
             itemId = TvSettingsItemIds.ACCOUNT_PAIRED_DEVICES,
@@ -1463,6 +1492,14 @@ internal fun TvSettingsScreen(
     val libraryRefreshChannelsTarget = remember {
         TvSettingsFocusTarget(
             itemId = TvSettingsItemIds.LIBRARY_REFRESH_CHANNELS,
+            category = TvSettingsCategory.LIBRARY,
+            listIndex = 33,
+            focusTargetType = "action",
+        )
+    }
+    val libraryCountriesTarget = remember {
+        TvSettingsFocusTarget(
+            itemId = TvSettingsItemIds.LIBRARY_COUNTRIES,
             category = TvSettingsCategory.LIBRARY,
             listIndex = 33,
             focusTargetType = "action",
@@ -1869,6 +1906,7 @@ internal fun TvSettingsScreen(
             importedSetupRefreshRunning = true
             TvNotificationQueue.post("Checking setup...", NotificationType.INFO)
             try {
+                val askedPlaylist = channelsViewModel.askCountriesBeforeRefresh()
                 val result = accountSessionCoordinator.refreshAccountDataAfterCredentialTransfer()
                 settingsViewModel.refreshSettings()
                 automationSettingsViewModel.reload()
@@ -1889,7 +1927,7 @@ internal fun TvSettingsScreen(
                 } else {
                     context.getString(R.string.tv_settings_account_refreshed_epg_hint)
                 }
-                PostSignInRefresh.enqueueContentWarmupAfterAccountActivation(context)
+                PostSignInRefresh.enqueueContentWarmupAfterAccountActivation(context, askedPlaylist)
                 TvNotificationQueue.post(
                     completionMessage,
                     if (issues.isEmpty()) NotificationType.SUCCESS else NotificationType.ERROR,
@@ -1901,6 +1939,8 @@ internal fun TvSettingsScreen(
     }
     var previousPlaylistCount by remember { mutableIntStateOf(channelsState.playlists.size) }
     var previousShowAddPlaylist by remember { mutableStateOf(showAddPlaylist) }
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     LaunchedEffect(isActive, isRailFocused, hasPendingExactSettingsRestore, settingsOverlayState) {
         if (settingsOverlayState != null) return@LaunchedEffect
         if (hasPendingExactSettingsRestore) return@LaunchedEffect
@@ -1952,8 +1992,11 @@ internal fun TvSettingsScreen(
         }
     }
 
+    } // ScreenPart
     val playlistFormRequester = remember { FocusRequester() }
 
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     LaunchedEffect(showAddPlaylist) {
         if (previousShowAddPlaylist && !showAddPlaylist) {
             onContentFocused(if (channelsState.playlists.isEmpty()) channelsTopRequester else addPlaylistCardRequester)
@@ -1984,11 +2027,14 @@ internal fun TvSettingsScreen(
         previousPlaylistCount = currentCount
     }
 
+    } // ScreenPart
     val selectedPlaylist = channelsState.playlists.firstOrNull { it.id == channelsState.selectedPlaylistId }
         ?: channelsState.playlists.firstOrNull()
     val pendingRemoval = channelsState.playlists.firstOrNull { it.id == confirmRemoveId }
 
     var playlistDialogOrigin by remember { mutableStateOf<FocusRequester?>(null) }
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     LaunchedEffect(showPlaylistChoice, pendingRemoval, showEditSelectedPlaylistEpg) {
         if (!showPlaylistChoice && pendingRemoval == null && !showEditSelectedPlaylistEpg) {
             playlistDialogOrigin?.let { origin ->
@@ -2031,12 +2077,15 @@ internal fun TvSettingsScreen(
         }
     }
 
+    } // ScreenPart
     // Language cycling
     val languages = remember { AppLanguage.entries.toList() }
     val currentLanguageIndex = remember(settingsState.appLanguage) {
         languages.indexOf(settingsState.appLanguage).coerceAtLeast(0)
     }
 
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     LaunchedEffect(hasPairedPhone, syncState.pairingCode, syncState.isLoading, syncState.error, accessTier) {
         if (
             !TvPremiumAccess.isPremiumLocked(TvEntitledFeature.PHONE_PAIRING, accessTier) &&
@@ -2049,6 +2098,7 @@ internal fun TvSettingsScreen(
         }
     }
 
+    } // ScreenPart
     // String resources captured in composition scope
     val traktLabel = stringResource(R.string.tv_settings_trakt)
     val simklLabel = stringResource(R.string.tv_settings_simkl)
@@ -2120,6 +2170,36 @@ internal fun TvSettingsScreen(
             }
         }
     }
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
+    if (resetEmailDialog) {
+        TvAccountEntryDialog(TvAccountEntryStep.EMAIL, authEmail, false, reset = true, onConfirm = { email ->
+            authEmail = email.trim()
+            resetEmailDialog = false
+            if (!authIsLoading && authEmail.isNotBlank()) {
+                authError = null
+                authIsLoading = true
+                authScope.launch {
+                    val result = authClient.requestPasswordReset(authEmail)
+                    authIsLoading = false
+                    if (result.success) {
+                        TvNotificationQueue.post(
+                            context.getString(R.string.login_reset_sent),
+                            NotificationType.INFO,
+                        )
+                    } else {
+                        authError = result.error
+                        TvNotificationQueue.post(
+                            result.error ?: context.getString(R.string.tv_auth_failed),
+                            NotificationType.ERROR,
+                        )
+                    }
+                }
+            } else if (authEmail.isBlank()) {
+                authError = context.getString(R.string.tv_auth_email_required)
+            }
+        }, onDismiss = { resetEmailDialog = false })
+    }
     authEntryStep?.let { step ->
         TvAccountEntryDialog(step, when (step) {
             TvAccountEntryStep.EMAIL -> authEmail
@@ -2141,6 +2221,7 @@ internal fun TvSettingsScreen(
         }, onDismiss = { authEntryStep = null })
     }
 
+    } // ScreenPart
     // Build section data
     val pairingSubtitle = when {
         hasPairedPhone -> pairedLabel
@@ -2272,6 +2353,8 @@ internal fun TvSettingsScreen(
         settingsFocusController.visibleItemIdsInCategory(selectedCategory)
     }
 
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     LaunchedEffect(
         setupMode,
         selectedCategory,
@@ -2469,6 +2552,7 @@ internal fun TvSettingsScreen(
         settingsFocusController.clearPendingFocusRepair()
     }
 
+    } // ScreenPart
     if (setupMode == null) {
         LazyColumn(
             modifier = Modifier
@@ -2523,7 +2607,7 @@ internal fun TvSettingsScreen(
                 )
             }
         }
-        return
+        return@ScreenPart
     }
 
     // ── Main settings (mode selected) ──
@@ -2567,6 +2651,8 @@ internal fun TvSettingsScreen(
     // queue a request before this initial effect starts; reading mutable state
     // here would let the old effect cancel and clear that new request.
     val focusMoveRequest = pendingFocusMove
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     LaunchedEffect(focusMoveRequest) {
         val request = focusMoveRequest ?: return@LaunchedEffect
         try {
@@ -2669,6 +2755,7 @@ internal fun TvSettingsScreen(
             category = TvSettingsCategory.CONNECTIONS,
         )
     }
+    } // ScreenPart
     fun openProviderSettings(entry: ProviderHealthEntry) {
         val destination = providerAttentionDestination(entry)
         if (destination == TvProviderAttentionDestination.STREAMING_SETUP ||
@@ -2735,7 +2822,7 @@ internal fun TvSettingsScreen(
     fun handleSettingsBack() {
         when {
             confirmHideAllChannelGroups -> confirmHideAllChannelGroups = false
-            showChannelManager -> {
+            showChannelManager && !groupsOnly -> {
                 showChannelManager = false
                 focusMoveNonce += 1
                 pendingFocusMove = TvSettingsFocusMoveRequest(focusMoveNonce, TvSettingsFocusMoveTarget.PROVIDER_ITEM,
@@ -2746,7 +2833,7 @@ internal fun TvSettingsScreen(
         }
     }
     BackHandler(
-        enabled = (embeddedCategory == null || showChannelManager) && isActive &&
+        enabled = (embeddedCategory == null || (showChannelManager && !groupsOnly)) && isActive &&
             !isRailFocused &&
             !hasPendingExactSettingsRestore &&
             settingsOverlayState == null &&
@@ -3229,7 +3316,7 @@ internal fun TvSettingsScreen(
 
         // Account section
         if (selectedCategory == TvSettingsCategory.ACCOUNT) {
-        item(key = "section_account") {
+        if (!fireSettings || authUser != null) item(key = "section_account") {
             TvSectionHeader(
                 text = stringResource(R.string.tv_settings_section_profile_signin),
                 description = stringResource(if (authUser == null) R.string.tv_settings_sign_in_share else R.string.tv_settings_account_manage_desc),
@@ -3518,6 +3605,32 @@ internal fun TvSettingsScreen(
                     rowType = TvSettingRowType.NAVIGATION,
                 )
             }
+            if (fireSettings) {
+                item(key = "sign_in") {
+                    FireSettingsRow(localizedUiText("Sign in with email"), null, !authIsLoading, navigates = true) {
+                        authShowRegister = false
+                        authPassword = ""
+                        authError = null
+                        authEntryStep = TvAccountEntryStep.EMAIL
+                    }
+                }
+                item(key = "create") {
+                    FireSettingsRow(stringResource(R.string.tv_auth_create_account), null, !authIsLoading, navigates = true) {
+                        authShowRegister = true
+                        authPassword = ""
+                        authConfirmPassword = ""
+                        authError = null
+                        authEntryStep = TvAccountEntryStep.EMAIL
+                    }
+                }
+                item(key = "reset") {
+                    FireSettingsRow(stringResource(R.string.tv_settings_forgot_password), null, !authIsLoading, navigates = true) {
+                        resetEmailDialog = true
+                    }
+                    FireSettingsRow(localizedUiText("Devices"), localizedUiText("Sign in required"), false) {}
+                    FireSettingsRow(localizedUiText("Import a setup"), localizedUiText("Sign in required"), false) {}
+                }
+            } else {
             item(key = "auth_email") {
                 val requester = rememberRegisteredTvSettingsFocusRequester(
                     controller = settingsFocusController,
@@ -3665,6 +3778,7 @@ internal fun TvSettingsScreen(
                     )
                 }
             }
+            }
             authError?.let { error ->
                 item(key = "auth_error") {
                     Text(
@@ -3678,7 +3792,7 @@ internal fun TvSettingsScreen(
         }
         }
 
-        if (selectedCategory == TvSettingsCategory.ACCOUNT && !com.torve.android.BuildConfig.HAS_BILLING) {
+        if (!fireSettings && selectedCategory == TvSettingsCategory.ACCOUNT && !com.torve.android.BuildConfig.HAS_BILLING) {
             item(key = "account_access_free") {
                 TvStatusSummaryCard(
                     title = localizedUiText("Product access: Free"),
@@ -5219,6 +5333,8 @@ internal fun TvSettingsScreen(
 
         // ── Channels section (all modes) ──
         if (selectedCategory == TvSettingsCategory.LIBRARY && !libraryLocked) {
+        val addingFromShortcut = directPlaylistEntry && showAddPlaylist
+        if (!groupsOnly && !addingFromShortcut) {
         item(key = "active_playlist") {
             val requester = rememberSettingsRowRequester(
                 target = libraryTopTarget,
@@ -5374,6 +5490,22 @@ internal fun TvSettingsScreen(
                 )
             }
 
+            if (selectedPlaylist?.type == com.torve.domain.model.PlaylistType.XTREAM) item(key = "playlist_countries") {
+                val requester = rememberSettingsRowRequester(
+                    target = libraryCountriesTarget,
+                    externalRequester = remember("playlist_countries") { FocusRequester() },
+                )
+                TvSettingCard(
+                    title = stringResource(R.string.playlist_countries_setting),
+                    subtitle = stringResource(R.string.playlist_countries_setting_subtitle),
+                    modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
+                    focusRequester = requester,
+                    onFocused = { onSettingsRowFocused(libraryCountriesTarget, requester) },
+                    onClick = channelsViewModel::openCountrySetup,
+                    rowType = TvSettingRowType.ACTION,
+                )
+            }
+
             item(key = "refresh_epg_now") {
                 val requester = rememberSettingsRowRequester(
                     target = libraryRefreshEpgTarget,
@@ -5417,6 +5549,8 @@ internal fun TvSettingsScreen(
             }
         }
 
+        }
+        if (!addingFromShortcut && (!fireSettings || groupsOnly || embeddedAction == "Channels")) {
         item(key = "section_library_visibility") {
             TvSectionHeader(text = stringResource(R.string.tv_settings_channel_visibility))
         }
@@ -5439,7 +5573,7 @@ internal fun TvSettingsScreen(
                 modifier = Modifier.fillMaxWidth().focusProperties { left = railFocusRequester },
                 focusRequester = requester,
                 onFocused = { onSettingsRowFocused(libraryManageChannelsTarget, requester) },
-                onClick = { showChannelManager = !showChannelManager },
+                onClick = { if (groupsOnly) runCatching { channelManagerShowAllRequester.requestFocus() } else showChannelManager = !showChannelManager },
                 rowType = TvSettingRowType.NAVIGATION,
             )
         }
@@ -5659,10 +5793,16 @@ internal fun TvSettingsScreen(
             }
         }
 
+        }
         // Inline playlist add form
         if (showAddPlaylist) {
             item(key = "playlist_form") {
                 var addPlaylistType by remember { mutableStateOf("m3u") }
+                // In the direct editor the first selector replaces the usual
+                // Add card as the library category's registered focus target.
+                val typeRequester = if (addingFromShortcut) {
+                    rememberSettingsRowRequester(libraryTopTarget, channelsTopRequester, isDefaultEntry = true)
+                } else playlistFormRequester
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -5705,10 +5845,14 @@ internal fun TvSettingsScreen(
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Normal,
                                 modifier = Modifier
-                                    .then(if (pillIndex == 0) Modifier.focusRequester(playlistFormRequester) else Modifier)
+                                    .then(if (pillIndex == 0) Modifier.focusRequester(typeRequester) else Modifier)
                                     .zIndex(if (focused) 1f else 0f)
                                     .scale(pillScale)
-                                    .onFocusChanged { focused = it.isFocused }
+                                    .onFocusChanged {
+                                        focused = it.isFocused
+                                        if (focused && pillIndex == 0 && addingFromShortcut)
+                                            onSettingsRowFocused(libraryTopTarget, typeRequester)
+                                    }
                                     .background(bg, RoundedCornerShape(20.dp))
                                     .border(
                                         2.dp,
@@ -5798,6 +5942,7 @@ internal fun TvSettingsScreen(
                             value = channelsState.newXtreamPassword,
                             onValueChange = { channelsViewModel.setNewXtreamPassword(it) },
                             label = { Text(stringResource(R.string.tv_settings_xtream_password)) },
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -5871,7 +6016,7 @@ internal fun TvSettingsScreen(
 
                     channelsState.error?.takeIf { it.isNotBlank() }?.let { error ->
                         Text(
-                            text = localizedUiText(error),
+                            text = com.torve.android.error.resolvePlaylistError(context, error) ?: localizedUiText(error),
                             color = Color(0xFFFF8A80),
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -7054,6 +7199,8 @@ internal fun TvSettingsScreen(
     }
 
     }
+    // ScreenPart: see its comment. The contents are not indented, to keep the history readable.
+    ScreenPart {
     when (val overlay = settingsOverlayState) {
         is TvSettingsOverlayState.AudioLanguage -> {
             val choices = listOf("" to stringResource(R.string.playback_language_interface),
@@ -7431,6 +7578,8 @@ internal fun TvSettingsScreen(
             },
         )
     }
+    } // ScreenPart
+    } // ScreenPart
 }
 
 private fun AppLanguage.tvDisplayName(): String = when (this) {
@@ -7576,6 +7725,11 @@ internal fun TvListPickerOverlay(
     footer: String? = null,
     keepDirectionalFocus: Boolean = false,
 ) {
+    if (fireSettings && com.torve.android.tv.components.LocalTvSettingsStyle.current &&
+        items.isNotEmpty() && descriptions.isEmpty() && footer.isNullOrBlank() && !keepDirectionalFocus) {
+        TvSettingsChoiceDialog(TvSettingsChoice(title, selectedKey, items, onSelect), onDismiss)
+        return
+    }
     BackHandler(onBack = onDismiss)
     val initialIndex = items.indexOfFirst { it.first == selectedKey }.coerceAtLeast(0)
     val initialRequester = remember { FocusRequester() }
@@ -8195,6 +8349,15 @@ internal fun TvSettingCard(
     }
     val isDanger = rowType == TvSettingRowType.DANGEROUS
     val settingsChrome = com.torve.android.tv.components.LocalTvSettingsStyle.current
+    if (fireSettings && settingsChrome && !isDanger && !premiumLocked) {
+        FireSettingsRow(title, subtitle, true, modifier.focusRequester(focusRequester).onFocusChanged {
+            val wasFocused = focused
+            focused = it.isFocused
+            if (focused) onFocused() else if (wasFocused) onFocusLost?.invoke()
+        }, navigates = rowType == TvSettingRowType.NAVIGATION || rowType == TvSettingRowType.SELECTOR,
+            checked = when (subtitle) { "On" -> true; "Off" -> false; else -> null }, onClick = onClick)
+        return
+    }
     val scale = 1f
     val borderColor by animateColorAsState(
         targetValue = when {

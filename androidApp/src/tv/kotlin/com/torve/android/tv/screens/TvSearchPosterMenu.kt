@@ -25,7 +25,7 @@ import com.torve.presentation.library.LibraryRequestMonitor
 import kotlinx.coroutines.*
 import org.koin.compose.koinInject
 
-internal class TvSearchPosterMenuHandle(val open: (MediaItem, Rect?, FocusRequester) -> Unit)
+internal class TvSearchPosterMenuHandle(val showing: Boolean, val open: (MediaItem, Rect?, FocusRequester) -> Unit)
 
 /** Search reuses the app's watchlist actions; library/trailer work starts only after a choice. */
 @Composable
@@ -178,7 +178,7 @@ private fun rememberTvSearchPosterMenuForProfile(
         })
     }
 
-    return TvSearchPosterMenuHandle { item, bounds, requester ->
+    return TvSearchPosterMenuHandle(menu != null) { item, bounds, requester ->
         origin = requester
         restore = null
         val existing = actionsForItem?.invoke(item, null).orEmpty()
