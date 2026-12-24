@@ -74,9 +74,9 @@ class PlaylistRefreshGuardTest {
             }
         })
         private val authClient = AuthClient(this, this, client, { error("account") }, { error("registration") })
-        private val users = UserIdProvider({ profile }) { authClient }
+        internal val users = UserIdProvider({ profile }) { authClient }
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
-        private val db = TorveDatabase(driver)
+        internal val db = TorveDatabase(driver)
         init { TorveDatabase.Schema.create(driver) }
         fun signIn() {
             val field = authClient.javaClass.getDeclaredField("_authUser").apply { isAccessible = true }
@@ -239,6 +239,29 @@ class PlaylistRefreshGuardTest {
         live = "New"
         repo.refreshPlaylistCatalog("A")
         assertEquals(listOf("New"), names())
+    }
+
+    @Test fun unfinishedImportIsIgnoredByReadsAndRemovedByTheNextRefresh() = fixture {
+        seed()
+        val q = db.torveQueries
+        val owner = users.currentDataUserId()
+        val before = names()
+        driver.execute(null, """WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1200)
+            INSERT INTO iptv_channel(user_id, playlist_id, generation_id, stable_id, sort_index, name, stream_url, updated_at)
+            SELECT '$owner', 'A', 5, 'unfinished' || i, i, 'Unfinished', 'x', 0 FROM n""", 0)
+        q.setPreference(owner, "channel_staged_generation_A", "5")
+        fun unfinished() = q.countChannelsForPlaylistGeneration(owner, "A", 5).executeAsOne()
+
+        assertEquals(before, names())
+        assertEquals(before.size.toLong(), repository().getTotalChannelCount("A"))
+        assertEquals(1200L, unfinished(), "Reading channels must not wait for a large removal")
+
+        repo.refreshPlaylistCatalog("A")
+        assertEquals(0L, unfinished())
+        assertEquals(null, q.getPreference(owner, "channel_staged_generation_A").executeAsOneOrNull())
+        assertEquals(before, names())
+        val active = generation()!!.toLong()
+        assertEquals(0L, q.countChannelsOlderGenerations(owner, "A", active).executeAsOne())
     }
 
     @Test fun invalidEditDoesNotChangeAddressNameOrChannels() = fixture {
