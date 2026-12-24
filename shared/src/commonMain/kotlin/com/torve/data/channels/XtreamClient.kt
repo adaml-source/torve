@@ -435,13 +435,15 @@ class XtreamClient(
         server: String,
         username: String,
         password: String,
+        categoryId: String? = null,
         onSeries: (XtreamSeries) -> Unit,
     ) = streamJsonList(
         server = server,
         username = username,
         password = password,
         action = "get_series",
-        maxBytes = XTREAM_STREAMING_ALL_STREAM_MAX_JSON_BODY_BYTES,
+        extraParams = categoryId?.let { mapOf("category_id" to it) }.orEmpty(),
+        maxBytes = if (categoryId == null) XTREAM_STREAMING_ALL_STREAM_MAX_JSON_BODY_BYTES else XTREAM_MAX_JSON_BODY_BYTES,
         deserializer = XtreamSeries.serializer(),
         onItem = { row ->
             check(row.seriesId.isNotBlank()) { "Missing Xtream series ID" }

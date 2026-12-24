@@ -12,6 +12,7 @@ import com.torve.domain.model.ChannelPlaylist
 import com.torve.domain.model.LiveTvEpgResolver
 import com.torve.domain.model.PlaylistType
 import com.torve.domain.model.PlaylistGuideSelection
+import com.torve.domain.repository.PlaylistCountryChoice
 import com.torve.domain.repository.PlaylistEditException
 import com.torve.domain.model.channelIdentityCandidates
 import com.torve.domain.model.channelMatchesIdentity
@@ -91,7 +92,10 @@ class ChannelsViewModel(
     private val stateRelay: ChannelsStateRelay? = null,
     private val family: com.torve.data.profile.FamilyControls? = null,
     private val playlistGuides: com.torve.data.channels.PlaylistGuideStore? = null,
+    private val countryImport: CountryImport? = null,
 ) {
+    /** Lists whose country question was closed; it stays available from the channel screen and Settings. */
+    private val postponedCountrySetups = mutableSetOf<String>()
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val _state = family?.let { com.torve.data.profile.ProfilePolicyStateFlow(it, ChannelsUiState()) } ?: MutableStateFlow(ChannelsUiState())
     val state: StateFlow<ChannelsUiState> = _state.asStateFlow()
@@ -841,10 +845,19 @@ class ChannelsViewModel(
     private fun loadVodCategoryChannels(categoryName: String) {
         val playlistId = _state.value.selectedPlaylistId ?: return
         scope.launch {
-            val channels = withContext(backgroundDispatcher) {
-                runCatching { channelRepo.getChannelsForCategory(playlistId, categoryName) }
-                    .getOrDefault(emptyList())
-                    .filter(::isVodBrowseChannel)
+            val channels = try {
+                withContext(backgroundDispatcher) {
+                    channelRepo.getChannelsForCategory(playlistId, categoryName).filter(::isVodBrowseChannel)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (channels.isEmpty()) {
+                // Close the group again instead of leaving a spinner; opening it retries.
+                _state.update { it.copy(expandedVodCategories = it.expandedVodCategories - categoryName) }
+                return@launch
             }
             _state.update { st ->
                 st.copy(
@@ -1753,6 +1766,106 @@ class ChannelsViewModel(
         }
     }
 
+    // --- Countries to import ---
+
+    /** Shows the question when [userRequested], or when this list waits for its first answer. */
+    private suspend fun offerCountrySetup(playlistId: String, userRequested: Boolean): Boolean {
+        val import = countryImport ?: return false
+        val offer = withContext(backgroundDispatcher) { channelRepo.getPlaylistCountries(playlistId) } ?: return false
+        if (_state.value.selectedPlaylistId != playlistId || (!userRequested && !offer.needsChoice)) return false
+        val codes = offer.countries.map { it.code }.toSet()
+        val choice = offer.choice
+        val selected = when {
+            choice?.all == true -> codes
+            choice != null -> choice.countries intersect codes
+            else -> _state.value.selectedCountries.map(CategoryNameCleaner::normalizeCountryCode).toSet().intersect(codes)
+                .ifEmpty { setOfNotNull(import.deviceCountry()?.let(CategoryNameCleaner::normalizeCountryCode)).intersect(codes) }
+        }
+        _state.update { it.copy(countrySetupPending = offer.needsChoice, isLoadingChannels = it.isLoadingChannels && !offer.needsChoice) }
+        if (userRequested || playlistId !in postponedCountrySetups) {
+            import.open.value = PlaylistCountrySetup(playlistId, offer.countries, selected, offer.needsChoice)
+        }
+        return true
+    }
+
+    /**
+     * For a refresh that covers more than this list: asks for the countries and returns the list, whose import then
+     * follows the answer. Null means nothing was asked and the caller refreshes the list as usual.
+     */
+    suspend fun askCountriesBeforeRefresh(): String? {
+        val playlistId = _state.value.selectedPlaylistId ?: return null
+        return try {
+            playlistId.takeIf { offerCountrySetup(it, userRequested = true) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun refreshAfterAsking(includeEpg: Boolean) {
+        if (countryImport == null) return refreshCurrentPlaylist(includeEpg)
+        scope.launch { if (askCountriesBeforeRefresh() == null) refreshCurrentPlaylist(includeEpg) }
+    }
+
+    fun openCountrySetup() {
+        val playlistId = _state.value.selectedPlaylistId ?: return
+        scope.launch {
+            try {
+                offerCountrySetup(playlistId, userRequested = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                val failure = playlistImportError(e)
+                _state.update { it.copy(manualRefreshError = failure) }
+            }
+        }
+    }
+
+    fun toggleSetupCountry(code: String) {
+        countryImport?.open?.update { it?.copy(selected = if (code in it.selected) it.selected - code else it.selected + code) }
+    }
+
+    fun dismissCountrySetup() {
+        val setup = countryImport?.open?.value ?: return
+        if (setup.firstImport) postponedCountrySetups += setup.playlistId
+        countryImport.open.value = null
+    }
+
+    fun confirmCountrySetup(everything: Boolean = false) {
+        val setup = countryImport?.open?.value ?: return
+        val all = everything || setup.selected.size == setup.countries.size
+        if (!all && setup.selected.isEmpty()) return
+        countryImport.open.value = null
+        if (_state.value.selectedPlaylistId != setup.playlistId) return
+        // The import now leaves out the other countries; an older view filter could hide the chosen ones.
+        if (_state.value.selectedCountries.isNotEmpty()) clearCountryFilter()
+        _state.update {
+            it.copy(countrySetupPending = false, isLoadingChannels = true, vodCategories = emptyList(), expandedVodCategories = emptySet())
+        }
+        scope.launch {
+            try {
+                withContext(backgroundDispatcher) {
+                    channelRepo.choosePlaylistCountries(setup.playlistId, PlaylistCountryChoice(if (all) emptySet() else setup.selected, all))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                val failure = playlistImportError(e)
+                _state.update { it.copy(isLoadingChannels = false, manualRefreshError = failure) }
+                return@launch
+            }
+            if (_state.value.selectedPlaylistId != setup.playlistId) return@launch
+            // Channels first; the much larger guide follows once they can be watched.
+            refreshCurrentPlaylist(includeEpg = false)
+            manualRefreshJob?.join()
+            val current = _state.value
+            if (current.selectedPlaylistId != setup.playlistId || current.manualRefreshError != null) return@launch
+            ensureEpgLoaded(setup.playlistId, forceRefresh = true)
+            if (current.selectedSubTab == ChannelsSubTab.MOVIES) buildMoviesCategories()
+        }
+    }
+
     // --- Country filter ---
 
     fun toggleCountryFilter() {
@@ -1868,9 +1981,13 @@ class ChannelsViewModel(
         }
     }
 
-    fun refreshPlaylist() = refreshCurrentPlaylist(includeEpg = true)
+    /** Refreshes the user starts ask for the countries first; background refreshes reuse the last answer. */
+    fun refreshPlaylist() = refreshAfterAsking(includeEpg = true)
 
-    fun refreshChannelsCatalog() = refreshCurrentPlaylist(includeEpg = false)
+    fun refreshChannelsCatalog() = refreshAfterAsking(includeEpg = false)
+
+    /** Repeats a failed refresh without asking again. */
+    fun retryRefresh() = refreshCurrentPlaylist(includeEpg = true)
 
     fun dismissRefreshError() {
         _state.update { it.copy(manualRefreshError = null) }
@@ -2293,7 +2410,7 @@ class ChannelsViewModel(
         guideChannels = emptyList(), guideProgrammes = emptyMap(), isLoadingGuide = false,
         guideError = null, epgState = EpgState.NotConfigured, epgRefreshProgress = null,
         isLoading = false, isLoadingChannels = false, searchResults = emptyList(), searchQuery = "",
-        manualRefreshError = null,
+        manualRefreshError = null, countrySetupPending = false,
     )
 
     private fun loadPlaylistCatalog(
@@ -2336,6 +2453,7 @@ class ChannelsViewModel(
             val base = if (previousPlaylistId == playlistId) current else current.withoutCatalog()
             base.copy(
                 selectedPlaylistId = playlistId,
+                countrySetupPending = false,
                 isLoadingChannels = !hasCachedCategories,
                 manualRefreshError = null,
                 error = if (base.showAddPlaylist) base.error else null,
@@ -2451,7 +2569,17 @@ class ChannelsViewModel(
                         // playlist" overlay forever — refresh either populates
                         // categories/channels (clearing the overlay) or sets
                         // an error (also clearing the overlay).
-                        if (rowCount == 0L && recoverEmptyCatalog) {
+                        val waitsForCountries = rowCount == 0L && try {
+                            offerCountrySetup(playlistId, userRequested = false)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (waitsForCountries) {
+                            recoveryRefreshStarted = true
+                            println("CATALOG_LOAD: waiting for the countries to import")
+                        } else if (rowCount == 0L && recoverEmptyCatalog) {
                             recoveryRefreshStarted = true
                             println("CATALOG_LOAD: empty DB — kicking off source refresh to recover")
                             refreshPlaylistInBackground(
