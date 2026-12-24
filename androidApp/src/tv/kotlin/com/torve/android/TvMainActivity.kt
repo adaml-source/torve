@@ -130,6 +130,7 @@ class TvMainActivity : AppCompatActivity() {
     private var lastDirectionalRepeatAtMs = 0L
     private var appControlBackHeld = false
     private var appControlLongBackTriggered = false
+    private var backHandledOnPress = false
     // The dispatcher may run seconds after the physical press on a busy Fire TV.
     internal var remoteBackDownTime: Long? = null
         private set
@@ -215,6 +216,8 @@ class TvMainActivity : AppCompatActivity() {
                 if (event.repeatCount == 0) {
                     appControlBackHeld = true
                     appControlLongBackTriggered = false
+                    backHandledOnPress = appControlDialog == null && hasWindowFocus() &&
+                        com.torve.android.tv.ImmediateBack.press()
                     handler.removeCallbacks(appControlLongBack)
                     handler.postDelayed(appControlLongBack, APP_CONTROL_LONG_BACK_MS)
                 } else if (event.isLongPress && !appControlLongBackTriggered) {
@@ -227,11 +230,17 @@ class TvMainActivity : AppCompatActivity() {
             KeyEvent.ACTION_UP -> {
                 val dialogWasTriggered = appControlLongBackTriggered
                 val held = appControlBackHeld
+                val handledOnPress = backHandledOnPress
+                backHandledOnPress = false
                 cancelAppControlLongBack()
-                if (held && !event.isCanceled && !dialogWasTriggered) {
+                // A busy screen can deliver the release late, after the timer has already run.
+                // The key's own times say how long it was really held.
+                val shortPress = event.eventTime - event.downTime < APP_CONTROL_LONG_BACK_MS
+                if (dialogWasTriggered && shortPress) appControlDialog = null
+                if (held && !event.isCanceled && (!dialogWasTriggered || shortPress)) {
                     if (appControlDialog != null) {
                         appControlDialog = null
-                    } else {
+                    } else if (!handledOnPress) {
                         // Preserve ordinary short-Back behavior while waiting long
                         // enough to distinguish the explicit app-control shortcut.
                         remoteBackDownTime = event.downTime

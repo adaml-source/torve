@@ -3,6 +3,7 @@ package com.torve.data.profile
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import com.torve.data.account.AccountSettingsApi
+import com.torve.data.account.parseAccountSettingsResponse
 import com.torve.data.auth.AuthClient
 import com.torve.data.auth.UserIdProvider
 import com.torve.data.auth.checkPersonalScope
@@ -92,7 +93,9 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
     private val api: AccountSettingsApi, private val userIds: UserIdProvider,
     private val notifier: SettingsRefreshNotifier,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + ioDispatcher),
-    private val automatic: Boolean = true) {
+    private val automatic: Boolean = true,
+    private val tracksChanges: Boolean = automatic,
+    private val fetchIntervalMs: Long = 30_000L) {
     private val queries get() = database.torveQueries
     private val mutex = Mutex()
     private val requestedRefresh = Mutex()
@@ -102,6 +105,9 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
     val state = _state.asStateFlow()
     private var lastFetchScope: String? = null
     private var lastFetchAt = 0L
+    /** Reply that this device has fully applied, and whether anything was edited here since. */
+    private var appliedReply: Long? = null
+    @kotlin.concurrent.Volatile private var localChanged = true
 
     init {
         if (automatic) scope.launch {
@@ -129,8 +135,8 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                         // initial signals into the initial fetch, observing writes
                         // even while that request is in flight.
                         var initial = true
-                        merge(
-                            householdPollSignals(state),
+                        localChanged = true
+                        merge(householdPollSignals(state), merge(
                             queries.getAllProgressWithCoverage(person).householdChangeSignals(),
                             queries.getAllHistory(person).householdChangeSignals(),
                             queries.getAllWatchlist(person).householdChangeSignals(),
@@ -140,7 +146,7 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                                 NAVIGATION_KEYS.associateWith { key -> queries.readPreferenceSafely(person, key) } +
                                     query.executeAsList().associateWith { "true" }
                             }.distinctUntilChanged().map { Unit },
-                        ).debounce(1_000L).collect {
+                        ).onEach { localChanged = true }).debounce(1_000L).collect {
                             if (initial) com.torve.data.replays.BrowseInput.awaitPause(quietMs = 2_000L, limitMs = 15_000L)
                             refresh(force = initial)
                             initial = false
@@ -167,6 +173,8 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
             reset()
             lastFetchScope = null
             lastFetchAt = 0L
+            appliedReply = null
+            localChanged = true
             _state.value = HouseholdSyncState()
         }
     }
@@ -253,7 +261,27 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
         val person = profileDataUserId(account, active)
         if (_state.value.personalDataUserId != person) _state.value = HouseholdSyncState(personalDataUserId = person)
         _state.value = _state.value.copy(syncing = true, error = null)
+        var complete = false
         try {
+            // Rebuilding the whole library to learn that nothing changed costs a TV over a
+            // second of work. Compare the server's reply first when this device has no edits.
+            var fetched: String? = null
+            if (tracksChanges && !force && !localChanged && appliedReply != null && lastFetchScope == person) {
+                val checkedAt = Clock.System.now().toEpochMilliseconds()
+                if (checkedAt - lastFetchAt < fetchIntervalMs) { complete = true; return@withLock true }
+                val token = auth.getValidAccessToken() ?: return@withLock false
+                val body = api.getAccountSettingsBody(token)
+                if (account != userIds.currentUserIdOrNull()) return@withLock false
+                if (replyFingerprint(body) == appliedReply) {
+                    lastFetchAt = checkedAt
+                    if (person == userIds.currentDataUserId())
+                        _state.value = HouseholdSyncState(lastSyncedAt = checkedAt, personalDataUserId = person)
+                    complete = true
+                    return@withLock true
+                }
+                fetched = body
+            }
+            localChanged = false
             val saved = readLedger(account)
             val knownKeys = saved.records.keys
             val ledger = captureLocal(account, saved, active)
@@ -261,13 +289,16 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
             // must not rewrite every chunk and notify the preference observers.
             if (ledger != saved) persistLedger(account, ledger)
             val now = Clock.System.now().toEpochMilliseconds()
-            if (!force && ledger.pending.isEmpty() && lastFetchScope == person && now - lastFetchAt < 30_000L)
+            if (!force && ledger.pending.isEmpty() && lastFetchScope == person && fetched == null && now - lastFetchAt < fetchIntervalMs) {
+                complete = true
                 return@withLock true
+            }
             _state.value = _state.value.copy(pendingChanges = ledger.pending.size)
             val token = auth.getValidAccessToken() ?: return@withLock false
             if (account != userIds.currentUserIdOrNull()) return@withLock false
             flushPins(account, token)
-            val remote = api.getAccountSettings(token).settings.filterKeys { it.startsWith("household_v1:") }
+            val snapshot = fetched ?: api.getAccountSettingsBody(token)
+            val remote = parseAccountSettingsResponse(snapshot).settings.filterKeys { it.startsWith("household_v1:") }
                 .mapNotNull { (key, value) -> remoteRecord(key, value) }
             if (account != userIds.currentUserIdOrNull()) return@withLock false
             val records = ledger.records.toMutableMap()
@@ -363,6 +394,8 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
             }
             lastFetchAt = Clock.System.now().toEpochMilliseconds()
             lastFetchScope = person
+            appliedReply = replyFingerprint(snapshot)
+            complete = true
             if (person == userIds.currentDataUserId()) _state.value = HouseholdSyncState(lastSyncedAt = now,
                 pendingChanges = pending.size, personalDataUserId = person)
             if (applied) notifier.notifyRefresh(now)
@@ -372,12 +405,19 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
             if (person == userIds.currentDataUserId()) _state.value = _state.value.copy(syncing = false, error = "Profile sync will retry. Check your connection.")
             false
         } finally {
+            if (!complete) localChanged = true
             if (_state.value.personalDataUserId == person) {
                 _state.value = if (person == userIds.currentDataUserId()) _state.value.copy(syncing = false)
                     else HouseholdSyncState(personalDataUserId = userIds.currentDataUserId())
             }
         }
     } }
+
+    private fun replyFingerprint(body: String): Long {
+        var hash = -3750763034362895579L
+        for (character in body) hash = (hash xor character.code.toLong()) * 1099511628211L
+        return hash
+    }
 
     private fun remoteRecord(key: String, value: String): HouseholdRecord? =
         runCatching { json.decodeFromString<RemoteHouseholdRecord>(value).toRecord() }

@@ -482,6 +482,11 @@ internal fun TvMediaRails(
     val startOnHero = homeHero && initialFocusFollowsTop && !homeNavigationStarted
     val followInitialTop = initialFocusFollowsTop && initialTopEntryPending && !homeHero
     val trailerControls = remember(settingsState.personalDataUserId, screenId) { TvPreviewControls() }
+    val trailerContext = androidx.compose.ui.platform.LocalContext.current
+    val youTubePreviews = previewPolicy.choices[TV_PREVIEW_YOUTUBE] == true
+    LaunchedEffect(youTubePreviews) {
+        if (youTubePreviews) com.torve.android.ui.replays.PreviewBrowser.warmUp(trailerContext)
+    }
     val contentModifier = modifier.onPreviewKeyEvent { event ->
         if (trailerControls.full && trailerControls.key(event.nativeKeyEvent as NativeKeyEvent))
             return@onPreviewKeyEvent true
