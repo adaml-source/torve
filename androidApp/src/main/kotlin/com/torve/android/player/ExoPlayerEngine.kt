@@ -91,6 +91,8 @@ class ExoPlayerEngine(
     private var terminal = false
     private var outputRetries = OutputRetryBudget(1, 15_000)
     private val outputHealth = OutputWatchdog()
+    private val frozenClock = FrozenClock()
+    private var waking = false
 
     private var configuredLiveChannel: Channel? = null
 
@@ -134,6 +136,12 @@ class ExoPlayerEngine(
                 videoRequired = attached && snapshot.videoExpected,
                 renderedFrames = player.videoDecoderCounters?.renderedOutputBufferCount,
             )
+            val frozen = frozenClock.sample(
+                nowMs = SystemClock.elapsedRealtime(),
+                playing = active && player.playbackState == Player.STATE_READY,
+                positionMs = player.currentPosition,
+            )
+            if (frozen && !stalled && !missingDecoder) wakeOutput(player)
             if ((active && missingDecoder) || stalled) {
                 val failure = if (missingDecoder) PlaybackFailure.UNSUPPORTED else PlaybackFailure.STALLED
                 Log.w(TAG, "Playback output failed category=$failure")
@@ -152,6 +160,17 @@ class ExoPlayerEngine(
             }
             startOutputWatchdog()
         }
+    }
+
+    /** Pausing and resuming restarts a sound output that Fire OS left paused. */
+    private fun wakeOutput(player: ExoPlayer) {
+        Log.w(TAG, "Playback clock stands still; restarting the output")
+        waking = true
+        player.playWhenReady = false
+        mainHandler.postDelayed({
+            if (waking && exoPlayer === player) player.playWhenReady = true
+            waking = false
+        }, 150L)
     }
 
     private fun startOutputWatchdog() {
@@ -597,7 +616,12 @@ class ExoPlayerEngine(
                         ),
                     )
                     .build()
-                return DelayCompatibleAudioSink(sink, { sinkIsPcm = it }) { delayProcessor.getDelayMs() != 0 }
+                val closeGate = if (com.torve.android.BuildConfig.FLAVOR.startsWith("amazon", ignoreCase = true)) {
+                    OutputCloseGate(clock = SystemClock::elapsedRealtime)
+                } else {
+                    null
+                }
+                return DelayCompatibleAudioSink(sink, { sinkIsPcm = it }, closeGate) { delayProcessor.getDelayMs() != 0 }
             }
 
             override fun buildTextRenderers(
@@ -916,6 +940,7 @@ class ExoPlayerEngine(
     }
 
     override fun pause() {
+        waking = false
         exoPlayer?.playWhenReady = false
     }
 
@@ -924,6 +949,7 @@ class ExoPlayerEngine(
     }
 
     override fun stop() {
+        waking = false
         cancelOutputWatchdog()
         currentUrl = null
         activeInput = PlaybackInput()
