@@ -12,6 +12,7 @@ class AndroidIptvHealthSource(
     private val relay: ChannelsStateRelay,
     private val savedPlaylists: suspend () -> List<ChannelPlaylist>,
 ) {
+    val states get() = relay.states
     suspend fun snapshot(): ChannelsUiState {
         val live = relay.snapshot()
         if (live.playlists.isNotEmpty() || live.selectedPlaylistId != null || live.isLoading) return live

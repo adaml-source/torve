@@ -19,9 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import com.torve.android.ui.replays.webReplayRoutes
 import androidx.navigation.NavHostController
@@ -165,7 +163,7 @@ internal fun TvNavHost(
     personalScopeKey: String = "default",
     onPlaybackFocusRestoreRequest: (returnDestinationRoute: String?) -> Unit = {},
     onLivePlaybackReturn: (Channel) -> Unit = {},
-    onPlaybackDockMeasured: (Dp) -> Unit = {},
+    compactPlaybackBar: Boolean = false,
     playbackFocusRestoreRequestId: Int = 0,
     onFirstContentRequester: (route: String, FocusRequester) -> Unit = { _, _ -> },
     onContentFocused: (route: String, FocusRequester) -> Unit = { _, _ -> },
@@ -886,18 +884,26 @@ internal fun TvNavHost(
         )
 
         val activePlaybackSession = ActivePlaybackState.session
+        var playbackBarFocused by androidx.compose.runtime.remember { mutableStateOf(false) }
+        val handledStopRequest = androidx.compose.runtime.remember { longArrayOf(ActivePlaybackState.backgroundStopRequestId) }
+        LaunchedEffect(ActivePlaybackState.backgroundStopRequestId) {
+            if (ActivePlaybackState.backgroundStopRequestId == handledStopRequest[0]) return@LaunchedEffect
+            handledStopRequest[0] = ActivePlaybackState.backgroundStopRequestId
+            val returnFocus = playbackBarFocused
+            ActivePlaybackState.stopAndClear()
+            if (returnFocus) onPlaybackFocusRestoreRequest(currentRoute)
+        }
         if (
             currentBackStackEntry?.destination?.route != TvRoutes.PLAYER &&
             currentBackStackEntry?.destination?.route != TvRoutes.LIVE_PLAYER &&
             activePlaybackSession != null
         ) {
-            val density = LocalDensity.current
             val safe = com.torve.android.tv.tvSafeArea()
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .onSizeChanged { size -> onPlaybackDockMeasured(with(density) { size.height.toDp() }) }
-                    .padding(top = 8.dp, end = safe.horizontal, bottom = safe.vertical),
+                    .onFocusChanged { playbackBarFocused = it.hasFocus }
+                    .padding(end = safe.horizontal, bottom = safe.vertical),
             ) {
                 val playbackBarEntryFocusRequestId = androidx.compose.runtime.remember(
                     currentBackStackEntry?.id, activePlaybackSession.url,
@@ -905,6 +911,7 @@ internal fun TvNavHost(
                 PersistentPlaybackBar(
                     session = activePlaybackSession,
                     isTv = true,
+                    compact = compactPlaybackBar && currentRoute == TvRoutes.SUB_NAV_START,
                     onResume = {
                         navController.navigate(activePlaybackSession.tvPlayerRoute()) {
                             launchSingleTop = true

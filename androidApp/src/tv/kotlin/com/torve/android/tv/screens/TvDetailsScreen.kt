@@ -618,7 +618,10 @@ fun TvDetailsScreen(
                 val embyAvailable = if (item.type == MediaType.SERIES) "s${season}e$episode" in emby?.episodeKeys.orEmpty()
                     else emby?.titleAvailable == true
                 if (automatic && plexRoutes.isEmpty() && !hasDirectSource && embyAvailable && launchEmby(item, season, episode)) return@launch
-                if (manual || serverRoutes.isNotEmpty() || plexRoutes.isNotEmpty() || hasDirectSource) {
+                // A page with one entry that only leads to the real list is an extra press for nothing.
+                val onlyStreams = settingsState.canPlayStreams && picker.providerIssue == null &&
+                    picker.options.singleOrNull()?.let(TvDetailsSourcePickerStateBuilder::isProviderFetchSentinel) == true
+                if ((manual && !onlyStreams) || serverRoutes.isNotEmpty() || plexRoutes.isNotEmpty() || hasDirectSource) {
                     resolvingEpisodeTarget = null
                     sourcePickerSeason = season
                     sourcePickerEpisode = episode
@@ -629,7 +632,7 @@ fun TvDetailsScreen(
                     choosingSources = manual
                     sourcePickerState = picker
                 } else if (settingsState.canPlayStreams) {
-                    detailViewModel.fetchStreams(season = season, episode = episode)
+                    detailViewModel.fetchStreams(season = season, episode = episode, forceManualPick = manual)
                 } else {
                     sourcePickerOriginEpisode = null
                     resolvingEpisodeTarget = null

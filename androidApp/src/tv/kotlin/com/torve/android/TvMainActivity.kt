@@ -136,6 +136,7 @@ class TvMainActivity : AppCompatActivity() {
     private enum class AppControlDialog { EXIT, CONTROLS }
     private var appControlDialog by mutableStateOf<AppControlDialog?>(null)
     private var inputFocusRecoveryNonce by mutableIntStateOf(0)
+    private var stoppedBackgroundPlayback = false
     private val appControlLongBack = Runnable {
         if (appControlBackHeld) {
             appControlLongBackTriggered = true
@@ -149,6 +150,7 @@ class TvMainActivity : AppCompatActivity() {
         }
         if (handleFullScreenPlaybackMenu(event)) return true
         if (handleBackgroundPlaybackMenu(event)) return true
+        if (handleBackgroundPlaybackStop(event)) return true
         if (handleAppControlBack(event)) return true
         if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
             revealStartup()
@@ -190,6 +192,16 @@ class TvMainActivity : AppCompatActivity() {
         }
         // Own both DOWN and UP so Menu cannot also leak into the focused screen.
         return true
+    }
+
+    private fun handleBackgroundPlaybackStop(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_MEDIA_STOP) return false
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            stoppedBackgroundPlayback = hasBackgroundPlayback()
+            if (stoppedBackgroundPlayback) ActivePlaybackState.requestBackgroundStop()
+        }
+        // Repeats and the matching UP belong to the same press.
+        return stoppedBackgroundPlayback.also { if (event.action == KeyEvent.ACTION_UP) stoppedBackgroundPlayback = false }
     }
 
     @SuppressLint("GestureBackNavigation")

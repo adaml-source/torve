@@ -263,6 +263,11 @@ class AppleProviderHealthInit(private val koin: Koin) {
         // token rotation, integration changes). One long-running
         // collector; exits with the scope on process death.
         observerScope.launch { refreshOnSettings.observe() }
+        observerScope.launch {
+            com.torve.presentation.providerhealth.IptvHealthRefresh(
+                koin.get<com.torve.presentation.channels.ChannelsStateRelay>().states,
+                recheck = { coordinator.runCheck(it)?.join() }).observe()
+        }
 
         // fresh keys and every checker — including debrid — gets accurate
         // results.

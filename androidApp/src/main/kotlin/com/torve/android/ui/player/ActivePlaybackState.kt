@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.torve.android.player.ExoPlayerEngine
@@ -213,6 +214,14 @@ object ActivePlaybackState {
     fun requestReturnToPlayer() {
         if (session == null || isFullScreenPlayerVisible) return
         returnToPlayerRequestId += 1L
+    }
+
+    /** The Stop key ends playback where the bar is shown, so its focus can go back to the page. */
+    var backgroundStopRequestId by mutableLongStateOf(0L)
+        private set
+
+    fun requestBackgroundStop() {
+        backgroundStopRequestId += 1
     }
 
     fun requestPlaybackBarFocus() {
