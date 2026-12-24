@@ -67,7 +67,7 @@ class CopiedTraktSessionTest {
             d.signIn();d.database.torveQueries.insertProfile(PersonalDeviceFixture.ACCOUNT,"adam","Adam",0,0,null,null,2)
             val store=TraktTokenStore(d.secrets,json);store.write(TraktTokens("stale-local","stale-refresh",0,0))
             val family=FamilyControls(d.preferences,d.secure,d.ids,SettingsRefreshNotifier(),lookup={emptyList()},
-                remote=FamilyPolicyApi(http,d.auth,{"https://torve.test"}),scope=backgroundScope)
+                remote=FamilyPolicyApi(http,d.auth,{"https://torve.test"}),scope=backgroundScope + kotlinx.coroutines.Dispatchers.Default)
             withContext(Dispatchers.Default) {
                 family.initialize()
                 assertTrue(family.canManage(),family.state.value.toString())

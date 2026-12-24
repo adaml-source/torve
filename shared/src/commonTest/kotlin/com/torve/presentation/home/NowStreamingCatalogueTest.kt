@@ -356,7 +356,7 @@ class NowStreamingCatalogueTest {
         val ratingsGate = CompletableDeferred<Unit>()
         hydrate = { items -> items.map { it.copy(ratings = MediaRatings(imdbScore = 8.1f)) } }
         enrich = { ratingsGate.await(); rated(it) }
-        repeat(100) { runCurrent(); if (!model.state.value.loading && model.state.value.items.isNotEmpty()) return@repeat; withContext(Dispatchers.Default) { delay(5) } }
+        run { repeat(100) { runCurrent(); if (!model.state.value.loading && model.state.value.items.isNotEmpty()) return@run; withContext(Dispatchers.Default) { delay(5) } } }
         runCurrent()
         assertFalse(model.state.value.loading)
         assertEquals(2, model.state.value.items.size)

@@ -55,7 +55,9 @@ class AppleTvIosAlignmentTest {
     }
     @Test fun disabledCatalogueHidesCachedPublicDiscoveryWithoutHidingPersonalRows() {
         val rows = layout(false)
-        assertTrue(rows.none { it.section in setOf("HERO", "TRENDING_MOVIES") })
+        assertTrue(rows.none { it.section == "TRENDING_MOVIES" })
+        // The caller decides what the hero may show, so a hero it has filled stays.
+        assertEquals("public", rows.first { it.section == "HERO" }.items.single().id)
         assertEquals("personal", rows.first { it.section == "UP_NEXT" }.items.single().id)
     }
     @Test fun explicitOptInRetainsConfiguredDiscoveryOrderAndItems() {

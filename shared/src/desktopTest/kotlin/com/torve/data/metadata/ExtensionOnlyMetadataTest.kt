@@ -144,7 +144,7 @@ class ExtensionOnlyMetadataTest {
         assertTrue(original.all { it.id < 0 })
     }
 
-    @Test fun actorPagesUseOnlyTheSelectedInstalledProviderAndClearAcrossProfiles() = runTest {
+    @Test fun actorPagesUseOnlyTheSelectedInstalledProviderAndClearAcrossProfiles() = kotlinx.coroutines.runBlocking<Unit> {
         var owner = "first-profile"
         val provider = addon().let { it.copy(manifest = it.manifest.copy(id = "tmdb-addon", catalogs = listOf(
             AddonCatalog("movie", "tmdb.search", extra = listOf(AddonExtra("search"))),

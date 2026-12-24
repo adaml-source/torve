@@ -168,7 +168,7 @@ class CatalogViewModelRegressionTest {
             advanceUntilIdle()
             assertEquals(listOf("1"),vm.state.value.items.map { it.id })
             vm.loadMore()
-            kotlinx.coroutines.withTimeout(5_000) { vm.state.first { it.items.size == 2 } }
+            kotlinx.coroutines.withContext(Dispatchers.Default) { kotlinx.coroutines.withTimeout(5_000) { vm.state.first { it.items.size == 2 } } }
             assertEquals(listOf("1","2"),vm.state.value.items.map { it.id })
         } finally { vm.close() }
     }

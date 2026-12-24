@@ -26,7 +26,9 @@ class ProviderCatalogPresentationTest {
     }
 
     private suspend fun TestScope.checkPresentation(strictMinimum: Boolean) {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        // A real clock: a test clock skips the rating limit while the reply is still on its way.
+        val mainThread = java.util.concurrent.Executors.newSingleThreadExecutor()
+        Dispatchers.setMain(mainThread.asCoroutineDispatcher())
         val ratingsStarted = CompletableDeferred<Unit>()
         val releaseRatings = CompletableDeferred<Unit>()
         var blockedDiscovery: CompletableDeferred<Unit>? = null
@@ -95,6 +97,6 @@ class ProviderCatalogPresentationTest {
                     }
                 } finally { vm.close(); releaseRatings.complete(Unit); blockedDiscovery?.complete(Unit) }
             }
-        } finally { client.close(); Dispatchers.resetMain() }
+        } finally { client.close(); Dispatchers.resetMain(); mainThread.shutdown() }
     }
 }
