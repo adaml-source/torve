@@ -271,7 +271,7 @@ private fun PersonBiography(
         )
         if (biography.length > 250) {
             Text(
-                if (expanded) "Less" else "More",
+                if (expanded) ds("Less") else ds("More"),
                 modifier = Modifier.clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,

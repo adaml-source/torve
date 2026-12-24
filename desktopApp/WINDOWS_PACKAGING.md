@@ -2,6 +2,39 @@
 
 This checklist covers the Windows desktop packaging flow for `:desktopApp` with embedded VLC playback.
 
+## Local input fingerprints
+
+Use Python 3.11+ from the workspace root with a private receipt folder outside the input
+trees. Capture the source before building. Check it again after building, then inventory
+the application image and installer independently.
+
+```powershell
+python desktopApp/scripts/windows-inputs.py --source . | Set-Content -Encoding utf8 "$receipts/source.json"
+python desktopApp/scripts/windows-inputs.py --source . --verify "$receipts/source.json"
+python desktopApp/scripts/windows-inputs.py --image "$image" --installer "$msi" | Set-Content -Encoding utf8 "$receipts/image.json"
+python desktopApp/scripts/windows-inputs.py --image "$image" --installer "$msi" --verify "$receipts/image.json"
+```
+
+Keep the snapshots with the build log, exact revision, private source changes, toolchain
+versions and non-secret build flags, including the version override. Local and Gradle
+properties, environment and signing credentials stay out of these receipts. File digests
+alone cannot prove a historical source match, validate a publisher or replace a clean
+install and upgrade test.
+
+For the Windows 1.6.0 catch-up release, see
+[`docs/torve-windows-upgrade-1.6.0.json`](../docs/torve-windows-upgrade-1.6.0.json)
+for feature scope and remaining runtime validation, and
+`output/windows-1.6.0/verification.json` for the local artifact checks.
+Build the upgrade-capable MSI in PowerShell with:
+
+```powershell
+.\gradlew.bat :desktopApp:packageMsiCloseApp '-PtorveMsiVersion=1.6.0'
+```
+
+Quote the complete Gradle property in PowerShell so `1.6.0` reaches Gradle intact.
+The launcher, About version and installer all use the same version value. Keep
+the existing MSI UpgradeCode when producing a successor to 1.3.0.
+
 ## VLC Runtime Setup
 
 Torve uses LibVLC (via vlcj) for embedded media playback. The VLC runtime must be available at build time for packaging and at runtime for playback.

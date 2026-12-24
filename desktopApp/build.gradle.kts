@@ -76,6 +76,7 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation(kotlin("test-junit"))
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.ktor.core)
 }
 
 val bundledVlcDirectory = layout.projectDirectory.dir("runtime/windows/vlc")
@@ -776,3 +777,11 @@ compose.desktop {
 }
 
 
+
+// Package the same reviewed score-free replay artwork across JVM clients.
+tasks.named<Copy>("processResources") {
+    from(rootProject.file("androidApp/src/main/res/drawable-nodpi")) {
+        include("replay_*.jpg")
+        into("replays")
+    }
+}

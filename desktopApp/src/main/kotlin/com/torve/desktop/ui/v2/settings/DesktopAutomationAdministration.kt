@@ -2,6 +2,8 @@
 
 package com.torve.desktop.ui.v2.settings
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -89,7 +91,7 @@ internal fun DesktopAutomationSection() {
         supportingText = "The same search, queue, indexer, subtitle and Tdarr controls used by Torve mobile and TV.",
     ) {
         if (admin.instances.isEmpty()) {
-            Text("Save a connection above to unlock administration.", color = TorveDesktopThemeTokens.colors.textSecondary)
+            Text(ds("Save a connection above to unlock administration."), color = TorveDesktopThemeTokens.colors.textSecondary)
         } else {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 admin.instances.forEach { instance ->
@@ -141,16 +143,16 @@ internal fun DesktopAutomationSection() {
             title = { Text(confirmation.title) },
             text = { Text(confirmation.description) },
             dismissButton = {
-                TextButton(onClick = administrationViewModel::dismissConfirmation) { Text("Cancel") }
+                TextButton(onClick = administrationViewModel::dismissConfirmation) { Text(ds("Cancel")) }
             },
             confirmButton = {
                 Row {
                     if (confirmation.kind == AutomationConfirmationKind.REMOVE_QUEUE_ITEM) {
                         TextButton(onClick = { administrationViewModel.confirmPendingAction(true) }) {
-                            Text("Blocklist and search")
+                            Text(ds("Blocklist and search"))
                         }
                     }
-                    TextButton(onClick = { administrationViewModel.confirmPendingAction() }) { Text("Confirm") }
+                    TextButton(onClick = { administrationViewModel.confirmPendingAction() }) { Text(ds("Confirm")) }
                 }
             },
         )
@@ -223,7 +225,7 @@ private fun AutomationConnectionsCard(
             modifier = Modifier.fillMaxWidth(),
             visualTransformation = PasswordVisualTransformation(),
         )
-        Text("Connection storage", fontWeight = FontWeight.SemiBold)
+        Text(ds("Connection storage"), fontWeight = FontWeight.SemiBold)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TorveFilterChip(
                 text = "Sync with my account",
@@ -256,7 +258,7 @@ private fun AutomationConnectionsCard(
                 }
                 Row {
                     Checkbox(checked = state.isDefault, onCheckedChange = viewModel::setDefault)
-                    Text("Default for this quality role", modifier = Modifier.padding(top = 12.dp))
+                    Text(ds("Default for this quality role"), modifier = Modifier.padding(top = 12.dp))
                 }
             }
         }
@@ -321,7 +323,7 @@ private fun DesktopMediaRow(item: AutomationLibraryItem, action: String, onClick
 
 @Composable
 private fun DesktopReleaseAdmin(state: AutomationAdministrationUiState, viewModel: AutomationAdministrationViewModel) {
-    if (state.releases.isEmpty()) Text("Choose Find releases on a managed movie.", color = TorveDesktopThemeTokens.colors.textSecondary)
+    if (state.releases.isEmpty()) Text(ds("Choose Find releases on a managed movie."), color = TorveDesktopThemeTokens.colors.textSecondary)
     state.releases.forEach { release ->
         TorveListRow(
             title = release.title,
@@ -339,7 +341,7 @@ private fun DesktopReleaseAdmin(state: AutomationAdministrationUiState, viewMode
 
 @Composable
 private fun DesktopQueueAdmin(state: AutomationAdministrationUiState, viewModel: AutomationAdministrationViewModel) {
-    if (state.queue.isEmpty()) Text("The acquisition queue is empty.", color = TorveDesktopThemeTokens.colors.textSecondary)
+    if (state.queue.isEmpty()) Text(ds("The acquisition queue is empty."), color = TorveDesktopThemeTokens.colors.textSecondary)
     state.queue.forEach { item ->
         TorveListRow(
             title = item.title,
@@ -361,7 +363,7 @@ private fun DesktopIndexerAdmin(state: AutomationAdministrationUiState, viewMode
     var apiPath by remember { androidx.compose.runtime.mutableStateOf("/api") }
     var indexerApiKey by remember { androidx.compose.runtime.mutableStateOf("") }
     var protocol by remember { androidx.compose.runtime.mutableStateOf(AutomationIndexerProtocol.TORRENT) }
-    Text("Add generic indexer", fontWeight = FontWeight.SemiBold)
+    Text(ds("Add generic indexer"), fontWeight = FontWeight.SemiBold)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         AutomationIndexerProtocol.entries.forEach { choice ->
             TorveFilterChip(
@@ -394,7 +396,7 @@ private fun DesktopIndexerAdmin(state: AutomationAdministrationUiState, viewMode
             enabled = name.isNotBlank() && baseUrl.isNotBlank(),
         )
     }
-    if (state.indexers.isEmpty()) Text("No indexers are attached.", color = TorveDesktopThemeTokens.colors.textSecondary)
+    if (state.indexers.isEmpty()) Text(ds("No indexers are attached."), color = TorveDesktopThemeTokens.colors.textSecondary)
     state.indexers.forEach { indexer ->
         TorveListRow(
             title = indexer.name,
@@ -412,7 +414,7 @@ private fun DesktopIndexerAdmin(state: AutomationAdministrationUiState, viewMode
 
 @Composable
 private fun DesktopSubtitleAdmin(state: AutomationAdministrationUiState, viewModel: AutomationAdministrationViewModel) {
-    if (state.wantedSubtitles.isEmpty()) Text("Bazarr has no wanted subtitles.", color = TorveDesktopThemeTokens.colors.textSecondary)
+    if (state.wantedSubtitles.isEmpty()) Text(ds("Bazarr has no wanted subtitles."), color = TorveDesktopThemeTokens.colors.textSecondary)
     state.wantedSubtitles.forEach { target ->
         TorveListRow(
             title = target.title,
@@ -441,10 +443,10 @@ private fun DesktopSubtitleAdmin(state: AutomationAdministrationUiState, viewMod
 private fun DesktopTdarrAdmin(state: AutomationAdministrationUiState, viewModel: AutomationAdministrationViewModel) {
     val overview = state.tdarr
     if (overview == null) {
-        Text("Refresh to load Tdarr libraries, nodes and jobs.", color = TorveDesktopThemeTokens.colors.textSecondary)
+        Text(ds("Refresh to load Tdarr libraries, nodes and jobs."), color = TorveDesktopThemeTokens.colors.textSecondary)
         return
     }
-    Text("Libraries", fontWeight = FontWeight.SemiBold)
+    Text(ds("Libraries"), fontWeight = FontWeight.SemiBold)
     overview.libraries.forEach { library ->
         TorveListRow(
             title = library.name,
@@ -452,7 +454,7 @@ private fun DesktopTdarrAdmin(state: AutomationAdministrationUiState, viewModel:
             trailing = { TorvePrimaryButton("Scan", { viewModel.scanTdarrLibrary(TdarrScanRequest(library.id)) }) },
         )
     }
-    Text("Automations", fontWeight = FontWeight.SemiBold)
+    Text(ds("Automations"), fontWeight = FontWeight.SemiBold)
     overview.automations.forEach { automation ->
         TorveListRow(
             title = automation.name,
@@ -460,7 +462,7 @@ private fun DesktopTdarrAdmin(state: AutomationAdministrationUiState, viewModel:
             trailing = { TorvePrimaryButton("Run", { viewModel.runTdarrAutomation(TdarrRunAutomationRequest(automation.id, executeImmediately = true)) }) },
         )
     }
-    Text("Nodes and active workers", fontWeight = FontWeight.SemiBold)
+    Text(ds("Nodes and active workers"), fontWeight = FontWeight.SemiBold)
     overview.nodes.forEach { node ->
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TorveListRow(

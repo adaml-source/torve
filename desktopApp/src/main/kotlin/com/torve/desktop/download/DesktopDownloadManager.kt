@@ -1,12 +1,10 @@
 package com.torve.desktop.download
 
-import com.torve.data.addon.ParsedStream
 import com.torve.data.download.BulkDownloadManager
 import com.torve.data.download.EpisodeTarget
 import com.torve.desktop.diagnostics.DiagnosticsRedactor
 import com.torve.desktop.launch.launchGuardLog
 import com.torve.desktop.playback.DesktopPlaybackSession
-import com.torve.desktop.playback.DesktopPlaybackSourceCandidate
 import com.torve.domain.model.DeviceCodecCaps
 import com.torve.domain.model.Download
 import com.torve.domain.model.DownloadStatus
@@ -33,6 +31,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import kotlin.coroutines.coroutineContext
+import com.torve.data.auth.withPersonalDataScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -68,8 +73,10 @@ class DesktopDownloadManager(
     private val bulkDownloadManager: BulkDownloadManager,
     private val streamRepository: StreamRepository,
     private val settingsViewModel: SettingsViewModel,
+    private val userIdProvider: com.torve.data.auth.UserIdProvider? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val queuedJobs = SupervisorJob(scope.coroutineContext[kotlinx.coroutines.Job])
     private val _state = MutableStateFlow(DesktopDownloadManagerState())
     val state: StateFlow<DesktopDownloadManagerState> = _state.asStateFlow()
 
@@ -77,15 +84,35 @@ class DesktopDownloadManager(
 
     private var lastScanSignature: String? = null
 
+    private suspend fun runPersonal(block: suspend () -> Unit) {
+        if (userIdProvider != null) userIdProvider.withPersonalDataScope(block) else block()
+    }
+
+    private fun launchPersonal(block: suspend () -> Unit) {
+        val person = userIdProvider?.currentDataUserId()
+        scope.launch(queuedJobs) {
+            if (userIdProvider?.currentDataUserId() != person) return@launch
+            runPersonal(block)
+        }
+    }
+
     init {
         scope.launch {
-            recoverInterruptedDownloads()
-            refreshLocalMedia()
-            while (isActive) {
-                val handled = processNextDownload()
-                if (!handled) {
-                    refreshLocalMediaIfNeeded()
-                    delay(2_000)
+            settingsViewModel.state.map { it.personalDataUserId }.distinctUntilChanged().collectLatest { person ->
+                queuedJobs.cancelChildren()
+                if (userIdProvider != null && person != userIdProvider.currentDataUserIdOrNull()) return@collectLatest
+                _state.value = DesktopDownloadManagerState()
+                lastScanSignature = null
+                runPersonal {
+                    recoverInterruptedDownloads()
+                    refreshLocalMedia()
+                    while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                        val handled = processNextDownload()
+                        if (!handled) {
+                            refreshLocalMediaIfNeeded()
+                            delay(2_000)
+                        }
+                    }
                 }
             }
         }
@@ -101,7 +128,7 @@ class DesktopDownloadManager(
     }
 
     fun queueMovieDownload(session: DesktopPlaybackSession) {
-        scope.launch {
+        launchPersonal {
             val existing = downloadRepo.getAllDownloads().firstOrNull {
                 it.mediaId == session.mediaItem.id &&
                     it.mediaType == MediaType.MOVIE &&
@@ -110,16 +137,16 @@ class DesktopDownloadManager(
             if (existing != null) {
                 _state.update { it.copy(lastEvent = "${session.mediaItem.title} is already queued or downloaded.") }
                 notifyDownloadsChanged()
-                return@launch
+                return@launchPersonal
             }
 
             val resolved = resolveSessionForDownload(session) ?: run {
                 _state.update { it.copy(lastEvent = "Could not resolve a downloadable source for ${session.mediaItem.title}.") }
-                return@launch
+                return@launchPersonal
             }
             val downloadUrl = resolved.resolvedUrl?.takeIf { it.isNotBlank() }
                 ?: resolved.transcodeUrls["mp4"]?.takeIf { it.isNotBlank() }
-                ?: return@launch
+                ?: return@launchPersonal
 
             val now = System.currentTimeMillis()
             val download = Download(
@@ -280,11 +307,11 @@ class DesktopDownloadManager(
                 file.delete()
             }
         }
-        scope.launch { refreshLocalMedia() }
+        launchPersonal { refreshLocalMedia() }
     }
 
     fun refreshLocalMediaAsync() {
-        scope.launch { refreshLocalMedia() }
+        launchPersonal { refreshLocalMedia() }
     }
 
     private fun queueShowTargets(
@@ -292,14 +319,14 @@ class DesktopDownloadManager(
         targets: List<EpisodeTarget>,
         successLabel: String,
     ) {
-        scope.launch {
+        launchPersonal {
             if (targets.isEmpty()) {
                 _state.update { it.copy(lastEvent = "No episodes available for download.") }
-                return@launch
+                return@launchPersonal
             }
             if (settingsViewModel.getDebridApiKey().isBlank()) {
                 _state.update { it.copy(lastEvent = "Connect a debrid account before downloading.") }
-                return@launch
+                return@launchPersonal
             }
 
             val ids = bulkDownloadManager.enqueueBulk(
@@ -354,6 +381,7 @@ class DesktopDownloadManager(
             _state.update { it.copy(lastEvent = "Downloaded ${next.title}.") }
             true
         }.getOrElse { error ->
+            if (error is kotlinx.coroutines.CancellationException) throw error
             downloadRepo.updateProgress(next.id, next.downloadedBytes, DownloadStatus.FAILED)
             _state.update { it.copy(lastEvent = error.message ?: "Download failed for ${next.title}.") }
             launchGuardLog(
@@ -369,10 +397,11 @@ class DesktopDownloadManager(
     }
 
     private suspend fun downloadFile(download: Download) {
+        coroutineContext.ensureActive()
         val target = buildTarget(download)
         target.directory.mkdirs()
 
-        val tempFile = File(target.directory, "${target.baseName}.part")
+        val tempFile = File(target.directory, "${target.baseName}-${download.id.hashCode().toUInt().toString(16)}.part")
         if (tempFile.exists()) {
             tempFile.delete()
         }
@@ -385,6 +414,9 @@ class DesktopDownloadManager(
                 "Download server returned HTTP $responseCode. Try the item again."
             }
             val contentLength = connection.contentLengthLong.takeIf { it > 0L }
+            if (contentLength != null) check(target.directory.usableSpace > contentLength + 64L * 1024 * 1024) {
+                "Not enough free space for this download."
+            }
             if (contentLength != null) {
                 downloadRepo.updateFileSize(download.id, contentLength)
             }
@@ -414,6 +446,7 @@ class DesktopDownloadManager(
                     var lastUiUpdateAt = 0L
                     var lastPersistedBytes = 0L
                     while (true) {
+                        coroutineContext.ensureActive()
                         val read = input.read(buffer)
                         if (read < 0) break
                         output.write(buffer, 0, read)
@@ -441,6 +474,7 @@ class DesktopDownloadManager(
                         }
                     }
                     // Final flush so the last bytes past the throttle window aren't lost from the DB.
+                    if (contentLength != null) check(downloadedBytes == contentLength) { "The download ended before all bytes arrived. Retry this item." }
                     if (lastPersistedBytes < downloadedBytes) {
                         downloadRepo.updateProgress(download.id, downloadedBytes, DownloadStatus.DOWNLOADING)
                         _state.update {
@@ -454,6 +488,7 @@ class DesktopDownloadManager(
                 }
             }
 
+            coroutineContext.ensureActive()
             Files.move(
                 tempFile.toPath(),
                 finalFile.toPath(),
@@ -757,22 +792,4 @@ class DesktopDownloadManager(
         private val EPISODE_REGEX = Regex("(.+?)[\\s._-]+S(\\d{1,2})E(\\d{1,2}).*", RegexOption.IGNORE_CASE)
         private val MEDIA_EXTENSIONS = setOf("mkv", "mp4", "avi", "mov", "wmv", "m4v", "ts")
     }
-}
-
-private fun DesktopPlaybackSourceCandidate.toParsedStream(): ParsedStream {
-    return ParsedStream(
-        addonName = addonName,
-        quality = quality,
-        title = title,
-        infoHash = infoHash,
-        fileIdx = fileIdx,
-        directUrl = directUrl,
-        accelerationMemoryId = accelerationMemoryId,
-        size = size,
-        codec = codec,
-        source = source,
-        isCached = isCached,
-        score = score,
-        audioCodec = audioCodec,
-    )
 }

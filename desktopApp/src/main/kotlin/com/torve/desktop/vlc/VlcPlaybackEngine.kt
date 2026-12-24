@@ -43,7 +43,9 @@ class VlcPlaybackEngine : DesktopPlaybackEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var factory: MediaPlayerFactory? = null
     private val commandChannel = VlcCommandChannel()
-    private var currentSession: VlcPlayerSession? = null
+    @Volatile private var currentSession: VlcPlayerSession? = null
+    private var disposed = false
+    private var authenticatedProxy: com.torve.desktop.playback.AuthenticatedStreamProxy? = null
     private var eventCollectionJob: Job? = null
     private var runtimeDiscovery: VlcRuntimeLocator.DiscoveryResult? = null
 
@@ -76,7 +78,11 @@ class VlcPlaybackEngine : DesktopPlaybackEngine {
 
     // ── DesktopPlaybackEngine ───────────────────────────────────
 
-    override suspend fun probeRuntime(startupTrace: PlaybackStartupTrace?) {
+    override suspend fun probeRuntime(startupTrace: PlaybackStartupTrace?) = initializeRuntime(startupTrace)
+
+    @Synchronized
+    private fun initializeRuntime(startupTrace: PlaybackStartupTrace?) {
+        check(!disposed) { "VLC engine disposed" }
         if (factory != null) {
             emitProbeSuccess()
             return
@@ -118,75 +124,111 @@ class VlcPlaybackEngine : DesktopPlaybackEngine {
     var preferredSubtitleLanguage: String? = null
 
     override suspend fun open(session: DesktopPlaybackSession, autoPlay: Boolean, startupTrace: PlaybackStartupTrace?, resumePositionMs: Long?) {
+        val (playerSession, playbackUrl, options) = prepare(session, autoPlay, startupTrace, resumePositionMs)
+        startupTrace?.mark("media open start", if (autoPlay) "autoplay" else "paused")
+        if (autoPlay) {
+            playerSession.play(playbackUrl, *options.toTypedArray())
+        } else {
+            playerSession.startPaused(playbackUrl, *options.toTypedArray())
+        }
+        startupTrace?.mark("media open end")
+    }
+
+    @Synchronized
+    private fun prepare(
+        session: DesktopPlaybackSession,
+        autoPlay: Boolean,
+        startupTrace: PlaybackStartupTrace?,
+        resumePositionMs: Long?,
+    ): Triple<VlcPlayerSession, String, List<String>> {
+        check(!disposed) { "VLC engine disposed" }
         val f = factory ?: throw IllegalStateException("VLC not initialized. Call probeRuntime first.")
         val url = session.resolvedUrl?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("No resolved URL in session.")
 
         // Release any existing session
-        currentSession?.release()
+        releaseSession()
+        val playbackUrl = if (session.requestHeaders.keys.any { !it.equals("Referer", true) && !it.equals("User-Agent", true) }) {
+            val uri = try {
+                java.net.URI(url)
+            } catch (_: java.net.URISyntaxException) {
+                throw IllegalArgumentException("Invalid media address. Choose another source.")
+            }
+            com.torve.desktop.playback.AuthenticatedStreamProxy(uri, session.requestHeaders.toMap())
+                .also { authenticatedProxy = it }.url
+        } else url
+
+        val selectedSub = selectSubtitle(session.subtitleCandidates)
+        val options = VlcMediaOptions.mediaOptions(
+            mediaPath = url,
+            requestHeaders = if (authenticatedProxy == null) session.requestHeaders else emptyMap(),
+            subtitleUrl = selectedSub?.url,
+            startTimeMs = resumePositionMs,
+        )
+        val appliedHeaders = authenticatedProxy?.appliedHeaderCount
+            ?: options.count { it.startsWith(":http-referrer=") || it.startsWith(":http-user-agent=") }
 
         // Create new session
         val eventBridge = VlcEventBridge()
-        val frameRenderer = VlcFrameRenderer { w, h -> eventBridge.setVideoDimensions(w, h) }
+        val frameRenderer = VlcFrameRenderer(
+            onFirstFrameDrawn = {
+                startupTrace?.mark("first video frame drawn")
+                eventBridge.onFirstFrameDrawn()
+            },
+            onVideoDimensionsChanged = eventBridge::setVideoDimensions,
+        )
         val playerSession = VlcPlayerSession(f, commandChannel, eventBridge, frameRenderer)
         playerSession.initialize()
         currentSession = playerSession
 
         // Collect engine events from the session's bridge into our shared flow
-        eventCollectionJob?.cancel()
-        eventCollectionJob = scope.launch {
-            eventBridge.engineEvents.collect { _events.tryEmit(it) }
+        eventCollectionJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            eventBridge.engineEvents.collect { if (currentSession === playerSession) _events.tryEmit(it) }
         }
 
         // Set context for event enrichment
-        val selectedSub = selectSubtitle(session.subtitleCandidates)
         eventBridge.mediaPath = url
-        eventBridge.headerCount = session.requestHeaders.size
+        eventBridge.headerCount = appliedHeaders
         eventBridge.subtitleLabel = selectedSub?.label
 
         emit(DesktopPlaybackEngineEvent.Opening(
             mediaPath = url,
             autoPlay = autoPlay,
-            appliedHeaderCount = session.requestHeaders.size,
+            appliedHeaderCount = appliedHeaders,
             selectedSubtitleLabel = selectedSub?.label,
         ))
 
-        // Build media options
-        val options = VlcMediaOptions.mediaOptions(
-            mediaPath = url,
-            requestHeaders = session.requestHeaders,
-            subtitleUrl = selectedSub?.url,
-            startTimeMs = resumePositionMs,
-        )
-
-        startupTrace?.mark("media open start", if (autoPlay) "autoplay" else "paused")
-        if (autoPlay) {
-            playerSession.play(url, *options.toTypedArray())
-        } else {
-            playerSession.startPaused(url, *options.toTypedArray())
-        }
-        startupTrace?.mark("media open end")
+        return Triple(playerSession, playbackUrl, options)
     }
 
     override suspend fun play() { currentSession?.resume() }
     override suspend fun pause() { currentSession?.pause() }
     override suspend fun stop() { currentSession?.stop() }
 
-    override suspend fun close() {
-        currentSession?.stop()
-        currentSession?.release()
+    private fun releaseSession() {
+        val previous = currentSession
         currentSession = null
+        eventCollectionJob?.cancel()
+        eventCollectionJob = null
+        previous?.release()
+        authenticatedProxy?.close()
+        authenticatedProxy = null
+    }
+
+    override suspend fun close() = synchronized(this) {
+        releaseSession()
         emit(DesktopPlaybackEngineEvent.Closed("Closed by desktop player."))
     }
 
+    @Synchronized
     override fun dispose() {
+        if (disposed) return
+        disposed = true
         println("TORVE VLC ENGINE | dispose")
-        eventCollectionJob?.cancel()
-        currentSession?.release()
-        currentSession = null
-        commandChannel.shutdown()
-        factory?.release()
+        releaseSession()
+        val retiringFactory = factory
         factory = null
+        commandChannel.shutdown { retiringFactory?.release() }
         scope.cancel()
     }
 

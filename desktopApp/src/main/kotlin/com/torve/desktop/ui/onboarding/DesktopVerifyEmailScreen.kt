@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.onboarding
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -85,19 +87,16 @@ fun DesktopVerifyEmailScreen(
             verticalArrangement = Arrangement.Center,
         ) {
             Text(
-                text = "Confirm your email",
+                text = ds("Confirm your email"),
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(12.dp))
             Text(
                 text = if (email.isBlank()) {
-                    "Confirm your email before continuing."
+                    ds("Confirm your email before continuing.")
                 } else {
-                    "We sent a confirmation link to $email. Click it, " +
-                        "then either return here and press \"I've " +
-                        "confirmed\" or wait — Torve will detect it " +
-                        "automatically."
+                    ds("We sent a confirmation link to %1\$s. Open it, then return here and choose “I've confirmed my email”.").format(email)
                 },
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -124,12 +123,12 @@ fun DesktopVerifyEmailScreen(
                     }
                 },
             ) {
-                Text(if (checkBusy) "Checking…" else "I've confirmed my email")
+                Text(if (checkBusy) ds("Checking…") else ds("I've confirmed my email"))
             }
             checkMessage?.let { message ->
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = message,
+                    text = ds(message),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -153,22 +152,19 @@ fun DesktopVerifyEmailScreen(
                     }
                 },
             ) {
-                Text(if (resendBusy) "Sending…" else "Send the email again")
+                Text(if (resendBusy) ds("Sending…") else ds("Send the email again"))
             }
             resendMessage?.let { message ->
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = message,
+                    text = ds(message),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Spacer(Modifier.height(24.dp))
             Text(
-                text = "Why this matters: a verified email is required for " +
-                    "password resets, account export / deletion, and " +
-                    "account security. Without it, your " +
-                    "account can't be recovered if anything goes wrong.",
+                text = ds("Why this matters: a verified email is required for password resets, account export / deletion, and account security. Without it, your account can't be recovered if anything goes wrong."),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -176,7 +172,7 @@ fun DesktopVerifyEmailScreen(
             TextButton(
                 onClick = { authController.signOut() },
             ) {
-                Text("Use a different account")
+                Text(ds("Use a different account"))
             }
         }
     }

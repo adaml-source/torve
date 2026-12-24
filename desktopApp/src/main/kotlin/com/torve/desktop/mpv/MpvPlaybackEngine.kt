@@ -646,9 +646,9 @@ class MpvPlaybackEngine : DesktopPlaybackEngine {
                         // populate as soon as a file loads.
                         runCatching { _tracks.value = readTracks(mpv, handle) }
                     }
-                    LibMpv.EVENT_PLAYBACK_RESTART -> {
-                        emit(DesktopPlaybackEngineEvent.FirstFrame(mediaPath = currentMediaPath))
-                    }
+                    // This includes seeks and audio-only playback. MPV's native window
+                    // provides no Compose frame presentation acknowledgement.
+                    LibMpv.EVENT_PLAYBACK_RESTART -> Unit
                     LibMpv.EVENT_PROPERTY_CHANGE -> {
                         val name = ev.data?.let { runCatching { MpvEventProperty(it).name }.getOrNull() }
                         when (name) {

@@ -62,6 +62,7 @@ import com.torve.desktop.ui.components.TorveSecondaryButton
 import com.torve.desktop.ui.components.TorveTextField
 import com.torve.desktop.ui.theme.TorveDesktopThemeTokens
 import com.torve.desktop.ui.v2.components.rememberCachedBitmap
+import com.torve.desktop.adult.NzbResolutionTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -107,6 +108,7 @@ fun V2NzbMoviesPage(
     var loading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(saved.errorText) }
     var resolveStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val resolutionTracker = remember { NzbResolutionTracker() }
     var needsFolderPrompt by remember { mutableStateOf<String?>(null) }
     val configured = indexerUrl.isNotBlank() && indexerApiKey.isNotBlank()
 
@@ -192,7 +194,7 @@ fun V2NzbMoviesPage(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.shellBackground),
+            ,
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(start = 72.dp, end = 24.dp, top = 16.dp, bottom = 16.dp)) {
             TorvePageHeader(
@@ -283,11 +285,7 @@ fun V2NzbMoviesPage(
 
             // Sticky resolve banner.
             val activeResolutions = resolveStatus.entries
-                .filter { (_, msg) ->
-                    !msg.startsWith("Failed") &&
-                        !msg.contains("error", ignoreCase = true) &&
-                        !msg.contains("invalid", ignoreCase = true)
-                }
+                .filter { (key, _) -> resolutionTracker.isWorking(key) }
             if (activeResolutions.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Surface(color = colors.accentContainer, shape = RoundedCornerShape(8.dp)) {
@@ -318,17 +316,17 @@ fun V2NzbMoviesPage(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (indexerSecretsRedacted) "Indexer credentials need attention"
-                                else "No NZB indexer connected",
+                            text = if (indexerSecretsRedacted) ds("Indexer credentials need attention")
+                                else ds("No NZB indexer connected"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.textPrimary,
                         )
                         Text(
                             text = if (indexerSecretsRedacted)
-                                "Open streaming setup → Usenet, re-enter the indexer key, then save the connections."
+                                ds("Open streaming setup → Usenet, re-enter the indexer key, then save the connections.")
                             else
-                                "Settings → Connections → Streaming sources → Usenet.",
+                                ds("Settings → Connections → Streaming sources → Usenet."),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                         )
@@ -364,59 +362,74 @@ fun V2NzbMoviesPage(
                             item = item,
                             posterCache = posterCache,
                             statusText = status,
+                            isWorking = resolutionTracker.isWorking(rowKey),
                             torboxConfigured = torboxApiKey.isNotBlank(),
                             showReconfigure = isAuth,
                             downloadEnabled = downloadManager != null,
                             onReconfigure = onOpenPandaSetup,
-                            onPlay = {
+                            onPlay = play@{
+                                if (!resolutionTracker.start(rowKey)) return@play
                                 resolveStatus = resolveStatus + (rowKey to "Starting...")
                                 println("TORVE NZBMOVIES ┃ play clicked: ${item.title}")
                                 scope.launch {
-                                    val res = withContext(Dispatchers.IO) {
-                                        torbox.resolve(item.nzbUrl, torboxApiKey) { msg ->
-                                            resolveStatus = resolveStatus + (rowKey to msg)
-                                        }
-                                    }
-                                    res.onSuccess { resolved ->
-                                        resolveStatus = resolveStatus - rowKey
-                                        onPlayStream(resolved.streamUrl, resolved.fileName, resolved.sizeBytes)
-                                    }.onFailure { t ->
-                                        resolveStatus = resolveStatus + (rowKey to (t.message ?: "Unknown error"))
-                                    }
-                                }
-                            },
-                            onDownload = downloadManager?.let { dm ->
-                                {
-                                    resolveStatus = resolveStatus + (rowKey to "Starting...")
-                                    println("TORVE NZBMOVIES ┃ download clicked: ${item.title}")
-                                    scope.launch {
+                                    resolutionTracker.run(rowKey) {
                                         val res = withContext(Dispatchers.IO) {
                                             torbox.resolve(item.nzbUrl, torboxApiKey) { msg ->
-                                                resolveStatus = resolveStatus + (rowKey to msg)
+                                                scope.launch {
+                                                    if (resolutionTracker.isWorking(rowKey)) {
+                                                        resolveStatus = resolveStatus + (rowKey to msg)
+                                                    }
+                                                }
                                             }
                                         }
                                         res.onSuccess { resolved ->
                                             resolveStatus = resolveStatus - rowKey
-                                            // Look up TMDB for a poster URL we
-                                            // can attach to the local Download
-                                            // row - gives the Library a poster
-                                            // even before the file finishes.
-                                            val parsed = NzbReleaseTitleParser.parse(item.title)
-                                            val posterUrl = parsed?.let {
-                                                (posterCache.lookup(it.title, it.year) as? NzbPosterCache.Match.Found)?.posterUrl
-                                            }
-                                            val outcome = dm.queueNzbDownload(
-                                                title = resolved.fileName.ifBlank { item.title },
-                                                streamUrl = resolved.streamUrl,
-                                                sizeBytes = resolved.sizeBytes,
-                                                surface = DesktopDownloadManager.NzbDownloadSurface.MOVIES,
-                                                posterUrl = posterUrl,
-                                            )
-                                            if (outcome is DesktopDownloadManager.QueueResult.NeedsFolder) {
-                                                needsFolderPrompt = "Set a Movies download folder before downloading."
-                                            }
+                                            onPlayStream(resolved.streamUrl, resolved.fileName, resolved.sizeBytes)
                                         }.onFailure { t ->
                                             resolveStatus = resolveStatus + (rowKey to (t.message ?: "Unknown error"))
+                                        }
+                                    }
+                                }
+                            },
+                            onDownload = downloadManager?.let { dm ->
+                                download@{
+                                    if (!resolutionTracker.start(rowKey)) return@download
+                                    resolveStatus = resolveStatus + (rowKey to "Starting...")
+                                    println("TORVE NZBMOVIES ┃ download clicked: ${item.title}")
+                                    scope.launch {
+                                        resolutionTracker.run(rowKey) {
+                                            val res = withContext(Dispatchers.IO) {
+                                                torbox.resolve(item.nzbUrl, torboxApiKey) { msg ->
+                                                    scope.launch {
+                                                        if (resolutionTracker.isWorking(rowKey)) {
+                                                            resolveStatus = resolveStatus + (rowKey to msg)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            res.onSuccess { resolved ->
+                                                resolveStatus = resolveStatus - rowKey
+                                                // Look up TMDB for a poster URL we
+                                                // can attach to the local Download
+                                                // row - gives the Library a poster
+                                                // even before the file finishes.
+                                                val parsed = NzbReleaseTitleParser.parse(item.title)
+                                                val posterUrl = parsed?.let {
+                                                    (posterCache.lookup(it.title, it.year) as? NzbPosterCache.Match.Found)?.posterUrl
+                                                }
+                                                val outcome = dm.queueNzbDownload(
+                                                    title = resolved.fileName.ifBlank { item.title },
+                                                    streamUrl = resolved.streamUrl,
+                                                    sizeBytes = resolved.sizeBytes,
+                                                    surface = DesktopDownloadManager.NzbDownloadSurface.MOVIES,
+                                                    posterUrl = posterUrl,
+                                                )
+                                                if (outcome is DesktopDownloadManager.QueueResult.NeedsFolder) {
+                                                    needsFolderPrompt = "Set a Movies download folder before downloading."
+                                                }
+                                            }.onFailure { t ->
+                                                resolveStatus = resolveStatus + (rowKey to (t.message ?: "Unknown error"))
+                                            }
                                         }
                                     }
                                 }
@@ -442,6 +455,7 @@ private fun NzbMoviePosterCard(
     item: NewznabItem,
     posterCache: NzbPosterCache,
     statusText: String?,
+    isWorking: Boolean,
     torboxConfigured: Boolean,
     showReconfigure: Boolean = false,
     downloadEnabled: Boolean = false,
@@ -466,9 +480,6 @@ private fun NzbMoviePosterCard(
     }
     val found = match as? NzbPosterCache.Match.Found
     val posterBitmap = rememberCachedBitmap(found?.posterUrl)
-
-    val isWorking = statusText != null && !statusText.startsWith("Failed") &&
-        !statusText.startsWith("TorBox error")
 
     Surface(
         modifier = Modifier

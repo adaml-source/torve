@@ -1,5 +1,7 @@
 package com.torve.desktop.mpv
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -323,7 +325,7 @@ fun MpvPlayerShell(
             IconButton(onClick = onClose) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
+                    contentDescription = ds("Back"),
                     tint = colors.textPrimary,
                 )
             }
@@ -395,7 +397,7 @@ fun MpvPlayerShell(
                 IconButton(onClick = onSearchOnlineSubtitles) {
                     Icon(
                         Icons.Filled.Search,
-                        contentDescription = "Search online subtitles",
+                        contentDescription = ds("Search online subtitles"),
                         tint = colors.textPrimary,
                     )
                 }
@@ -449,7 +451,7 @@ fun MpvPlayerShell(
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "Locating the best source for this title.",
+                        text = ds("Locating the best source for this title."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -512,7 +514,7 @@ fun MpvPlayerShell(
                     )
                 }
                 IconButton(onClick = onStop) {
-                    Icon(Icons.Filled.Stop, contentDescription = "Stop", tint = colors.textPrimary)
+                    Icon(Icons.Filled.Stop, contentDescription = ds("Stop"), tint = colors.textPrimary)
                 }
                 Text(
                     text = formatPositionLabel(positionSec, durationSec),
@@ -594,7 +596,7 @@ fun MpvPlayerShell(
                 Spacer(Modifier.width(8.dp))
 
                 IconButton(onClick = onClose) {
-                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = colors.textPrimary)
+                    Icon(Icons.Filled.Close, contentDescription = ds("Close"), tint = colors.textPrimary)
                 }
             }
         }
@@ -613,7 +615,7 @@ private fun AudioDeviceMenu(
     IconButton(onClick = onOpen) {
         Icon(
             Icons.Filled.Speaker,
-            contentDescription = "Audio output",
+            contentDescription = ds("Audio output"),
             tint = colors.textPrimary,
         )
     }

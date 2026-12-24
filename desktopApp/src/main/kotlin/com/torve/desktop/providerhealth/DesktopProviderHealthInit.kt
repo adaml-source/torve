@@ -62,6 +62,8 @@ class DesktopProviderHealthInit(
     private val channelsViewModel: ChannelsViewModel,
     private val pandaConfigStateStore: PandaConfigStateStore,
     private val refreshOnSettings: ProviderHealthRefreshOnSettings,
+    private val traktClient: com.torve.data.trakt.TraktClient,
+    private val simklClient: com.torve.data.simkl.SimklClient,
 ) {
     @Volatile
     private var started: Boolean = false
@@ -200,11 +202,13 @@ class DesktopProviderHealthInit(
         coordinator.register(
             TraktProviderHealthChecker(
                 tokenSource = { secretStore.get(IntegrationSecretKey.TRAKT_ACCESS_TOKEN) },
+                probe = traktClient::probeAccount,
             ),
         )
         coordinator.register(
             SimklProviderHealthChecker(
                 tokenSource = { secretStore.get(IntegrationSecretKey.SIMKL_ACCESS_TOKEN) },
+                probe = simklClient::probeAccount,
             ),
         )
 

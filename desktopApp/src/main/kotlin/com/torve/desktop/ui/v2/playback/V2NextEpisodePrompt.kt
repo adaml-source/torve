@@ -18,6 +18,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -61,26 +63,35 @@ fun resolveNextEpisode(
 private const val AUTOPLAY_SECONDS = 15
 
 /**
- * Overlay shown after an episode ends when a next episode is known. Counts
- * down from 15 seconds then calls [onPlayNow] unless cancelled.
+ * The manual action remains available even when automatic playback is off.
  */
 @Composable
 fun V2NextEpisodePrompt(
     showTitle: String,
     nextEpisodeLabel: String,
+    autoPlayEnabled: Boolean,
     onPlayNow: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = TorveDesktopThemeTokens.colors
-    var secondsLeft by remember { mutableIntStateOf(AUTOPLAY_SECONDS) }
+    val play by rememberUpdatedState(onPlayNow)
+    var consumed by remember { mutableStateOf(false) }
+    var secondsLeft by remember(autoPlayEnabled) { mutableIntStateOf(AUTOPLAY_SECONDS) }
 
-    LaunchedEffect(Unit) {
+    fun finish(action: () -> Unit) {
+        if (consumed) return
+        consumed = true
+        action()
+    }
+
+    LaunchedEffect(autoPlayEnabled) {
+        if (!autoPlayEnabled) return@LaunchedEffect
         while (secondsLeft > 0) {
             delay(1000)
             secondsLeft -= 1
         }
-        onPlayNow()
+        finish(play)
     }
 
     Box(
@@ -106,7 +117,7 @@ fun V2NextEpisodePrompt(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            LinearProgressIndicator(
+            if (autoPlayEnabled) LinearProgressIndicator(
                 progress = { (AUTOPLAY_SECONDS - secondsLeft).toFloat() / AUTOPLAY_SECONDS },
                 modifier = Modifier.fillMaxWidth().height(4.dp),
                 color = colors.accent,
@@ -117,10 +128,10 @@ fun V2NextEpisodePrompt(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Spacer(Modifier.weight(1f))
-                TorveGhostButton(text = ds("Cancel"), onClick = onCancel)
+                TorveGhostButton(text = ds("Cancel"), onClick = { finish(onCancel) })
                 TorvePrimaryButton(
-                    text = "${ds("Play now")} (${secondsLeft}s)",
-                    onClick = onPlayNow,
+                    text = ds("Play now") + if (autoPlayEnabled) " (${secondsLeft}s)" else "",
+                    onClick = { finish(play) },
                 )
             }
         }

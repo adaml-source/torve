@@ -60,6 +60,9 @@ class NzbCatalogService(
     private val _state = MutableStateFlow<List<MatchedRelease>>(emptyList())
     val state: StateFlow<List<MatchedRelease>> = _state.asStateFlow()
 
+    private val _issue = MutableStateFlow<IndexerIssue?>(null)
+    val issue: StateFlow<IndexerIssue?> = _issue.asStateFlow()
+    private var connection: Triple<String, String, String>? = null
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
@@ -106,13 +109,22 @@ class NzbCatalogService(
         query: String = "",
         force: Boolean = false,
     ) {
+        val target = FilterKey(language, query.trim())
+        val source = Triple(indexerType, indexerUrl, indexerApiKey)
+        if (!force && target == activeFilter && source == connection &&
+            (_state.value.isNotEmpty() || _issue.value != null || inFlight?.isActive == true)
+        ) return
+        inFlight?.cancel()
+        _loading.value = false
+        _issue.value = null
         if (indexerUrl.isBlank() || indexerApiKey.isBlank()) {
+            connection = null
+            activeFilter = null
             _state.value = emptyList()
+            _hasMore.value = false
             return
         }
-        val target = FilterKey(language, query.trim())
-        if (target == activeFilter && !force && _state.value.isNotEmpty()) return
-        inFlight?.cancel()
+        connection = source
         activeFilter = target
         nextOffset = 0
         _state.value = emptyList()
@@ -132,7 +144,7 @@ class NzbCatalogService(
             // page in the background to top up.
             scope.launch {
                 kotlinx.coroutines.delay(50)
-                if (activeFilter != target) return@launch
+                if (activeFilter !== target) return@launch
                 // Reset the offset so background refresh fetches page 0,
                 // not the next page after the cached set.
                 val priorOffset = nextOffset
@@ -161,6 +173,14 @@ class NzbCatalogService(
      * append matched releases to [state]. Caller is expected to call
      * this when the see-all grid scrolls near the bottom.
      */
+    fun retry(scope: CoroutineScope) {
+        val (type, url, key) = connection ?: return
+        if (_issue.value == null || _loading.value) return
+        _issue.value = null
+        _hasMore.value = true
+        loadMore(scope, type, url, key)
+    }
+
     fun loadMore(
         scope: CoroutineScope,
         indexerType: String,
@@ -168,7 +188,7 @@ class NzbCatalogService(
         indexerApiKey: String,
     ) {
         val filter = activeFilter ?: return
-        if (_loading.value || !_hasMore.value) return
+        if (_loading.value || inFlight?.isActive == true || !_hasMore.value) return
         if (_state.value.size >= MAX_MATCHED) {
             _hasMore.value = false
             return
@@ -204,8 +224,17 @@ class NzbCatalogService(
                 // visible in the grid get their ratings pills upgraded
                 // when each batch lands.
                 if (page.isNotEmpty()) enrichInBackground(scope, page, indexerType, filter)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // Optional shelves must not cancel the Compose window or re-trigger
+                // infinite scroll on every failed page. Keep all successful rows.
+                if (activeFilter === filter) {
+                    _hasMore.value = false
+                    _issue.value = (failure as? IndexerFailure)?.issue ?: IndexerIssue.UNAVAILABLE
+                }
             } finally {
-                _loading.value = false
+                if (activeFilter === filter) _loading.value = false
             }
         }
     }

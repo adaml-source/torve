@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.playback
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -99,7 +101,7 @@ fun SubtitleSearchOverlay(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Search subtitles",
+                        ds("Search subtitles"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary,
@@ -113,7 +115,7 @@ fun SubtitleSearchOverlay(
                     }
                 }
                 Text(
-                    "Sources are pulled from every Stremio subtitle addon you have installed.",
+                    ds("Sources are pulled from every Stremio subtitle addon you have installed."),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -140,14 +142,14 @@ fun SubtitleSearchOverlay(
                 when {
                     loading && results.isEmpty() -> {
                         Text(
-                            "Querying subtitle addons...",
+                            ds("Querying subtitle addons..."),
                             color = colors.textSecondary,
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
                     !loading && results.isEmpty() -> {
                         Text(
-                            "No subtitles found. Make sure you have a subtitle addon (e.g. OpenSubtitles) installed.",
+                            ds("No subtitles found. Make sure you have a subtitle addon (e.g. OpenSubtitles) installed."),
                             color = colors.textSecondary,
                             style = MaterialTheme.typography.bodyMedium,
                         )

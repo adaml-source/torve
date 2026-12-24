@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -93,6 +94,7 @@ private enum class LibraryViewTab(
     VOD("IPTV VOD"),
     STORED("Stored Media"),
     LOCAL("Local Files"),
+    NETWORK("Network files"),
 }
 
 private enum class LibraryVodKind(
@@ -112,6 +114,7 @@ fun V2LibraryPage(
     scrollState: ScrollState,
     onPlay: (MediaItem) -> Unit,
     onOpenDetail: (MediaItem) -> Unit,
+    onResumeItem: (MediaItem, Int?, Int?) -> Unit = { item, _, _ -> onOpenDetail(item) },
     onDeleteDownloadGroup: (DownloadGroup) -> Unit,
     onDeleteDownloadSeason: (String, Int) -> Unit,
     onDeleteDownloadEpisode: (String) -> Unit,
@@ -121,6 +124,12 @@ fun V2LibraryPage(
     localLibrary: com.torve.desktop.library.LocalLibraryRepository? = null,
     channelRepository: ChannelRepository? = null,
     onPlayVodChannel: (Channel) -> Unit = {},
+    onOpenTool: (DesktopLibraryTool) -> Unit = {},
+    onAddLibrary: () -> Unit = {},
+    onAddFolder: () -> Unit = {},
+    connections: com.torve.presentation.settings.SettingsUiState? = null,
+    personalDataUserId: String? = null,
+    onPlayNetworkFile: (com.torve.desktop.files.WebDavEntry, com.torve.desktop.files.WebDavConnection) -> Unit = { _, _ -> },
 ) {
     val colors = TorveDesktopThemeTokens.colors
     val permanentLibraryViewModel = remember {
@@ -153,30 +162,34 @@ fun V2LibraryPage(
             ?: favoriteItems.firstOrNull()?.backdropUrl
             ?: homeState.recentlyWatched.firstOrNull()?.backdropUrl
     }
-    val heroBackdrop = rememberCachedBitmap(heroBackdropUrl)
-
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val vpH = maxHeight
 
         Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxWidth().height(vpH * 0.6f).background(colors.shellBackground)) {
-                heroBackdrop?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-            }
-            Box(
-                Modifier.fillMaxWidth().height(vpH * 0.6f).background(
-                    Brush.verticalGradient(
-                        0.0f to colors.shellBackground.copy(alpha = 0.3f),
-                        0.4f to colors.shellBackground.copy(alpha = 0.65f),
-                        1.0f to colors.shellBackground,
-                    ),
-                ),
-            )
-
+            com.torve.desktop.ui.v2.components.CatalogueBackdrop(heroBackdropUrl, false, Modifier.fillMaxSize())
             Column(
                 Modifier.fillMaxSize().verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 Box(Modifier.fillMaxWidth().height(132.dp)) {
+                    Row(
+                        Modifier.align(Alignment.TopEnd).padding(top = 22.dp, end = 78.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        var more by remember { mutableStateOf(false) }
+                        Box {
+                            TorveGhostButton(ds("More"), { more = true })
+                            androidx.compose.material3.DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                                DesktopLibraryTool.entries.forEach { tool ->
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text(ds(tool.label)) },
+                                        onClick = { more = false; onOpenTool(tool) },
+                                    )
+                                }
+                            }
+                        }
+                        com.torve.desktop.ui.components.TorvePrimaryButton(ds("Add library"), onAddLibrary)
+                    }
                     Column(
                         modifier = Modifier.align(Alignment.BottomStart).padding(start = 72.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -187,7 +200,7 @@ fun V2LibraryPage(
                             fontWeight = FontWeight.Bold,
                             color = colors.textPrimary,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             LibraryViewTab.entries.forEach { tab ->
                                 TorveFilterChip(
                                     text = ds(tab.label),
@@ -200,12 +213,44 @@ fun V2LibraryPage(
                 }
 
                 when (selectedTab) {
-                    LibraryViewTab.OVERVIEW -> LibraryOverview(
-                        homeState = homeState,
-                        favoriteItems = favoriteItems,
-                        onOpenDetail = onOpenDetail,
-                        onSeeAll = onSeeAll,
-                    )
+                    LibraryViewTab.NETWORK -> androidx.compose.runtime.key(personalDataUserId) { DesktopFilesBrowser(onPlayNetworkFile) }
+                    LibraryViewTab.OVERVIEW -> {
+                        LibraryOverview(
+                            onResumeItem = onResumeItem,
+                            homeState = homeState,
+                            favoriteItems = favoriteItems,
+                            onOpenDetail = onOpenDetail,
+                            onSeeAll = onSeeAll,
+                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 72.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Text(ds("Your libraries"), style = MaterialTheme.typography.titleLarge)
+                            val locations = buildList {
+                                if (connections != null && personalDataUserId != null && personalDataUserId == connections.personalDataUserId) {
+                                    connections.plexServers.forEach { add("Plex" to it.name) }
+                                    connections.jellyfinServers.forEach { add("Jellyfin" to it.name) }
+                                    connections.embyServers.forEach { add("Emby" to it.name) }
+                                }
+                            }
+                            if (locations.isEmpty()) {
+                                Text(ds("Connect Plex, Jellyfin or Emby, or open files from this computer or your network."), color = colors.textSecondary)
+                            }
+                            locations.forEach { (provider, name) ->
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text(provider, color = colors.accent)
+                                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    TorveGhostButton(ds("Manage"), onAddLibrary)
+                                }
+                            }
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                TorveGhostButton(ds("Media servers"), onAddLibrary)
+                                TorveGhostButton(ds("Add folder"), onAddFolder)
+                                TorveGhostButton(ds("Network files"), { selectedTab = LibraryViewTab.NETWORK })
+                            }
+                        }
+                    }
                     LibraryViewTab.FAVORITES -> LibraryFavoritesView(
                         favoriteItems = favoriteItems,
                         onOpenDetail = onOpenDetail,
@@ -371,6 +416,7 @@ private fun AcquisitionStage.desktopLabel(): String = when (this) {
 
 @Composable
 private fun LibraryOverview(
+    onResumeItem: (MediaItem, Int?, Int?) -> Unit,
     homeState: HomeUiState,
     favoriteItems: List<MediaItem>,
     onOpenDetail: (MediaItem) -> Unit,
@@ -398,29 +444,13 @@ private fun LibraryOverview(
 
     if (homeState.continueWatching.isNotEmpty()) {
         V2Shelf(
-            "Continue Watching",
+            ds("Continue Watching"),
             modifier = Modifier.padding(start = 72.dp),
             onSeeAll = { onSeeAll(SeeAllRequest("continue_watching", "Continue Watching")) },
         ) {
             homeState.continueWatching.take(15).forEach { wp ->
-                V2PosterCard(
-                    title = wp.showTitle ?: wp.title,
-                    imageUrl = wp.posterUrl,
-                    modifier = Modifier.width(160.dp),
-                    progress = wp.progressPercent.takeIf { it > 0f },
-                    onClick = {
-                        onOpenDetail(
-                            MediaItem(
-                                id = wp.mediaId,
-                                tmdbId = wp.mediaId.toIntOrNull(),
-                                type = wp.mediaType,
-                                title = wp.showTitle ?: wp.title,
-                                posterUrl = wp.posterUrl,
-                                backdropUrl = wp.backdropUrl,
-                            ),
-                        )
-                    },
-                )
+                com.torve.desktop.ui.v2.components.ContinueWatchingTile(wp,
+                    homeState.continueWatchingRatings[wp.mediaId], onResumeItem, onOpenDetail)
             }
         }
     }
@@ -474,7 +504,7 @@ private fun LibraryOverview(
         !homeState.isLoading
     ) {
         Text(
-            text = ds("Your library is empty. Start watching to build your collection."),
+            text = ds("Saved titles and your viewing history will appear here."),
             modifier = Modifier.padding(start = 72.dp),
             style = MaterialTheme.typography.bodyLarge,
             color = TorveDesktopThemeTokens.colors.textSecondary,

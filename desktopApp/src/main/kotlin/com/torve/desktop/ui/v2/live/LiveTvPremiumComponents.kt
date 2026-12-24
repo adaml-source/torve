@@ -1,5 +1,8 @@
 package com.torve.desktop.ui.v2.live
 
+import com.torve.desktop.ui.l10n.ds
+import com.torve.desktop.ui.l10n.localizedDesktopDescription
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -132,7 +135,7 @@ internal fun LiveTvSearchBar(
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(21.dp))
             .hoverable(interactionSource)
-            .semantics { contentDescription = "Search channels" },
+            .localizedDesktopDescription("Search channels"),
         contentAlignment = Alignment.CenterStart,
     ) {
         Row(
@@ -158,7 +161,7 @@ internal fun LiveTvSearchBar(
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (value.isBlank()) {
                             Text(
-                                "Search channels",
+                                ds("Search channels"),
                                 color = Color.White.copy(alpha = 0.74f),
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
@@ -486,7 +489,7 @@ internal fun LiveTvFavoriteMark(isFavorite: Boolean, modifier: Modifier = Modifi
     if (!isFavorite) return
     Icon(
         Icons.Filled.Star,
-        contentDescription = "Favorite channel",
+        contentDescription = ds("Favorite channel"),
         tint = Amber.copy(alpha = 0.92f),
         modifier = modifier.size(18.dp),
     )

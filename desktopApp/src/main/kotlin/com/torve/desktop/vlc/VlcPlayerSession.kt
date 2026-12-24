@@ -27,7 +27,8 @@ class VlcPlayerSession(
     val eventBridge: VlcEventBridge,
     val frameRenderer: VlcFrameRenderer,
 ) {
-    private var mediaPlayer: MediaPlayer? = null
+    @Volatile private var mediaPlayer: MediaPlayer? = null
+    private val listener = eventBridge.createEventAdapter()
     private var equalizer: Equalizer? = null
     private var currentMediaUrl: String? = null
     private var currentMediaOptions: List<String> = emptyList()
@@ -59,7 +60,7 @@ class VlcPlayerSession(
             VideoSurfaceAdapters.getVideoSurfaceAdapter(),
         )
         player.videoSurface().set(videoSurface)
-        player.events().addMediaPlayerEventListener(eventBridge.createEventAdapter())
+        player.events().addMediaPlayerEventListener(listener)
         bootstrapAudio(player)
         mediaPlayer = player
         println("TORVE VLC SESSION | initialized (callback rendering)")
@@ -361,24 +362,30 @@ class VlcPlayerSession(
 
     // ── Lifecycle ───────────────────────────────────────────────
 
+    @Synchronized
     fun release() {
         if (released) return
         released = true
+        eventBridge.detach()
         println("TORVE VLC SESSION | releasing")
         commandChannel.post {
-            runCatching {
-                mediaPlayer?.controls()?.stop()
-                mediaPlayer?.release()
+            val player = mediaPlayer
+            try {
+                runCatching { player?.events()?.removeMediaPlayerEventListener(listener) }
+                runCatching { player?.controls()?.stop() }
+                player?.release()
+            } finally {
+                mediaPlayer = null
+                equalizer = null
+                frameRenderer.release()
+                eventBridge.reset()
             }
-            mediaPlayer = null
-            equalizer = null
+            println("TORVE VLC SESSION | released")
         }
-        frameRenderer.release()
-        eventBridge.reset()
-        println("TORVE VLC SESSION | released")
     }
 
     private fun requirePlayer(): MediaPlayer {
+        check(!released) { "VLC session already released" }
         return mediaPlayer ?: throw IllegalStateException("VLC session not initialized or already released")
     }
 

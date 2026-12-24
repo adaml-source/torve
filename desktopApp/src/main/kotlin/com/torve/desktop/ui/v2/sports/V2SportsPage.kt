@@ -54,6 +54,7 @@ import com.torve.desktop.ui.components.TorveSecondaryButton
 import com.torve.desktop.ui.components.TorveTextField
 import com.torve.desktop.ui.l10n.ds
 import com.torve.desktop.ui.theme.TorveDesktopThemeTokens
+import com.torve.desktop.adult.NzbResolutionTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,6 +99,7 @@ fun V2SportsPage(
         )
     }
     var resolveStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val resolutionTracker = remember { NzbResolutionTracker() }
     var needsFolderPrompt by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = saved.scrollIndex,
@@ -161,7 +163,7 @@ fun V2SportsPage(
     // Classify each item once per load. Recomputed on filter / search.
     data class ClassifiedItem(val item: NewznabItem, val bucket: SportBucket)
     val classified: List<ClassifiedItem> = remember(allItems) {
-        allItems.map { ClassifiedItem(it, SportBucket.classify(it.title)) }
+        allItems.filter { SportBucket.isSportsRelease(it.title, it.categoryId) }.map { ClassifiedItem(it, SportBucket.classify(it.title)) }
     }
     val countsByBucket: Map<SportBucket, Int> = remember(classified) {
         classified.groupingBy { it.bucket }.eachCount()
@@ -173,7 +175,7 @@ fun V2SportsPage(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.shellBackground),
+            ,
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(start = 72.dp, end = 24.dp, top = 16.dp, bottom = 16.dp)) {
             TorvePageHeader(
@@ -223,7 +225,7 @@ fun V2SportsPage(
                             IconButton(onClick = ::clearSearch) {
                                 Icon(
                                     imageVector = Icons.Filled.Close,
-                                    contentDescription = "Clear search",
+                                    contentDescription = ds("Clear search"),
                                 )
                             }
                         }
@@ -273,11 +275,7 @@ fun V2SportsPage(
 
             // Sticky resolve banner (mirrors Adult page UX).
             val activeResolutions = resolveStatus.entries
-                .filter { (_, msg) ->
-                    !msg.startsWith("Failed") &&
-                        !msg.contains("error", ignoreCase = true) &&
-                        !msg.contains("invalid", ignoreCase = true)
-                }
+                .filter { (key, _) -> resolutionTracker.isWorking(key) }
             if (activeResolutions.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Surface(color = colors.accentContainer, shape = RoundedCornerShape(8.dp)) {
@@ -308,17 +306,17 @@ fun V2SportsPage(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (indexerSecretsRedacted) "Indexer credentials need attention"
-                                else "No NZB indexer connected",
+                            text = if (indexerSecretsRedacted) ds("Indexer credentials need attention")
+                                else ds("No NZB indexer connected"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.textPrimary,
                         )
                         Text(
                             text = if (indexerSecretsRedacted)
-                                "This device cannot read the saved indexer key. Open streaming setup → Usenet, re-enter the key, then save the connections."
+                                ds("This device cannot read the saved indexer key. Open streaming setup → Usenet, re-enter the key, then save the connections.")
                             else
-                                "Set up Usenet under Settings → Connections → Streaming sources → Usenet.",
+                                ds("Set up Usenet under Settings → Connections → Streaming sources → Usenet."),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                         )
@@ -337,7 +335,7 @@ fun V2SportsPage(
                 visible.isEmpty() -> Text(
                     text = if (selectedBucket != null)
                         "No releases classified into ${selectedBucket!!.label} this batch."
-                    else "No results.",
+                    else ds("No results."),
                     color = colors.textSecondary,
                 )
                 else -> LazyColumn(
@@ -353,56 +351,72 @@ fun V2SportsPage(
                             item = ci.item,
                             bucket = ci.bucket,
                             statusText = status,
+                            isWorking = resolutionTracker.isWorking(rowKey),
                             torboxConfigured = resolver.isConfigured,
                             showReconfigure = isAuth,
                             downloadEnabled = downloadManager != null,
                             onReconfigure = onOpenPandaSetup,
-                            onPlay = {
+                            onPlay = play@{
                                 // IO dispatcher so the blocking http.send
                                 // inside torbox.resolve doesn't freeze the
                                 // Compose dispatcher for the duration of the
                                 // NZB download.
-                                if (resolveStatus[rowKey] != null) return@SportsRow
+
+                                if (!resolutionTracker.start(rowKey)) return@play
                                 resolveStatus = resolveStatus + (rowKey to "Starting...")
                                 println("TORVE SPORTS ┃ play clicked: ${ci.item.title}")
                                 scope.launch {
-                                    val res = withContext(Dispatchers.IO) {
-                                        resolver.resolve(ci.item.nzbUrl) { msg ->
-                                            resolveStatus = resolveStatus + (rowKey to msg)
-                                        }
-                                    }
-                                    res.onSuccess { resolved ->
-                                        resolveStatus = resolveStatus - rowKey
-                                        onPlayStream(resolved.streamUrl, resolved.fileName, resolved.sizeBytes)
-                                    }.onFailure { t ->
-                                        resolveStatus = resolveStatus + (rowKey to (t.message ?: "Unknown error"))
-                                    }
-                                }
-                            },
-                            onDownload = downloadManager?.let { dm ->
-                                {
-                                    if (resolveStatus[rowKey] != null) return@let
-                                    resolveStatus = resolveStatus + (rowKey to "Starting...")
-                                    println("TORVE SPORTS ┃ download clicked: ${ci.item.title}")
-                                    scope.launch {
+                                    resolutionTracker.run(rowKey) {
                                         val res = withContext(Dispatchers.IO) {
                                             resolver.resolve(ci.item.nzbUrl) { msg ->
-                                                resolveStatus = resolveStatus + (rowKey to msg)
+                                                scope.launch {
+                                                    if (resolutionTracker.isWorking(rowKey)) {
+                                                        resolveStatus = resolveStatus + (rowKey to msg)
+                                                    }
+                                                }
                                             }
                                         }
                                         res.onSuccess { resolved ->
                                             resolveStatus = resolveStatus - rowKey
-                                            val outcome = dm.queueNzbDownload(
-                                                title = resolved.fileName.ifBlank { ci.item.title },
-                                                streamUrl = resolved.streamUrl,
-                                                sizeBytes = resolved.sizeBytes,
-                                                surface = DesktopDownloadManager.NzbDownloadSurface.SPORTS,
-                                            )
-                                            if (outcome is DesktopDownloadManager.QueueResult.NeedsFolder) {
-                                                needsFolderPrompt = "Set a Sports download folder before downloading."
-                                            }
+                                            onPlayStream(resolved.streamUrl, resolved.fileName, resolved.sizeBytes)
                                         }.onFailure { t ->
                                             resolveStatus = resolveStatus + (rowKey to (t.message ?: "Unknown error"))
+                                        }
+                                    }
+                                }
+                            },
+                            onDownload = downloadManager?.let { dm ->
+                                download@{
+
+                                    if (!resolutionTracker.start(rowKey)) return@download
+
+                                    resolveStatus = resolveStatus + (rowKey to "Starting...")
+                                    println("TORVE SPORTS ┃ download clicked: ${ci.item.title}")
+                                    scope.launch {
+                                        resolutionTracker.run(rowKey) {
+                                            val res = withContext(Dispatchers.IO) {
+                                                resolver.resolve(ci.item.nzbUrl) { msg ->
+                                                    scope.launch {
+                                                        if (resolutionTracker.isWorking(rowKey)) {
+                                                            resolveStatus = resolveStatus + (rowKey to msg)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            res.onSuccess { resolved ->
+                                                resolveStatus = resolveStatus - rowKey
+                                                val outcome = dm.queueNzbDownload(
+                                                    title = resolved.fileName.ifBlank { ci.item.title },
+                                                    streamUrl = resolved.streamUrl,
+                                                    sizeBytes = resolved.sizeBytes,
+                                                    surface = DesktopDownloadManager.NzbDownloadSurface.SPORTS,
+                                                )
+                                                if (outcome is DesktopDownloadManager.QueueResult.NeedsFolder) {
+                                                    needsFolderPrompt = "Set a Sports download folder before downloading."
+                                                }
+                                            }.onFailure { t ->
+                                                resolveStatus = resolveStatus + (rowKey to (t.message ?: "Unknown error"))
+                                            }
                                         }
                                     }
                                 }
@@ -420,6 +434,7 @@ private fun SportsRow(
     item: NewznabItem,
     bucket: SportBucket,
     statusText: String?,
+    isWorking: Boolean,
     torboxConfigured: Boolean,
     showReconfigure: Boolean = false,
     downloadEnabled: Boolean = false,
@@ -493,8 +508,6 @@ private fun SportsRow(
             if (showReconfigure) {
                 TorvePrimaryButton(text = ds("Reconfigure streaming sources"), onClick = onReconfigure)
             } else {
-                val isWorking = statusText != null && !statusText.startsWith("Failed") &&
-                    !statusText.startsWith("TorBox error")
                 if (downloadEnabled && onDownload != null) {
                     TorveSecondaryButton(
                         text = ds("Download"),

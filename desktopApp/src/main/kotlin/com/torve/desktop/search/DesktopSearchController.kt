@@ -12,17 +12,24 @@ import com.torve.domain.model.MediaItem
 import com.torve.domain.model.MediaType
 import com.torve.domain.model.Season
 import com.torve.domain.model.Episode
+import com.torve.domain.model.withSelectedImdbRating
 import com.torve.domain.repository.MetadataRepository
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+// TMDB lists specials as season zero. Keep explicitly selected specials
+// and resume targets, but start ordinary browsing with a regular season.
+internal fun List<Season>.desktopDefaultSeason(): Season? =
+    filter { it.seasonNumber > 0 }.minByOrNull { it.seasonNumber } ?: firstOrNull()
 
 data class DesktopSearchDetailUiState(
     val selectedResult: MediaItem? = null,
@@ -49,6 +56,11 @@ class DesktopSearchController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val started = AtomicBoolean(false)
+    private var selectionRevision = 0L
+    private var seasonRevision = 0L
+    private val detailCache = object : LinkedHashMap<String, DesktopSearchDetailUiState>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DesktopSearchDetailUiState>?): Boolean = size > 8
+    }
 
     private val _state = MutableStateFlow(DesktopSearchDetailUiState())
     val state: StateFlow<DesktopSearchDetailUiState> = _state.asStateFlow()
@@ -59,6 +71,14 @@ class DesktopSearchController(
 
     fun dispose() {
         scope.cancel()
+    }
+
+    fun reset() {
+        selectionRevision++
+        seasonRevision++
+        detailCache.clear()
+        scope.coroutineContext.cancelChildren()
+        _state.value = DesktopSearchDetailUiState()
     }
 
     fun onResultsChanged(results: List<MediaItem>) {
@@ -83,6 +103,24 @@ class DesktopSearchController(
         seasonNumber: Int? = null,
         episodeNumber: Int? = null,
     ) {
+        val previous = _state.value
+        val key = "${item.type}:${item.id}"
+        previous.selectedResult?.let { old ->
+            if (!previous.isLoadingDetail && previous.detailError == null) detailCache["${old.type}:${old.id}"] = previous
+        }
+        selectionRevision++
+        seasonRevision++
+        scope.coroutineContext.cancelChildren()
+        val revision = selectionRevision
+        detailCache[key]?.let { cached ->
+            _state.value = cached.copy(selectedResult = item, detailItem = cached.detailItem?.withSelectedImdbRating(item))
+            if (seasonNumber != null) {
+                if (cached.selectedSeasonNumber == seasonNumber && cached.selectedSeason != null) {
+                    _state.update { it.copy(selectedEpisodeNumber = episodeNumber ?: it.selectedEpisodeNumber) }
+                } else selectSeason(seasonNumber, episodeNumber)
+            }
+            return
+        }
         _state.update {
             it.copy(
                 selectedResult = item,
@@ -105,7 +143,7 @@ class DesktopSearchController(
         scope.launch {
             val tmdbId = item.tmdbId ?: item.id.toIntOrNull()
             if (tmdbId == null) {
-                if (!isCurrentSelection(item)) return@launch
+                if (revision != selectionRevision || !isCurrentSelection(item)) return@launch
                 _state.update {
                     it.copy(
                         detailItem = item,
@@ -118,7 +156,8 @@ class DesktopSearchController(
 
             val type = item.type.toTmdbType()
             val rawDetail = runCatching { metadataRepository.getDetail(type, tmdbId) }.getOrElse { error ->
-                if (!isCurrentSelection(item)) return@launch
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                if (revision != selectionRevision || !isCurrentSelection(item)) return@launch
                 _state.update {
                     it.copy(
                         detailItem = item,
@@ -134,17 +173,18 @@ class DesktopSearchController(
 
             // Phase 1: hydrate from local ratings cache so the user sees
             // multi-pill ratings on first paint when they're cached.
-            val detail = ratingsEnricher?.hydrateFromCache(rawDetail) ?: rawDetail
+            val detail = (ratingsEnricher?.hydrateFromCache(rawDetail) ?: rawDetail).withSelectedImdbRating(item)
             val similar = ratingsEnricher?.hydrateListFromCache(rawSimilar) ?: rawSimilar
+            val initialSeason = seasonNumber ?: detail.seasons.desktopDefaultSeason()?.seasonNumber
 
-            if (!isCurrentSelection(item)) return@launch
+            if (revision != selectionRevision || !isCurrentSelection(item)) return@launch
             _state.update {
                 it.copy(
                     detailItem = detail,
                     similarItems = similar,
                     isLoadingDetail = false,
                     detailError = null,
-                    selectedSeasonNumber = seasonNumber ?: detail.seasons.firstOrNull()?.seasonNumber,
+                    selectedSeasonNumber = initialSeason,
                     selectedSeason = null,
                     selectedEpisodeNumber = episodeNumber,
                 )
@@ -155,8 +195,8 @@ class DesktopSearchController(
             // only ever showed TMDB pills because DesktopSearchController
             // was constructed with just the metadata repo, no enricher.
             launchEnrich(detail, similar)
-            loadMediaLifecycle(detail, seasonNumber ?: detail.seasons.firstOrNull()?.seasonNumber)
-            (seasonNumber ?: detail.seasons.firstOrNull()?.seasonNumber)?.let { resolvedSeason ->
+            loadMediaLifecycle(detail, initialSeason)
+            initialSeason?.let { resolvedSeason ->
                 selectSeason(
                     seasonNumber = resolvedSeason,
                     preferredEpisodeNumber = episodeNumber,
@@ -166,10 +206,11 @@ class DesktopSearchController(
     }
 
     private fun isCurrentSelection(item: MediaItem): Boolean =
-        _state.value.selectedResult?.id == item.id
+        _state.value.selectedResult?.let { it.id == item.id && it.type == item.type } == true
 
     fun refreshSelectedDetail() {
-        state.value.selectedResult?.let(::selectResult)
+        val current = state.value
+        current.selectedResult?.let { item -> reset(); selectResult(item, current.selectedSeasonNumber, current.selectedEpisodeNumber) }
     }
 
     fun selectSeason(
@@ -178,6 +219,8 @@ class DesktopSearchController(
     ) {
         val detail = _state.value.detailItem ?: return
         val tmdbId = detail.tmdbId ?: return
+        val revision = ++seasonRevision
+        val selection = selectionRevision
         _state.update {
             it.copy(
                 selectedSeasonNumber = seasonNumber,
@@ -191,6 +234,8 @@ class DesktopSearchController(
             val season = runCatching {
                 metadataRepository.getSeasonDetail(tmdbId, seasonNumber)
             }.getOrElse { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                if (revision != seasonRevision || selection != selectionRevision) return@launch
                 _state.update {
                     it.copy(
                         isLoadingSeason = false,
@@ -200,7 +245,7 @@ class DesktopSearchController(
                 return@launch
             }
             _state.update {
-                if (it.detailItem?.id != detail.id) return@update it
+                if (revision != seasonRevision || selection != selectionRevision || it.detailItem?.id != detail.id) return@update it
                 it.copy(
                     selectedSeasonNumber = seasonNumber,
                     selectedSeason = season,
@@ -328,7 +373,7 @@ class DesktopSearchController(
                     ?.let { enriched ->
                         // Only overwrite if the user is still on the same item.
                         if (_state.value.detailItem?.id == detail.id) {
-                            _state.update { it.copy(detailItem = enriched) }
+                            _state.update { it.copy(detailItem = enriched.withSelectedImdbRating(it.selectedResult)) }
                         }
                     }
             }

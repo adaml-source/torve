@@ -99,6 +99,7 @@ fun V2NzbSeeAllPage(
     var requiredRatingSource by remember { mutableStateOf(saved.requiredRatingSource) }
 
     val items by catalogService.state.collectAsState()
+    val issue by catalogService.issue.collectAsState()
     val loading by catalogService.loading.collectAsState()
     val hasMore by catalogService.hasMore.collectAsState()
     val gridState = rememberLazyGridState(
@@ -190,7 +191,7 @@ fun V2NzbSeeAllPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.shellBackground),
+            ,
     ) {
         Row(
             // 72.dp clears the left nav rail - same as the rest of the
@@ -229,7 +230,7 @@ fun V2NzbSeeAllPage(
                 trailingIcon = if (query.isNotBlank()) {
                     {
                         IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            Icon(Icons.Filled.Close, contentDescription = ds("Clear search"))
                         }
                     }
                 } else null,
@@ -294,8 +295,10 @@ fun V2NzbSeeAllPage(
 
         Spacer(Modifier.height(8.dp))
 
+        issue?.let { IndexerNotice(it) { catalogService.retry(scope) } }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
+                issue != null && visible.isEmpty() -> Unit
                 loading && items.isEmpty() -> Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
@@ -305,7 +308,7 @@ fun V2NzbSeeAllPage(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (items.isEmpty()) "No releases found." else "No matches for these filters.",
+                        text = if (items.isEmpty()) ds("No releases found.") else ds("No matches for these filters."),
                         color = colors.textSecondary,
                         style = MaterialTheme.typography.bodyMedium,
                     )

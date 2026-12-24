@@ -62,7 +62,6 @@ import com.torve.desktop.ui.shell.playbackSourceSurfaceLabel
 import com.torve.desktop.ui.shell.restorePlaybackOrigin
 import com.torve.desktop.ui.l10n.ds
 import com.torve.desktop.ui.theme.TorveDesktopThemeTokens
-import com.torve.desktop.ui.v2.components.rememberBackdropLuminance
 import com.torve.desktop.ui.v2.detail.V2DetailPage
 import com.torve.desktop.ui.v2.home.V2HomePage
 import com.torve.desktop.ui.v2.library.V2LibraryPage
@@ -169,7 +168,7 @@ fun V2App(
     val homeScroll = rememberScrollState()
     val moviesScroll = rememberScrollState()
     val showsScroll = rememberScrollState()
-    val searchScroll = rememberScrollState()
+    val searchGrid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     val libraryScroll = rememberScrollState()
 
     // Navigation state
@@ -212,7 +211,11 @@ fun V2App(
     LaunchedEffect(onboardingDeepLink) {
         when (onboardingDeepLink?.consume()) {
             com.torve.desktop.ui.onboarding.DesktopOnboardingDeepLink.Target.PersonalLibrary -> {
-                settingsLandingCategory = "INTEGRATIONS"
+                settingsLandingCategory = "SERVERS"
+                settingsOpen = true
+            }
+            com.torve.desktop.ui.onboarding.DesktopOnboardingDeepLink.Target.Folders -> {
+                settingsLandingCategory = "STORAGE"
                 settingsOpen = true
             }
             com.torve.desktop.ui.onboarding.DesktopOnboardingDeepLink.Target.LiveTv -> {
@@ -321,6 +324,13 @@ fun V2App(
     val homeState by homeViewModel.state.collectAsState()
     val searchState by searchViewModel.state.collectAsState()
     val settingsState by settingsViewModel.state.collectAsState()
+    val episodeAlerts = remember { org.koin.mp.KoinPlatform.getKoin().get<com.torve.desktop.reminders.DesktopEpisodeAlerts>() }
+    androidx.compose.runtime.DisposableEffect(episodeAlerts) { episodeAlerts.start(); onDispose { episodeAlerts.stop() } }
+    val customSections by homeViewModel.customSections.collectAsState()
+    var replayId by remember(settingsState.personalDataUserId) { mutableStateOf<String?>(null) }
+    var replayGameId by remember(replayId) { mutableStateOf<String?>(null) }
+    var libraryTool by remember(settingsState.personalDataUserId) { mutableStateOf<com.torve.desktop.ui.v2.library.DesktopLibraryTool?>(null) }
+    var libraryToolTarget by remember(settingsState.personalDataUserId) { mutableStateOf<MediaItem?>(null) }
     val channelsState by channelsViewModel.state.collectAsState()
     val playerState by playerController.state.collectAsState()
     val searchDetailState by searchController.state.collectAsState()
@@ -402,25 +412,6 @@ fun V2App(
             )
     }
 
-    // Derive active hero backdrop URL for adaptive nav rail luminance
-    val activeHeroBackdropUrl: String? = when {
-        settingsOpen -> null
-        detailStack.lastOrNull() is V2DetailStackEntry.Person -> personViewModel.state.collectAsState().value.credits.firstOrNull { !it.backdropUrl.isNullOrBlank() }?.backdropUrl
-        detailStack.lastOrNull() is V2DetailStackEntry.Detail -> {
-            val route = (detailStack.last() as V2DetailStackEntry.Detail).route
-            val rs = when (route.controllerKey) { DesktopDetailControllerKey.LIBRARY -> libraryDetailState; DesktopDetailControllerKey.SEARCH -> searchDetailState }
-            rs.detailItem?.backdropUrl ?: rs.detailItem?.posterUrl
-        }
-        else -> when (destination) {
-            V2Destination.HOME -> homeState.continueWatching.firstOrNull()?.backdropUrl ?: homeState.recommendedItems.firstOrNull()?.item?.backdropUrl ?: homeState.watchlistItems.firstOrNull()?.backdropUrl
-            V2Destination.MOVIES -> moviesCatalogState.trendingItems.firstOrNull()?.backdropUrl
-            V2Destination.TV_SHOWS -> tvShowsCatalogState.trendingItems.firstOrNull()?.backdropUrl
-            V2Destination.LIBRARY -> homeState.continueWatching.firstOrNull()?.backdropUrl ?: homeState.watchlistItems.firstOrNull()?.backdropUrl
-            else -> null
-        }
-    }
-    val navRailLuminance = rememberBackdropLuminance(activeHeroBackdropUrl)
-
     // Map V2Destination → old DesktopDestination for playback origin
     fun v2DestToOld(): com.torve.desktop.ui.navigation.DesktopDestination = when (destination) {
         V2Destination.HOME -> com.torve.desktop.ui.navigation.DesktopDestination.HOME
@@ -431,7 +422,7 @@ fun V2App(
         V2Destination.LIVE_TV -> com.torve.desktop.ui.navigation.DesktopDestination.LIVE_TV
         V2Destination.RECORDINGS -> com.torve.desktop.ui.navigation.DesktopDestination.LIBRARY
         V2Destination.ADULT -> com.torve.desktop.ui.navigation.DesktopDestination.MOVIES
-        V2Destination.SPORTS -> com.torve.desktop.ui.navigation.DesktopDestination.MOVIES
+        V2Destination.REPLAYS, V2Destination.SPORTS -> com.torve.desktop.ui.navigation.DesktopDestination.MOVIES
     }
 
     fun detailControllerFor(key: DesktopDetailControllerKey) = when (key) {
@@ -594,8 +585,8 @@ fun V2App(
         }
     }
 
-    fun openFullDetail(item: MediaItem, controllerKey: DesktopDetailControllerKey = DesktopDetailControllerKey.LIBRARY) {
-        detailControllerFor(controllerKey).selectResult(item)
+    fun openFullDetail(item: MediaItem, controllerKey: DesktopDetailControllerKey = DesktopDetailControllerKey.LIBRARY, season: Int? = null, episode: Int? = null) {
+        detailControllerFor(controllerKey).selectResult(item, seasonNumber = season, episodeNumber = episode)
         detailStack = listOf(V2DetailStackEntry.Detail(DesktopFullDetailRoute(destination = v2DestToOld(), controllerKey = controllerKey, item = item)))
     }
 
@@ -615,6 +606,23 @@ fun V2App(
             (nextStack.lastOrNull() as? V2DetailStackEntry.Detail)?.route?.let { route ->
                 detailControllerFor(route.controllerKey).selectResult(route.item)
             }
+        }
+    }
+
+    var previousPerson by remember { mutableStateOf(settingsState.personalDataUserId) }
+    LaunchedEffect(settingsState.optionalAppFeatures, destination) {
+        if ((!settingsState.optionalAppFeatures.channels && destination in listOf(V2Destination.LIVE_TV, V2Destination.RECORDINGS)) ||
+            (!settingsState.optionalAppFeatures.sports && destination == V2Destination.SPORTS)) destination = V2Destination.HOME
+    }
+    LaunchedEffect(settingsState.personalDataUserId) {
+        if (previousPerson != settingsState.personalDataUserId) {
+            previousPerson = settingsState.personalDataUserId
+            com.torve.desktop.desktopAlertDismiss()
+            libraryDetailController.reset()
+            searchController.reset()
+            detailStack = emptyList()
+            sourcePickerRoute = null
+            seeAllRoute = null
         }
     }
 
@@ -683,30 +691,20 @@ fun V2App(
         vlcSessionStateFlow
             ?: remember { kotlinx.coroutines.flow.MutableStateFlow(com.torve.desktop.vlc.VlcSessionState()) }
         ).collectAsState()
-    var nextEpisodeCandidate by remember {
-        mutableStateOf<com.torve.desktop.ui.v2.playback.NextEpisode?>(null)
-    }
-    var nextEpisodeMediaItem by remember { mutableStateOf<MediaItem?>(null) }
-    var nextEpisodePromptVisible by remember { mutableStateOf(false) }
-
-    LaunchedEffect(vlcSessionState.isEnded, playerState.preparedSession?.request?.mediaId) {
+    // Capture the finished episode once per VLC session. A pending launch may
+    // replace preparedSession while the previous player's ended flag is still set.
+    val nextEpisode = remember(vlcSessionStateFlow, vlcSessionState.isEnded) {
         val session = playerState.preparedSession
         val ep = session?.episodeContext
-        if (vlcSessionState.isEnded && session != null && ep != null) {
-            val next = com.torve.desktop.ui.v2.playback.resolveNextEpisode(
+        if (vlcSessionStateFlow?.value?.isEnded == true && session != null && ep != null) {
+            com.torve.desktop.ui.v2.playback.resolveNextEpisode(
                 mediaItem = session.mediaItem,
                 currentSeason = ep.seasonNumber,
                 currentEpisode = ep.episodeNumber,
-            )
-            if (next != null) {
-                nextEpisodeCandidate = next
-                nextEpisodeMediaItem = session.mediaItem
-                nextEpisodePromptVisible = true
-            }
-        } else if (!vlcSessionState.isEnded) {
-            nextEpisodePromptVisible = false
-        }
+            )?.let { session to it }
+        } else null
     }
+    var nextEpisodeDismissed by remember(vlcSessionStateFlow) { mutableStateOf(false) }
 
     fun switchLiveChannel(direction: Int) {
         if (!isLiveTvPlayback) return
@@ -770,10 +768,20 @@ fun V2App(
     val desktopStrings = androidx.compose.runtime.remember(settingsState.appLanguage) {
         com.torve.desktop.ui.l10n.desktopStringsFor(settingsState.appLanguage)
     }
+    val background = com.torve.desktop.ui.v2.components.rememberBackground(settingsState.personalDataUserId)
     androidx.compose.runtime.CompositionLocalProvider(
+        com.torve.desktop.ui.v2.components.LocalBackground provides background,
         com.torve.desktop.ui.v2.components.LocalRatingDisplayPrefs provides settingsState.ratingPrefs,
         com.torve.desktop.ui.l10n.LocalDesktopStrings provides desktopStrings,
     ) {
+    libraryTool?.let { tool ->
+        com.torve.desktop.ui.v2.library.DesktopLibraryTools(
+            tool = tool, home = homeState, customSections = customSections, target = libraryToolTarget,
+            onDismiss = { libraryTool = null; libraryToolTarget = null },
+            onOpenEpisode = { row -> libraryTool = null; openFullDetail(row.show, season = row.season, episode = row.episode.episodeNumber) },
+            onOpenDetail = { item -> libraryTool = null; pushFullDetail(item) },
+        )
+    }
     val rootFocus = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { runCatching { rootFocus.requestFocus() } }
 
@@ -869,7 +877,8 @@ fun V2App(
             .onPreviewKeyEvent(::handleShortcut),
     ) {
         Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val showLabels = maxWidth >= 1220.dp
                 // ── Embedded player mode: video surface owns the content area ──
                 // In PiP mode we fall through to the shell and float the video
                 // as a small overlay so the user can keep browsing.
@@ -1072,6 +1081,15 @@ fun V2App(
                     // ── Normal shell content ──
                     val activeDetail = detailStack.lastOrNull()
                     val seeAll = seeAllRoute
+                    // Pages already inset their controls. Start images at the visible edge of the rail.
+                    val railWidth = if (showLabels) 184.dp else 52.dp
+                    val pageInset = if (showLabels) 128.dp else 0.dp
+                    com.torve.desktop.ui.v2.components.PersonalBackdrop(background.choice,
+                        Modifier.fillMaxSize().padding(start = railWidth))
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        com.torve.desktop.ui.v2.components.LocalArtworkInset provides (railWidth - pageInset)
+                    ) {
+                    Box(Modifier.fillMaxSize().padding(start = pageInset)) {
                     when {
                         deviceLimitReachedOpen -> com.torve.desktop.ui.v2.device.V2DeviceLimitReachedScreen(
                             viewModel = deviceGovernanceViewModel,
@@ -1103,7 +1121,7 @@ fun V2App(
                                     clearPlaybackRestoreTarget()
                                     playerController.playDirectStream(
                                         title = recording.programmeTitle,
-                                        url = "file://$path",
+                                        url = com.torve.desktop.recording.RecordingPathResolver.playbackUri(path),
                                         artworkUrl = null,
                                         sourceSurface = "iptv_recording",
                                     )
@@ -1140,6 +1158,8 @@ fun V2App(
                                 recordingsPageOpen = true
                             },
                             initialCategoryName = settingsLandingCategory,
+                            onReturn = { settingsOpen = false },
+                            onOpenProfiles = { libraryToolTarget = null; libraryTool = com.torve.desktop.ui.v2.library.DesktopLibraryTool.PROFILES },
                         )
 
                         activeDetail is V2DetailStackEntry.Person -> {
@@ -1160,6 +1180,8 @@ fun V2App(
                                 DesktopDetailControllerKey.SEARCH -> searchDetailState
                             }
                             V2DetailPage(
+                                onTraktLists = { item -> libraryToolTarget = item; libraryTool = com.torve.desktop.ui.v2.library.DesktopLibraryTool.LISTS },
+                                onNotInterested = homeViewModel::dismissRecommendation,
                                 detailState = routeState, watchlistState = watchlistState, favoriteKeys = mediaFavoritesState.favoriteKeys, playerState = playerState,
                                 onBack = { popDetailStack() },
                                 onPlay = { item ->
@@ -1218,6 +1240,21 @@ fun V2App(
                                 onOpenRelated = { pushFullDetail(it, route.controllerKey) },
                                 onOpenPerson = { id -> pushPersonDetail(id) },
                                 windowState = windowState,
+                                librarySettings = settingsState,
+                                onPlayLibrary = { playback, item, season, episode ->
+                                    val users = org.koin.mp.KoinPlatform.getKoin().get<com.torve.data.auth.UserIdProvider>()
+                                    if (playback.owner == users.currentDataUserId()) {
+                                        captureOrigin(item, DesktopPlaybackOriginSurface.FULL_DETAIL, route.controllerKey, season, episode)
+                                        sourcePickerRoute = null
+                                        val episodeContext = if (season != null && episode != null) {
+                                            val title = routeState.selectedSeason?.episodes?.firstOrNull { it.episodeNumber == episode }?.name
+                                            com.torve.desktop.playback.DesktopPlaybackEpisodeContext(season, episode, title,
+                                                com.torve.desktop.playback.DesktopEpisodeResolutionMode.REQUESTED)
+                                        } else null
+                                        playerController.openPreResolvedStream(playback.url, item.title, sourceSurface = playback.provider,
+                                            mediaItem = item, episodeContext = episodeContext, requestHeaders = playback.headers)
+                                    }
+                                },
                             )
                         }
 
@@ -1273,7 +1310,12 @@ fun V2App(
                                     resolver
                                 }
                                 V2HomePage(
-                                    homeState, homeScroll,
+                                    onResumeItem = { item, season, episode -> launchPlayback(item, sn = season, ep = episode) },
+                                    onOpenShows = { libraryToolTarget = null; libraryTool = com.torve.desktop.ui.v2.library.DesktopLibraryTool.SHOWS },
+                                    onOpenEpisode = { row -> openFullDetail(row.show, season = row.season, episode = row.episode.episodeNumber) },
+                                    customSections = customSections,
+                                    homeState = homeState, scrollState = homeScroll,
+                                    catalogueEnabled = settingsState.tmdbCatalogueEnabled,
                                     onPlay = { launchPlayback(it) },
                                     onOpenDetail = { openFullDetail(it) },
                                     onSeeAll = { req -> seeAllRoute = req },
@@ -1289,8 +1331,8 @@ fun V2App(
                                     // settings shell grows section-deep
                                     // links these can split into more
                                     // specific destinations.
-                                    onSetUpSources = { settingsOpen = true },
-                                    onConnectTrakt = { settingsOpen = true },
+                                    onSetUpSources = { settingsLandingCategory = "SOURCES"; settingsOpen = true },
+                                    onConnectTrakt = { settingsLandingCategory = "INTEGRATIONS"; settingsOpen = true },
                                 )
                             }
                             V2Destination.MOVIES -> {
@@ -1298,6 +1340,7 @@ fun V2App(
                                 val nzb = resolveActiveNzbIndexer(pandaState)
                                 V2MoviesPage(
                                     catalogViewModel = moviesCatalogViewModel,
+                                    homeState = homeState,
                                     metadataRepository = metadataRepository,
                                     scrollState = moviesScroll,
                                     onPlay = { launchPlayback(it) },
@@ -1310,7 +1353,7 @@ fun V2App(
                                     aiProvider = settingsState.aiProvider,
                                     aiApiKey = settingsState.activeAiApiKey,
                                     onOpenAiProviderSettings = {
-                                        settingsLandingCategory = "INTEGRATIONS"
+                                        settingsLandingCategory = "SEARCH_RATINGS"
                                         settingsOpen = true
                                     },
                                     keywordSearch = {
@@ -1330,6 +1373,7 @@ fun V2App(
                                 val nzb = resolveActiveNzbIndexer(pandaState)
                                 V2ShowsPage(
                                     catalogViewModel = tvShowsCatalogViewModel,
+                                    homeState = homeState,
                                     metadataRepository = metadataRepository,
                                     scrollState = showsScroll,
                                     onPlay = { launchPlayback(it) },
@@ -1343,7 +1387,7 @@ fun V2App(
                                     aiProvider = settingsState.aiProvider,
                                     aiApiKey = settingsState.activeAiApiKey,
                                     onOpenAiProviderSettings = {
-                                        settingsLandingCategory = "INTEGRATIONS"
+                                        settingsLandingCategory = "SEARCH_RATINGS"
                                         settingsOpen = true
                                     },
                                     keywordSearch = {
@@ -1359,31 +1403,37 @@ fun V2App(
                                 )
                             }
                             V2Destination.SEARCH -> V2SearchPage(
+                                onDiscover = searchViewModel::ensureDiscovery,
+                                resultGrid = searchGrid,
+                                librarySettings = settingsState,
                                 searchState = searchState,
                                 onQueryChange = { if (it.isBlank()) searchViewModel.clearSearch() else searchViewModel.updateQuery(it) },
                                 onApplyFilter = { searchViewModel.applyFilter(searchState.filter.copy(mediaType = it)) },
-                                onPlay = { launchPlayback(it, controllerKey = DesktopDetailControllerKey.SEARCH) },
+                                onAiModeChange = searchViewModel::setAiSearchEnabled,
+                                onSubmitSearch = searchViewModel::submitSearch,
+                                onLoadMore = searchViewModel::loadMore,
+                                onRetry = searchViewModel::retry,
                                 onOpenDetail = { openFullDetail(it, DesktopDetailControllerKey.SEARCH) },
                                 aiProvider = settingsState.aiProvider,
                                 aiApiKey = settingsState.activeAiApiKey,
                                 onOpenAiProviderSettings = {
                                     // Open Settings overlay landing on the
                                     // AI provider section (Integrations).
-                                    settingsLandingCategory = "INTEGRATIONS"
+                                    settingsLandingCategory = "SEARCH_RATINGS"
                                     settingsOpen = true
-                                },
-                                keywordSearch = {
-                                    org.koin.java.KoinJavaComponent.get(
-                                        com.torve.data.ai.KeywordSearchService::class.java,
-                                    )
-                                },
-                                tmdb = {
-                                    org.koin.java.KoinJavaComponent.get(
-                                        com.torve.data.metadata.TmdbApiClient::class.java,
-                                    )
                                 },
                             )
                             V2Destination.LIBRARY -> V2LibraryPage(
+                                onResumeItem = { item, season, episode -> launchPlayback(item, sn = season, ep = episode) },
+                                connections = settingsState,
+                                onAddFolder = { settingsLandingCategory = "STORAGE"; settingsOpen = true },
+                                onAddLibrary = { settingsLandingCategory = "SERVERS"; settingsOpen = true },
+                                personalDataUserId = settingsState.personalDataUserId,
+                                onPlayNetworkFile = { entry, config ->
+                                    playerController.openPreResolvedStream(entry.url, entry.name, sizeBytes = entry.size, sourceSurface = "webdav",
+                                        mediaItem = MediaItem(id = entry.mediaId, type = com.torve.domain.model.MediaType.MOVIE, title = entry.name), requestHeaders = config.headers())
+                                },
+                                onOpenTool = { libraryToolTarget = null; libraryTool = it },
                                 homeState = homeState,
                                 downloadState = downloadState,
                                 downloadCatalogueState = downloadCatalogueState,
@@ -1422,6 +1472,7 @@ fun V2App(
                                 },
                             )
                             V2Destination.LIVE_TV -> V2LivePage(
+                                onAddPlaylist = { settingsLandingCategory = "PLAYLISTS"; settingsOpen = true },
                                 channelsState = channelsState,
                                 channelsViewModel = channelsViewModel,
                                 playerController = playerController,
@@ -1437,13 +1488,29 @@ fun V2App(
                                         clearPlaybackRestoreTarget()
                                         playerController.playDirectStream(
                                             title = recording.programmeTitle,
-                                            url = "file://$path",
+                                            url = com.torve.desktop.recording.RecordingPathResolver.playbackUri(path),
                                             artworkUrl = null,
                                             sourceSurface = "iptv_recording",
                                         )
                                     }
                                 },
                             )
+                            V2Destination.REPLAYS -> androidx.compose.runtime.key(settingsState.personalDataUserId) {
+                                com.torve.desktop.ui.v2.sports.DesktopReplays(
+                                    owner = settingsState.personalDataUserId ?: com.torve.data.auth.UserIdProvider.SIGNED_OUT_USER_ID,
+                                    selectedId = replayId,
+                                    selectedGame = replayGameId,
+                                    select = { replayId = it },
+                                    selectGame = { replayGameId = it },
+                                    play = { event, stream, bookmark ->
+                                        clearPlaybackRestoreTarget()
+                                        playerController.openPreResolvedStream(
+                                            streamUrl = stream.url, title = event.title, sourceSurface = "sports",
+                                            mediaItem = event.mediaItem(), requestHeaders = stream.headers, replay = bookmark,
+                                        )
+                                    },
+                                )
+                            }
                             V2Destination.SPORTS -> {
                                 // Same indexer + TorBox plumbing as Adult - read
                                 // straight from Panda config, no separate setup.
@@ -1495,7 +1562,7 @@ fun V2App(
                                     indexerApiKey = sIndexerKey,
                                     indexerSecretsRedacted = sSecretsRedacted,
                                     downloadManager = downloadManager,
-                                    onOpenDownloadSettings = { settingsOpen = true },
+                                    onOpenDownloadSettings = { settingsLandingCategory = "STORAGE"; settingsOpen = true },
                                     onPlayStream = { url, title, sizeBytes ->
                                         clearPlaybackRestoreTarget()
                                         playerController.openPreResolvedStream(
@@ -1570,7 +1637,7 @@ fun V2App(
                                     indexerApiKey = indexerKey,
                                     indexerSecretsRedacted = indexerSecretsRedacted,
                                     downloadManager = downloadManager,
-                                    onOpenDownloadSettings = { settingsOpen = true },
+                                    onOpenDownloadSettings = { settingsLandingCategory = "STORAGE"; settingsOpen = true },
                                     onPlayStream = { url, title, sizeBytes ->
                                         clearPlaybackRestoreTarget()
                                         playerController.openPreResolvedStream(
@@ -1586,18 +1653,25 @@ fun V2App(
                         }
                     }
 
+                    }
+                    }
+
                     // ── Next-episode autoplay prompt ──────────────────
-                    if (nextEpisodePromptVisible && nextEpisodeCandidate != null && nextEpisodeMediaItem != null) {
-                        val next = nextEpisodeCandidate!!
-                        val series = nextEpisodeMediaItem!!
+                    if (!nextEpisodeDismissed && nextEpisode != null &&
+                        nextEpisode.first.request == playerState.preparedSession?.request) {
+                        val (finished, next) = nextEpisode
+                        val series = finished.mediaItem
                         com.torve.desktop.ui.v2.playback.V2NextEpisodePrompt(
                             showTitle = series.title,
+                            autoPlayEnabled = settingsState.autoPlayNextEpisodeEnabled,
                             nextEpisodeLabel = "S${next.seasonNumber}E${next.episodeNumber}",
                             onPlayNow = {
-                                nextEpisodePromptVisible = false
-                                launchPlayback(series, sn = next.seasonNumber, ep = next.episodeNumber)
+                                nextEpisodeDismissed = true
+                                if (vlcEngine?.sessionState === vlcSessionStateFlow && vlcSessionStateFlow?.value?.isEnded == true) {
+                                    launchPlayback(series, sn = next.seasonNumber, ep = next.episodeNumber)
+                                }
                             },
-                            onCancel = { nextEpisodePromptVisible = false },
+                            onCancel = { nextEpisodeDismissed = true },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .padding(bottom = 80.dp)
@@ -1631,116 +1705,36 @@ fun V2App(
                         )
                     }
 
-                    // Nav rail overlays left edge (hidden during embedded playback)
+                    // Keep the profile outside scrollable navigation.
                     V2NavRail(
-                        currentDestination = destination,
-                        onSelectDestination = { nextDestination ->
-                            if (nextDestination == V2Destination.LIVE_TV && liveTvSyncBlocking) {
-                                liveTvNavigationPending = true
-                                if (channelsState.selectedPlaylistId == null) {
-                                    channelsState.playlists.firstOrNull()?.let { channelsViewModel.selectPlaylist(it.id) }
-                                }
-                            } else {
-                                // Dismiss every transient overlay so the rail
-                                // always wins. The when{} that picks the visible
-                                // page falls through to the destination switch
-                                // only if NONE of these flags are true.
-                                settingsOpen = false
-                                pandaSetupOpen = false
-                                manageDevicesOpen = false
-                                statsOpen = false
-                                deviceLimitReachedOpen = false
-                                detailStack = emptyList()
-                                seeAllRoute = null
-                                destination = nextDestination
-                            }
-                        },
-                        onOpenSettings = {
-                            settingsOpen = true
-                            pandaSetupOpen = false
-                            manageDevicesOpen = false
-                            statsOpen = false
-                            deviceLimitReachedOpen = false
-                            detailStack = emptyList()
-                            seeAllRoute = null
-                        },
-                        isSettingsActive = settingsOpen,
-                        backdropLuminance = navRailLuminance,
-                        adultModeEnabled = adultModeEnabled,
-                        modifier = Modifier.align(Alignment.CenterStart).zIndex(2f),
-                    )
-
-                    // Update-available banner - slim pill at top-center.
-                    // Auto-dismissable; the File → "Check for Updates..."
-                    // menu item is the manual entry point.
-                    val available = updateState as? com.torve.desktop.updates.UpdateChecker.Result.Available
-                    if (available != null && !updateBannerDismissed && !settingsOpen) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 12.dp)
-                                .widthIn(max = 540.dp),
-                        ) {
-                            // One handoff instance per banner
-                            // appearance; the start() coroutine is
-                            // single-shot per UpdateInfo.
-                            val handoffScope = rememberCoroutineScope()
-                            val handoff = remember(available.info) {
-                                com.torve.desktop.updates.UpdateInstallerHandoff()
-                            }
-                            val handoffPhase by handoff.phase.collectAsState()
-                            com.torve.desktop.updates.UpdateBanner(
-                                info = available.info,
-                                currentVersion = com.torve.desktop.globalUpdateChecker
-                                    ?.currentVersion ?: "",
-                                handoffPhase = handoffPhase,
-                                onView = {
-                                    runCatching {
-                                        java.awt.Desktop.getDesktop().browse(
-                                            java.net.URI(available.info.htmlUrl),
-                                        )
-                                    }
-                                },
-                                onInstall = if (available.info.installerUrl != null) {
-                                    {
-                                        handoffScope.launch {
-                                            handoff.start(available.info)
+                        account = {
+                            Box {
+                                Row(
+                                    modifier = Modifier.clickable(onClickLabel = ds("Profile")) {
+                                        accessMenuExpanded = !accessMenuExpanded
+                                    }.padding(vertical = 4.dp, horizontal = if (showLabels) 4.dp else 0.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.size(36.dp),
+                                        color = colors.accent.copy(alpha = 0.85f),
+                                        shape = androidx.compose.foundation.shape.CircleShape,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = userBadgeInitials(signedInPrimaryLabel),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color.White,
+                                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                            )
                                         }
                                     }
-                                } else null,
-                                onDismiss = { updateBannerDismissed = true },
-                            )
-                        }
-                    }
-
-                    // User badge - compact circular avatar at top-right.
-                    // Used to be a wide email-bearing pill; that overlapped
-                    // page chrome on every surface. Now it's a 36dp circle
-                    // showing initials. Click expands a dropdown with the
-                    // full identity + actions (Settings / Sign Out), so
-                    // power users still see the email but the resting
-                    // footprint is small enough to never collide.
-                    if (!settingsOpen) {
-                        Box(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 12.dp)) {
-                            Box {
-                                Surface(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clickable(onClick = { accessMenuExpanded = !accessMenuExpanded }),
-                                    color = colors.accent.copy(alpha = 0.85f),
-                                    shape = androidx.compose.foundation.shape.CircleShape,
-                                ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = userBadgeInitials(signedInPrimaryLabel),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color.White,
-                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                        )
-                                    }
+                                    if (showLabels) Text(ds("Profile"), Modifier.weight(1f), color = colors.textSecondary,
+                                        style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                                 }
                                 androidx.compose.material3.DropdownMenu(
                                     expanded = accessMenuExpanded,
@@ -1791,13 +1785,102 @@ fun V2App(
                                     )
                                 }
                             }
+                        },
+                        currentDestination = destination,
+                        expanded = showLabels,
+                        onSources = {
+                            pandaSetupOpen = false
+                            manageDevicesOpen = false
+                            statsOpen = false
+                            settingsLandingCategory = "SOURCES"
+                            settingsOpen = true
+                        },
+                        onSelectDestination = { nextDestination ->
+                            if (nextDestination == V2Destination.LIVE_TV && liveTvSyncBlocking) {
+                                liveTvNavigationPending = true
+                                if (channelsState.selectedPlaylistId == null) {
+                                    channelsState.playlists.firstOrNull()?.let { channelsViewModel.selectPlaylist(it.id) }
+                                }
+                            } else {
+                                // Dismiss every transient overlay so the rail
+                                // always wins. The when{} that picks the visible
+                                // page falls through to the destination switch
+                                // only if NONE of these flags are true.
+                                settingsOpen = false
+                                pandaSetupOpen = false
+                                manageDevicesOpen = false
+                                statsOpen = false
+                                deviceLimitReachedOpen = false
+                                detailStack = emptyList()
+                                seeAllRoute = null
+                                destination = nextDestination
+                            }
+                        },
+                        onOpenSettings = {
+                            settingsLandingCategory = "CUSTOMIZATION"
+                            settingsOpen = true
+                            pandaSetupOpen = false
+                            manageDevicesOpen = false
+                            statsOpen = false
+                            deviceLimitReachedOpen = false
+                            detailStack = emptyList()
+                            seeAllRoute = null
+                        },
+                        isSettingsActive = settingsOpen,
+                        adultModeEnabled = adultModeEnabled,
+                        optionalFeatures = settingsState.optionalAppFeatures,
+                        modifier = Modifier.align(Alignment.CenterStart).zIndex(2f),
+                    )
+
+                    // Update-available banner - slim pill at top-center.
+                    // Auto-dismissable; the File → "Check for Updates..."
+                    // menu item is the manual entry point.
+                    val available = updateState as? com.torve.desktop.updates.UpdateChecker.Result.Available
+                    if (available != null && !updateBannerDismissed && !settingsOpen) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                                .widthIn(max = 540.dp),
+                        ) {
+                            // One handoff instance per banner
+                            // appearance; the start() coroutine is
+                            // single-shot per UpdateInfo.
+                            val handoffScope = rememberCoroutineScope()
+                            val handoff = remember(available.info) {
+                                com.torve.desktop.updates.UpdateInstallerHandoff()
+                            }
+                            val handoffPhase by handoff.phase.collectAsState()
+                            com.torve.desktop.updates.UpdateBanner(
+                                info = available.info,
+                                currentVersion = com.torve.desktop.globalUpdateChecker
+                                    ?.currentVersion ?: "",
+                                handoffPhase = handoffPhase,
+                                onView = {
+                                    runCatching {
+                                        java.awt.Desktop.getDesktop().browse(
+                                            java.net.URI(available.info.htmlUrl),
+                                        )
+                                    }
+                                },
+                                onInstall = if (available.info.installerUrl != null) {
+                                    {
+                                        handoffScope.launch {
+                                            handoff.start(available.info)
+                                        }
+                                    }
+                                } else null,
+                                onDismiss = { updateBannerDismissed = true },
+                            )
                         }
                     }
+
+
                 }
             }
 
             // Playback dock (hidden during embedded playback since chrome is inline)
-            if (!isEmbeddedActive) {
+            if (!isEmbeddedActive && sourcePickerRoute == null && !settingsOpen) {
                 DesktopPlaybackDock(
                     playerState = playerState, dismissed = dockDismissed,
                     onReturn = { playbackOrigin?.let(::restoreOrigin) },
@@ -1860,7 +1943,8 @@ fun V2App(
         if (!isEmbeddedActive) {
             val isMovieRequest = sourcePickerRoute?.request?.mediaType == com.torve.domain.model.MediaType.MOVIE
             DesktopSourcePickerOverlay(
-                visible = sourcePickerRoute != null, playerState = playerState,
+                visible = sourcePickerRoute != null && !settingsOpen, playerState = playerState,
+                onConfigure = { target -> settingsLandingCategory = target; settingsOpen = true },
                 intent = if (downloadIntent) com.torve.desktop.ui.playback.DesktopSourcePickerIntent.DOWNLOAD
                     else com.torve.desktop.ui.playback.DesktopSourcePickerIntent.PLAY,
                 onDismiss = { sourcePickerRoute = null; downloadIntent = false },
@@ -1905,7 +1989,7 @@ fun V2App(
                     ) {
                         CircularProgressIndicator(color = colors.accent)
                         Text(
-                            text = "Syncing IPTV playlist",
+                            text = ds("Syncing IPTV playlist"),
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary,
                         )

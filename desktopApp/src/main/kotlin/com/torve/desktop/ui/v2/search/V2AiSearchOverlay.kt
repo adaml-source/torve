@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.v2.search
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -168,7 +170,7 @@ fun V2AiSearchOverlay(
             Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Ask Torve",
+                        ds("Ask Torve"),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary,

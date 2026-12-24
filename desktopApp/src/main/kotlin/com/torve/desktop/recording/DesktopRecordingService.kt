@@ -40,8 +40,8 @@ import java.net.URL
  *     the outcome.
  *
  * This service is intentionally simple. It does not transcode, does not
- * chunk by HLS segment, and writes whatever bytes the upstream sends
- * (typically MPEG-TS) verbatim. Real DVR stacks usually demux to MKV;
+ * chunk by HLS segment, and copies direct streams (typically MPEG-TS)
+ * verbatim. Real DVR stacks usually demux to MKV;
  * that's a follow-up.
  */
 class DesktopRecordingService(
@@ -245,8 +245,28 @@ class DesktopRecordingService(
         }
         var written = 0L
         try {
-            stream.input.use { input ->
+            stream.input.buffered().use { input ->
                 output.use { out ->
+                    // Sniff before the first write. Even Stop may save a non-empty
+                    // partial file as a completed recording. URLs often lack suffixes.
+                    input.mark(256)
+                    val prefix = input.readNBytes(256)
+                    input.reset()
+                    val marker = "#EXTM3U"
+                    fun Char.isPadding() = isWhitespace() || this == '\uFEFF'
+                    var header = prefix.decodeToString()
+                    var padding = header.takeWhile { it.isPadding() }
+                    if (prefix.size == 256 && header.length - padding.length in 1 until marker.length) {
+                        // A marker or UTF-8 padding character may straddle the probe.
+                        // Look ahead only far enough to decide, then replay every byte.
+                        val limit = 256 + marker.length
+                        input.mark(limit)
+                        header = input.readNBytes(limit).decodeToString()
+                        input.reset()
+                        padding = header.takeWhile { it.isPadding() }
+                    }
+                    if (padding.encodeToByteArray().size >= 256 ||
+                        header.startsWith(marker, padding.length, ignoreCase = true)) throw PlaylistResponse()
                     copyUntil(input, out, deadlineMs = rec.endMs) { written += it }
                 }
             }
@@ -278,6 +298,7 @@ class DesktopRecordingService(
         if (t == null) return RecordingFailureReason.UNKNOWN to "Unknown error."
         val msg = t.message?.take(160).orEmpty()
         return when (t) {
+            is PlaylistResponse -> RecordingFailureReason.UPSTREAM_REJECTED to UNSUPPORTED_PLAYLIST
             is RecordingFileWriteException -> RecordingFailureReason.FILE_WRITE_ERROR to
                 (t.cause?.message?.take(160) ?: msg)
             is java.io.IOException -> RecordingFailureReason.NETWORK_ERROR to msg
@@ -335,6 +356,8 @@ class DesktopRecordingService(
         private val SidecarJson = Json { prettyPrint = true }
 
         const val DEFAULT_POLL_MS: Long = 30_000L
+        internal const val UNSUPPORTED_PLAYLIST =
+            "Torve cannot record HLS playlists. Choose a direct stream such as MPEG-TS."
         private const val BUFFER_BYTES: Int = 64 * 1024
 
         internal fun defaultConnection(url: String): RecordingHttpStream {
@@ -356,6 +379,7 @@ class DesktopRecordingService(
 }
 
 private class RecordingFileWriteException(cause: Throwable) : IOException(cause.message, cause)
+private class PlaylistResponse : IOException()
 
 /**
  * Test-friendly seam - the production path uses

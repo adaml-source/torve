@@ -3,6 +3,7 @@ package com.torve.desktop.vlc
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Serializes all native VLC commands through a single dedicated thread.
@@ -16,9 +17,10 @@ import java.util.concurrent.Executors
  * through [execute].
  */
 class VlcCommandChannel {
+    @Volatile private var worker: Thread? = null
 
     private val executor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "torve-vlc-cmd").apply { isDaemon = true }
+        Thread(r, "torve-vlc-cmd").apply { isDaemon = true; worker = this }
     }
     private val dispatcher = executor.asCoroutineDispatcher()
 
@@ -38,6 +40,7 @@ class VlcCommandChannel {
      * Execute a native VLC command without suspending.
      * Use only for fire-and-forget commands where the result is not needed.
      */
+    @Synchronized
     fun post(block: () -> Unit) {
         if (shutdown) return
         executor.execute {
@@ -47,9 +50,22 @@ class VlcCommandChannel {
         }
     }
 
-    fun shutdown() {
-        shutdown = true
-        dispatcher.close()
-        executor.shutdown()
+    /** Queue factory disposal behind every submitted player release, even if the wait times out. */
+    fun shutdown(releaseFactory: () -> Unit = {}) {
+        synchronized(this) {
+            if (shutdown) return
+            post(releaseFactory)
+            shutdown = true
+            dispatcher.close()
+        }
+        if (Thread.currentThread() !== worker) {
+            try {
+                if (!executor.awaitTermination(4, TimeUnit.SECONDS)) {
+                    println("TORVE VLC CMD | native release still pending")
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
     }
 }

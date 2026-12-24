@@ -3,6 +3,7 @@ package com.torve.desktop.tray
 import java.awt.AWTException
 import java.awt.Image
 import java.awt.Menu
+import com.torve.desktop.ui.l10n.desktopUiText
 import java.awt.MenuItem
 import java.awt.PopupMenu
 import java.awt.SystemTray
@@ -85,10 +86,10 @@ class DesktopSystemTray(
     }
 
     private fun buildPopup(): PopupMenu = PopupMenu().apply {
-        add(MenuItem("Show Torve").apply { addActionListener { onShowWindow() } })
-        add(MenuItem("Play / Pause").apply { addActionListener { onTogglePlayback() } })
+        add(MenuItem(desktopUiText("Show Torve")).apply { addActionListener { onShowWindow() } })
+        add(MenuItem(desktopUiText("Play / Pause")).apply { addActionListener { onTogglePlayback() } })
         if (continueWatching.isNotEmpty()) {
-            val submenu = Menu("Continue Watching")
+            val submenu = Menu(desktopUiText("Continue Watching"))
             continueWatching.forEach { item ->
                 submenu.add(MenuItem(item.label).apply {
                     addActionListener { onPlayContinueWatching(item) }
@@ -97,7 +98,7 @@ class DesktopSystemTray(
             add(submenu)
         }
         addSeparator()
-        add(MenuItem("Quit").apply { addActionListener { onQuit() } })
+        add(MenuItem(desktopUiText("Quit")).apply { addActionListener { onQuit() } })
     }
 
     private fun loadIcon(): Image? {

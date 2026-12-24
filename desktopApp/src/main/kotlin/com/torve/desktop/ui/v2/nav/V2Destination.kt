@@ -28,6 +28,7 @@ enum class V2Destination(
     LIBRARY(Icons.Filled.VideoLibrary, "Library"),
     LIVE_TV(Icons.Filled.LiveTv, "Live"),
     RECORDINGS(Icons.Filled.FiberManualRecord, "Recordings"),
+    REPLAYS(Icons.Filled.SportsSoccer, "Sports Replays"),
     SPORTS(Icons.Filled.SportsSoccer, "Sports"),
     ADULT(Icons.Filled.LocalFireDepartment, "Adult"),
 }

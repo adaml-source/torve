@@ -221,7 +221,7 @@ private fun StatCard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+        Text(ds(label), style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
         Text(
             value,
             style = MaterialTheme.typography.headlineSmall,

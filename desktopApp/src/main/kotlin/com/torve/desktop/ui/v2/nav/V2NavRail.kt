@@ -20,6 +20,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.torve.desktop.ui.l10n.ds
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -30,7 +36,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -40,140 +45,110 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.torve.desktop.ui.theme.TorveDesktopThemeTokens
 
-/**
- * @param backdropLuminance 0.0 (black) .. 1.0 (white) estimated brightness of the
- *   hero art behind the rail. Drives adaptive scrim opacity and icon contrast.
- *   Default 0.15 = typical dark hero.
- */
 @Composable
 fun V2NavRail(
     currentDestination: V2Destination,
     onSelectDestination: (V2Destination) -> Unit,
     onOpenSettings: () -> Unit,
+    expanded: Boolean = false,
+    onSources: () -> Unit = onOpenSettings,
+    account: @Composable () -> Unit = {},
     isSettingsActive: Boolean = false,
-    backdropLuminance: Float = 0.15f,
     adultModeEnabled: Boolean = false,
+    optionalFeatures: com.torve.presentation.settings.OptionalAppFeatures = com.torve.presentation.settings.OptionalAppFeatures(),
     modifier: Modifier = Modifier,
 ) {
     val colors = TorveDesktopThemeTokens.colors
     val appIcon = remember { loadAppIcon() }
-
-    // ── Adaptive brightness response ──
-    // Non-linear curve: gentle on dark heroes, steeper ramp above 0.35 luminance.
-    // Dark hero (0.1) → 0.42, mid (0.35) → 0.52, bright (0.6+) → 0.80-0.92
-    val brightBoost = if (backdropLuminance > 0.35f) {
-        // Quadratic ramp for bright heroes: kicks in harder above threshold
-        val excess = (backdropLuminance - 0.35f) / 0.65f // 0..1 range for bright zone
-        excess * excess * 0.50f // up to +0.50 for extreme brightness
-    } else 0f
-
-    val scrimAlpha by animateFloatAsState(
-        targetValue = (0.42f + (backdropLuminance * 0.25f) + brightBoost).coerceIn(0.38f, 0.92f),
-        animationSpec = tween(durationMillis = 500),
-        label = "railScrim",
-    )
-
-    // Scrim edge: how far the gradient extends. On bright heroes the second stop
-    // retains more opacity so the rail area has real backing, not a thin fade.
-    val edgeAlpha by animateFloatAsState(
-        targetValue = (scrimAlpha * 0.30f + brightBoost * 0.35f).coerceIn(0.08f, 0.45f),
-        animationSpec = tween(durationMillis = 500),
-        label = "railEdge",
-    )
-
-    // Unselected icon tint: brighter on bright backdrops for contrast against darker scrim.
-    val iconAlpha by animateFloatAsState(
-        targetValue = (0.75f + (backdropLuminance * 0.20f)).coerceIn(0.72f, 0.95f),
-        animationSpec = tween(durationMillis = 500),
-        label = "railIcon",
-    )
-
-    // Selected pill opacity: stronger on bright heroes so the accent reads clearly.
-    val selectedPillAlpha by animateFloatAsState(
-        targetValue = if (backdropLuminance > 0.35f) 1.0f else 0.85f,
-        animationSpec = tween(durationMillis = 500),
-        label = "railPill",
-    )
-
-    // App icon ring: subtle dark ring behind the icon on bright heroes for grounding.
-    val iconRingAlpha by animateFloatAsState(
-        targetValue = if (backdropLuminance > 0.30f) (0.3f + brightBoost * 0.6f).coerceAtMost(0.7f) else 0f,
-        animationSpec = tween(durationMillis = 500),
-        label = "iconRing",
-    )
-
-    Box(
-        modifier = modifier
-            .width(52.dp)
-            .fillMaxHeight()
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(
-                        colors.shellBackground.copy(alpha = scrimAlpha),
-                        colors.shellBackground.copy(alpha = edgeAlpha),
-                        Color.Transparent,
-                    ),
-                ),
-            ),
-    ) {
+    val destinations = listOf(
+        V2Destination.HOME, V2Destination.SEARCH, V2Destination.MOVIES, V2Destination.TV_SHOWS,
+        V2Destination.LIVE_TV, V2Destination.REPLAYS, V2Destination.LIBRARY, V2Destination.RECORDINGS, V2Destination.ADULT,
+    ).filter { it != V2Destination.ADULT || adultModeEnabled }
+        .filter { optionalFeatures.channels || (it != V2Destination.LIVE_TV && it != V2Destination.RECORDINGS) }
+    if (expanded) {
         Column(
-            modifier = Modifier.fillMaxHeight().padding(start = 6.dp, top = 12.dp, bottom = 12.dp),
+            modifier.width(184.dp).fillMaxHeight().background(colors.shellBackground)
+                .padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.padding(start = 10.dp, bottom = 22.dp), verticalAlignment = Alignment.CenterVertically) {
+                    appIcon?.let { Image(it, null, Modifier.size(29.dp)) }
+                    Text("  T O R V E", color = colors.textPrimary, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
+                }
+                destinations.forEach { dest ->
+                    if (dest == V2Destination.LIBRARY) Spacer(Modifier.height(16.dp))
+                    RailButton(dest.icon, ds(if (dest == V2Destination.LIVE_TV) "Live TV" else dest.label),
+                        currentDestination == dest && !isSettingsActive) { onSelectDestination(dest) }
+                }
+                Spacer(Modifier.height(24.dp))
+                RailButton(Icons.Filled.Storage, ds("Sources"), false, onSources)
+                RailButton(Icons.Filled.Settings, ds("Settings"), isSettingsActive, onOpenSettings)
+            }
+            Box(Modifier.padding(top = 8.dp, bottom = 16.dp)) { account() }
+        }
+        return
+    }
+
+    Box(modifier.width(52.dp).fillMaxHeight().background(colors.shellBackground)) {
+        Column(
+            modifier = Modifier.fillMaxHeight().padding(start = 7.dp, bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // App icon with adaptive grounding ring on bright heroes
-            Box(contentAlignment = Alignment.Center) {
-                // Dark backing ring - only visible on bright heroes
-                if (iconRingAlpha > 0.01f) {
-                    Box(
-                        Modifier.size(34.dp).clip(CircleShape)
-                            .background(colors.shellBackground.copy(alpha = iconRingAlpha)),
-                    )
-                }
-                if (appIcon != null) {
-                    Image(appIcon, "Torve", Modifier.size(30.dp).clip(CircleShape), contentScale = ContentScale.Crop)
-                } else {
-                    Surface(Modifier.size(30.dp), color = colors.accent, shape = CircleShape) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("T", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Black, color = Color.Black)
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (appIcon != null) {
+                        Image(appIcon, "Torve", Modifier.size(30.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                    } else {
+                        Surface(Modifier.size(30.dp), color = colors.accent, shape = CircleShape) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("T", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Black, color = Color.Black)
+                            }
                         }
                     }
                 }
-            }
 
-            Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(16.dp))
 
-            V2Destination.entries
-                .filter { it != V2Destination.ADULT || adultModeEnabled }
-                .forEach { dest ->
-                    NavIcon(
-                        icon = dest.icon,
-                        selected = dest == currentDestination && !isSettingsActive,
-                        unselectedAlpha = iconAlpha,
-                        selectedPillAlpha = selectedPillAlpha,
-                        onClick = { onSelectDestination(dest) },
-                    )
+                destinations.forEach { dest ->
+                    NavIcon(dest.icon, ds(if (dest == V2Destination.LIVE_TV) "Live TV" else dest.label),
+                        dest == currentDestination && !isSettingsActive) { onSelectDestination(dest) }
                     Spacer(Modifier.height(2.dp))
                 }
-
-            Spacer(Modifier.weight(1f))
-
-            NavIcon(
-                icon = Icons.Filled.Settings,
-                selected = isSettingsActive,
-                unselectedAlpha = iconAlpha,
-                selectedPillAlpha = selectedPillAlpha,
-                onClick = onOpenSettings,
-            )
+                Spacer(Modifier.height(12.dp))
+                NavIcon(Icons.Filled.Storage, ds("Sources"), false, onSources)
+                NavIcon(Icons.Filled.Settings, ds("Settings"), isSettingsActive, onOpenSettings)
+            }
+            Spacer(Modifier.height(8.dp))
+            account()
         }
+    }
+}
+
+@Composable
+private fun RailButton(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = TorveDesktopThemeTokens.colors
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val tint = if (selected) colors.accent else colors.textPrimary.copy(alpha = if (hovered) 1f else .82f)
+    Row(
+        Modifier.width(160.dp).clip(RoundedCornerShape(8.dp))
+            .background(tint.copy(alpha = if (selected) .13f else if (hovered) .08f else 0f))
+            .hoverable(interaction).clickable(onClick = onClick).padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(icon, null, Modifier.size(19.dp), tint = tint)
+        Text(label, color = tint, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
 private fun NavIcon(
     icon: ImageVector,
+    label: String,
     selected: Boolean,
-    unselectedAlpha: Float = 0.75f,
-    selectedPillAlpha: Float = 0.85f,
     onClick: () -> Unit,
 ) {
     val colors = TorveDesktopThemeTokens.colors
@@ -181,7 +156,7 @@ private fun NavIcon(
     val hovered by interactionSource.collectIsHoveredAsState()
     val containerAlpha by animateFloatAsState(
         targetValue = when {
-            selected -> selectedPillAlpha
+            selected -> .85f
             hovered -> 0.18f
             else -> 0f
         },
@@ -203,7 +178,7 @@ private fun NavIcon(
                 indication = null,
                 onClick = onClick,
             ),
-        color = if (selected) colors.accentContainer.copy(alpha = containerAlpha) else colors.fieldSurface.copy(alpha = containerAlpha),
+        color = if (selected) colors.accent.copy(alpha = .14f) else colors.fieldSurface.copy(alpha = containerAlpha),
         shape = CircleShape,
         border = androidx.compose.foundation.BorderStroke(
             if (hovered) 1.5.dp else 1.dp,
@@ -212,8 +187,8 @@ private fun NavIcon(
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
-                icon, null, Modifier.size(18.dp),
-                tint = if (selected) colors.textPrimary else Color.White.copy(alpha = unselectedAlpha),
+                icon, label, Modifier.size(18.dp),
+                tint = if (selected) colors.accent else colors.textPrimary.copy(alpha = .8f),
             )
         }
     }

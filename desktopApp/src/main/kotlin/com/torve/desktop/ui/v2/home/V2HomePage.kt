@@ -1,9 +1,15 @@
 package com.torve.desktop.ui.v2.home
 
+import com.torve.presentation.watching.forPresentation
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -23,8 +29,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
+import com.torve.domain.model.withFallbackTmdbScore
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -53,7 +64,9 @@ import com.torve.domain.model.HomeSection
 import com.torve.domain.model.HomeSectionConfig
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.resolvedWidthDp
+import com.torve.domain.model.extractTmdbIdOrNull
 import com.torve.presentation.home.HomeUiState
+import com.torve.presentation.home.FeaturedDiscovery
 import kotlin.math.absoluteValue
 
 @Composable
@@ -61,6 +74,7 @@ fun V2HomePage(
     homeState: HomeUiState,
     scrollState: ScrollState,
     onPlay: (MediaItem) -> Unit = {},
+    onResumeItem: (MediaItem, Int?, Int?) -> Unit = { item, _, _ -> onPlay(item) },
     onOpenDetail: (MediaItem) -> Unit = {},
     onSeeAll: (SeeAllRequest) -> Unit = {},
     sectionConfigs: List<HomeSectionConfig> = emptyList(),
@@ -77,6 +91,10 @@ fun V2HomePage(
     // docs/onboarding-simplification-plan.md).
     onSetUpSources: () -> Unit = {},
     onConnectTrakt: () -> Unit = {},
+    onOpenShows: () -> Unit = {},
+    onOpenEpisode: (com.torve.presentation.watching.WatchingEpisode) -> Unit = {},
+    customSections: List<com.torve.domain.model.CustomSection> = emptyList(),
+    catalogueEnabled: Boolean = true,
 ) {
     val colors = TorveDesktopThemeTokens.colors
 
@@ -105,85 +123,141 @@ fun V2HomePage(
         val resolved = style.size.resolvedWidthDp()
         return if (resolved == CardStyle().size.resolvedWidthDp()) 150.dp else resolved.dp
     }
-    val heroItem = remember(homeState) {
-        // Prefer items with full metadata (logo, overview) for the hero
-        homeState.heroItem
-            ?: homeState.shelves.firstOrNull()?.items?.firstOrNull { it.logoUrl != null }
-            ?: homeState.recommendedItems.firstOrNull()?.item
-            ?: homeState.watchlistItems.firstOrNull()
-            ?: homeState.shelves.firstOrNull()?.items?.firstOrNull()
-            ?: homeState.recentlyWatched.firstOrNull()
-            ?: homeState.continueWatching.firstOrNull()?.let { wp ->
-                MediaItem(id = wp.mediaId, tmdbId = wp.mediaId.toIntOrNull(), type = wp.mediaType,
-                    title = wp.showTitle ?: wp.title, posterUrl = wp.posterUrl, backdropUrl = wp.backdropUrl)
-            }
+    val resume = remember(homeState.continueWatching, sectionConfigs) {
+        com.torve.presentation.home.latestHomeResume(homeState.continueWatching)
+            ?.takeIf { isSectionVisible(HomeSection.CONTINUE_WATCHING) }
+    }
+    val heroes = remember(homeState, resume, catalogueEnabled) {
+        val discovery = FeaturedDiscovery.home(homeState, catalogueEnabled, null)
+        val current = resume?.let { wp ->
+            val saved = (discovery + homeState.shelves.flatMap { it.items } + homeState.watchlistItems +
+                homeState.recentlyWatched).firstOrNull { it.id == wp.mediaId && it.type == wp.mediaType }
+            saved ?: MediaItem(id = wp.mediaId, tmdbId = wp.mediaId.extractTmdbIdOrNull(), type = wp.mediaType,
+                title = wp.showTitle ?: wp.title, posterUrl = wp.posterUrl, backdropUrl = wp.backdropUrl)
+        }
+        (listOfNotNull(current) + discovery + homeState.recommendedItems.map { it.item } +
+            homeState.watchlistItems + homeState.recentlyWatched)
+            .distinctBy { it.type to it.id }.take(5)
+    }
+    var page by remember(heroes.firstOrNull()?.id, heroes.firstOrNull()?.type) { mutableIntStateOf(0) }
+    val showing = heroes.getOrNull(page) ?: heroes.firstOrNull()
+    val heroItem = showing
+    val inView = scrollState.value == 0 && isSectionVisible(HomeSection.HERO)
+    val heroInteraction = remember { MutableInteractionSource() }
+    val hovered by heroInteraction.collectIsHoveredAsState()
+    LaunchedEffect(heroes.size, page, inView, hovered) {
+        if (inView && !hovered && heroes.size > 1) {
+            kotlinx.coroutines.delay(12000)
+            page = (page + 1) % heroes.size
+        }
     }
 
-    val backdrop = rememberCachedBitmap(heroItem?.backdropUrl)
     val logo = rememberCachedBitmap(heroItem?.logoUrl)
-
-    val variant = (heroItem?.backdropUrl?.hashCode() ?: 0).absoluteValue % 4
-    val gradTop by animateColorAsState(when (variant) {
-        0 -> Color(0xFF1A0E05); 1 -> Color(0xFF0A0F1E); 2 -> Color(0xFF140A1E); else -> Color(0xFF0A1614)
-    }, label = "heroGradTop")
-
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val vpH = maxHeight
+        val compact = maxWidth < 960.dp
+        val showArtwork = com.torve.desktop.ui.v2.components.usesArtwork()
+        val scene = heroItem?.backdropUrl?.takeIf { it.isNotBlank() && isSectionVisible(HomeSection.HERO) && showArtwork }
+        val heroHeight = if (scene == null) 360.dp else (vpH * 0.52f).coerceIn(360.dp, 512.dp)
 
         Box(Modifier.fillMaxSize()) {
-            // Full-bleed backdrop pinned behind entire page
-            Box(Modifier.fillMaxWidth().height(vpH).background(Brush.verticalGradient(listOf(gradTop, colors.shellBackground)))) {
-                backdrop?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-            }
-            Box(
-                Modifier.fillMaxWidth().height(vpH).background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.25f to Color.Transparent,
-                        0.50f to colors.shellBackground.copy(alpha = 0.50f),
-                        0.72f to colors.shellBackground.copy(alpha = 0.82f),
-                        1.0f to colors.shellBackground.copy(alpha = 0.96f),
-                    ),
-                ),
-            )
-
+            com.torve.desktop.ui.v2.components.CatalogueBackdrop(scene, true,
+                Modifier.fillMaxWidth().height(heroHeight + 156.dp))
             Column(Modifier.fillMaxWidth().height(vpH).verticalScroll(scrollState)) {
+                val watching = remember { org.koin.mp.KoinPlatform.getKoin().get<com.torve.presentation.watching.WatchingHubViewModel>() }
+                val watchingState by watching.state.collectAsState()
                 // ── Hero area ──
-                if (isSectionVisible(HomeSection.HERO)) {
-                Box(Modifier.fillMaxWidth().height(vpH * 0.78f)) {
+                if (isSectionVisible(HomeSection.HERO) && heroItem != null) {
+                Box(Modifier.fillMaxWidth().height(heroHeight).hoverable(heroInteraction)) {
                     if (heroItem != null) {
                         Column(
-                            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth(0.55f)
+                            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth(if (compact) .82f else .55f)
                                 .padding(start = 72.dp, bottom = 28.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            val isResume = homeState.continueWatching.any { it.mediaId == heroItem.id }
-                            if (isResume) {
-                                Surface(color = colors.accent.copy(alpha = 0.25f), shape = RoundedCornerShape(4.dp)) {
-                                    Text(ds("Resume"), Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                                        style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = colors.accent)
-                                }
+                            val progress = resume?.takeIf { it.mediaId == heroItem.id && it.mediaType == heroItem.type }
+                            val isResume = progress != null
+                            val episode = progress?.let { wp ->
+                                if (wp.seasonNumber != null && wp.episodeNumber != null) "S${wp.seasonNumber} E${wp.episodeNumber}" else null
                             }
-                            val meta = listOfNotNull(heroItem.year?.toString(), heroItem.rating?.let { String.format("%.1f", it) }, heroItem.runtime?.let { "${it}m" })
-                            if (meta.isNotEmpty()) Text(meta.joinToString("  \u00B7  "), style = MaterialTheme.typography.bodySmall, color = colors.textPrimary.copy(alpha = 0.6f))
+                            if (isResume) Text(ds("Continue Watching"), color = colors.accent, style = MaterialTheme.typography.labelLarge)
                             Box(Modifier.height(80.dp).fillMaxWidth(), contentAlignment = Alignment.BottomStart) {
                                 Crossfade(logo, label = "heroLogo") { art ->
                                     if (art != null) Image(bitmap = art, contentDescription = heroItem.title, modifier = Modifier.height(80.dp).fillMaxWidth(0.85f), contentScale = ContentScale.Fit, alignment = Alignment.BottomStart)
                                     else Text(heroItem.title, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis, color = colors.textPrimary)
                                 }
                             }
-                            heroItem.overview?.take(180)?.let { desc ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val meta = listOfNotNull(heroItem.year?.toString(), episode, heroItem.runtime?.let { "$it min" })
+                                if (meta.isNotEmpty()) Text(meta.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
+                                com.torve.desktop.ui.v2.components.DesktopRatingPills(
+                                    ratings = (heroItem.ratings ?: homeState.continueWatchingRatings[heroItem.id]).withFallbackTmdbScore(heroItem.rating),
+                                    showBackground = false,
+                                )
+                            }
+                            if (progress != null && progress.durationMs > progress.positionMs) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.width(172.dp).height(4.dp).background(colors.textSecondary.copy(alpha = .22f))) {
+                                        Box(Modifier.fillMaxWidth(progress.progressPercent.coerceIn(0f,1f)).height(4.dp).background(colors.accent))
+                                    }
+                                    Text(((progress.durationMs - progress.positionMs + 59999) / 60000).toString() + " " + ds("min left"), style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            heroItem.overview?.let { desc ->
                                 if (desc.isNotBlank()) Text(desc, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                TorvePrimaryButton(text = if (isResume) ds("Resume") else ds("Play"), onClick = { onPlay(heroItem) })
+                                TorvePrimaryButton(text = if (isResume) ds("Resume") else ds("Play"), onClick = { if (progress != null) onResumeItem(heroItem, progress.seasonNumber, progress.episodeNumber) else onPlay(heroItem) })
                                 TorveGhostButton(text = ds("Details"), onClick = { onOpenDetail(heroItem) })
+                                if (heroes.size > 1) {
+                                    TorveGhostButton(text = "‹", onClick = { page = (page + heroes.size - 1) % heroes.size })
+                                    TorveGhostButton(text = "›", onClick = { page = (page + 1) % heroes.size })
+                                }
                             }
                         }
                     }
                 }
                 } else {
                     Spacer(Modifier.height(96.dp))
+                }
+
+                if (isSectionVisible(HomeSection.CONTINUE_WATCHING)) {
+                    val current = remember(homeState.continueWatching) {
+                        homeState.continueWatching.sortedByDescending { it.updatedAt }
+                            .distinctBy { it.mediaType to it.mediaId }
+                    }
+                    val upcoming = remember(watchingState.upNext, current) {
+                        watchingState.upNext.filterNot { row ->
+                            current.any { it.mediaId == row.show.id && it.mediaType == row.show.type &&
+                                it.seasonNumber == row.season && it.episodeNumber == row.episode.episodeNumber }
+                        }
+                    }
+                    if (current.isNotEmpty()) V2Shelf(
+                        titleFor(HomeSection.CONTINUE_WATCHING, "Continue Watching"),
+                        Modifier.padding(start = 72.dp, bottom = 20.dp),
+                        onSeeAll = { onSeeAll(SeeAllRequest("continue_watching", "Continue Watching")) },
+                    ) {
+                        current.take(15).forEach { wp ->
+                            com.torve.desktop.ui.v2.components.ContinueWatchingTile(wp,
+                                homeState.continueWatchingRatings[wp.mediaId], onResumeItem, onOpenDetail,
+                                cardStyleForOrDefault(HomeSection.CONTINUE_WATCHING))
+                        }
+                    }
+                    if (upcoming.isNotEmpty()) V2Shelf(ds("Up Next"),
+                        Modifier.padding(start = 72.dp, bottom = 20.dp), onSeeAll = onOpenShows) {
+                        upcoming.take(15).forEach { row ->
+                            val ep = row.episode.forPresentation(watchingState.hideSpoilers, row.watched)
+                            com.torve.desktop.ui.v2.components.ResumeTile(
+                                title = row.show.title, artwork = ep.stillUrl ?: row.show.backdropUrl,
+                                poster = row.show.posterUrl, subtitle = "S${row.season} E${ep.episodeNumber}  ·  ${ep.name}",
+                                fraction = row.progressPercent, action = ds(if (row.resume) "Resume" else "Play"),
+                                open = { onResumeItem(row.show, row.season, ep.episodeNumber) },
+                                details = { onOpenEpisode(row) },
+                            )
+                        }
+                    } else if (watchingState.upNext.isNotEmpty()) {
+                        TorveGhostButton(ds("Your shows"), onOpenShows, modifier = Modifier.padding(start = 72.dp))
+                    }
                 }
 
                 // ── Zero-source empty state ──
@@ -213,31 +287,23 @@ fun V2HomePage(
 
                 // ── Shelves - continuous stage ──
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    if (homeState.continueWatching.size > 1 && isSectionVisible(HomeSection.CONTINUE_WATCHING)) {
-                        // Group by mediaId (show TMDb ID for series, unique per movie)
-                        val grouped = homeState.continueWatching.drop(1)
-                            .groupBy { it.mediaId }
-                            .values
-                            .map { episodes -> episodes.maxByOrNull { it.updatedAt } ?: episodes.first() }
-                            .sortedByDescending { it.updatedAt }
-                        val cwStyle = cardStyleForOrDefault(HomeSection.CONTINUE_WATCHING)
-                        val cwWidth = widthFor(HomeSection.CONTINUE_WATCHING)
-                        V2Shelf(
-                            ds("Continue Watching"),
-                            modifier = Modifier.padding(start = 72.dp),
-                            onSeeAll = { onSeeAll(SeeAllRequest("continue_watching", "Continue Watching")) },
-                        ) {
-                            grouped.take(15).forEach { wp ->
-                                V2PosterCard(wp.showTitle ?: wp.title, wp.posterUrl, Modifier.width(cwWidth),
-                                    progress = wp.progressPercent.takeIf { it > 0f },
-                                    ratings = homeState.continueWatchingRatings[wp.mediaId],
-                                    cardStyle = cwStyle,
-                                    onClick = { onOpenDetail(MediaItem(id = wp.mediaId, tmdbId = wp.mediaId.toIntOrNull(), type = wp.mediaType,
-                                        title = wp.showTitle ?: wp.title, posterUrl = wp.posterUrl, backdropUrl = wp.backdropUrl)) })
+                    val groupRepo = remember { org.koin.mp.KoinPlatform.getKoin().get<com.torve.data.catalog.CatalogGroupRepository>() }
+                    val groups by groupRepo.groups.collectAsState()
+                    val groupSources = com.torve.presentation.home.catalogGroupSources(homeState, customSections)
+                    groups.filter { it.pinned }.forEach { group ->
+                        val items = com.torve.domain.model.mergeCatalogGroup(group, groupSources)
+                        if (items.isNotEmpty()) V2Shelf(group.name, Modifier.padding(start = 72.dp)) {
+                            items.take(30).forEach { item ->
+                                val landscape = group.presentation == com.torve.domain.model.CatalogGroupPresentation.LANDSCAPE
+                                V2PosterCard(item.title, if (landscape) item.backdropUrl ?: item.posterUrl else item.posterUrl,
+                                    Modifier.width(if (landscape) 240.dp else 150.dp),
+                                    year = item.year?.toString(), ratings = item.ratings,
+                                    backdropUrl = item.backdropUrl, overview = item.overview,
+                                    cardStyle = CardStyle(size = com.torve.domain.model.CardSizePrefs(orientation = if (landscape) com.torve.domain.model.CardOrientation.LANDSCAPE else com.torve.domain.model.CardOrientation.PORTRAIT)),
+                                    onClick = { onOpenDetail(item) })
                             }
                         }
                     }
-
                     if (homeState.watchlistItems.isNotEmpty() && isSectionVisible(HomeSection.WATCHLIST)) {
                         val wlStyle = cardStyleForOrDefault(HomeSection.WATCHLIST)
                         val wlWidth = widthFor(HomeSection.WATCHLIST)
@@ -707,15 +773,13 @@ private fun HomeZeroSourceEmptyState(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "Welcome to Torve",
+                text = ds("Welcome to Torve"),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.textPrimary,
             )
             Text(
-                text = "You're signed in, but no streaming source is connected yet. " +
-                    "Built-in addons + Plex/Jellyfin auto-discovery will populate Home as soon as they find content. " +
-                    "To enable debrid, Newznab, or Usenet sources, open streaming-source setup from Settings → Connections.",
+                text = ds("You're signed in, but no streaming source is connected yet. Built-in addons + Plex/Jellyfin auto-discovery will populate Home as soon as they find content. To enable debrid, Newznab, or Usenet sources, open streaming-source setup from Settings → Connections."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary,
             )

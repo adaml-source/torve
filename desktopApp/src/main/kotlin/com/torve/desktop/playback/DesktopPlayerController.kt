@@ -42,6 +42,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import java.util.LinkedHashMap
 
 data class DesktopPlaybackRequest(
@@ -55,6 +57,95 @@ data class DesktopPlaybackRequest(
     val artworkUrl: String? = null,
     val sourceSurface: String,
 )
+
+internal fun desktopResumePositionMs(
+    request: DesktopPlaybackRequest,
+    episode: DesktopPlaybackEpisodeContext?,
+    savedProgress: WatchProgress?,
+): Long? {
+    // The progress row is keyed by profile and media ID, not season or episode.
+    if (savedProgress == null || savedProgress.mediaType != request.mediaType) return null
+    if (request.mediaType == MediaType.SERIES) {
+        val seasonNumber = episode?.seasonNumber ?: request.seasonNumber ?: return null
+        val episodeNumber = episode?.episodeNumber ?: request.episodeNumber ?: return null
+        if (savedProgress.seasonNumber != seasonNumber || savedProgress.episodeNumber != episodeNumber) return null
+    }
+    return savedProgress.positionMs.takeIf { it > 0 && savedProgress.progressPercent < 0.95f }
+}
+
+// Library streams use a synthetic request ID while savePlaybackProgress records the catalogue ID.
+// Never infer a catalogue ID from a URL hash or a show title.
+private fun desktopBookmarkIds(request: DesktopPlaybackRequest, item: MediaItem): List<String> {
+    fun tmdb(raw: String) = when (raw.substringBefore(':')) {
+        "tmdb", "movie", "tv", "series" -> raw.substringAfter(':').toIntOrNull()
+        else -> raw.toIntOrNull()
+    }
+    fun imdb(raw: String) = raw.removePrefix("imdb:").takeIf {
+        it.startsWith("tt") && it.length > 2 && it.drop(2).all(Char::isDigit)
+    }
+    // A title-search fallback can return a different series. Never combine conflicting aliases.
+    val tmdbIds = listOfNotNull(request.tmdbId, item.tmdbId, tmdb(request.mediaId), tmdb(item.id)).distinct()
+    val imdbIds = listOfNotNull(request.imdbId, item.imdbId, imdb(request.mediaId), imdb(item.id))
+        .filter(String::isNotBlank).distinct()
+    if (item.type != request.mediaType || tmdbIds.size > 1 || imdbIds.size > 1) return emptyList()
+    return listOfNotNull(tmdbIds.singleOrNull()?.toString(), imdbIds.singleOrNull(), request.mediaId, item.id)
+        .filter(String::isNotBlank).distinct()
+}
+
+internal fun WatchProgress.desktopResumeEpisode() = DesktopPlaybackEpisodeContext(
+    seasonNumber = requireNotNull(seasonNumber),
+    episodeNumber = requireNotNull(episodeNumber),
+    mode = DesktopEpisodeResolutionMode.RESUME_IN_PROGRESS,
+    resumeMediaId = mediaId,
+)
+
+internal suspend fun desktopSavedProgress(
+    session: DesktopPlaybackSession,
+    lookup: suspend (String) -> WatchProgress?,
+): WatchProgress? {
+    val request = session.request
+    val ids = desktopBookmarkIds(request, session.mediaItem)
+    if (ids.isEmpty()) return null
+    val season = session.episodeContext?.seasonNumber ?: request.seasonNumber
+    val episode = session.episodeContext?.episodeNumber ?: request.episodeNumber
+    val targeted = request.mediaType == MediaType.SERIES && season != null && episode != null
+    suspend fun newest(keys: List<String>) = keys.mapNotNull { id ->
+        lookup(id)?.takeIf { row ->
+            row.mediaType == request.mediaType &&
+                (!targeted || (row.seasonNumber == season && row.episodeNumber == episode))
+        }
+    }.maxByOrNull { it.updatedAt }
+
+    // Re-read the winning automatic row at launch, without a second full history query.
+    val chosen = session.episodeContext?.resumeMediaId
+    val primary = if (chosen == null || chosen in ids) ids else ids + chosen
+    newest(primary)?.let { return it }
+    if (!targeted) return null
+    // Older builds stored episode-specific keys. Probe them only on a miss, once per key.
+    val legacy = ids.flatMap { id ->
+        listOf(id + "_$season" + "_$episode", id + "_s" + season + "e" + episode, id + "_S" + season + "E" + episode)
+    }
+    return newest(legacy.distinct() - primary.toSet())
+}
+
+internal fun desktopEpisodeProgress(
+    request: DesktopPlaybackRequest,
+    mediaItem: MediaItem,
+    progress: List<WatchProgress>,
+): WatchProgress? {
+    val ids = desktopBookmarkIds(request, mediaItem)
+    if (ids.isEmpty()) return null
+    return progress.asSequence()
+        .filter { it.mediaType == MediaType.SERIES && it.seasonNumber != null && it.episodeNumber != null }
+        .filter { row ->
+            row.mediaId in ids || ids.any { id ->
+                row.mediaId == "${id}_${row.seasonNumber}_${row.episodeNumber}" ||
+                    row.mediaId.equals("${id}_S${row.seasonNumber}E${row.episodeNumber}", ignoreCase = true)
+            }
+        }
+        .filter { it.progressPercent > 0.02f && it.progressPercent < 0.9f }
+        .maxByOrNull { it.updatedAt }
+}
 
 internal fun buildPreResolvedDesktopPlaybackSession(
     streamUrl: String,
@@ -147,6 +238,7 @@ data class DesktopPlaybackEpisodeContext(
     val episodeNumber: Int,
     val episodeTitle: String? = null,
     val mode: DesktopEpisodeResolutionMode,
+    val resumeMediaId: String? = null,
 ) {
     val label: String
         get() = buildString {
@@ -183,13 +275,48 @@ data class DesktopPlaybackSourceCandidate(
     // (or isn't) configured.
     val addonBaseUrl: String? = null,
     val languages: List<String> = emptyList(),
-)
+    // Keep the requested episode and resolver inputs together for playback and downloads.
+    @Transient private val resolutionInput: ParsedStream? = null,
+) {
+    internal fun toParsedStream(): ParsedStream = resolutionInput ?: ParsedStream(
+            addonName = addonName,
+            quality = quality,
+            title = title,
+            infoHash = infoHash,
+            fileIdx = fileIdx,
+            directUrl = directUrl,
+            accelerationMemoryId = accelerationMemoryId,
+            size = size,
+            codec = codec,
+            source = source,
+            isCached = isCached,
+            score = score,
+            audioCodec = audioCodec,
+            addonBaseUrl = addonBaseUrl,
+        )
+
+    override fun toString(): String = "DesktopPlaybackSourceCandidate(fileIdx=$fileIdx, isCached=$isCached)"
+}
 
 data class DesktopPlaybackSubtitleCandidate(
     val label: String,
     val language: String,
     val url: String,
 )
+
+/** A replay bookmark is per profile and game, independent of expiring host URLs. */
+class DesktopReplayBookmark(
+    val owner: String, val mediaId: String, val startMs: Long,
+    private val store: com.torve.data.replays.ReplayPlaybackStore,
+) {
+    @Volatile internal var started = false
+    internal fun record(info: DesktopPlayerRuntimeInfo) {
+        val position = info.playbackPositionSeconds ?: return
+        val duration = info.durationSeconds ?: return
+        if (started && position > 0 && duration > 0)
+            store.record(owner, mediaId, (position * 1000).toLong(), (duration * 1000).toLong(), true)
+    }
+}
 
 data class DesktopPlaybackSession(
     val request: DesktopPlaybackRequest,
@@ -214,6 +341,7 @@ data class DesktopPlaybackSession(
     val streamRulesCacheKey: String = "",
     val notes: List<String> = emptyList(),
     val isMediaLevelOnly: Boolean = false,
+    val replay: DesktopReplayBookmark? = null,
 )
 
 data class DesktopPlayerRuntimeInfo(
@@ -277,6 +405,8 @@ class DesktopPlayerController(
      *  PlaybackRoute.LocalFile pick. Null in tests / legacy paths. */
     private val localFirstPlaybackRouter: com.torve.desktop.lanlibrary.LocalFirstPlaybackRouter? = null,
     private val telemetry: TelemetryEmitter = NoOpTelemetryEmitter(),
+    private val jellyfinLibrary: com.torve.data.integrations.JellyfinLibraryOverlayService? = null,
+    private val userIds: com.torve.data.auth.UserIdProvider? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(DesktopPlayerUiState())
@@ -293,6 +423,7 @@ class DesktopPlayerController(
     private var activeStartupTrace: PlaybackStartupTrace? = null
     private var recordedHistorySessionKey: String? = null
     private var activeScrobbleSessionKey: String? = null
+    private var playbackOwner: String? = null
     private val preparedSessionCache = object : LinkedHashMap<String, DesktopPlaybackSession>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DesktopPlaybackSession>?): Boolean = size > 8
     }
@@ -303,6 +434,16 @@ class DesktopPlayerController(
     val isEmbedded: Boolean get() = playbackEngine.isEmbedded
 
     init {
+        var owner = settingsViewModel.state.value.personalDataUserId
+        scope.launch {
+            settingsViewModel.state.map { it.personalDataUserId }.distinctUntilChanged().collect { next ->
+                if (owner != next) {
+                    owner = next
+                    synchronized(preparedSessionCache) { preparedSessionCache.clear() }
+                    close()
+                }
+            }
+        }
         engineEventJob = scope.launch {
             playbackEngine.events.collect { event ->
                 applyEngineEvent(event)
@@ -335,14 +476,17 @@ class DesktopPlayerController(
          *  S01E02 • Title label in the player surface and the
          *  history/scrobble row. */
         episodeContext: DesktopPlaybackEpisodeContext? = null,
+        requestHeaders: Map<String, String> = emptyMap(),
+        replay: DesktopReplayBookmark? = null,
     ) {
+        if (replay != null && (replay.owner != userIds?.currentDataUserId() || sourceSurface != "sports")) return
         // Stable mediaId so dedup against the Continue Watching / source
         // cache works across replays of the same NZB → TorBox URL.
         // Local-first short-circuit: if the same media is on disk under
         // the configured download folder, swap to a `file://` URL. Only
         // runs when a router is wired into the controller; provider
         // fallback remains unchanged for every other route type.
-        val resolvedStreamUrl: String = localFirstPlaybackRouter?.let { router ->
+        val resolvedStreamUrl: String = localFirstPlaybackRouter?.takeIf { replay == null }?.let { router ->
             val mediaId = "direct:${streamUrl.hashCode().toUInt().toString(16)}"
             val lookupId = mediaItem?.tmdbId?.toString() ?: mediaItem?.id ?: mediaId
             val pick = kotlinx.coroutines.runBlocking {
@@ -363,12 +507,13 @@ class DesktopPlayerController(
             mediaItem = mediaItem,
             episodeContext = episodeContext,
         )
-        cachePreparedSession(session)
+        cachePreparedSession(session.copy(requestHeaders = requestHeaders, replay = replay))
         open(session.request)
         play()
     }
 
     fun open(request: DesktopPlaybackRequest) {
+        playbackOwner = userIds?.currentDataUserId()
         resolutionJob?.cancel()
         subtitleJob?.cancel()
         resetHandoffRefreshState()
@@ -552,6 +697,7 @@ class DesktopPlayerController(
         artworkUrl: String? = null,
         sourceSurface: String = "live_tv",
     ) {
+        playbackOwner = userIds?.currentDataUserId()
         val selectedPath = when (sourceSurface) {
             "live_tv", "live_tv_catchup", "iptv_vod" -> StreamPlaybackPath.IPTV_DIRECT
             else -> StreamPlaybackPath.DIRECT_FREE
@@ -942,7 +1088,12 @@ class DesktopPlayerController(
     }
 
     private suspend fun savePlaybackProgress() {
+        if (userIds != null && playbackOwner != userIds.currentDataUserId()) return
         val request = _state.value.currentRequest ?: return
+        _state.value.preparedSession?.takeIf { it.request == request }?.replay?.let { replay ->
+            if (replay.owner == playbackOwner) replay.record(_state.value.runtimeInfo)
+            return
+        }
         // Surfaces excluded from watch-progress persistence:
         //  - live_tv: streams are open-ended, no useful resume point.
         //  - adult / sports: per product policy these never appear in
@@ -1092,26 +1243,34 @@ class DesktopPlayerController(
     }
 
     private fun cachedSessionFor(request: DesktopPlaybackRequest): DesktopPlaybackSession? =
-        synchronized(preparedSessionCache) { preparedSessionCache[request.cacheKey()] }
+        synchronized(preparedSessionCache) { preparedSessionCache[sessionCacheKey(request)] }
             ?.takeIf { session ->
-                session.isPreResolvedDirectSession() ||
+                (session.isPreResolvedDirectSession() && session.streamRulesCacheKey.isBlank()) ||
                     session.streamRulesCacheKey == currentStreamRulesCacheKey()
             }
 
     private fun currentStreamRulesCacheKey(): String {
-        if (!com.torve.desktop.premium.DesktopPremiumStateHolder.isPremium()) return "free"
         val state = settingsViewModel.state.value
         return buildString {
-            append("premium|regex=")
+            append(state.personalDataUserId)
+            append(state.appLanguage)
+            append(state.optionalAppFeatures.hashCode())
+            append('|')
+            append(settingsViewModel.buildStreamPreferences().hashCode())
+            append('|')
+            append(state.connectedDebridProviders.hashCode())
+            append("|regex=")
             append(state.regexPatterns.joinToString(";") { "${it.label}:${it.pattern}:${it.enabled}" })
             append("|groups=")
             append(state.streamGroups.joinToString(";") { "${it.name}:${it.matchPattern}:${it.priority}:${it.enabled}" })
         }
     }
 
+    private fun sessionCacheKey(request: DesktopPlaybackRequest): String = "${settingsViewModel.state.value.personalDataUserId}|${request.cacheKey()}"
+
     private fun cachePreparedSession(session: DesktopPlaybackSession) {
         synchronized(preparedSessionCache) {
-            preparedSessionCache[session.request.cacheKey()] = session.withoutTemporaryResolvedUrl()
+            preparedSessionCache[sessionCacheKey(session.request)] = session.withoutTemporaryResolvedUrl()
         }
     }
 
@@ -1220,6 +1379,25 @@ class DesktopPlayerController(
                     isMediaLevelOnly = request.mediaType == MediaType.SERIES && episodeContext == null,
                 )
 
+                if (openAfterResolve) {
+                    val local = if (resolvedMedia.type == MediaType.MOVIE) localFirstPlaybackRouter?.route(resolvedMedia.id, providerStreamUrl = null)?.pick() else null
+                    val library = if (local !is com.torve.domain.lanlibrary.PlaybackRoute.LocalFile) {
+                        resolvedMedia.tmdbId?.let { id ->
+                            try { jellyfinLibrary?.findPlaybackRoute(id, resolvedMedia.type,
+                                episodeContext?.seasonNumber, episodeContext?.episodeNumber, resolvedMedia.imdbId) }
+                            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (_: Exception) { null }
+                        }
+                    } else null
+                    val directUrl = (local as? com.torve.domain.lanlibrary.PlaybackRoute.LocalFile)?.let { java.io.File(it.absolutePath).toURI().toASCIIString() }
+                        ?: library?.url
+                    if (directUrl != null) return@withContext sessionSeed.copy(
+                        resolvedUrl = directUrl, requestHeaders = library?.headers.orEmpty(),
+                        selectedCandidate = DesktopPlaybackSourceCandidate(candidateId = "direct", addonName = "Library", title = resolvedMedia.title, quality = "original", score = 0, directUrl = directUrl),
+                        notes = listOf("Playing the available library copy."),
+                    )
+                }
+
                 if (resolvedImdbId.isNullOrBlank()) {
                     throw SessionPreparationException(
                         session = sessionSeed,
@@ -1297,11 +1475,11 @@ class DesktopPlayerController(
                 val desktopCandidates = streamCandidates.mapIndexed { index, candidate ->
                     candidate.toDesktopSourceCandidate(index)
                 }
-                val recommendedCandidate = desktopCandidates.maxByOrNull { it.score } ?: desktopCandidates.first()
+                val recommendedCandidate = desktopRecommendedSource(desktopCandidates)
                 sessionSeed.copy(
                     provider = provider,
                     streamCandidates = desktopCandidates,
-                    recommendedCandidateId = recommendedCandidate.candidateId,
+                    recommendedCandidateId = recommendedCandidate?.candidateId,
                     selectedCandidate = recommendedCandidate,
                     filterHiddenCount = filterHiddenCount,
                     requestHeaders = emptyMap(),
@@ -1381,12 +1559,12 @@ class DesktopPlayerController(
             )
         }
 
-        // Restore saved position for resume
-        val savedProgress = runCatching {
-            val req = _state.value.currentRequest
-            if (req != null) watchProgressRepository.getProgress(req.mediaId) else null
+        // Use the request that owns this resolved source, even if another selection is loading.
+        val savedProgress = if (resolvedSession.replay != null) null else runCatching {
+            desktopSavedProgress(resolvedSession, watchProgressRepository::getProgress)
         }.getOrNull()
-        val resumePositionMs = savedProgress?.positionMs?.takeIf { it > 0 && savedProgress.progressPercent < 0.95f }
+        val resumePositionMs = resolvedSession.replay?.startMs?.takeIf { it > 0 }
+            ?: desktopResumePositionMs(resolvedSession.request, resolvedSession.episodeContext, savedProgress)
 
         // Apply playback preferences to engine before opening
         applyPlaybackPreferences()
@@ -1555,11 +1733,7 @@ class DesktopPlayerController(
         }
 
         val parsedSelectedForPolicy = selectedCandidate.toParsedStream()
-        if (
-            orderedProviders.isEmpty() &&
-            !parsedSelectedForPolicy.isAddonHostedUrl() &&
-            !parsedSelectedForPolicy.canUseGenericStreamHandoff()
-        ) {
+        if (orderedProviders.isEmpty() && parsedSelectedForPolicy.requiresDesktopDebridAccount()) {
             startupTrace?.complete("resolution-failed:NO_DEBRID_ACCOUNT")
             failRuntime(
                 code = "NO_DEBRID_ACCOUNT",
@@ -1717,22 +1891,9 @@ class DesktopPlayerController(
         }
 
         val progress = runCatching { watchProgressRepository.getAllProgress() }.getOrDefault(emptyList())
-        val inProgress = progress
-            .filter { it.seasonNumber != null && it.episodeNumber != null }
-            .filter { it.showTitle == mediaItem.title || it.mediaId == mediaItem.id || it.mediaId.startsWith("${mediaItem.id}_") }
-            .filter { it.progressPercent > 0.02f && it.progressPercent < 0.9f }
-            .maxByOrNull { it.updatedAt }
+        val inProgress = desktopEpisodeProgress(request, mediaItem, progress)
 
-        if (inProgress != null) {
-            val seasonNumber = inProgress.seasonNumber!!
-            val episodeNumber = inProgress.episodeNumber!!
-            return DesktopPlaybackEpisodeContext(
-                seasonNumber = seasonNumber,
-                episodeNumber = episodeNumber,
-                episodeTitle = null,
-                mode = DesktopEpisodeResolutionMode.RESUME_IN_PROGRESS,
-            )
-        }
+        if (inProgress != null) return inProgress.desktopResumeEpisode()
 
         val watchedEpisodes = runCatching {
             watchHistoryRepository.getForMedia(mediaItem.id)
@@ -1952,17 +2113,10 @@ class DesktopPlayerController(
                     error = null,
                 )
 
-                is DesktopPlaybackEngineEvent.FirstFrame -> current.copy(
-                    phase = DesktopPlayerPhase.PLAYING,
-                    runtimeInfo = current.runtimeInfo.copy(
-                        backendLabel = playbackEngine.backendLabel,
-                        activeMediaPath = event.mediaPath ?: current.runtimeInfo.activeMediaPath,
-                        bufferingPercent = null,
-                        requirementText = playbackEngine.runtimeRequirement,
-                    ),
-                    engineMessage = "Playback frame is on screen.",
-                    error = null,
-                )
+                // A paused preview may draw a frame. Only Playing starts progress and scrobbling.
+                is DesktopPlaybackEngineEvent.FirstFrame -> if (
+                    current.phase == DesktopPlayerPhase.PLAYING && event.mediaPath == current.runtimeInfo.activeMediaPath
+                ) current.copy(engineMessage = "Playback frame is on screen.") else current
 
                 is DesktopPlaybackEngineEvent.Paused -> current.copy(
                     phase = DesktopPlayerPhase.PAUSED,
@@ -2030,8 +2184,7 @@ class DesktopPlayerController(
             }
         }
         when (event) {
-            is DesktopPlaybackEngineEvent.Playing,
-            is DesktopPlaybackEngineEvent.FirstFrame -> onPlaybackActivated()
+            is DesktopPlaybackEngineEvent.Playing -> onPlaybackActivated()
             is DesktopPlaybackEngineEvent.Paused -> onPlaybackPaused()
             is DesktopPlaybackEngineEvent.Stopped,
             is DesktopPlaybackEngineEvent.Closed,
@@ -2041,6 +2194,7 @@ class DesktopPlayerController(
     }
 
     private fun onPlaybackActivated() {
+        _state.value.preparedSession?.replay?.started = true
         progressSyncJob?.cancel()
         progressSyncJob = scope.launch {
             recordPlaybackLaunch()
@@ -2069,6 +2223,7 @@ class DesktopPlayerController(
     }
 
     private suspend fun recordPlaybackLaunch() {
+        if (userIds != null && playbackOwner != userIds.currentDataUserId()) return
         val request = _state.value.currentRequest ?: return
         // Mirror the saveProgress filter: adult / sports never enter the
         // Library history rail. Without this guard the per-surface
@@ -2110,6 +2265,8 @@ class DesktopPlayerController(
     }
 
     private suspend fun startTraktScrobble() {
+        if (_state.value.preparedSession?.replay != null) return
+        if (userIds != null && playbackOwner != userIds.currentDataUserId()) return
         val request = _state.value.currentRequest ?: return
         val session = _state.value.preparedSession ?: return
         val settings = settingsViewModel.state.value
@@ -2131,6 +2288,7 @@ class DesktopPlayerController(
     }
 
     private suspend fun pauseTraktScrobble() {
+        if (userIds != null && playbackOwner != userIds.currentDataUserId()) return
         val request = _state.value.currentRequest ?: return
         val session = _state.value.preparedSession ?: return
         val settings = settingsViewModel.state.value
@@ -2149,6 +2307,7 @@ class DesktopPlayerController(
     }
 
     private suspend fun stopTraktScrobble() {
+        if (userIds != null && playbackOwner != userIds.currentDataUserId()) return
         val request = _state.value.currentRequest ?: return
         val session = _state.value.preparedSession ?: return
         val settings = settingsViewModel.state.value
@@ -2239,7 +2398,16 @@ private fun DesktopPlaybackRequest.cacheKey(): String = buildString {
     append(episodeNumber ?: 0)
 }
 
-private fun ParsedStream.toDesktopSourceCandidate(
+internal fun desktopRecommendedSource(
+    candidates: List<DesktopPlaybackSourceCandidate>,
+): DesktopPlaybackSourceCandidate? = candidates.asSequence()
+    .filter { candidate ->
+        val source = candidate.toParsedStream()
+        source.episodeTarget?.allowsAutomaticSelection(source) != false
+    }
+    .maxByOrNull { it.score }
+
+internal fun ParsedStream.toDesktopSourceCandidate(
     index: Int,
 ): DesktopPlaybackSourceCandidate {
     return DesktopPlaybackSourceCandidate(
@@ -2267,27 +2435,12 @@ private fun ParsedStream.toDesktopSourceCandidate(
         accelerationMemoryId = accelerationMemoryId,
         addonBaseUrl = addonBaseUrl,
         languages = languages,
+        resolutionInput = this,
     )
 }
 
-private fun DesktopPlaybackSourceCandidate.toParsedStream(): ParsedStream {
-    return ParsedStream(
-        addonName = addonName,
-        quality = quality,
-        title = title,
-        infoHash = infoHash,
-        fileIdx = fileIdx,
-        directUrl = directUrl,
-        accelerationMemoryId = accelerationMemoryId,
-        size = size,
-        codec = codec,
-        source = source,
-        isCached = isCached,
-        score = score,
-        audioCodec = audioCodec,
-        addonBaseUrl = addonBaseUrl,
-    )
-}
+internal fun ParsedStream.requiresDesktopDebridAccount(): Boolean =
+    configuredNzb == null && !isAddonHostedUrl() && !canUseGenericStreamHandoff()
 
 private fun StremioSubtitle.toDesktopSubtitleCandidate(): DesktopPlaybackSubtitleCandidate {
     return DesktopPlaybackSubtitleCandidate(

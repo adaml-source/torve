@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.playback
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -104,12 +106,21 @@ fun DesktopSourcePickerOverlay(
     onDownloadSelected: (() -> Unit)?,
     onRetry: () -> Unit,
     onPlaySelected: () -> Unit,
+    onConfigure: ((String) -> Unit)? = null,
 ) {
     if (!visible) return
     val colors = TorveDesktopThemeTokens.colors
     val radii = TorveDesktopThemeTokens.radii
     val session = playerState.preparedSession
     val selectedCandidateId = session?.selectedCandidate?.candidateId
+    val empty = session?.streamCandidates.isNullOrEmpty()
+    val configure = when {
+        !empty || onConfigure == null -> null
+        (session?.filterHiddenCount ?: 0) > 0 || playerState.error?.code == "ALL_STREAMS_FILTERED" -> "ADVANCED"
+        playerState.error?.code == "NO_STREAM_ADDONS" -> "ADDONS"
+        playerState.error?.code == "NO_DEBRID_ACCOUNT" -> "SOURCES"
+        else -> null
+    }
     val hasPremium = com.torve.desktop.premium.rememberHasPremium()
 
     Box(
@@ -128,7 +139,7 @@ fun DesktopSourcePickerOverlay(
     ) {
         Surface(
             modifier = Modifier
-                .width(980.dp)
+                .width(if (empty) 540.dp else 980.dp)
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null,
@@ -154,7 +165,7 @@ fun DesktopSourcePickerOverlay(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = if (intent == DesktopSourcePickerIntent.DOWNLOAD) "Choose Source to Download" else "Choose Source",
+                            text = if (intent == DesktopSourcePickerIntent.DOWNLOAD) ds("Choose Source to Download") else ds("Choose Source"),
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -182,14 +193,14 @@ fun DesktopSourcePickerOverlay(
 
                     session == null -> {
                         TorveBanner(
-                            title = "No sources ready",
+                            title = if (configure != null) ds("Connect a source to play") else ds("No sources ready"),
                             description = playerState.error?.message ?: "Resolve a playback session before choosing a source.",
                             tone = if (playerState.error != null) TorveBannerTone.Error else TorveBannerTone.Info,
                         )
                     }
 
                     else -> {
-                        playerState.error
+                        playerState.error?.takeIf { !empty }
                             ?.takeUnless {
                                 it.code == "ALL_STREAMS_FILTERED" &&
                                     session.streamCandidates.isEmpty() &&
@@ -213,7 +224,7 @@ fun DesktopSourcePickerOverlay(
                                 description = if (allHiddenMessage != null) {
                                     StreamFilterUiText.ADJUST_REGEX_HINT
                                 } else {
-                                    "No playable source candidates were returned for this request."
+                                    playerState.error?.message ?: ds("No sources were found for this title.")
                                 },
                                 tone = if (allHiddenMessage != null) TorveBannerTone.Warning else TorveBannerTone.Info,
                             )
@@ -342,6 +353,13 @@ fun DesktopSourcePickerOverlay(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (empty) {
+                        if (configure != null) {
+                            TorvePrimaryButton(ds(if (configure == "ADVANCED") "Adjust filters" else "Connect a source"), { onConfigure?.invoke(configure) })
+                        } else if (playerState.phase != DesktopPlayerPhase.RESOLVING) {
+                            TorvePrimaryButton(ds("Retry"), onRetry)
+                        }
+                    } else {
                     if (playerState.phase == DesktopPlayerPhase.RESOLUTION_FAILED ||
                         playerState.phase == DesktopPlayerPhase.RUNTIME_ERROR
                     ) {
@@ -369,6 +387,7 @@ fun DesktopSourcePickerOverlay(
                             onClick = onDownloadSelected,
                             enabled = selectedCandidateId != null,
                         )
+                    }
                     }
                 }
             }

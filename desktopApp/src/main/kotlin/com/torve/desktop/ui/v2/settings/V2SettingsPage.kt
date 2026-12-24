@@ -77,6 +77,8 @@ import com.torve.desktop.ui.components.TorveSecondaryButton
 import com.torve.desktop.ui.components.TorveSectionCard
 import com.torve.desktop.ui.components.TorveSidebarItem
 import com.torve.desktop.ui.components.TorveTextField
+import com.torve.desktop.ui.l10n.DesktopStrings
+import com.torve.desktop.ui.l10n.LocalDesktopStrings
 import com.torve.desktop.ui.l10n.ds
 import com.torve.domain.repository.PlaylistAddProgress
 import com.torve.desktop.ui.components.pickDirectory
@@ -104,6 +106,7 @@ import com.torve.presentation.channels.EpgState
 import com.torve.presentation.channels.ChannelsUiState
 import com.torve.presentation.channels.ChannelsViewModel
 import com.torve.presentation.channels.userMessage
+import com.torve.presentation.error.defaultUserFacingMessages
 import com.torve.domain.repository.EpgRefreshProgress
 import com.torve.presentation.session.AccountSessionCoordinator
 import com.torve.presentation.settings.AppLanguage
@@ -124,13 +127,18 @@ private enum class SettingsCategory(
     val description: String,
 ) {
     SOURCES("Connections", "Set up, check, and repair connected services"),
-    CUSTOMIZATION("Preferences", "Playback, quality, language, browsing"),
+    CUSTOMIZATION("Playback", "Quality, player, audio and keyboard shortcuts"),
+    DISPLAY("Home & display", "Home layout, appearance, language and optional features"),
     ACCOUNT("Account", "Session, access, identity"),
-    INTEGRATIONS("Integrations", "Sync, APIs, media servers"),
+    SERVERS("Media servers", "Connect a playback library or manage requests."),
+    SEARCH_RATINGS("Search & ratings", "Search by description and choose which scores appear."),
+    INTEGRATIONS("Integrations", "Tracking, sync, automation and Kodi"),
+    STORAGE("Folders & downloads", "Add existing media or choose where new files are saved."),
+    ADVANCED("Advanced", "Source filters and matching rules"),
     ADDONS("Add-ons", "Source extensions and manifests"),
     PLAYLISTS("Playlists", "M3U and Xtream live TV"),
     RECORDING("Recording", "Live TV recording defaults and behavior"),
-    ABOUT("About", "Version, diagnostics, runtime"),
+    ABOUT("Help & diagnostics", "Connection checks, support and app version"),
 }
 
 private fun desktopBugReportEmailBody(diagnosticsZip: java.io.File?): String = buildString {
@@ -204,6 +212,7 @@ fun V2SettingsPage(
     onOpenManageDevices: () -> Unit = {},
     onOpenStats: () -> Unit = {},
     onOpenRecordings: () -> Unit = {},
+    onOpenProfiles: () -> Unit = {},
     /**
      * Onboarding deep-link entry: when the user picked "Set up
      * Plex/Jellyfin" from the credential-first hub the shell completes
@@ -212,13 +221,22 @@ fun V2SettingsPage(
      * private to this file.
      */
     initialCategoryName: String? = null,
+    onReturn: () -> Unit = {},
 ) {
-    var selectedCategory by remember {
+    var filter by remember { mutableStateOf("") }
+    var selectedCategory by remember(initialCategoryName) {
         val resolved = initialCategoryName?.let { name ->
             SettingsCategory.entries.firstOrNull { it.name == name }
         }
         mutableStateOf(resolved ?: SettingsCategory.SOURCES)
     }
+    var showResetFeedback by remember { mutableStateOf(false) }
+    if (showResetFeedback) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { showResetFeedback = false }, title = { Text(ds("Reset recommendation feedback?")) },
+        text = { Text(ds("Titles marked not interested can appear in recommendations again.")) },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { homeViewModel.resetRecommendationFeedback(); showResetFeedback = false }) { Text(ds("Reset")) } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { showResetFeedback = false }) { Text(ds("Cancel")) } },
+    )
     var addonManifestUrl by remember { mutableStateOf("") }
     var addonMessage by remember { mutableStateOf<String?>(null) }
     var addonError by remember { mutableStateOf<String?>(null) }
@@ -272,15 +290,28 @@ fun V2SettingsPage(
     ) {
         Column(
             modifier = Modifier
-                .width(230.dp)
-                .fillMaxHeight(),
+                .width(214.dp)
+                .fillMaxHeight().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            TorvePageHeader(
-                title = ds("Settings"),
-                subtitle = ds("Desktop should expose the same control surface as the rest of Torve."),
-            )
-            SettingsCategory.entries.forEach { category ->
+            TorveGhostButton(ds("← Back"), onReturn)
+            Text(ds("Settings"), style = MaterialTheme.typography.headlineSmall)
+            TorveTextField(value = filter, onValueChange = { filter = it }, label = ds("Find a setting"), modifier = Modifier.fillMaxWidth())
+            val sections = SettingsCategory.entries.filter { category ->
+                val keywords = when (category) {
+                    SettingsCategory.SERVERS -> "Plex Jellyfin Emby Seerr"
+                    SettingsCategory.SEARCH_RATINGS -> "AI OMDb IMDb Rotten Tomatoes TMDB"
+                    SettingsCategory.CUSTOMIZATION -> "video subtitles volume hotkeys preferences"
+                    SettingsCategory.DISPLAY -> "theme background wallpaper image picture posters cards region sports recommendations shows rows"
+                    SettingsCategory.INTEGRATIONS -> "Trakt Simkl"
+                    SettingsCategory.PLAYLISTS -> "IPTV EPG guide"
+                    SettingsCategory.ADVANCED -> "regex"
+                    else -> ""
+                }
+                (ds(category.label) + " " + ds(category.description) + " " + keywords).contains(filter.trim(), ignoreCase = true)
+            }
+            if (sections.isEmpty()) Text(ds("No matching settings"))
+            sections.forEach { category ->
                 TorveSidebarItem(
                     label = ds(category.label),
                     selected = selectedCategory == category,
@@ -294,7 +325,7 @@ fun V2SettingsPage(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(androidx.compose.runtime.key(selectedCategory) { rememberScrollState() }),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             TorvePageHeader(
@@ -303,7 +334,7 @@ fun V2SettingsPage(
             )
 
             // Persistent (until dismissed) streaming-source setup nudge.
-            val pandaNudgeEligible = authState.user != null &&
+            val pandaNudgeEligible = selectedCategory == SettingsCategory.SOURCES && authState.user != null &&
                 authState.user?.isVerified == true
             DesktopPandaSetupNudgeCard(
                 onSetupClick = onOpenPandaSetup,
@@ -317,17 +348,45 @@ fun V2SettingsPage(
                     onOpenPandaSetup = onOpenPandaSetup,
                     onSwitchToCategory = { target -> selectedCategory = target },
                 )
-                SettingsCategory.CUSTOMIZATION -> CustomizationSection(
+                SettingsCategory.CUSTOMIZATION -> PlaybackSection(settingsState, settingsViewModel)
+                SettingsCategory.DISPLAY -> HomeDisplaySection(
                     settingsState = settingsState,
                     settingsViewModel = settingsViewModel,
                     homeViewModel = homeViewModel,
+                    onResetFeedback = { showResetFeedback = true },
                 )
-                SettingsCategory.ACCOUNT -> AccountSection(
+                SettingsCategory.ACCOUNT -> Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    TorveGhostButton(ds("Household profiles"), onOpenProfiles)
+                    DesktopSyncStatus(settingsState, settingsViewModel)
+                    AccountSection(
                     authState = authState,
                     authController = authController,
                     onOpenManageDevices = onOpenManageDevices,
                     onOpenStats = onOpenStats,
                 )
+                }
+                SettingsCategory.STORAGE -> DesktopStorageSection(settingsState, settingsViewModel)
+                SettingsCategory.SERVERS -> MediaServersSection(settingsState, settingsViewModel, accountSessionCoordinator) {
+                    selectedCategory = SettingsCategory.ACCOUNT
+                }
+                SettingsCategory.ADVANCED -> DesktopStreamRulesSection(settingsState, settingsViewModel)
+                SettingsCategory.SEARCH_RATINGS -> {
+                    var tab by remember { mutableStateOf("AI search") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("AI search", "Ratings", "Metadata").forEach { label ->
+                            if (tab == label) TorvePrimaryButton(ds(label), {})
+                            else TorveGhostButton(ds(label), { tab = label })
+                        }
+                    }
+                    when (tab) {
+                        "AI search" -> AiSection(settingsState, settingsViewModel, accountSessionCoordinator)
+                        "Ratings" -> {
+                            Text(ds("Only available scores are shown. Set up OMDb in Metadata for IMDb and Rotten Tomatoes."))
+                            RatingsSection(settingsState.ratingPrefs, settingsViewModel)
+                        }
+                        else -> MetadataKeysSection(settingsState, settingsViewModel, accountSessionCoordinator)
+                    }
+                }
                 SettingsCategory.INTEGRATIONS -> IntegrationsSection(
                     settingsState = settingsState,
                     settingsViewModel = settingsViewModel,
@@ -379,21 +438,39 @@ fun V2SettingsPage(
                     onOpenRecordings = onOpenRecordings,
                 )
                 SettingsCategory.RECORDING -> RecordingSection()
-                SettingsCategory.ABOUT -> AboutSection(
-                    settingsViewModel = settingsViewModel,
-                )
+                SettingsCategory.ABOUT -> {
+                    TorvePrimaryButton(ds("Check connections"), { selectedCategory = SettingsCategory.SOURCES })
+                    AboutSection(settingsViewModel)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CustomizationSection(
+private fun HomeDisplaySection(
     settingsState: SettingsUiState,
     settingsViewModel: SettingsViewModel,
     homeViewModel: com.torve.presentation.home.HomeViewModel,
+    onResetFeedback: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        com.torve.desktop.ui.v2.components.BackgroundSettings()
+        TorveGhostButton(ds("Reset recommendation feedback"), onResetFeedback)
+        TorveSectionCard(title = ds("Optional features"), supportingText = ds("Choose the services and sections you use.")) {
+            com.torve.presentation.settings.OptionalAppFeature.availableEntries.forEach { feature ->
+                PreferenceToggleRow(
+                    title = ds(when (feature) {
+                        com.torve.presentation.settings.OptionalAppFeature.JELLYFIN -> "Jellyfin"
+                        com.torve.presentation.settings.OptionalAppFeature.SPORTS -> "Sports"
+                        com.torve.presentation.settings.OptionalAppFeature.CHANNELS -> "Live TV"
+                        com.torve.presentation.settings.OptionalAppFeature.ARR_STACK -> "Requests and automation"
+                    }),
+                    subtitle = "", checked = settingsState.optionalAppFeatures.isEnabled(feature),
+                    onCheckedChange = { settingsViewModel.setOptionalAppFeature(feature, it) },
+                )
+            }
+        }
         TorveSectionCard(
             title = ds("Appearance"),
             supportingText = ds("Theme, language, and region for this device."),
@@ -406,7 +483,7 @@ private fun CustomizationSection(
                 onSelect = settingsViewModel::setThemeMode,
             )
             SelectorBlock(
-                label = ds("Content Language"),
+                label = ds("Language"),
                 options = AppLanguage.entries,
                 selected = settingsState.appLanguage,
                 optionLabel = { it.displayName },
@@ -430,8 +507,8 @@ private fun CustomizationSection(
                 )
             }
             TorveBanner(
-                title = ds("Content language only"),
-                description = ds("Changes the language used for movie and TV metadata from TMDb."),
+                title = ds("App language"),
+                description = ds("Changes the app interface and the language used for movie and TV metadata."),
                 tone = TorveBannerTone.Info,
             )
         }
@@ -464,6 +541,12 @@ private fun CustomizationSection(
             )
         }
 
+        TorveSectionCard(title = "Show featured hero", supportingText = "Turn off a spotlight to start that page at its rows.") {
+            val configs by homeViewModel.sectionConfigs.collectAsState()
+            PreferenceToggleRow("Home", "Featured spotlight", configs.firstOrNull { it.section == com.torve.domain.model.HomeSection.HERO }?.enabled ?: true) { homeViewModel.toggleSection(com.torve.domain.model.HomeSection.HERO, it) }
+            PreferenceToggleRow("Movies", "Featured spotlight", settingsState.moviesHeroEnabled) { settingsViewModel.setCatalogueHeroEnabled("movie", it) }
+            PreferenceToggleRow("TV Shows", "Featured spotlight", settingsState.showsHeroEnabled) { settingsViewModel.setCatalogueHeroEnabled("tv", it) }
+        }
         HomeShelfEditorCard(
             settingsState = settingsState,
             homeViewModel = homeViewModel,
@@ -473,7 +556,24 @@ private fun CustomizationSection(
             settingsState = settingsState,
             settingsViewModel = settingsViewModel,
         )
+    }
+}
 
+@Composable
+private fun PlaybackSection(settingsState: SettingsUiState, settingsViewModel: SettingsViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        TorveSectionCard(title = ds("Playback preset"), supportingText = ds("Choose a starting point, then adjust individual settings as needed.")) {
+            val preferences = settingsViewModel.buildStreamPreferences()
+            val selected = com.torve.domain.model.PlaybackPreset.recognize(preferences)
+            com.torve.domain.model.PlaybackPreset.entries.forEach { preset ->
+                TorveGhostButton(
+                    text = "${if (preset == selected) "✓ " else ""}${ds(preset.label)}",
+                    onClick = { settingsViewModel.applyPlaybackPreset(preset) },
+                    enabled = preset.isAvailable(preferences) && preset != com.torve.domain.model.PlaybackPreset.CUSTOM,
+                )
+                if (preset == selected) Text(ds(preset.description), style = MaterialTheme.typography.bodySmall)
+            }
+        }
         TorveSectionCard(
             title = ds("Playback Strategy"),
             supportingText = ds("Quality filters and automation now apply directly from desktop."),
@@ -634,7 +734,7 @@ private fun CustomizationSection(
             }
             if (chosenPlayerMode != labsSnapshot.effectiveMode) {
                 Text(
-                    text = "Restart Torve for the engine change to take effect.",
+                    text = ds("Restart Torve for the engine change to take effect."),
                     style = MaterialTheme.typography.bodySmall,
                     color = TorveDesktopThemeTokens.colors.textSecondary,
                 )
@@ -674,7 +774,7 @@ private fun CustomizationSection(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
                 Text(
-                    text = "5-60 seconds per seek press.",
+                    text = ds("5-60 seconds per seek press."),
                     style = MaterialTheme.typography.bodySmall,
                     color = TorveDesktopThemeTokens.colors.textSecondary,
                     modifier = Modifier.padding(top = 14.dp),
@@ -719,7 +819,7 @@ private fun CustomizationSection(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     )
                     Text(
-                        text = "Current saved volume level.",
+                        text = ds("Current saved volume level."),
                         style = MaterialTheme.typography.bodySmall,
                         color = TorveDesktopThemeTokens.colors.textSecondary,
                         modifier = Modifier.padding(top = 14.dp),
@@ -731,83 +831,6 @@ private fun CustomizationSection(
                 settingsViewModel = settingsViewModel,
             )
         }
-
-        TorveSectionCard(
-            title = "Downloads",
-            supportingText = "Pick folders for movie and show downloads. Downloads are disabled until both are set. Extra scan folders surface existing local media (read-only).",
-        ) {
-            FolderPickerRow(
-                label = "Movie Download Folder",
-                path = settingsState.movieDownloadPath,
-                onPick = { picked -> settingsViewModel.setMovieDownloadPath(picked) },
-                onClear = { settingsViewModel.setMovieDownloadPath("") },
-            )
-            FolderPickerRow(
-                label = "Show Download Folder",
-                path = settingsState.showDownloadPath,
-                onPick = { picked -> settingsViewModel.setShowDownloadPath(picked) },
-                onClear = { settingsViewModel.setShowDownloadPath("") },
-            )
-            FolderPickerRow(
-                label = "Adult Download Folder",
-                path = settingsState.adultDownloadPath,
-                onPick = { picked -> settingsViewModel.setAdultDownloadPath(picked) },
-                onClear = { settingsViewModel.setAdultDownloadPath("") },
-            )
-            FolderPickerRow(
-                label = "Sports Download Folder",
-                path = settingsState.sportsDownloadPath,
-                onPick = { picked -> settingsViewModel.setSportsDownloadPath(picked) },
-                onClear = { settingsViewModel.setSportsDownloadPath("") },
-            )
-            FolderPickerRow(
-                label = "Recordings Folder",
-                path = settingsState.recordingDownloadPath,
-                onPick = { picked -> settingsViewModel.setRecordingDownloadPath(picked) },
-                onClear = { settingsViewModel.setRecordingDownloadPath("") },
-            )
-            if (settingsState.recordingDownloadPath.isBlank()) {
-                Text(
-                    text = "Live TV recording is disabled until a Recordings Folder is set. " +
-                        "Recordings are filed under <folder>/<channel>/<title> - <timestamp>.ts.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TorveDesktopThemeTokens.colors.textSecondary,
-                )
-            }
-            Text(
-                text = "Extra Scan Folders",
-                style = MaterialTheme.typography.labelLarge,
-                color = TorveDesktopThemeTokens.colors.textPrimary,
-            )
-            settingsState.downloadScanFolders.forEach { folder ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        folder,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TorveDesktopThemeTokens.colors.textPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TorveGhostButton(
-                        text = "Remove",
-                        onClick = { settingsViewModel.removeDownloadScanFolder(folder) },
-                    )
-                }
-            }
-            TorveSecondaryButton(
-                text = "Add Scan Folder",
-                onClick = {
-                    pickDirectory(title = "Select scan folder")?.let {
-                        settingsViewModel.addDownloadScanFolder(it)
-                    }
-                },
-            )
-        }
-
-        RatingsSection(settingsState.ratingPrefs, settingsViewModel)
 
         TorveSectionCard(
             title = "Adult Catalog",
@@ -846,6 +869,79 @@ private fun CustomizationSection(
 }
 
 @Composable
+private fun DesktopStorageSection(settingsState: SettingsUiState, settingsViewModel: SettingsViewModel) {
+        TorveSectionCard(
+            title = "Downloads",
+            supportingText = "Pick folders for movie and show downloads. Downloads are disabled until both are set. Extra scan folders surface existing local media (read-only).",
+        ) {
+            FolderPickerRow(
+                label = "Movie Download Folder",
+                path = settingsState.movieDownloadPath,
+                onPick = { picked -> settingsViewModel.setMovieDownloadPath(picked) },
+                onClear = { settingsViewModel.setMovieDownloadPath("") },
+            )
+            FolderPickerRow(
+                label = "Show Download Folder",
+                path = settingsState.showDownloadPath,
+                onPick = { picked -> settingsViewModel.setShowDownloadPath(picked) },
+                onClear = { settingsViewModel.setShowDownloadPath("") },
+            )
+            FolderPickerRow(
+                label = "Adult Download Folder",
+                path = settingsState.adultDownloadPath,
+                onPick = { picked -> settingsViewModel.setAdultDownloadPath(picked) },
+                onClear = { settingsViewModel.setAdultDownloadPath("") },
+            )
+            FolderPickerRow(
+                label = "Recordings Folder",
+                path = settingsState.recordingDownloadPath,
+                onPick = { picked -> settingsViewModel.setRecordingDownloadPath(picked) },
+                onClear = { settingsViewModel.setRecordingDownloadPath("") },
+            )
+            if (settingsState.recordingDownloadPath.isBlank()) {
+                Text(
+                    text = ds("Live TV recording is disabled until a Recordings Folder is set. Recordings are filed under <folder>/<channel>/<title> - <timestamp>.ts."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TorveDesktopThemeTokens.colors.textSecondary,
+                )
+            }
+            Text(
+                text = ds("Extra Scan Folders"),
+                style = MaterialTheme.typography.labelLarge,
+                color = TorveDesktopThemeTokens.colors.textPrimary,
+            )
+            settingsState.downloadScanFolders.forEach { folder ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        folder,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TorveDesktopThemeTokens.colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TorveGhostButton(
+                        text = "Remove",
+                        onClick = { settingsViewModel.removeDownloadScanFolder(folder) },
+                    )
+                }
+            }
+            TorveSecondaryButton(
+                text = "Add Scan Folder",
+                onClick = {
+                    pickDirectory(title = "Select scan folder")?.let {
+                        settingsViewModel.addDownloadScanFolder(it)
+                    }
+                },
+            )
+        }
+
+
+}
+
+@Composable
 private fun FolderPickerRow(
     label: String,
     path: String,
@@ -854,7 +950,7 @@ private fun FolderPickerRow(
 ) {
     val colors = TorveDesktopThemeTokens.colors
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+        Text(ds(label), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -888,12 +984,12 @@ private fun DesktopHotkeysEditor(
     val colors = TorveDesktopThemeTokens.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = "Playback Hotkeys",
+            text = ds("Playback Hotkeys"),
             style = MaterialTheme.typography.labelLarge,
             color = colors.textPrimary,
         )
         Text(
-            text = "Defaults match desktop media-player expectations. IPTV channel changes use PageUp/PageDown so arrow keys remain volume and seek controls during Live TV.",
+            text = ds("Defaults match desktop media-player expectations. IPTV channel changes use PageUp/PageDown so arrow keys remain volume and seek controls during Live TV."),
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary,
         )
@@ -919,7 +1015,7 @@ private fun DesktopHotkeysEditor(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text(
-                            text = if (isSupportedPlaybackHotkey(value)) action.hint else "Unsupported key. Use Space, Esc, arrows, PageUp/PageDown, F, C, V, M, N, P, S.",
+                            text = if (isSupportedPlaybackHotkey(value)) action.hint else ds("Unsupported key. Use Space, Esc, arrows, PageUp/PageDown, F, C, V, M, N, P, S."),
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isSupportedPlaybackHotkey(value)) colors.textMuted else colors.error,
                         )
@@ -1195,9 +1291,6 @@ private fun IntegrationsSection(
         DesktopAutomationSection()
         TraktSection(settingsState, settingsViewModel)
         SimklSection(settingsState, settingsViewModel)
-        AiSection(settingsState, settingsViewModel, accountSessionCoordinator)
-        MetadataKeysSection(settingsState, settingsViewModel, accountSessionCoordinator)
-        MediaServersSection(settingsState, settingsViewModel, accountSessionCoordinator)
         KodiSection(
             settingsState = settingsState,
             settingsViewModel = settingsViewModel,
@@ -1364,6 +1457,7 @@ private fun SimklSection(
                 onClick = settingsViewModel::disconnectSimkl,
                 enabled = settingsState.simklConnected,
             )
+            TorveGhostButton(ds("Sync Now"), settingsViewModel::checkSimklConnection, enabled = settingsState.simklConnected && !settingsState.simklLoading)
         }
         settingsState.simklUser?.let {
             TorveListRow(title = it.username, subtitle = ds("SIMKL account connected"))
@@ -1391,10 +1485,29 @@ private fun AiSection(
     settingsViewModel: SettingsViewModel,
     accountSessionCoordinator: AccountSessionCoordinator,
 ) {
-    val scope = rememberCoroutineScope()
+    var syncKey by remember(settingsState.personalDataUserId) { mutableStateOf(false) }
+    var pending by remember(settingsState.personalDataUserId, settingsState.aiProvider, settingsState.activeAiApiKey) { mutableStateOf(false) }
+    var saved by remember(settingsState.personalDataUserId, settingsState.aiProvider, settingsState.activeAiApiKey) { mutableStateOf(false) }
+    LaunchedEffect(settingsState.aiKeyValidationResult, settingsState.aiKeyValidating) {
+        if (pending && !settingsState.aiKeyValidating && settingsState.aiKeyValidationResult != null) {
+            pending = false
+            if (settingsState.aiKeyValidationResult == "valid") {
+                val key = settingsState.activeAiApiKey
+                settingsViewModel.setActiveAiApiKey(key)
+                saved = true
+                if (syncKey && settingsState.personalDataUserId != null) {
+                    accountSessionCoordinator.saveIntegrationToBackend(
+                        integrationType = "${settingsState.aiProvider.name}_API_KEY",
+                        credentials = mapOf("api_key" to key),
+                        displayIdentifier = settingsState.aiProvider.label,
+                    )
+                }
+            }
+        }
+    }
     TorveSectionCard(
         title = ds("AI Services"),
-        supportingText = ds("Provider selection and API key validation are available directly on desktop."),
+        supportingText = ds("Search by description sends your query to the selected provider. Usage charges may apply. Ordinary title search works without a key."),
     ) {
         SelectorBlock(
             label = ds("Provider"),
@@ -1410,21 +1523,16 @@ private fun AiSection(
             modifier = Modifier.fillMaxWidth(),
             visualTransformation = PasswordVisualTransformation(),
         )
+        if (settingsState.personalDataUserId != null) {
+            PreferenceToggleRow(title = ds("Sync this key to my account"), subtitle = ds("Leave off to save the key only on this device."), checked = syncKey, onCheckedChange = { syncKey = it })
+        }
+        if (saved) Text(ds("Key verified and saved on this device."))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TorvePrimaryButton(
-                text = ds("Save and Validate"),
+                text = ds("Test and save"),
                 onClick = {
-                    settingsViewModel.saveAndValidateAiApiKey()
-                    val apiKey = settingsState.activeAiApiKey
-                    if (apiKey.isNotBlank()) {
-                        scope.launch {
-                            accountSessionCoordinator.saveIntegrationToBackend(
-                                integrationType = "${settingsState.aiProvider.name}_API_KEY",
-                                credentials = mapOf("api_key" to apiKey),
-                                displayIdentifier = settingsState.aiProvider.label,
-                            )
-                        }
-                    }
+                    pending = true
+                    settingsViewModel.validateAiApiKey()
                 },
                 enabled = settingsState.activeAiApiKey.isNotBlank() && !settingsState.aiKeyValidating,
             )
@@ -1522,13 +1630,38 @@ private fun MediaServersSection(
     settingsState: SettingsUiState,
     settingsViewModel: SettingsViewModel,
     accountSessionCoordinator: AccountSessionCoordinator,
+    onAccount: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val noneLabel = ds("None")
+    var server by remember { mutableStateOf("Plex") }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("Plex", "Jellyfin", "Emby", "Seerr").forEach { name ->
+            if (name == server) TorvePrimaryButton(name, {})
+            else TorveGhostButton(name, { server = name })
+        }
+    }
+    when (server) {
+        "Plex" -> {
+            if (settingsState.personalDataUserId == null) {
+                TorveSectionCard(
+                    title = ds("Connect Plex"),
+                    supportingText = ds("Sign in to Torve and choose a profile to save your Plex connection."),
+                ) {
+                    TorvePrimaryButton(ds("Open account"), onAccount)
+                }
+            } else {
+                DesktopPlexServerConnections(settingsState, settingsViewModel)
+            }
+            return
+        }
+        "Emby" -> { DesktopEmbyConnection(settingsState, settingsViewModel); return }
+    }
     TorveSectionCard(
-        title = ds("Jellyfin, Plex and Seerr"),
-        supportingText = ds("Connect playback libraries and the request service used by Add to my library."),
+        title = server,
+        supportingText = if (server == "Seerr") ds("Request titles missing from your library.") else ds("Connect your Jellyfin library."),
     ) {
+        if (server == "Jellyfin") {
         TorveTextField(
             value = settingsState.jellyfinServerUrl,
             onValueChange = settingsViewModel::setJellyfinServerUrl,
@@ -1567,51 +1700,10 @@ private fun MediaServersSection(
                 onSelectNullable = { settingsViewModel.selectJellyfinProfile(it?.id) },
             )
         }
-        TorveTextField(
-            value = settingsState.plexServerUrl,
-            onValueChange = settingsViewModel::setPlexServerUrl,
-            label = ds("Plex Server URL"),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        TorveTextField(
-            value = settingsState.plexAccessToken,
-            onValueChange = settingsViewModel::updatePlexAccessTokenInput,
-            label = ds("Plex Access Token"),
-            modifier = Modifier.fillMaxWidth(),
-            visualTransformation = PasswordVisualTransformation(),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TorvePrimaryButton(
-                text = ds("Save and Connect Plex"),
-                onClick = {
-                    settingsViewModel.saveAndConnectPlex()
-                    val token = settingsState.plexAccessToken
-                    if (token.isNotBlank()) {
-                        scope.launch {
-                            accountSessionCoordinator.saveIntegrationToBackend(
-                                integrationType = "PLEX_ACCESS_TOKEN",
-                                credentials = mapOf("access_token" to token),
-                                displayIdentifier = "Plex",
-                                config = mapOf("server_url" to settingsState.plexServerUrl),
-                            )
-                        }
-                    }
-                },
-                enabled = settingsState.plexServerUrl.isNotBlank() && settingsState.plexAccessToken.isNotBlank() && !settingsState.plexLoading,
-            )
-            TorveGhostButton(
-                text = ds("Disconnect Plex"),
-                onClick = settingsViewModel::disconnectPlex,
-                enabled = settingsState.plexConnected,
-            )
-        }
-        settingsState.plexError?.let {
-            TorveBanner(title = ds("Plex error"), description = it, tone = TorveBannerTone.Error)
-        }
-        if (settingsState.plexLoading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-        Text(ds("Seerr library requests"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        DesktopJellyfinConnections(settingsState, settingsViewModel)
+        } else {
+        DesktopSeerrRequestSites(settingsState, settingsViewModel)
+        Text(ds("Seerr API connection"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
             ds("Seerr safely sends movie and selected-season requests to Radarr and Sonarr while Watch now keeps streaming immediately."),
             style = MaterialTheme.typography.bodySmall,
@@ -1656,6 +1748,7 @@ private fun MediaServersSection(
             )
         }
         if (settingsState.seerrLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 
@@ -2140,6 +2233,14 @@ private fun desktopGroupValidationMessage(pattern: String): String? = when {
     else -> StreamRulePatternValidator.groupErrorMessage(pattern)
 }
 
+internal fun playlistErrorDescription(error: String, strings: DesktopStrings): String {
+    // Category reloads still supply a fixed sentence. Never echo other unrecognized input.
+    if (error == "Could not load this channel group. Try again.") return strings[error]
+    val fallback = defaultUserFacingMessages[error]
+        ?: return strings["Could not save. Check your connection and account, then try again."]
+    return strings[error].takeUnless { it.isBlank() || it == error } ?: strings[fallback]
+}
+
 @Composable
 private fun PlaylistsSection(
     channelsState: ChannelsUiState,
@@ -2165,32 +2266,21 @@ private fun PlaylistsSection(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        // ── IPTV recordings + EPG correction (Prompt 10B) ────────
-        // The selected playlist drives both surfaces: the recordings
-        // list is global, but EPG correction is per-playlist (offset,
-        // tvg-id remap, hidden categories).
-        val recordingsPlaylistId = channelsState.selectedPlaylistId
-        TorveSectionCard(
-            title = ds("Live TV recordings"),
-            supportingText = ds("Schedule recordings from the EPG. They land in your movies download folder."),
-        ) {
-            TorvePrimaryButton(
-                text = ds("Open My Recordings"),
-                onClick = onOpenRecordings,
-            )
+        var attempted by remember { mutableStateOf(false) }
+        val xtream = channelsState.newPlaylistType == "xtream"
+        val missing = when {
+            channelsState.newPlaylistName.isBlank() -> ds("Enter a name for this playlist.")
+            xtream && channelsState.newXtreamServer.isBlank() -> ds("Enter the Xtream server address.")
+            xtream && (channelsState.newXtreamUsername.isBlank() || channelsState.newXtreamPassword.isBlank()) ->
+                ds("Enter your Xtream username and password.")
+            !xtream && channelsState.newPlaylistUrl.isBlank() -> ds("Enter the M3U playlist link.")
+            else -> null
         }
-        if (recordingsPlaylistId != null) {
-            EpgCorrectionCard(
-                playlistId = recordingsPlaylistId,
-                channelsState = channelsState,
-            )
-        }
-
         val addingLabel = ds("Adding...")
         val addPlaylistLabel = ds("Add Playlist")
         TorveSectionCard(
             title = addPlaylistLabel,
-            supportingText = ds("Desktop can now create M3U or Xtream playlists directly in settings."),
+            supportingText = ds("Use your provider’s M3U link or Xtream credentials. The TV guide is optional."),
             trailing = {
                 TorveBadge(
                     text = channelsState.newPlaylistType.uppercase(),
@@ -2302,13 +2392,19 @@ private fun PlaylistsSection(
                     )
                 }
             }
+            if (attempted && missing != null) {
+                TorveBanner(title = ds("Check your playlist"), description = missing, tone = TorveBannerTone.Error)
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TorvePrimaryButton(
                     text = if (channelsState.isAddingPlaylist) addingLabel else addPlaylistLabel,
-                    onClick = channelsViewModel::addPlaylist,
+                    onClick = {
+                        attempted = missing != null
+                        if (!attempted) channelsViewModel.addPlaylist()
+                    },
                     enabled = !channelsState.isAddingPlaylist,
                 )
                 if (channelsState.isAddingPlaylist) {
@@ -2322,9 +2418,34 @@ private fun PlaylistsSection(
                     )
                 }
             }
-            channelsState.error?.let {
-                TorveBanner(title = ds("Playlist error"), description = it, tone = TorveBannerTone.Error)
+            channelsState.error?.let { error ->
+                TorveBanner(
+                    title = ds("Playlist error"),
+                    description = playlistErrorDescription(error, LocalDesktopStrings.current),
+                    tone = TorveBannerTone.Error,
+                )
             }
+        }
+
+        // ── IPTV recordings + EPG correction (Prompt 10B) ────────
+        // The selected playlist drives both surfaces: the recordings
+        // list is global, but EPG correction is per-playlist (offset,
+        // tvg-id remap, hidden categories).
+        val recordingsPlaylistId = channelsState.selectedPlaylistId
+        TorveSectionCard(
+            title = ds("Live TV recordings"),
+            supportingText = ds("Schedule recordings from the EPG. They land in your movies download folder."),
+        ) {
+            TorvePrimaryButton(
+                text = ds("Open My Recordings"),
+                onClick = onOpenRecordings,
+            )
+        }
+        if (recordingsPlaylistId != null) {
+            EpgCorrectionCard(
+                playlistId = recordingsPlaylistId,
+                channelsState = channelsState,
+            )
         }
 
         TorveSectionCard(
@@ -2858,7 +2979,7 @@ private fun DeviceCodeBanner(
             // the room while typing it into the browser.
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "Code:",
+                    text = ds("Code:"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textSecondary,
                     modifier = Modifier.padding(end = 8.dp),
@@ -2916,7 +3037,7 @@ private fun DeviceCodeBanner(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     LinearProgressIndicator(modifier = Modifier.weight(1f))
                     Text(
-                        text = "Waiting for confirmation",
+                        text = ds("Waiting for confirmation"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                         modifier = Modifier.padding(start = 12.dp),
@@ -2934,8 +3055,9 @@ private fun categoryBadge(
     channelsState: ChannelsUiState,
 ): String? {
     return when (category) {
-        SettingsCategory.SOURCES -> null
-        SettingsCategory.CUSTOMIZATION -> settingsState.themeMode.name
+        SettingsCategory.SERVERS, SettingsCategory.SEARCH_RATINGS, SettingsCategory.STORAGE, SettingsCategory.ADVANCED, SettingsCategory.SOURCES -> null
+        SettingsCategory.CUSTOMIZATION -> null
+        SettingsCategory.DISPLAY -> settingsState.themeMode.name
         SettingsCategory.ACCOUNT -> settingsState.regionCode
         SettingsCategory.INTEGRATIONS -> {
             val connected = listOf(
@@ -3000,7 +3122,7 @@ private fun RecordingSection() {
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Default record duration:",
+                    text = ds("Default record duration:"),
                     modifier = Modifier.weight(1f),
                     color = TorveDesktopThemeTokens.colors.textSecondary,
                 )
@@ -3027,7 +3149,7 @@ private fun RecordingSection() {
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Start N minutes early (pre-roll):",
+                    text = ds("Start N minutes early (pre-roll):"),
                     modifier = Modifier.weight(1f),
                     color = TorveDesktopThemeTokens.colors.textSecondary,
                 )
@@ -3053,7 +3175,7 @@ private fun RecordingSection() {
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Keep recording N minutes after end (post-roll):",
+                    text = ds("Keep recording N minutes after end (post-roll):"),
                     modifier = Modifier.weight(1f),
                     color = TorveDesktopThemeTokens.colors.textSecondary,
                 )
@@ -3079,7 +3201,7 @@ private fun RecordingSection() {
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Max concurrent recordings:",
+                    text = ds("Max concurrent recordings:"),
                     modifier = Modifier.weight(1f),
                     color = TorveDesktopThemeTokens.colors.textSecondary,
                 )
@@ -3361,8 +3483,7 @@ private fun AboutSection(
             ) {
                 if (activeReminders.isEmpty()) {
                     Text(
-                        text = "No active reminders. Open the Live TV Guide, click any " +
-                            "future programme, and choose 🔔 Set reminder.",
+                        text = ds("No active reminders. Open the Live TV Guide, click any future programme, and choose 🔔 Set reminder."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TorveDesktopThemeTokens.colors.textSecondary,
                     )
@@ -3728,7 +3849,7 @@ private fun HomeShelfEditorCard(
     ) {
         if (ordered.isEmpty()) {
             Text(
-                text = "Loading...",
+                text = ds("Loading..."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = TorveDesktopThemeTokens.colors.textSecondary,
             )
@@ -3919,7 +4040,7 @@ private fun HomeShelfPresetDropdown(
             onDismissRequest = { expanded = false },
         ) {
             androidx.compose.material3.DropdownMenuItem(
-                text = { Text("Default") },
+                text = { Text(ds("Default")) },
                 onClick = {
                     expanded = false
                     onSelect(null)
@@ -3963,7 +4084,7 @@ private fun CardStylePresetEditorCard(
     ) {
         if (selectedPreset == null) {
             Text(
-                text = "No presets yet - create one to start editing.",
+                text = ds("No presets yet - create one to start editing."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary,
             )
@@ -3990,7 +4111,7 @@ private fun CardStylePresetEditorCard(
         // Top row: preset selector + actions
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = "Preset",
+                text = ds("Preset"),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.textPrimary,
@@ -4006,7 +4127,7 @@ private fun CardStylePresetEditorCard(
                 )
                 if (isDefault) {
                     Text(
-                        text = "Default preset",
+                        text = ds("Default preset"),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.accent,
                         fontWeight = FontWeight.SemiBold,
@@ -4313,22 +4434,23 @@ private fun SourcesSection(
     val rawEntries by setupIntentsViewModel.rawEntries.collectAsState()
 
     TorveSectionCard(
-        title = ds("Connections"),
-        supportingText = ds("Choose what you want to connect. Torve checks each path after credentials are saved."),
+        title = ds("Services"),
+        supportingText = ds("Torve checks each service after setup."),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            summaries.forEach { summary ->
+            summaries.sortedBy { summary ->
+                when (summary.intent) {
+                    com.torve.presentation.setup.SetupIntent.PLEX_JELLYFIN -> 0
+                    com.torve.presentation.setup.SetupIntent.IPTV -> 1
+                    else -> 2
+                }
+            }.forEach { summary ->
                 SetupIntentCard(
                     summary = summary,
                     onRunCheck = {
                         // Re-check every entry that belongs to this intent.
                         summary.entries.forEach { row ->
                             setupIntentsViewModel.refresh(row.providerKey)
-                        }
-                        // If nothing's configured yet, kick a full pass so
-                        // any newly-supplied credentials get probed.
-                        if (summary.entries.isEmpty()) {
-                            setupIntentsViewModel.refreshAll()
                         }
                     },
                     onOpenSetup = {
@@ -4340,14 +4462,14 @@ private fun SourcesSection(
                             com.torve.presentation.setup.SetupIntent.IPTV ->
                                 onSwitchToCategory(SettingsCategory.PLAYLISTS)
                             com.torve.presentation.setup.SetupIntent.PLEX_JELLYFIN ->
-                                onSwitchToCategory(SettingsCategory.INTEGRATIONS)
+                                onSwitchToCategory(SettingsCategory.SERVERS)
                             com.torve.presentation.setup.SetupIntent.USENET ->
                                 onOpenPandaSetup()
                         }
                     },
                 )
             }
-            Row(
+            if (rawEntries.isNotEmpty()) Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
@@ -4359,10 +4481,7 @@ private fun SourcesSection(
         }
     }
 
-    DesktopStreamRulesSection(
-        settingsState = settingsState,
-        settingsViewModel = settingsViewModel,
-    )
+    TorveGhostButton(ds("Advanced source rules"), { onSwitchToCategory(SettingsCategory.ADVANCED) })
 
     // State hoisted out of the transfer card below so health rows can
     // route their "Transfer from another device" action into the same
@@ -4451,23 +4570,18 @@ private fun SourcesSection(
                 Text(
                     text = "${snap.missingTransferableCategoryCount} provider categor" +
                         (if (snap.missingTransferableCategoryCount == 1) "y is" else "ies are") +
-                        " missing on this device",
+                        ds(" missing on this device"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = "Why: provider credentials (Trakt, Plex, debrid keys, etc.) are " +
-                        "stored only on the device that authorized them - they never reach " +
-                        "Torve servers, by design. So they don't sync down when you sign in " +
-                        "on a new device. Watch history and watchlist do sync; connections " +
-                        "themselves do not.",
+                    text = ds("Why: provider credentials (Trakt, Plex, debrid keys, etc.) are stored only on the device that authorized them - they never reach Torve servers, by design. So they don't sync down when you sign in on a new device. Watch history and watchlist do sync; connections themselves do not."),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
                 Text(
-                    text = "Until you fix one of the items below, the matching Torve features " +
-                        "stay off on this device.",
+                    text = ds("Until you fix one of the items below, the matching Torve features stay off on this device."),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -4501,11 +4615,7 @@ private fun SourcesSection(
                     }
                 }
                 Text(
-                    text = "Fix options: (1) receive an encrypted credential bundle from a " +
-                        "device that already has these set up - Torve servers never see the " +
-                        "decrypted contents; or (2) open each provider's setup card above " +
-                        "and re-authenticate / re-enter the credential here. Either path " +
-                        "resolves the same items.",
+                    text = ds("Fix options: (1) receive an encrypted credential bundle from a device that already has these set up - Torve servers never see the decrypted contents; or (2) open each provider's setup card above and re-authenticate / re-enter the credential here. Either path resolves the same items."),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -4550,8 +4660,7 @@ private fun SourcesSection(
     ) {
         if (rawEntries.isEmpty()) {
             Text(
-                text = "No checks have run yet. Open a setup path above to add credentials, " +
-                    "then press \"Re-check everything\".",
+                text = ds("No checks have run yet. Open a setup path above to add credentials, then press \"Re-check everything\"."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary,
             )
@@ -4585,7 +4694,7 @@ private fun SourcesSection(
                             redirectNotice = null
                             onSwitchToCategory(SettingsCategory.PLAYLISTS)
                         }
-                        com.torve.domain.providerhealth.ProviderHealthCategory.PLEX_JELLYFIN,
+                        com.torve.domain.providerhealth.ProviderHealthCategory.PLEX_JELLYFIN -> onSwitchToCategory(SettingsCategory.SERVERS)
                         com.torve.domain.providerhealth.ProviderHealthCategory.TRAKT,
                         com.torve.domain.providerhealth.ProviderHealthCategory.SIMKL,
                         com.torve.domain.providerhealth.ProviderHealthCategory.REQUEST_MANAGER -> {
@@ -4663,7 +4772,7 @@ private fun SourcesSection(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Receive credentials from another device",
+                            text = ds("Receive credentials from another device"),
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary,
                             modifier = Modifier.weight(1f),
@@ -4850,7 +4959,7 @@ private fun SetupIntentCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = summary.intent.title,
+                    text = if (summary.intent == com.torve.presentation.setup.SetupIntent.PLEX_JELLYFIN) ds("Plex, Jellyfin or Emby") else ds(summary.intent.title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary,
@@ -4861,8 +4970,10 @@ private fun SetupIntentCard(
                     color = colors.textSecondary,
                 )
             }
-            TorveGhostButton(text = "Run check", onClick = onRunCheck)
-            TorvePrimaryButton(text = "Open setup", onClick = onOpenSetup)
+            if (summary.entries.isNotEmpty() && summary.status != com.torve.domain.providerhealth.ProviderHealthStatus.UNCONFIGURED) {
+                TorveGhostButton(text = ds("Run check"), onClick = onRunCheck)
+            }
+            TorvePrimaryButton(text = ds("Open setup"), onClick = onOpenSetup)
         }
     }
 }
@@ -5049,7 +5160,7 @@ private fun EpgCorrectionCard(
         // Time offset
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "Time offset (minutes):",
+                text = ds("Time offset (minutes):"),
                 style = MaterialTheme.typography.bodyMedium,
             )
             TorveGhostButton(
@@ -5084,7 +5195,7 @@ private fun EpgCorrectionCard(
         // Hidden categories
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Hide categories",
+            text = ds("Hide categories"),
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
         )
@@ -5093,7 +5204,7 @@ private fun EpgCorrectionCard(
         }
         if (allCategories.isEmpty()) {
             Text(
-                text = "No categories detected yet - load the channel list first.",
+                text = ds("No categories detected yet - load the channel list first."),
                 style = MaterialTheme.typography.bodySmall,
                 color = TorveDesktopThemeTokens.colors.textSecondary,
             )
@@ -5118,12 +5229,12 @@ private fun EpgCorrectionCard(
         // Manual tvg-id remap - minimal text-based form for now.
         Spacer(Modifier.height(12.dp))
         Text(
-            text = "Channel id remap",
+            text = ds("Channel id remap"),
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            text = "Use only when a channel doesn't pair with the EPG. Format: playlist_id → epg_id.",
+            text = ds("Use only when a channel doesn't pair with the EPG. Format: playlist_id → epg_id."),
             style = MaterialTheme.typography.bodySmall,
             color = TorveDesktopThemeTokens.colors.textSecondary,
         )
@@ -5355,7 +5466,7 @@ private fun MpvLabsSetupGuideDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "MPV Labs setup guide",
+                        text = ds("MPV Labs setup guide"),
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary,
                         modifier = Modifier.weight(1f),

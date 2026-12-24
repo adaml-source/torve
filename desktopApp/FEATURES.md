@@ -4,6 +4,16 @@ Snapshot of every shipped desktop-only feature, organised so you can find:
 the user-facing surface, the file that owns it, and the platform-specific
 mechanism it relies on.
 
+The Windows 1.6.0 candidate adds desktop entry points for Your Shows/Calendar,
+household profiles, catalog groups, Trakt personal lists, playback presets,
+independent sync status, optional service controls, recommendation feedback,
+episode alerts and WebDAV files. It also updates guide normalization,
+authenticated Jellyfin playback, detail/source session retention and download
+profile scoping. The implementation, acceptance criteria, validation status and
+remaining runtime checks are recorded in
+[`docs/torve-windows-upgrade-1.6.0.json`](../docs/torve-windows-upgrade-1.6.0.json).
+That ledger distinguishes a local candidate from a published release.
+
 > Cross-platform features (catalog, search, watchlist, sync, account access,
 > KMP business logic) live in `shared/` and apply to every Torve client.
 > They are intentionally **not** listed here — this document is the desktop

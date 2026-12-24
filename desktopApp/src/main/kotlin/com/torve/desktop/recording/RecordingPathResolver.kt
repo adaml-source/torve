@@ -28,6 +28,9 @@ internal sealed interface RecordingPathResult {
 }
 
 internal object RecordingPathResolver {
+    // URI syntax needs a drive separator and escaped path components. VLC
+    // interprets a Windows path appended to "file://" as a remote authority.
+    fun playbackUri(path: String): String = File(path).toPath().toUri().toASCIIString()
 
     fun resolve(root: File, recording: Recording): RecordingPathResult {
         val rootReady = RecordingFolderValidator.ensureWritableDirectory(root)

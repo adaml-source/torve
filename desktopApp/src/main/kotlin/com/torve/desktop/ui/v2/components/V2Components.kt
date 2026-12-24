@@ -749,15 +749,6 @@ fun V2Hero(
     }
 }
 
-// ── Atmosphere ────────────────────────────────────────────────────
-
-@Composable
-fun V2Atmosphere(seed: String?, modifier: Modifier = Modifier) {
-    val palette = artPalette(seed)
-    val glow by animateColorAsState(palette.glow, label = "atmoGlow")
-    Box(modifier.background(Brush.radialGradient(listOf(glow, TorveDesktopThemeTokens.colors.shellGradientTop.copy(alpha = 0.12f), Color.Transparent), radius = 880f)))
-}
-
 // ── Backdrop luminance estimation (for adaptive nav rail) ────────
 
 /**

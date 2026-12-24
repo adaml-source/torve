@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.onboarding
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -309,9 +311,9 @@ private fun DesktopPremiumLoginScreenLegacy(
 
                     Text(
                         text = if (entryMode == DesktopAuthEntryMode.SIGN_IN)
-                            "Sign in to continue"
+                            ds("Sign in to continue")
                         else
-                            "Create your account",
+                            ds("Create your account"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Medium,
                         color = colors.textSecondary,
@@ -385,9 +387,9 @@ private fun DesktopPremiumLoginScreenLegacy(
                     ) {
                         Text(
                             text = if (entryMode == DesktopAuthEntryMode.SIGN_IN)
-                                "Don't have an account?"
+                                ds("Don't have an account?")
                             else
-                                "Already have an account?",
+                                ds("Already have an account?"),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                         )
@@ -451,14 +453,14 @@ private fun DesktopOnboardingRail(
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = "Finish your desktop setup.",
+            text = ds("Finish your desktop setup."),
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
             color = colors.textPrimary,
         )
 
         Text(
-            text = "Connect at least one playback path, choose your defaults, then enter the Torve desktop experience.",
+            text = ds("Connect at least one playback path, choose your defaults, then enter the Torve desktop experience."),
             style = MaterialTheme.typography.bodyMedium,
             color = colors.textSecondary,
         )
@@ -667,7 +669,7 @@ private fun DesktopSetupPane(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Desktop setup",
+                    text = ds("Desktop setup"),
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = colors.textPrimary,
@@ -690,9 +692,9 @@ private fun DesktopSetupPane(
         //
         // Helper: deep-link + complete onboarding. Errors land on
         // completionError so the hub banner shows them.
-            val deepLinkAndComplete: (DesktopOnboardingDeepLink.Target, SetupIntent) -> Unit =
+            val deepLinkAndComplete: (DesktopOnboardingDeepLink.Target, SetupIntent?) -> Unit =
                 { target, intent ->
-                    setupWizardCoordinator.beginIntent(intent)
+                    if (intent != null) setupWizardCoordinator.beginIntent(intent)
                     onboardingDeepLink.set(target)
                     completionError = null
                     scope.launch {
@@ -704,6 +706,7 @@ private fun DesktopSetupPane(
                     }
                 }
             DesktopSetupIntentHub(
+                onAddFolders = { deepLinkAndComplete(DesktopOnboardingDeepLink.Target.Folders, null) },
                 onSetUpStreamingSources = {
                     deepLinkAndComplete(
                         DesktopOnboardingDeepLink.Target.StreamingSources,
@@ -764,7 +767,7 @@ private fun DesktopSetupPane(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "Receive setup from another device",
+                                    text = ds("Receive setup from another device"),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.textPrimary,

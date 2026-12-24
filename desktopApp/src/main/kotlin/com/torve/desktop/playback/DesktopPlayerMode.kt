@@ -21,7 +21,10 @@ enum class DesktopPlayerMode(val label: String, val settingsKey: String) {
  * persisted preference back to VLC so users are not interrupted by an
  * experimental-engine warning.
  */
-fun createPlaybackEngineWithFallback(preferredMode: DesktopPlayerMode): Pair<DesktopPlaybackEngine, DesktopPlayerMode> {
+fun createPlaybackEngineWithFallback(
+    preferredMode: DesktopPlayerMode,
+    mpvAvailable: () -> Boolean = { LibMpv.loadOrNull() != null },
+): Pair<DesktopPlaybackEngine, DesktopPlayerMode> {
     println("TORVE PLAYER | preferred mode = $preferredMode")
     return when (preferredMode) {
         DesktopPlayerMode.VLC -> {
@@ -31,8 +34,7 @@ fun createPlaybackEngineWithFallback(preferredMode: DesktopPlayerMode): Pair<Des
         }
 
         DesktopPlayerMode.MPV -> {
-            val mpvLib = LibMpv.loadOrNull()
-            if (mpvLib != null) {
+            if (mpvAvailable()) {
                 println("TORVE PLAYER | using MPV engine (libmpv loaded)")
                 MpvPlaybackEngine() to DesktopPlayerMode.MPV
             } else {
@@ -40,5 +42,5 @@ fun createPlaybackEngineWithFallback(preferredMode: DesktopPlayerMode): Pair<Des
                 VlcPlaybackEngine() to DesktopPlayerMode.VLC
             }
         }
-    }
+    }.also { (_, actual) -> PlayerEngineStartup.record(requested = preferredMode, actual = actual) }
 }

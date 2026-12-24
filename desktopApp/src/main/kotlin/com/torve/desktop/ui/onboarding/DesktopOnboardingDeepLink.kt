@@ -25,6 +25,7 @@ class DesktopOnboardingDeepLink {
 
         /** Open Settings → Integrations (Plex / Jellyfin / Trakt / Simkl). */
         data object PersonalLibrary : Target
+        data object Folders : Target
 
         /** Open Settings → Playlists for M3U / Xtream Live TV. */
         data object LiveTv : Target

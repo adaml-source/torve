@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.onboarding
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +29,7 @@ import com.torve.desktop.ui.theme.TorveDesktopThemeTokens
 @Composable
 fun DesktopSetupIntentHub(
     onSetUpStreamingSources: () -> Unit,
+    onAddFolders: () -> Unit,
     onConnectPersonalLibrary: () -> Unit,
     onAddLiveTv: () -> Unit,
     onSkipForNow: () -> Unit,
@@ -42,13 +45,13 @@ fun DesktopSetupIntentHub(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(
-            text = "What do you want to set up first?",
+            text = ds("Where’s your media?"),
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
             color = colors.textPrimary,
         )
         Text(
-            text = "Choose one outcome now. You can add or repair every connection later under Settings → Connections.",
+            text = ds("Choose one to start. Add more any time in Sources."),
             style = MaterialTheme.typography.bodyMedium,
             color = colors.textSecondary,
         )
@@ -63,55 +66,13 @@ fun DesktopSetupIntentHub(
 
         Spacer(Modifier.height(8.dp))
 
-        // Primary outcome: guided Debrid / Usenet setup.
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            TorvePrimaryButton(
-                text = if (isCompleting) "Opening setup…" else "Set up streaming sources",
-                onClick = onSetUpStreamingSources,
-                enabled = !isCompleting,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                text = "Recommended for watching now — connect Debrid or Usenet with guided checks.",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.textMuted,
-            )
-        }
+        TorvePrimaryButton(ds("Media server"), onConnectPersonalLibrary, Modifier.fillMaxWidth(), !isCompleting)
+        Text(ds("Plex, Jellyfin or Emby"), color = colors.textSecondary)
+        TorveGhostButton(ds("Folders and drives"), onAddFolders, Modifier.fillMaxWidth(), !isCompleting)
+        TorveGhostButton(ds("Live TV"), onAddLiveTv, Modifier.fillMaxWidth(), !isCompleting)
+        Text(ds("M3U or Xtream playlist"), color = colors.textSecondary)
+        TorveGhostButton(ds("Streaming services"), onSetUpStreamingSources, Modifier.fillMaxWidth(), !isCompleting)
 
-        Spacer(Modifier.height(8.dp))
-
-        // Secondary outcomes route directly to their settings categories.
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            TorveGhostButton(
-                text = "Connect my personal library",
-                onClick = onConnectPersonalLibrary,
-                enabled = !isCompleting,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                text = "Connect Plex, Jellyfin, requests, and library automation.",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.textMuted,
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            TorveGhostButton(
-                text = "Add live TV",
-                onClick = onAddLiveTv,
-                enabled = !isCompleting,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                text = "Add an M3U or Xtream playlist, then load channels and guide data.",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.textMuted,
-            )
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        // Import and skip remain available without competing with outcomes.
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

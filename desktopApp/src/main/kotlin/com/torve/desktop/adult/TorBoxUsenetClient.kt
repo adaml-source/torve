@@ -1,6 +1,8 @@
 package com.torve.desktop.adult
 
+import com.torve.data.usenet.TorBoxUsenetStatus
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -59,7 +61,7 @@ class TorBoxUsenetClient {
         val usenetId = parseCreateResponse(createResp)
             ?: run {
                 val friendly = parseTorBoxError(createResp)
-                if (friendly != null) error(friendly) else error("TorBox upload failed (response: ${createResp.take(160)})")
+                if (friendly != null) error(friendly) else error("TorBox did not accept the NZB. Please try again.")
             }
 
         onStatus("TorBox queued · waiting...")
@@ -78,10 +80,11 @@ class TorBoxUsenetClient {
             ?: error("TorBox returned no download URL for file id ${target.id}")
 
         ResolvedNzb(streamUrl = streamUrl, fileName = target.name, sizeBytes = target.size)
-    }
+    }.onFailure { if (it is CancellationException) throw it }
 
     private fun fetchBytes(url: String): ByteArray? = runCatching {
         val req = HttpRequest.newBuilder(URI(url))
+            .header("User-Agent", com.torve.data.usenet.NewznabClient.USER_AGENT)
             .timeout(Duration.ofSeconds(60))
             .GET()
             .build()
@@ -109,6 +112,7 @@ class TorBoxUsenetClient {
 
     private fun parseCreateResponse(body: String): String? = runCatching {
         val root = json.parseToJsonElement(body).jsonObject
+        if (root["success"]?.jsonPrimitive?.content == "false") return@runCatching null
         val data = root["data"]?.jsonObject ?: return@runCatching null
         // TorBox sometimes uses `usenetdownload_id`, sometimes just `id`.
         (data["usenetdownload_id"] ?: data["id"])?.jsonPrimitive?.content
@@ -148,62 +152,37 @@ class TorBoxUsenetClient {
         apiKey: String,
         usenetId: String,
         onStatus: (String) -> Unit,
-    ): UsenetInfo {
-        val deadline = System.currentTimeMillis() + 5 * 60 * 1000L  // 5min
-        var lastProgress: Int? = null
+    ): TorBoxUsenetStatus {
+        val deadline = System.currentTimeMillis() + 5 * 60_000L
+        var lastStatus: String? = null
         while (System.currentTimeMillis() < deadline) {
             val info = fetchUsenetInfo(apiKey, usenetId)
             if (info != null) {
-                val state = info.state.lowercase()
-                val terminalSuccess = state == "completed" ||
-                    state == "downloaded" ||
-                    state == "uploaded" ||
-                    info.progress >= 100
-                if (terminalSuccess && info.files.isNotEmpty()) return info
-                if (state.contains("error") || state.contains("fail")) {
-                    error("TorBox reports state=${info.state} for this NZB")
-                }
-                if (info.progress != lastProgress) {
-                    lastProgress = info.progress
-                    onStatus("TorBox preparing · ${info.state} · ${info.progress}%")
+                info.failure?.let { error("TorBox reports $it for this NZB. Try another release.") }
+                if (info.ready) return info
+                val status = "TorBox preparing · ${info.state} · ${info.progress}%"
+                if (status != lastStatus) {
+                    lastStatus = status
+                    onStatus(status)
                 }
             }
-            delay(2000)
+            delay(5_000)
         }
-        error("TorBox didn't finish preparing within 5 minutes")
+        error("TorBox did not make the files available within 5 minutes. You can retry or check the TorBox dashboard.")
     }
 
-    private fun fetchUsenetInfo(apiKey: String, usenetId: String): UsenetInfo? = runCatching {
-        val req = HttpRequest.newBuilder(URI("https://api.torbox.app/v1/api/usenet/mylist?id=$usenetId"))
+    private fun fetchUsenetInfo(apiKey: String, usenetId: String): TorBoxUsenetStatus? {
+        val req = HttpRequest.newBuilder(URI("https://api.torbox.app/v1/api/usenet/mylist?id=$usenetId&bypass_cache=true"))
             .header("Authorization", "Bearer $apiKey")
             .timeout(Duration.ofSeconds(20))
             .GET()
             .build()
         val resp = http.send(req, HttpResponse.BodyHandlers.ofString())
-        if (resp.statusCode() !in 200..299) return@runCatching null
-        val root = json.parseToJsonElement(resp.body()).jsonObject
-        val dataEl = root["data"] ?: return@runCatching null
-        val obj = if (dataEl.toString().startsWith("[")) {
-            dataEl.jsonArray.firstOrNull()?.jsonObject ?: return@runCatching null
-        } else dataEl.jsonObject
-        UsenetInfo(
-            state = obj["download_state"]?.jsonPrimitive?.content
-                ?: obj["state"]?.jsonPrimitive?.content
-                ?: "unknown",
-            progress = (obj["progress"]?.jsonPrimitive?.content?.toFloatOrNull()?.toInt())
-                ?: (obj["download_progress"]?.jsonPrimitive?.content?.toFloatOrNull()?.toInt())
-                ?: 0,
-            files = (obj["files"]?.jsonArray ?: return@runCatching null).mapNotNull { fEl ->
-                val f = fEl.jsonObject
-                val id = f["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                val name = f["name"]?.jsonPrimitive?.content
-                    ?: f["short_name"]?.jsonPrimitive?.content
-                    ?: return@mapNotNull null
-                val size = f["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                UsenetFile(id = id, name = name, size = size)
-            },
-        )
-    }.getOrNull()
+        check(resp.statusCode() in 200..299) {
+            "Could not check TorBox progress (HTTP ${resp.statusCode()}). Please try again."
+        }
+        return TorBoxUsenetStatus.parse(resp.body(), usenetId)
+    }
 
     private fun requestDownloadUrl(apiKey: String, usenetId: String, fileId: String): String? = runCatching {
         val req = HttpRequest.newBuilder(URI(
@@ -232,6 +211,4 @@ class TorBoxUsenetClient {
     }
 
     data class ResolvedNzb(val streamUrl: String, val fileName: String, val sizeBytes: Long)
-    data class UsenetInfo(val state: String, val progress: Int, val files: List<UsenetFile>)
-    data class UsenetFile(val id: String, val name: String, val size: Long)
 }

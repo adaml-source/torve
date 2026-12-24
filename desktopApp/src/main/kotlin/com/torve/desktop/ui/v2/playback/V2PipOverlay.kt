@@ -1,17 +1,11 @@
 package com.torve.desktop.ui.v2.playback
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Image
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import com.torve.desktop.vlc.VlcVideoFrame
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
@@ -78,18 +72,6 @@ fun V2PipOverlay(
     val sessionState by sessionStateFlow.collectAsState()
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    var currentFrame by remember { mutableStateOf<ImageBitmap?>(null) }
-    var lastFrameCount by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(engine) {
-        while (isActive) {
-            val renderer = engine.frameRenderer
-            if (renderer != null && renderer.frameCount != lastFrameCount) {
-                currentFrame = renderer.latestFrame()
-                lastFrameCount = renderer.frameCount
-            }
-            delay(33)
-        }
-    }
 
     Box(
         modifier = modifier
@@ -100,14 +82,7 @@ fun V2PipOverlay(
             .border(1.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
             .hoverable(interactionSource),
     ) {
-        currentFrame?.let { frame ->
-            Image(
-                bitmap = frame,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        VlcVideoFrame({ engine.frameRenderer }, 33, Modifier.fillMaxSize())
 
         AnimatedVisibility(
             visible = hovered,
@@ -174,12 +149,12 @@ private fun PipChrome(
             )
             PipIconButton(
                 icon = Icons.Filled.Fullscreen,
-                contentDescription = "Expand",
+                contentDescription = ds("Expand"),
                 onClick = onExpand,
             )
             PipIconButton(
                 icon = Icons.Filled.Close,
-                contentDescription = "Close",
+                contentDescription = ds("Close"),
                 onClick = onClose,
             )
         }

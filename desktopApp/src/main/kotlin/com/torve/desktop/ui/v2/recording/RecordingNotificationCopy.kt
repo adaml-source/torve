@@ -33,6 +33,9 @@ internal fun recordingFolderValidationError(path: String): String? {
 }
 
 internal fun recordingFailureNotification(row: Recording): String {
+    if (row.failureMessage == com.torve.desktop.recording.DesktopRecordingService.UNSUPPORTED_PLAYLIST) {
+        return "Recording failed. ${row.failureMessage}"
+    }
     val reason = when (row.failureReason) {
         RecordingFailureReason.OUT_OF_ALLOWLIST ->
             "recordings folder is not allowed"

@@ -148,13 +148,13 @@ fun V2RecordingsPage(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = "No recordings yet",
+                            text = ds("No recordings yet"),
                             color = Color.White.copy(alpha = 0.94f),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Schedule one from the Live TV guide or use Record Now while watching a channel.",
+                            text = ds("Schedule one from the Live TV guide or use Record Now while watching a channel."),
                             color = Color.White.copy(alpha = 0.66f),
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -211,7 +211,7 @@ private fun SeriesPassPanel(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = if (pass.recordOnlyNew) "New episodes only" else "All matching airings",
+                            text = if (pass.recordOnlyNew) ds("New episodes only") else ds("All matching airings"),
                             color = Color.White.copy(alpha = 0.62f),
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -242,7 +242,7 @@ private fun RecordingsHeader(onBack: () -> Unit) {
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "Scheduled, active, completed, and failed IPTV recordings.",
+                text = ds("Scheduled, active, completed, and failed IPTV recordings."),
                 color = Color.White.copy(alpha = 0.70f),
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -285,7 +285,7 @@ private fun RecordingTabs(
             )
         }
         Spacer(Modifier.weight(1f))
-        LiveTvTabPill(text = "Sort: Newest first", selected = false, onClick = {}, contentDescription = "Sort newest first")
+        LiveTvTabPill(text = "Sort: Newest first", selected = false, onClick = {}, contentDescription = ds("Sort newest first"))
     }
 }
 
@@ -411,7 +411,7 @@ private fun RecordingDetailCard(
 ) {
     LiveTvGlassPanel(modifier) {
         if (row == null) {
-            Text("No recording selected", color = Color.White.copy(alpha = 0.78f))
+            Text(ds("No recording selected"), color = Color.White.copy(alpha = 0.78f))
             return@LiveTvGlassPanel
         }
         val scrollState = rememberScrollState()
@@ -545,7 +545,7 @@ private fun RecordingMetadata(row: Recording) {
 @Composable
 private fun MetadataLine(label: String, value: String) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = Color.White.copy(alpha = 0.52f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(82.dp))
+        Text(ds(label), color = Color.White.copy(alpha = 0.52f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(82.dp))
         Text(value, color = Color.White.copy(alpha = 0.84f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -564,7 +564,7 @@ private fun RecordingStatusPanel(
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = if (failed) "Recording failed" else statusTitle(row.status),
+                text = if (failed) ds("Recording failed") else statusTitle(row.status),
                 color = Color.White.copy(alpha = 0.96f),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
@@ -604,7 +604,7 @@ private fun RecordingActions(
                 text = "Play",
                 onClick = { onPlayLocal(row) },
                 modifier = Modifier.fillMaxWidth(),
-                contentDescription = "Play recording",
+                contentDescription = ds("Play recording"),
             )
         }
         if (row.status == RecordingStatus.SCHEDULED || row.status == RecordingStatus.RECORDING) {
@@ -653,7 +653,7 @@ private fun RecordingStatusPill(status: RecordingStatus) {
         border = BorderStroke(1.dp, color.copy(alpha = 0.48f)),
     ) {
         Row(Modifier.height(30.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = color.copy(alpha = 0.95f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            Text(ds(label), color = color.copy(alpha = 0.95f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -683,7 +683,8 @@ private fun userFacingStatusBody(row: Recording): String = when (row.status) {
         RecordingFailureReason.NETWORK_ERROR ->
             "The channel stream stopped before the recording finished."
         RecordingFailureReason.UPSTREAM_REJECTED ->
-            "The channel did not provide recording data."
+            row.failureMessage?.takeIf { it == com.torve.desktop.recording.DesktopRecordingService.UNSUPPORTED_PLAYLIST }
+                ?: "The channel did not provide recording data."
         RecordingFailureReason.CANCELLED_BY_USER ->
             "The recording was cancelled."
         RecordingFailureReason.UNKNOWN, null ->

@@ -4,8 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -83,7 +81,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
@@ -111,7 +108,6 @@ import com.torve.desktop.playback.toComposePlaybackKey
 import com.torve.desktop.ui.l10n.ds
 import com.torve.domain.player.DesktopPlaybackHotkeys
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import java.awt.FileDialog
 import java.awt.Frame
 import java.awt.KeyboardFocusManager
@@ -261,8 +257,6 @@ fun VlcComposePlayerSurface(
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val focusRequester = remember { FocusRequester() }
-    var currentFrame by remember { mutableStateOf<ImageBitmap?>(null) }
-    var lastFrameCount by remember { mutableLongStateOf(0L) }
 
     var showSubtitleMenu by remember { mutableStateOf(false) }
     var showSettingsMenu by remember { mutableStateOf(false) }
@@ -346,18 +340,6 @@ fun VlcComposePlayerSurface(
         audioOutputSwitchedTemplate = ds("Audio output switched to %1\$s"),
         audioOutputSwitchFailed = ds("Audio output switch failed"),
     )
-
-    // Fix 1: Frame polling reads engine.frameRenderer fresh each tick
-    LaunchedEffect(engine) {
-        while (isActive) {
-            val renderer = engine.frameRenderer
-            if (renderer != null && renderer.frameCount != lastFrameCount) {
-                currentFrame = renderer.latestFrame()
-                lastFrameCount = renderer.frameCount
-            }
-            delay(16)
-        }
-    }
 
     // Auto-hide chrome after 3s while playing
     LaunchedEffect(lastInteractionTime, sessionState.isPlaying) {
@@ -1080,14 +1062,7 @@ fun VlcComposePlayerSurface(
         // render and accept input (a heavyweight AWT Canvas would paint over
         // every Compose component placed above it on Windows).
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-            currentFrame?.let { frame ->
-                Image(
-                    bitmap = frame,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().align(Alignment.Center),
-                )
-            }
+            VlcVideoFrame({ engine.frameRenderer }, 16, Modifier.fillMaxSize().align(Alignment.Center))
         }
 
         TorvePlayerContextMenu(
@@ -1119,14 +1094,14 @@ fun VlcComposePlayerSurface(
             )
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text(if (sessionState.isPlaying) "Pause" else "Play") },
+                text = { Text(if (sessionState.isPlaying) ds("Pause") else ds("Play")) },
                 onClick = {
                     kotlinx.coroutines.runBlocking { if (engine.isPlaying()) engine.pause() else engine.play() }
                     showContextMenu = false
                 },
             )
             DropdownMenuItem(
-                text = { Text("Stop") },
+                text = { Text(ds("Stop")) },
                 onClick = {
                     onStop()
                     showContextMenu = false
@@ -1149,21 +1124,21 @@ fun VlcComposePlayerSurface(
             )
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text(if (sessionState.isMuted) "Unmute" else "Mute") },
+                text = { Text(if (sessionState.isMuted) ds("Unmute") else ds("Mute")) },
                 onClick = {
                     engine.session?.let { s -> kotlinx.coroutines.runBlocking { s.setMute(!engine.isMuted()) } }
                     showContextMenu = false
                 },
             )
             DropdownMenuItem(
-                text = { Text("Volume +5") },
+                text = { Text(ds("Volume +5")) },
                 onClick = {
                     engine.session?.let { s -> kotlinx.coroutines.runBlocking { s.setVolume(engine.getVolume() + 5) } }
                     showContextMenu = false
                 },
             )
             DropdownMenuItem(
-                text = { Text("Volume -5") },
+                text = { Text(ds("Volume -5")) },
                 onClick = {
                     engine.session?.let { s -> kotlinx.coroutines.runBlocking { s.setVolume(engine.getVolume() - 5) } }
                     showContextMenu = false
@@ -1171,7 +1146,7 @@ fun VlcComposePlayerSurface(
             )
             if (sessionState.availableAudioTracks.isNotEmpty()) {
                 HorizontalDivider()
-                DropdownMenuItem(text = { Text("Audio Track", color = Color.Gray) }, onClick = {}, enabled = false)
+                DropdownMenuItem(text = { Text(ds("Audio Track"), color = Color.Gray) }, onClick = {}, enabled = false)
                 sessionState.availableAudioTracks.forEach { track ->
                     DropdownMenuItem(
                         text = { Text(track.name) },
@@ -1188,7 +1163,7 @@ fun VlcComposePlayerSurface(
                 }
             }
             HorizontalDivider()
-            DropdownMenuItem(text = { Text("Subtitles Off") }, onClick = {
+            DropdownMenuItem(text = { Text(ds("Subtitles Off")) }, onClick = {
                 engine.session?.let { s -> kotlinx.coroutines.runBlocking { s.disableSubtitles(); s.refreshTracks() } }
                 showContextMenu = false
             })
@@ -1223,35 +1198,35 @@ fun VlcComposePlayerSurface(
             }
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text(if (isFullscreen) "Exit Fullscreen" else "Enter Fullscreen") },
+                text = { Text(if (isFullscreen) ds("Exit Fullscreen") else ds("Enter Fullscreen")) },
                 onClick = {
                     toggleFullscreen()
                     showContextMenu = false
                 },
             )
             DropdownMenuItem(
-                text = { Text("Audio Sync...") },
+                text = { Text(ds("Audio Sync...")) },
                 onClick = {
                     activePanel = AdvancedPanel.AUDIO_SYNC
                     showContextMenu = false
                 },
             )
             DropdownMenuItem(
-                text = { Text("Subtitle Sync...") },
+                text = { Text(ds("Subtitle Sync...")) },
                 onClick = {
                     activePanel = AdvancedPanel.SUBTITLE_SYNC
                     showContextMenu = false
                 },
             )
             DropdownMenuItem(
-                text = { Text("Equalizer...") },
+                text = { Text(ds("Equalizer...")) },
                 onClick = {
                     activePanel = AdvancedPanel.EQUALIZER
                     showContextMenu = false
                 },
             )
             DropdownMenuItem(
-                text = { Text("Media Info...") },
+                text = { Text(ds("Media Info...")) },
                 onClick = {
                     activePanel = AdvancedPanel.MEDIA_INFO
                     showContextMenu = false
@@ -1259,7 +1234,7 @@ fun VlcComposePlayerSurface(
             )
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text("Close Player") },
+                text = { Text(ds("Close Player")) },
                 onClick = {
                     onClose()
                     showContextMenu = false

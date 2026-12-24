@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.v2.settings
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -90,13 +92,13 @@ fun DesktopPandaSetupNudgeCard(
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Set up streaming sources",
+                text = ds("Set up streaming sources"),
                 color = colors.textPrimary,
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "Connect Debrid or Usenet with guided checks. You can change or repair each connection later.",
+                text = ds("Connect Debrid or Usenet with guided checks. You can change or repair each connection later."),
                 color = colors.textSecondary,
             )
             Spacer(Modifier.height(10.dp))
@@ -112,7 +114,7 @@ fun DesktopPandaSetupNudgeCard(
         ) {
             Icon(
                 imageVector = Icons.Filled.Close,
-                contentDescription = "Dismiss",
+                contentDescription = ds("Dismiss"),
                 tint = colors.textSecondary,
             )
         }

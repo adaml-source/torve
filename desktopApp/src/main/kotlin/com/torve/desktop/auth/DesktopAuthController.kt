@@ -66,12 +66,15 @@ class DesktopAuthController(
     private val authClient: AuthClient,
     private val accountSessionCoordinator: AccountSessionCoordinator,
     private val subscriptionViewModel: SubscriptionViewModel,
+    internal val pairing: com.torve.presentation.pairing.TvPairingSignInViewModel? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val started = AtomicBoolean(false)
 
     private val _state = MutableStateFlow(DesktopAuthUiState())
     val state: StateFlow<DesktopAuthUiState> = _state.asStateFlow()
+
+    internal suspend fun providers() = if (pairing != null) authClient.signInProviders() else emptyList()
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -80,6 +83,7 @@ class DesktopAuthController(
     }
 
     fun dispose() {
+        pairing?.cancel()
         scope.cancel()
     }
 

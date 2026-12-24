@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.shell
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -132,7 +134,7 @@ fun DesktopSidebar(
             // Settings utility icon at bottom - icon only
             DesktopNavIcon(
                 icon = Icons.Filled.Settings,
-                contentDescription = "Settings",
+                contentDescription = ds("Settings"),
                 selected = currentDestination == DesktopDestination.SETTINGS,
                 onClick = onOpenSettings,
             )

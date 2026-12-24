@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.torve.desktop.ui.theme.TorveDesktopThemeTokens
+import com.torve.desktop.ui.l10n.ds
 
 @Composable
 fun TorveFilterChip(
@@ -203,7 +204,7 @@ fun TorveIconButton(
         ) {
             content()
             Text(
-                text = label,
+                text = ds(label),
                 color = Color.Transparent,
                 modifier = Modifier.size(0.dp),
             )
@@ -268,7 +269,7 @@ private fun TorveActionButtonSurface(
         ),
     ) {
         Text(
-            text = text,
+            text = ds(text),
             modifier = Modifier.padding(PaddingValues(horizontal = 16.dp, vertical = 12.dp)),
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
@@ -311,8 +312,8 @@ fun TorveTextField(
         enabled = enabled,
         singleLine = singleLine,
         readOnly = readOnly,
-        label = { Text(label) },
-        placeholder = placeholder?.let { p -> { Text(p) } },
+        label = { Text(ds(label)) },
+        placeholder = placeholder?.let { p -> { Text(ds(p)) } },
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
         shape = RoundedCornerShape(radii.md),

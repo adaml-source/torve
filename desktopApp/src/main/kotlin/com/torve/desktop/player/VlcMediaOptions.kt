@@ -99,8 +99,12 @@ object VlcMediaOptions {
         bufferingPreset: DesktopBufferingPreset = DesktopBufferingPreset.AUTO,
     ): List<String> = buildList {
         // HTTP headers
-        requestHeaders["Referer"]?.let { add(":http-referrer=$it") }
-        requestHeaders["User-Agent"]?.let { add(":http-user-agent=$it") }
+        val headers = requestHeaders.mapKeys { it.key.lowercase() }
+        require(headers.size == requestHeaders.size && headers.values.none { '\r' in it || '\n' in it }) {
+            "VLC cannot use these request headers. Choose another source."
+        }
+        headers["referer"]?.let { add(":http-referrer=$it") }
+        headers["user-agent"]?.let { add(":http-user-agent=$it") }
 
         // Start position
         if (startTimeMs != null && startTimeMs > 0) {

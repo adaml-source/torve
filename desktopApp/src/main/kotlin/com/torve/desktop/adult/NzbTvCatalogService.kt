@@ -62,6 +62,9 @@ class NzbTvCatalogService(
     private val _state = MutableStateFlow<List<ShowCard>>(emptyList())
     val state: StateFlow<List<ShowCard>> = _state.asStateFlow()
 
+    private val _issue = MutableStateFlow<IndexerIssue?>(null)
+    val issue: StateFlow<IndexerIssue?> = _issue.asStateFlow()
+    private var connection: Triple<String, String, String>? = null
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
@@ -92,18 +95,35 @@ class NzbTvCatalogService(
         force: Boolean = false,
     ) {
         activeIndexerType = indexerType
+        val target = FilterKey(language, query.trim())
+        val source = Triple(indexerType, indexerUrl, indexerApiKey)
+        if (!force && target == activeFilter && source == connection &&
+            (_state.value.isNotEmpty() || _issue.value != null || inFlight?.isActive == true)
+        ) return
+        inFlight?.cancel()
+        _loading.value = false
+        _issue.value = null
         if (indexerUrl.isBlank() || indexerApiKey.isBlank()) {
+            connection = null
+            activeFilter = null
             _state.value = emptyList()
+            _hasMore.value = false
             return
         }
-        val target = FilterKey(language, query.trim())
-        if (target == activeFilter && !force && _state.value.isNotEmpty()) return
-        inFlight?.cancel()
+        connection = source
         activeFilter = target
         nextOffset = 0
         _state.value = emptyList()
         _hasMore.value = true
         loadMore(scope, indexerType, indexerUrl, indexerApiKey)
+    }
+
+    fun retry(scope: CoroutineScope) {
+        val (type, url, key) = connection ?: return
+        if (_issue.value == null || _loading.value) return
+        _issue.value = null
+        _hasMore.value = true
+        loadMore(scope, type, url, key)
     }
 
     fun loadMore(
@@ -113,7 +133,7 @@ class NzbTvCatalogService(
         indexerApiKey: String,
     ) {
         val filter = activeFilter ?: return
-        if (_loading.value || !_hasMore.value) return
+        if (_loading.value || inFlight?.isActive == true || !_hasMore.value) return
         if (_state.value.size >= MAX_SHOWS) {
             _hasMore.value = false
             return
@@ -153,8 +173,17 @@ class NzbTvCatalogService(
                 if (newReleases.isNotEmpty()) {
                     enrichInBackground(scope, newReleases.map { it.second })
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // Optional shelves must not cancel the Compose window or re-trigger
+                // infinite scroll on every failed page. Keep all successful rows.
+                if (activeFilter === filter) {
+                    _hasMore.value = false
+                    _issue.value = (failure as? IndexerFailure)?.issue ?: IndexerIssue.UNAVAILABLE
+                }
             } finally {
-                _loading.value = false
+                if (activeFilter === filter) _loading.value = false
             }
         }
     }

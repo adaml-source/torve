@@ -479,7 +479,6 @@ fun V2SeeAllPage(
     Box(
         Modifier
             .fillMaxSize()
-            .background(colors.shellBackground)
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
@@ -517,7 +516,9 @@ fun V2SeeAllPage(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "${formatCount(displayTotalCount)}${if (state.hasMore && displayTotalCount == locallyFiltered.size) "+" else ""} items",
+                    ds("%1\$s items").format(
+                        formatCount(displayTotalCount) + if (state.hasMore && displayTotalCount == locallyFiltered.size) "+" else "",
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textMuted,
                 )
@@ -766,40 +767,7 @@ private fun SeeAllLiquidBackdrop(item: MediaItem?) {
     val backdropUrl = item
         ?.takeUnless { it.isContentPlaceholder || it.isStubDetail }
         ?.let { it.backdropUrl ?: it.posterUrl }
-    val backdrop = rememberCachedBitmap(backdropUrl)
-    Box(Modifier.fillMaxSize().background(colors.shellBackground)) {
-        Crossfade(backdrop, label = "seeAllBackdrop") { bmp ->
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
-            }
-        }
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        colors.accent.copy(alpha = 0.16f),
-                        Color(0xFF0B1220).copy(alpha = 0.76f),
-                        colors.shellBackground.copy(alpha = 0.98f),
-                    ),
-                    radius = 1300f,
-                ),
-            ),
-        )
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    0.0f to Color.Black.copy(alpha = 0.38f),
-                    0.34f to Color.Black.copy(alpha = 0.50f),
-                    1.0f to colors.shellBackground.copy(alpha = 0.98f),
-                ),
-            ),
-        )
-    }
+    com.torve.desktop.ui.v2.components.CatalogueBackdrop(backdropUrl, false, Modifier.fillMaxSize())
 }
 
 @Composable

@@ -21,6 +21,8 @@ import uk.co.caprica.vlcj.player.base.State
  * No UI code should mutate state directly. All state changes flow through here.
  */
 class VlcEventBridge {
+    @Volatile private var detached = false
+    internal fun detach() { detached = true }
 
     private val _state = MutableStateFlow(VlcSessionState())
     val state: StateFlow<VlcSessionState> = _state.asStateFlow()
@@ -57,6 +59,7 @@ class VlcEventBridge {
         }
 
         override fun playing(mediaPlayer: MediaPlayer) {
+            if (detached) return
             refreshTracks(mediaPlayer)
             // Intentionally NOT calling refreshVolume here. VLC's
             // audio().volume()/isMute queries are racy when the device is
@@ -99,6 +102,7 @@ class VlcEventBridge {
         }
 
         override fun timeChanged(mediaPlayer: MediaPlayer, newTime: Long) {
+            if (detached) return
             updateState { copy(positionMs = newTime) }
             val duration = mediaPlayer.status().length()
             emit(DesktopPlaybackEngineEvent.Position(
@@ -113,10 +117,7 @@ class VlcEventBridge {
         }
 
         override fun videoOutput(mediaPlayer: MediaPlayer, newCount: Int) {
-            if (newCount > 0) {
-                updateState { copy(hasVideo = true) }
-                emit(DesktopPlaybackEngineEvent.FirstFrame(mediaPath))
-            }
+            videoOutputChanged(newCount)
         }
 
         override fun seekableChanged(mediaPlayer: MediaPlayer, newSeekable: Int) {
@@ -127,6 +128,10 @@ class VlcEventBridge {
             updateState { copy(canPause = newPausable != 0) }
         }
     }
+
+    internal fun videoOutputChanged(count: Int) = updateState { copy(hasVideo = count > 0) }
+
+    internal fun onFirstFrameDrawn() = emit(DesktopPlaybackEngineEvent.FirstFrame(mediaPath))
 
     /** Refresh track lists from the media player. Call after tracks become available. */
     fun refreshTracks(mediaPlayer: MediaPlayer) {
@@ -197,10 +202,10 @@ class VlcEventBridge {
     }
 
     private inline fun updateState(transform: VlcSessionState.() -> VlcSessionState) {
-        _state.value = _state.value.transform()
+        if (!detached) _state.value = _state.value.transform()
     }
 
     private fun emit(event: DesktopPlaybackEngineEvent) {
-        _engineEvents.tryEmit(event)
+        if (!detached) _engineEvents.tryEmit(event)
     }
 }

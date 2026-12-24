@@ -3,6 +3,8 @@ package com.torve.desktop.ui.v2.live
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import com.torve.domain.model.EpgProgramme
+import com.torve.domain.model.LiveTvEpgResolver
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -100,6 +102,7 @@ fun V2LivePage(
     onPremiumBlocked: (() -> Unit)? = null,
     onDirectPlaybackStarted: () -> Unit = {},
     onRecordingEvent: (String) -> Unit = {},
+    onAddPlaylist: () -> Unit = {},
 ) {
     val hasPremium = true
     var mode by remember { mutableStateOf(DesktopLiveMode.CHANNELS) }
@@ -420,18 +423,41 @@ fun V2LivePage(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    0.0f to Color(0xFF050914),
-                    0.48f to Color(0xFF07111F),
-                    1.0f to TorveDesktopThemeTokens.colors.shellBackground,
-                ),
-            )
             .padding(start = 72.dp, end = 30.dp, top = 20.dp, bottom = 20.dp)
             .focusRequester(liveKeypadFocus)
             .focusable()
             .onPreviewKeyEvent(::handleLiveKey),
     ) {
+        val narrowWindow = maxWidth < 1060.dp
+        val inlineDetails = maxWidth >= 1480.dp && mode == DesktopLiveMode.CHANNELS
+        var detailsOpen by remember(mode, channelsState.selectedPlaylistId) { mutableStateOf(false) }
+        val selectChannel: (Channel) -> Unit = {
+            channelsViewModel.selectChannel(it)
+            detailsOpen = !inlineDetails
+        }
+        val selected = channelsState.selectedChannel
+        val schedule = remember(selected, channelsState.selectedPlaylistId, channelsState.guideProgrammes, channelsState.programmes) {
+            selected?.let { channel ->
+                LiveTvEpgResolver.resolveProgrammes(channel, channelsState.selectedPlaylistId.orEmpty(), channelsState.guideProgrammes)
+                    .ifEmpty { channelsState.programmes }
+            }.orEmpty()
+        }
+        if (detailsOpen && !inlineDetails && selected != null) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { detailsOpen = false },
+                text = {
+                    PremiumSelectedChannelPane(
+                        selectedChannel = selected,
+                        programmes = schedule,
+                        onPlay = { detailsOpen = false; playLive(it) },
+                        isRecording = isRecordingChannel,
+                        onToggleRecord = onToggleRecordNow,
+                        modifier = Modifier.fillMaxWidth().height(420.dp),
+                    )
+                },
+                confirmButton = { TorveGhostButton(ds("Close"), { detailsOpen = false }) },
+            )
+        }
         val upperGridHeight = when {
             maxHeight < 820.dp -> 360.dp
             maxHeight < 980.dp -> 430.dp
@@ -444,7 +470,7 @@ fun V2LivePage(
         ) {
         LiveTvPageHeader(
             title = ds("Live TV"),
-            subtitle = "Search, switch playlists, then play. Toggle the Guide for an EPG view.",
+            subtitle = channelsState.playlists.firstOrNull { it.id == channelsState.selectedPlaylistId }?.name.orEmpty(),
             trailing = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (channelBuffer.isNotEmpty()) {
@@ -453,20 +479,23 @@ fun V2LivePage(
                             tone = TorveBadgeTone.Warning,
                         )
                     }
-                    LiveTvStatusPill(
-                        text = epgBadgeLabel(channelsState.epgState),
-                        showDot = channelsState.epgState is EpgState.Loaded,
-                    )
+                    if (channelsState.playlists.isNotEmpty()) {
+                        LiveTvStatusPill(
+                            text = epgBadgeLabel(channelsState.epgState),
+                            showDot = channelsState.epgState is EpgState.Loaded,
+                        )
+                        TorveGhostButton(ds("Add playlist"), onAddPlaylist)
+                    }
                 }
             },
         )
 
         if (channelsState.playlists.isEmpty()) {
-            TorvePlaceholderState(
-                title = "No IPTV playlists configured",
-                description = "Add an M3U or Xtream playlist in Settings > Playlists to enable channel browsing.",
-                emoji = "📻",
-            )
+            Column(Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(ds("Add a TV playlist"), style = MaterialTheme.typography.headlineSmall)
+                Text(ds("Use the M3U link or Xtream login from your TV provider."))
+                TorvePrimaryButton(ds("Add playlist"), onAddPlaylist)
+            }
             return@Column
         }
 
@@ -507,6 +536,25 @@ fun V2LivePage(
                     DesktopLiveMode.GUIDE -> channelsViewModel.requestGuideBuild()
                 }
             },
+        )
+
+        var countryFilterOpen by remember { mutableStateOf(false) }
+        TorveGhostButton(
+            text = "${ds("Countries")} · ${if (channelsState.selectedCountries.isEmpty()) ds("All") else channelsState.selectedCountries.size}",
+            onClick = { countryFilterOpen = true },
+        )
+        if (countryFilterOpen) androidx.compose.material3.AlertDialog(
+            onDismissRequest = { countryFilterOpen = false }, title = { Text(ds("Countries")) },
+            text = { Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                TorveGhostButton(ds("Show all countries"), channelsViewModel::clearCountryFilter)
+                channelsState.availableCountries.forEach { country ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(country in channelsState.selectedCountries, { channelsViewModel.toggleCountry(country) })
+                        Text(country)
+                    }
+                }
+            } },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { countryFilterOpen = false }) { Text(ds("Done")) } },
         )
 
         when (mode) {
@@ -562,21 +610,21 @@ fun V2LivePage(
                         categories = channelsState.categories,
                         selectedGroup = channelsState.selectedGroup,
                         onSelectCategory = { channelsViewModel.loadCategoryChannels(it.name) },
-                        modifier = Modifier.width(300.dp).fillMaxHeight(),
+                        modifier = Modifier.width(if (narrowWindow) 184.dp else 228.dp).fillMaxHeight(),
                     )
 
                     ChannelListPane(
                         visibleChannels = visibleChannels,
                         channelsState = channelsState,
-                        onSelect = { channelsViewModel.selectChannel(it) },
+                        onSelect = selectChannel,
                         onToggleFavorite = { channelsViewModel.toggleFavorite(it) },
                         onPlay = playLive,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
 
-                    PremiumSelectedChannelPane(
-                        selectedChannel = channelsState.selectedChannel,
-                        programmes = channelsState.programmes,
+                    if (inlineDetails) PremiumSelectedChannelPane(
+                        selectedChannel = selected,
+                        programmes = schedule,
                         onPlay = playLive,
                         isRecording = isRecordingChannel,
                         onToggleRecord = onToggleRecordNow,
@@ -611,7 +659,7 @@ fun V2LivePage(
             DesktopLiveMode.FAVORITES -> ChannelListPane(
                 visibleChannels = visibleChannels,
                 channelsState = channelsState,
-                onSelect = { channelsViewModel.selectChannel(it) },
+                onSelect = selectChannel,
                 onToggleFavorite = { channelsViewModel.toggleFavorite(it) },
                 onPlay = playLive,
                 modifier = Modifier.fillMaxSize(),
@@ -626,23 +674,21 @@ fun V2LivePage(
     recordingsState.conflict?.let { pending ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { recordingsVm.dismissConflict() },
-            title = { androidx.compose.material3.Text("Recording conflict") },
+            title = { androidx.compose.material3.Text(ds("Recording conflict")) },
             text = {
                 androidx.compose.material3.Text(
-                    "\"${pending.candidate.programmeTitle}\" overlaps with " +
-                        "\"${pending.existing.programmeTitle}\" on " +
-                        "${pending.existing.channelName}. Schedule anyway?",
+                    "\"${pending.candidate.programmeTitle}\" overlaps with \"${pending.existing.programmeTitle}\" on ${pending.existing.channelName}. Schedule anyway?",
                 )
             },
             confirmButton = {
                 androidx.compose.material3.TextButton(
                     onClick = { recordingsVm.confirmConflict() },
-                ) { androidx.compose.material3.Text("Schedule anyway") }
+                ) { androidx.compose.material3.Text(ds("Schedule anyway")) }
             },
             dismissButton = {
                 androidx.compose.material3.TextButton(
                     onClick = { recordingsVm.dismissConflict() },
-                ) { androidx.compose.material3.Text("Cancel") }
+                ) { androidx.compose.material3.Text(ds("Cancel")) }
             },
         )
     }
@@ -655,7 +701,7 @@ private fun LiveTvPageHeader(
     trailing: @Composable () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().padding(end = 44.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(18.dp),
     ) {
@@ -666,7 +712,7 @@ private fun LiveTvPageHeader(
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
             )
-            Text(
+            if (subtitle.isNotBlank()) Text(
                 subtitle,
                 color = Color.White.copy(alpha = 0.70f),
                 style = MaterialTheme.typography.bodyMedium,
@@ -772,6 +818,9 @@ private fun ChannelListPane(
                 return@Column
             }
             val listState = rememberLazyListState()
+            val now = rememberGuideTime()
+            val favorites = remember(channelsState.favorites) { channelsState.favorites.map { it.url }.toSet() }
+            val favoriteNames = remember(channelsState.favorites) { channelsState.favorites.map { it.name }.toSet() }
             Box(Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
@@ -782,14 +831,20 @@ private fun ChannelListPane(
                         items = visibleChannels,
                         key = { index, enriched -> "${channelRowKey(enriched)}#$index" },
                     ) { _, enriched ->
+                        // Use the Guide's playlist-scoped lookup. Resolve only visible rows,
+                        // and reuse their programme lists as the clock advances.
+                        val programmes = remember(enriched, channelsState.selectedPlaylistId, channelsState.guideProgrammes) {
+                            LiveTvEpgResolver.resolveProgrammes(
+                                enriched.channel, channelsState.selectedPlaylistId.orEmpty(), channelsState.guideProgrammes,
+                            ).ifEmpty { listOfNotNull(enriched.currentProgramme, enriched.nextProgramme) }
+                        }
                         PremiumChannelRow(
                             channel = enriched.channel,
-                            currentProgramme = enriched.currentProgramme?.title,
-                            nextProgramme = enriched.nextProgramme?.title,
+                            currentProgramme = programmes.firstOrNull { it.startTime <= now && now < it.endTime },
+                            nextProgramme = programmes.firstOrNull { it.startTime > now },
+                            now = now,
                             isSelected = channelsState.selectedChannel?.url == enriched.channel.url,
-                            isFavorite = channelsState.favorites.any {
-                                it.url == enriched.channel.url || it.name == enriched.channel.name
-                            },
+                            isFavorite = enriched.channel.url in favorites || enriched.channel.name in favoriteNames,
                             onSelect = { onSelect(enriched.channel) },
                             onToggleFavorite = { onToggleFavorite(enriched.channel) },
                             onPlay = { onPlay(enriched.channel) },
@@ -961,7 +1016,7 @@ private fun PlaylistDropdown(
             text = "Playlist: $label",
             selected = false,
             onClick = { expanded = true },
-            contentDescription = "Playlist",
+            contentDescription = ds("Playlist"),
         )
         com.torve.desktop.ui.components.TorveDropdownScaffold(
             expanded = expanded,
@@ -987,7 +1042,7 @@ private fun RecentChannelsDropdown(
             text = "Recent (${channels.size})",
             selected = false,
             onClick = { expanded = true },
-            contentDescription = "Recent channels",
+            contentDescription = ds("Recent channels"),
         )
         com.torve.desktop.ui.components.TorveDropdownScaffold(
             expanded = expanded,
@@ -1017,19 +1072,19 @@ private fun LiveModeToggle(
             text = channelsLabel,
             selected = mode == DesktopLiveMode.CHANNELS,
             onClick = { onSelect(DesktopLiveMode.CHANNELS) },
-            contentDescription = "Channels",
+            contentDescription = ds("Channels"),
         )
         LiveTvTabPill(
             text = if (guideChannelCount > 0) "$guideLabel ($guideChannelCount)" else guideLabel,
             selected = mode == DesktopLiveMode.GUIDE,
             onClick = { onSelect(DesktopLiveMode.GUIDE) },
-            contentDescription = "Guide",
+            contentDescription = ds("Guide"),
         )
         LiveTvTabPill(
             text = if (favoritesCount > 0) "$favoritesLabel ($favoritesCount)" else favoritesLabel,
             selected = mode == DesktopLiveMode.FAVORITES,
             onClick = { onSelect(DesktopLiveMode.FAVORITES) },
-            contentDescription = "Favorites",
+            contentDescription = ds("Favorites"),
         )
     }
 }
@@ -1169,10 +1224,23 @@ private fun formatCategoryLabel(category: ChannelCategory): String {
 }
 
 @Composable
+private fun rememberGuideTime(): Long {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L - System.currentTimeMillis() % 30_000L)
+            now = System.currentTimeMillis()
+        }
+    }
+    return now
+}
+
+@Composable
 private fun PremiumChannelRow(
     channel: Channel,
-    currentProgramme: String?,
-    nextProgramme: String?,
+    currentProgramme: EpgProgramme?,
+    nextProgramme: EpgProgramme?,
+    now: Long,
     isSelected: Boolean,
     isFavorite: Boolean,
     onSelect: () -> Unit,
@@ -1203,17 +1271,6 @@ private fun PremiumChannelRow(
         tween(140),
         label = "channelRowBorder",
     )
-    val subtitle = buildString {
-        append(channel.groupTitle ?: "Ungrouped")
-        currentProgramme?.takeIf { it.isNotBlank() }?.let {
-            append(" - Now: ")
-            append(it)
-        }
-        nextProgramme?.takeIf { it.isNotBlank() }?.let {
-            append(" - Next: ")
-            append(it)
-        }
-    }
     val badges = remember(channel.name) { qualityBadgesFor(channel.name) }
 
     Surface(
@@ -1246,32 +1303,41 @@ private fun PremiumChannelRow(
                 maxLogoWidth = 44.dp,
                 maxLogoHeight = 34.dp,
             )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text(
-                        text = channel.name,
-                        color = Color.White.copy(alpha = 0.96f),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    LiveTvFavoriteMark(isFavorite)
-                }
-                Text(
-                    text = subtitle,
-                    color = Color.White.copy(alpha = 0.66f),
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (badges.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        badges.forEach { badge -> LiveTvQualityBadge(badge) }
+            BoxWithConstraints(Modifier.weight(1f)) {
+                if (maxWidth >= 440.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(channel.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(badges.joinToString(" · ").ifBlank { channel.groupTitle.orEmpty() },
+                                style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        listOf(ds("On now") to currentProgramme, ds("Up next") to nextProgramme).forEachIndexed { index, (label, programme) ->
+                            Box(Modifier.width(1.dp).height(44.dp).background(Color.White.copy(alpha = 0.12f)))
+                            Column(Modifier.weight(if (index == 0) 1.45f else 1.15f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(label, color = colors.textSecondary, style = MaterialTheme.typography.labelSmall)
+                                Text(programme?.title ?: "—", color = if (index == 0 && isSelected) colors.accent else colors.textPrimary,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                if (programme != null) {
+                                    Text(formatLiveTimeRange(programme.startTime, programme.endTime), style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary, maxLines = 1)
+                                    if (index == 0 && programme.endTime > programme.startTime) {
+                                        val progress = ((now - programme.startTime).toFloat() / (programme.endTime - programme.startTime)).coerceIn(0f, 1f)
+                                        Box(Modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.15f))) {
+                                            Box(Modifier.fillMaxWidth(progress).height(3.dp).background(if (isSelected) colors.accent else colors.textSecondary))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(channel.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(currentProgramme?.title ?: channel.groupTitle.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                        nextProgramme?.let {
+                            Text(ds("Up next") + " · " + it.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }
@@ -1280,11 +1346,11 @@ private fun PremiumChannelRow(
                     text = if (isFavorite) "Saved" else "Save",
                     selected = isFavorite,
                     onClick = onToggleFavorite,
-                    contentDescription = "Save channel",
+                    contentDescription = ds("Save channel"),
                 )
                 LiveTvPlayButton(
                     onClick = onPlay,
-                    contentDescription = "Play channel",
+                    contentDescription = ds("Play channel"),
                 )
             }
         }
@@ -1354,9 +1420,8 @@ private fun PremiumSelectedChannelPane(
         } else {
             val colors = TorveDesktopThemeTokens.colors
             val scrollState = rememberScrollState()
-            val nowMs = remember(selectedChannel, programmes) { System.currentTimeMillis() }
+            val nowMs = rememberGuideTime()
             val current = programmes.firstOrNull { it.startTime <= nowMs && it.endTime > nowMs }
-                ?: programmes.firstOrNull()
             val next = programmes.firstOrNull { programme ->
                 programme.startTime > nowMs && programme != current
             }
@@ -1408,14 +1473,14 @@ private fun PremiumSelectedChannelPane(
 
                     if (current == null) {
                         TorvePlaceholderState(
-                            title = "No guide data yet",
-                            description = "Guide data is still loading or this channel is not matched to an EPG entry.",
+                            title = ds("No current listing"),
+                            description = ds("You can still play this channel."),
                         )
                     } else {
                         LiveTvStatusPill("EPG: Available", showDot = true, modifier = Modifier.widthIn(max = 180.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text(
-                                "Now",
+                                ds("Now"),
                                 color = colors.accent.copy(alpha = 0.94f),
                                 style = MaterialTheme.typography.labelLarge,
                             )
@@ -1463,7 +1528,7 @@ private fun PremiumSelectedChannelPane(
 
                     next?.let { programme ->
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text("Next", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.labelLarge)
+                            Text(ds("Next"), color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.labelLarge)
                             Text(
                                 text = programme.title,
                                 color = Color.White.copy(alpha = 0.90f),
@@ -1485,7 +1550,7 @@ private fun PremiumSelectedChannelPane(
                             text = "Play Channel",
                             onClick = { onPlay(selectedChannel) },
                             modifier = Modifier.weight(1f),
-                            contentDescription = "Play selected channel",
+                            contentDescription = ds("Play selected channel"),
                         )
                         val recording = isRecording(selectedChannel)
                         LiveTvGlassButton(
@@ -1496,7 +1561,7 @@ private fun PremiumSelectedChannelPane(
                     }
                     if (isRecording(selectedChannel)) {
                         Text(
-                            text = "Recording in progress. Files appear in your recordings folder as they are written.",
+                            text = ds("Recording in progress. Files appear in your recordings folder as they are written."),
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.66f),
                         )
@@ -1568,8 +1633,7 @@ private fun SelectedChannelPane(
                 }
                 if (isRecording(selectedChannel)) {
                     Text(
-                        text = "Recording in progress. Files appear in your recordings folder " +
-                            "as they're written. Default duration is 2 hours; tap Stop to end early.",
+                        text = ds("Recording in progress. Files appear in your recordings folder as they're written. Default duration is 2 hours; tap Stop to end early."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )

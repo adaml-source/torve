@@ -167,7 +167,7 @@ fun V2EpgGrid(
             CircularProgressIndicator()
             Text(ds("Building guide..."), color = colors.textSecondary)
             Text(
-                "Loading channels and matching them to EPG entries.",
+                ds("Loading channels and matching them to EPG entries."),
                 color = colors.textSecondary,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -453,7 +453,7 @@ private fun GuideControlsRow(
                 strokeWidth = 2.dp,
             )
         }
-        LiveTvGlassButton(text = ds("Now"), onClick = onJumpToNow, contentDescription = "Jump to current time")
+        LiveTvGlassButton(text = ds("Now"), onClick = onJumpToNow, contentDescription = ds("Jump to current time"))
         LiveTvGlassButton(text = ds("Refresh"), onClick = onRefresh, enabled = !isLoading)
     }
 }
@@ -644,11 +644,12 @@ private fun ProgrammeTrack(
 ) {
     val colors = TorveDesktopThemeTokens.colors
     Box(Modifier.width(totalWidth).fillMaxHeight()) {
-        programmes.forEach { programme ->
+        com.torve.presentation.channels.guideProgrammeSlots(programmes).forEach { slot ->
+            val programme = slot.programme
             // Clip the programme block to the grid window so very-long shows
             // don't push a 20-hour cell out of frame.
-            val clippedStart = programme.startTime.coerceAtLeast(gridStartMs)
-            val clippedEnd = programme.endTime.coerceAtMost(gridEndMs)
+            val clippedStart = slot.startTime.coerceAtLeast(gridStartMs)
+            val clippedEnd = slot.endTime.coerceAtMost(gridEndMs)
             if (clippedEnd <= clippedStart) return@forEach
 
             val startMinutes = ((clippedStart - gridStartMs) / 60_000L).toInt()
@@ -656,11 +657,11 @@ private fun ProgrammeTrack(
             val xDp = (startMinutes * PIXELS_PER_MINUTE).dp
             val widthDp = (durationMinutes * PIXELS_PER_MINUTE).dp
 
-            val isLive = programme.startTime <= nowMs && programme.endTime > nowMs
-            val isPast = programme.endTime <= nowMs
-            val isFuture = programme.startTime > nowMs
+            val isLive = slot.startTime <= nowMs && slot.endTime > nowMs
+            val isPast = slot.endTime <= nowMs
+            val isFuture = slot.startTime > nowMs
             val container = when {
-                isLive -> colors.accentContainer
+                isLive -> colors.accent.copy(alpha = 0.20f)
                 isPast -> colors.fieldSurface
                 else -> colors.cardSurface
             }
@@ -670,6 +671,8 @@ private fun ProgrammeTrack(
             ProgrammeCell(
                 programme = programme,
                 xDp = xDp,
+                displayStart = slot.startTime,
+                displayEnd = slot.endTime,
                 widthDp = widthDp,
                 container = container,
                 contentColor = content,
@@ -697,6 +700,8 @@ private fun ProgrammeTrack(
 @Composable
 private fun ProgrammeCell(
     programme: EpgProgramme,
+    displayStart: Long = programme.startTime,
+    displayEnd: Long = programme.endTime,
     xDp: Dp,
     widthDp: Dp,
     container: Color,
@@ -748,7 +753,7 @@ private fun ProgrammeCell(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = formatTimeRange(programme.startTime, programme.endTime),
+                    text = formatTimeRange(displayStart, displayEnd),
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 10.sp,
                     color = contentColor.copy(alpha = 0.75f),
@@ -781,26 +786,26 @@ private fun ProgrammeCell(
             containerColor = colors.drawerSurface,
         ) {
             DropdownMenuItem(
-                text = { Text("▶  Play channel") },
+                text = { Text(ds("▶  Play channel")) },
                 onClick = { menuOpen = false; onPlayLive() },
             )
             if (isPast && canCatchup) {
                 DropdownMenuItem(
-                    text = { Text("⏮  Watch from start (catch-up)") },
+                    text = { Text(ds("⏮  Watch from start (catch-up)")) },
                     onClick = { menuOpen = false; onPlayFromStart() },
                 )
             }
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text(if (isFavorite) "★  Remove from favorites" else "☆  Add to favorites") },
+                text = { Text(if (isFavorite) ds("★  Remove from favorites") else ds("☆  Add to favorites")) },
                 onClick = { menuOpen = false; onToggleFavorite() },
             )
             if (isFuture) {
                 DropdownMenuItem(
                     text = {
                         Text(
-                            if (showReminderDot) "🔕  Cancel reminder"
-                            else "🔔  Set reminder",
+                            if (showReminderDot) ds("🔕  Cancel reminder")
+                            else ds("🔔  Set reminder"),
                         )
                     },
                     onClick = { menuOpen = false; onToggleReminder() },
@@ -830,17 +835,17 @@ private fun ProgrammeCell(
                     enabled = recordingStatus != com.torve.presentation.recording.RecordingSlotStatus.COMPLETED,
                 )
                 DropdownMenuItem(
-                    text = { Text("Record every future episode") },
+                    text = { Text(ds("Record every future episode")) },
                     onClick = { menuOpen = false; onRecordSeries() },
                 )
             }
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text("🔍  Find other airings") },
+                text = { Text(ds("🔍  Find other airings")) },
                 onClick = { menuOpen = false; onFindOtherAirings() },
             )
             DropdownMenuItem(
-                text = { Text("📋  Copy show info") },
+                text = { Text(ds("📋  Copy show info")) },
                 onClick = { menuOpen = false; onCopyInfo() },
             )
             // Read-only context - reminds the user what they're acting on.

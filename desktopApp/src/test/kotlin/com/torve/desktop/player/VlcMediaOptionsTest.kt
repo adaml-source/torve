@@ -6,6 +6,15 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class VlcMediaOptionsTest {
+    @Test
+    fun directRequestHeaderNamesAreCaseInsensitive() {
+        val options = VlcMediaOptions.mediaOptions(
+            requestHeaders = mapOf("referer" to "fixture", "USER-agent" to "desktop"),
+        )
+        assertEquals(listOf(":http-referrer=fixture", ":http-user-agent=desktop"),
+            options.filter { it.startsWith(":http-") })
+    }
+
 
     @Test
     fun `factoryArgs includes hardware decoding`() {

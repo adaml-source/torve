@@ -4,6 +4,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import com.torve.presentation.settings.AppLanguage
+import kotlinx.serialization.json.Json
+import java.util.Locale
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 
 /**
  * Central desktop string catalog.
@@ -21,8 +26,14 @@ import com.torve.presentation.settings.AppLanguage
  */
 class DesktopStrings internal constructor(
     private val translations: Map<String, String>,
+    private val locale: Locale = Locale.ENGLISH,
 ) {
-    operator fun get(key: String): String = translations[key] ?: key
+    private val sentences by lazy {
+        translations.mapNotNull { (key, value) -> DesktopUiSentence.create(key, value, locale) }
+            .sortedByDescending { it.anchor.length }
+    }
+    operator fun get(key: String): String = translations[key]
+        ?: sentences.firstNotNullOfOrNull { it.translate(key) } ?: key
 }
 
 val LocalDesktopStrings = compositionLocalOf { DesktopStrings(emptyMap()) }
@@ -31,8 +42,47 @@ val LocalDesktopStrings = compositionLocalOf { DesktopStrings(emptyMap()) }
 @ReadOnlyComposable
 fun ds(key: String): String = LocalDesktopStrings.current[key]
 
+@Composable
+fun Modifier.localizedDesktopDescription(key: String): Modifier {
+    val label = ds(key)
+    return semantics { contentDescription = label }
+}
+
+/** Native Swing/AWT controls share the current app language with Compose. */
+object DesktopNativeCopy {
+    @Volatile
+    var strings: DesktopStrings = DesktopStrings(emptyMap())
+}
+
+fun desktopUiText(key: String): String = DesktopNativeCopy.strings[key]
+
 fun desktopStringsFor(language: AppLanguage): DesktopStrings =
-    DesktopStrings(translationsFor(language))
+    DesktopStrings(translationsFor(language) + sharedDesktopCopy(language), Locale.forLanguageTag(language.code))
+
+// The same reviewed labels as phone and TV, including labels added after the
+// original desktop catalog. Only explicitly app-owned UI copy calls ds().
+private val sharedCopyByLanguage = mutableMapOf<AppLanguage, Map<String, String>>()
+
+private fun sharedDesktopCopy(language: AppLanguage): Map<String, String> =
+    synchronized(sharedCopyByLanguage) {
+        sharedCopyByLanguage.getOrPut(language) {
+            val code = when (language) {
+                AppLanguage.ENGLISH -> "en"
+                AppLanguage.GERMAN -> "de"
+                AppLanguage.SPANISH -> "es"
+                AppLanguage.FRENCH -> "fr"
+                AppLanguage.ITALIAN -> "it"
+                AppLanguage.PORTUGUESE -> "pt"
+                AppLanguage.TURKISH -> "tr"
+            }
+            DesktopStrings::class.java.getResourceAsStream("/localization/$code.json")?.use {
+                Json.decodeFromString<Map<String, String>>(it.reader(Charsets.UTF_8).readText())
+                    // An untranslated fallback must never replace an existing
+                    // desktop-specific translation for another language.
+                    .filter { (key, value) -> language == AppLanguage.ENGLISH || key != value }
+            }.orEmpty()
+        }
+    }
 
 private fun translationsFor(language: AppLanguage): Map<String, String> = when (language) {
     AppLanguage.ENGLISH -> emptyMap()

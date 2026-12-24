@@ -1,5 +1,6 @@
 package com.torve.desktop.ui.v2.detail
 
+import com.torve.desktop.search.desktopDefaultSeason
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import com.torve.desktop.ui.l10n.ds
@@ -151,12 +152,16 @@ fun V2DetailPage(
     canDownloadShows: Boolean = true,
     onToggleWatchlist: (MediaItem) -> Unit,
     onToggleFavorite: (MediaItem) -> Unit = {},
+    onTraktLists: (MediaItem) -> Unit = {},
+    onNotInterested: (MediaItem) -> Unit = {},
     onAddToLibrary: () -> Unit,
     onSelectSeason: (Int) -> Unit,
     onSelectEpisode: (Episode) -> Unit,
     onOpenRelated: (MediaItem) -> Unit,
     onOpenPerson: (Int) -> Unit,
     windowState: androidx.compose.ui.window.WindowState? = null,
+    librarySettings: com.torve.presentation.settings.SettingsUiState = com.torve.presentation.settings.SettingsUiState(),
+    onPlayLibrary: (DesktopLibraryPlayback, MediaItem, Int?, Int?) -> Unit = { _, _, _, _ -> },
 ) {
     val colors = TorveDesktopThemeTokens.colors
     val item = detailState.detailItem
@@ -198,6 +203,15 @@ fun V2DetailPage(
 
         // ── Backdrop extends behind ENTIRE page ──
         val backdrop = rememberCachedBitmap(movieBackdropUrl(item))
+        val emby = rememberDesktopEmby(item, librarySettings)
+        val jellyfin = rememberDesktopJellyfin(item, librarySettings)
+        val plexSeason = detailState.selectedSeason?.seasonNumber ?: detailState.selectedSeasonNumber ?: 1
+        val plexEpisodes = (detailState.selectedSeason ?: item.seasons.firstOrNull { it.seasonNumber == plexSeason })
+            ?.episodes.orEmpty().map { it.episodeNumber }
+        val plex = rememberDesktopPlex(item, librarySettings, plexSeason, plexEpisodes)
+        val libraryActions: @Composable (Int?, Int?) -> Unit = { season, episode ->
+            DesktopExternalLibraryActions(item, season, episode, emby, jellyfin, plex.takeIf { season == null || season == plexSeason }, librarySettings, onPlayLibrary)
+        }
 
         if (item.type == MediaType.MOVIE) {
             DesktopPremiumMovieDetailsPage(
@@ -223,6 +237,7 @@ fun V2DetailPage(
                 onOpenRelated = onOpenRelated,
                 onOpenPerson = onOpenPerson,
                 onTrailer = { trailerKey = it },
+                libraryActions = { libraryActions(null, null) },
             )
         } else {
             if (item.type == MediaType.SERIES) {
@@ -253,6 +268,11 @@ fun V2DetailPage(
                     onOpenRelated = onOpenRelated,
                     onOpenPerson = onOpenPerson,
                     onTrailer = { trailerKey = it },
+                    embyEpisodes = emby,
+                    jellyfinEpisodes = jellyfin,
+                    plex = plex,
+                    plexSeason = plexSeason,
+                    libraryActions = libraryActions,
                 )
             } else {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -591,7 +611,7 @@ fun V2DetailPage(
                                     if (episodes.isEmpty() && !detailState.isLoadingSeason) {
                                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                             Text(
-                                                text = "No episodes loaded for this season yet.",
+                                                text = ds("No episodes loaded for this season yet."),
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = colors.textSecondary,
                                             )
@@ -668,6 +688,14 @@ fun V2DetailPage(
         }
         }
 
+        var moreOpen by remember(item.id, item.type) { mutableStateOf(false) }
+        Box(Modifier.align(Alignment.TopEnd).padding(end = 82.dp, top = 26.dp).zIndex(21f)) {
+            com.torve.desktop.ui.components.TorveGhostButton(ds("More"), { moreOpen = true })
+            androidx.compose.material3.DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                androidx.compose.material3.DropdownMenuItem(text = { Text(ds("Trakt lists")) }, onClick = { moreOpen = false; onTraktLists(item) })
+                androidx.compose.material3.DropdownMenuItem(text = { Text(ds("Not interested")) }, onClick = { moreOpen = false; onNotInterested(item) })
+            }
+        }
         trailerKey?.let { key ->
             com.torve.desktop.ui.trailer.TrailerOverlay(
                 youtubeKey = key,
@@ -748,8 +776,8 @@ internal fun selectedTvEpisodeContext(
     if (item.type != MediaType.SERIES) return null
     val seasons = tvSeasonsWithLoadedSelection(item, detailState)
     val season = seasons.firstOrNull { it.seasonNumber == detailState.selectedSeasonNumber }
-        ?: seasons.firstOrNull { it.episodes.isNotEmpty() }
-        ?: seasons.firstOrNull()
+        ?: detailState.selectedSeason?.takeIf { detailState.selectedSeasonNumber == null }
+        ?: seasons.desktopDefaultSeason()
         ?: return null
     val episode = season.episodes.firstOrNull { it.episodeNumber == detailState.selectedEpisodeNumber }
         ?: season.episodes.firstOrNull()
@@ -827,6 +855,7 @@ private fun DesktopPremiumMovieDetailsPage(
     onOpenRelated: (MediaItem) -> Unit,
     onOpenPerson: (Int) -> Unit,
     onTrailer: (String) -> Unit,
+    libraryActions: @Composable () -> Unit,
 ) {
     val colors = TorveDesktopThemeTokens.colors
     val scrollState = rememberScrollState()
@@ -934,6 +963,7 @@ private fun DesktopPremiumMovieDetailsPage(
                     onAddToLibrary = onAddToLibrary,
                     onOpenPerson = onOpenPerson,
                     onTrailer = onTrailer,
+                    libraryActions = libraryActions,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .widthIn(max = heroTextMaxWidth),
@@ -1050,6 +1080,11 @@ private fun DesktopPremiumTvShowDetailsPage(
     onOpenRelated: (MediaItem) -> Unit,
     onOpenPerson: (Int) -> Unit,
     onTrailer: (String) -> Unit,
+    embyEpisodes: com.torve.data.integrations.EmbyAvailability?,
+    jellyfinEpisodes: com.torve.data.integrations.LibraryServerAvailability?,
+    plex: com.torve.data.integrations.PlexCatalogAvailability?,
+    plexSeason: Int,
+    libraryActions: @Composable (Int?, Int?) -> Unit,
 ) {
     val colors = TorveDesktopThemeTokens.colors
     val listState = rememberLazyListState()
@@ -1062,25 +1097,15 @@ private fun DesktopPremiumTvShowDetailsPage(
     val selectedSeason = selection?.season
         ?: detailState.selectedSeason
         ?: seasons.firstOrNull { it.seasonNumber == detailState.selectedSeasonNumber }
-        ?: seasons.firstOrNull()
+        ?: seasons.desktopDefaultSeason()
     val episodes = selectedSeason?.episodes.orEmpty()
     val reserveDockSpace = shouldReserveDesktopDockSpace(playerState)
 
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.shellBackground)) {
-        val showEpisodeHub = maxWidth >= 1180.dp
-        val hubWidth = when {
-            maxWidth >= 1500.dp -> 430.dp
-            maxWidth >= 1280.dp -> 400.dp
-            else -> 368.dp
-        }
         val leftInset = if (maxWidth >= 980.dp) 72.dp else 48.dp
         val contentEndInset = 56.dp
-        val heroMinHeight = (maxHeight * 0.66f).coerceAtLeast(540.dp)
-        val heroTextMaxWidth = if (showEpisodeHub) {
-            (maxWidth - leftInset - hubWidth - 184.dp).coerceIn(520.dp, 840.dp)
-        } else {
-            840.dp
-        }
+        val heroMinHeight = (maxHeight * 0.54f).coerceAtLeast(440.dp)
+        val heroTextMaxWidth = (maxWidth * 0.63f).coerceIn(580.dp, 900.dp)
         val bottomSpace = if (reserveDockSpace) 164.dp else 84.dp
 
         Box(Modifier.fillMaxSize().background(colors.shellBackground)) {
@@ -1120,21 +1145,6 @@ private fun DesktopPremiumTvShowDetailsPage(
                         ),
                     ),
             )
-            if (showEpisodeHub) {
-                Box(
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .fillMaxHeight()
-                        .width(hubWidth + 184.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                0.00f to Color.Transparent,
-                                0.52f to colors.shellBackground.copy(alpha = 0.52f),
-                                1.00f to colors.shellBackground.copy(alpha = 0.86f),
-                            ),
-                        ),
-                )
-            }
         }
 
         LazyColumn(
@@ -1147,7 +1157,7 @@ private fun DesktopPremiumTvShowDetailsPage(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = heroMinHeight)
-                        .padding(start = leftInset, top = 116.dp, end = contentEndInset, bottom = 42.dp),
+                        .padding(start = leftInset, top = 82.dp, end = contentEndInset, bottom = 24.dp),
                 ) {
                     DesktopTvHeroContentCluster(
                         item = item,
@@ -1171,39 +1181,89 @@ private fun DesktopPremiumTvShowDetailsPage(
                         onAddToLibrary = onAddToLibrary,
                         onOpenPerson = onOpenPerson,
                         onTrailer = onTrailer,
+                        libraryActions = { libraryActions(selection?.season?.seasonNumber, selection?.episode?.episodeNumber) },
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .widthIn(max = heroTextMaxWidth),
                     )
-                    if (showEpisodeHub) {
-                        EpisodeHubSideCard(
-                            item = item,
-                            selection = selection,
-                            canDownloadShows = canDownloadShows,
-                            onPlayEpisode = onPlayEpisode,
-                            onChooseEpisodeSource = onChooseEpisodeSource,
-                            onDownloadEpisode = onDownloadEpisode,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .width(hubWidth)
-                        )
-                    }
                 }
             }
 
-            if (!showEpisodeHub) {
-                item("episode-hub-inline") {
-                    EpisodeHubSideCard(
-                        item = item,
-                        selection = selection,
-                        canDownloadShows = canDownloadShows,
-                        onPlayEpisode = onPlayEpisode,
-                        onChooseEpisodeSource = onChooseEpisodeSource,
-                        onDownloadEpisode = onDownloadEpisode,
-                        modifier = Modifier
-                            .padding(start = leftInset, end = 56.dp, bottom = 28.dp)
-                            .fillMaxWidth(),
+            item("episodes-header") {
+                CinematicSectionHeader(
+                    title = ds("Episodes"),
+                    subtitle = "",
+                    modifier = Modifier.padding(start = leftInset, end = contentEndInset, bottom = 14.dp),
+                )
+            }
+
+            if (seasons.isNotEmpty()) {
+                item("season-selector") {
+                    PremiumSeasonSelector(
+                        seasons = seasons,
+                        selectedSeasonNumber = selectedSeason?.seasonNumber ?: detailState.selectedSeasonNumber,
+                        startPadding = leftInset,
+                        endPadding = contentEndInset,
+                        onSelectSeason = onSelectSeason,
                     )
+                    Spacer(Modifier.height(18.dp))
+                }
+            }
+
+            when {
+                detailState.isLoadingSeason && episodes.isEmpty() -> {
+                    item("episodes-loading") {
+                        Row(
+                            modifier = Modifier.padding(start = leftInset, end = contentEndInset, top = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), color = colors.accent, strokeWidth = 2.dp)
+                            Text(ds("Loading episodes"), color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+                selectedSeason != null && episodes.isEmpty() -> {
+                    item("episodes-empty") {
+                        Text(
+                            "No episodes are available for ${seasonDisplayName(selectedSeason)} yet.",
+                            modifier = Modifier.padding(start = leftInset, end = contentEndInset, top = 12.dp),
+                            color = Color.White.copy(alpha = 0.66f),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+                selectedSeason != null -> {
+                    items(
+                        items = episodes,
+                        key = { episode -> "${selectedSeason.seasonNumber}-${episode.episodeNumber}" },
+                    ) { episode ->
+                        PremiumEpisodeCard(
+                            item = item,
+                            seasonNumber = selectedSeason.seasonNumber,
+                            episode = episode,
+                            selected = selection?.season?.seasonNumber == selectedSeason.seasonNumber &&
+                                selection.episode.episodeNumber == episode.episodeNumber,
+                            canDownload = canDownloadShows,
+                            embyAvailable = embyEpisodes?.episodeStatus("s${selectedSeason.seasonNumber}e${episode.episodeNumber}"),
+                            jellyfinAvailable = jellyfinEpisodes?.contains("s${selectedSeason.seasonNumber}e${episode.episodeNumber}"),
+                            plexAvailable = plex?.episodeAvailability(episode.episodeNumber).takeIf { selectedSeason.seasonNumber == plexSeason },
+                            onSelect = { onSelectEpisode(episode) },
+                            onPlay = {
+                                onSelectEpisode(episode)
+                                onPlayEpisode(item, selectedSeason.seasonNumber, episode.episodeNumber)
+                            },
+                            onSources = {
+                                onSelectEpisode(episode)
+                                onChooseEpisodeSource(item, selectedSeason.seasonNumber, episode.episodeNumber)
+                            },
+                            onDownload = {
+                                onSelectEpisode(episode)
+                                onDownloadEpisode(item, selectedSeason.seasonNumber, episode.episodeNumber)
+                            },
+                            modifier = Modifier.padding(start = leftInset, end = contentEndInset, bottom = 12.dp),
+                        )
+                    }
                 }
             }
 
@@ -1233,77 +1293,12 @@ private fun DesktopPremiumTvShowDetailsPage(
                 }
             }
 
-            item("episodes-header") {
-                CinematicSectionHeader(
-                    title = "Episodes",
-                    subtitle = "Choose a season, select an episode, then play, source, or download that exact episode.",
-                    modifier = Modifier.padding(start = leftInset, end = contentEndInset, bottom = 14.dp),
-                )
-            }
-
-            if (seasons.isNotEmpty()) {
-                item("season-selector") {
-                    PremiumSeasonSelector(
-                        seasons = seasons,
-                        selectedSeasonNumber = selectedSeason?.seasonNumber ?: detailState.selectedSeasonNumber,
-                        startPadding = leftInset,
-                        endPadding = contentEndInset,
-                        onSelectSeason = onSelectSeason,
-                    )
-                    Spacer(Modifier.height(18.dp))
-                }
-            }
-
-            when {
-                detailState.isLoadingSeason && episodes.isEmpty() -> {
-                    item("episodes-loading") {
-                        Row(
-                            modifier = Modifier.padding(start = leftInset, end = contentEndInset, top = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(22.dp), color = colors.accent, strokeWidth = 2.dp)
-                            Text("Loading episodes", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-                selectedSeason != null && episodes.isEmpty() -> {
-                    item("episodes-empty") {
-                        Text(
-                            "No episodes are available for ${seasonDisplayName(selectedSeason)} yet.",
-                            modifier = Modifier.padding(start = leftInset, end = contentEndInset, top = 12.dp),
-                            color = Color.White.copy(alpha = 0.66f),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-                selectedSeason != null -> {
-                    items(
-                        items = episodes,
-                        key = { episode -> "${selectedSeason.seasonNumber}-${episode.episodeNumber}" },
-                    ) { episode ->
-                        PremiumEpisodeCard(
-                            item = item,
-                            seasonNumber = selectedSeason.seasonNumber,
-                            episode = episode,
-                            selected = selection?.season?.seasonNumber == selectedSeason.seasonNumber &&
-                                selection.episode.episodeNumber == episode.episodeNumber,
-                            canDownload = canDownloadShows,
-                            onSelect = { onSelectEpisode(episode) },
-                            onPlay = {
-                                onSelectEpisode(episode)
-                                onPlayEpisode(item, selectedSeason.seasonNumber, episode.episodeNumber)
-                            },
-                            onSources = {
-                                onSelectEpisode(episode)
-                                onChooseEpisodeSource(item, selectedSeason.seasonNumber, episode.episodeNumber)
-                            },
-                            onDownload = {
-                                onSelectEpisode(episode)
-                                onDownloadEpisode(item, selectedSeason.seasonNumber, episode.episodeNumber)
-                            },
-                            modifier = Modifier.padding(start = leftInset, end = contentEndInset, bottom = 12.dp),
-                        )
+            item("episode-metadata") {
+                val rows = remember(item, selection) { episodeHubInfoRows(item, selection) }
+                if (rows.isNotEmpty()) {
+                    Column(Modifier.padding(start = leftInset, end = contentEndInset, top = 14.dp)) {
+                        Text(ds("Details"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        rows.forEach { MetadataInfoRow(it) }
                     }
                 }
             }
@@ -1375,51 +1370,16 @@ private fun DesktopTvHeroContentCluster(
     onAddToLibrary: () -> Unit,
     onOpenPerson: (Int) -> Unit,
     onTrailer: (String) -> Unit,
+    libraryActions: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = TorveDesktopThemeTokens.colors
     val logo = rememberCachedBitmap(item.logoUrl)
-    val playLabel = selection?.let { "Watch now · ${tvEpisodeShortLabel(it)}" } ?: "Choose episode"
+    val playLabel = if (selection != null) ds("Watch now") + " · " + tvEpisodeShortLabel(selection) else ds("Choose episode")
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(13.dp),
     ) {
-        Surface(
-            color = colors.accent.copy(alpha = 0.16f),
-            shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.38f)),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Filled.Theaters, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
-                Text(tvShowLabel, color = colors.accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-            }
-        }
-
-        val seasonCount = item.seasons.size.takeIf { it > 0 }?.let { count ->
-            if (count == 1) "1 season" else "$count seasons"
-        }
-        val metadata = listOfNotNull(
-            item.year?.toString(),
-            item.genres.take(3).joinToString(", ") { it.name }.takeIf { it.isNotBlank() },
-            item.status?.takeIf { it.isNotBlank() },
-            seasonCount,
-        )
-        if (metadata.isNotEmpty()) {
-            Text(
-                text = metadata.joinToString("  \u2022  "),
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.72f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        MovieRatingSourceChips(item = item)
-
         Box(Modifier.heightIn(min = 82.dp).fillMaxWidth(), contentAlignment = Alignment.BottomStart) {
             if (logo != null) {
                 Image(
@@ -1441,16 +1401,35 @@ private fun DesktopTvHeroContentCluster(
             }
         }
 
+        val seasonCount = item.seasons.count { it.seasonNumber > 0 }.takeIf { it > 0 }?.let { count ->
+            if (count == 1) "1 season" else "$count seasons"
+        }
+        val metadata = listOfNotNull(
+            item.year?.toString() ?: tvShowLabel,
+            item.genres.take(3).joinToString(", ") { it.name }.takeIf { it.isNotBlank() },
+            item.status?.takeIf { it.isNotBlank() },
+            seasonCount,
+        )
+        if (metadata.isNotEmpty()) {
+            Text(
+                text = metadata.joinToString("  \u2022  "),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        MovieRatingSourceChips(item = item)
+
         item.overview?.takeIf { it.isNotBlank() }?.let { overview ->
             DetailSummary(overview = overview, colors = colors)
         }
 
-        TvSelectedEpisodeChip(label = willPlayLabel, selection = selection)
-
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             CinematicIconActionButton(
                 text = playLabel,
-                contentDescription = "Play selected episode",
+                contentDescription = ds("Play selected episode"),
                 icon = Icons.Filled.PlayArrow,
                 primary = true,
                 enabled = selection != null,
@@ -1463,14 +1442,14 @@ private fun DesktopTvHeroContentCluster(
                 ?.let { key ->
                     CinematicIconActionButton(
                         text = ds("Trailer"),
-                        contentDescription = "Play trailer",
+                        contentDescription = ds("Play trailer"),
                         icon = Icons.Filled.Theaters,
                         onClick = { onTrailer(key) },
                     )
                 }
             CinematicIconActionButton(
                 text = ds("Sources"),
-                contentDescription = "Choose sources for selected episode",
+                contentDescription = ds("Choose sources for selected episode"),
                 icon = Icons.Filled.Info,
                 enabled = selection != null,
                 onClick = {
@@ -1479,7 +1458,7 @@ private fun DesktopTvHeroContentCluster(
             )
             CinematicIconActionButton(
                 text = ds("Download"),
-                contentDescription = "Download selected episode",
+                contentDescription = ds("Download selected episode"),
                 icon = Icons.Filled.Download,
                 enabled = canDownloadShows && selection != null,
                 onClick = {
@@ -1489,7 +1468,7 @@ private fun DesktopTvHeroContentCluster(
             mediaLifecycleActionLabel(detailState, item)?.let { label ->
                 CinematicIconActionButton(
                     text = label,
-                    contentDescription = "Add selected season to the permanent library",
+                    contentDescription = ds("Add selected season to the permanent library"),
                     icon = Icons.Filled.LibraryAdd,
                     enabled = detailState.mediaLifecycleStatus?.canRequest == true && !detailState.isLoadingMediaLifecycle,
                     onClick = onAddToLibrary,
@@ -1509,6 +1488,9 @@ private fun DesktopTvHeroContentCluster(
                 onClick = { onToggleFavorite(item) },
             )
         }
+        TvSelectedEpisodeChip(label = willPlayLabel, selection = selection)
+        libraryActions()
+
         MediaLifecycleFeedback(detailState)
 
         item.director?.takeIf { it.isNotBlank() }?.let { creator ->
@@ -1583,116 +1565,8 @@ private fun TvCreatorMiniCredit(
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text("Created by", color = Color.White.copy(alpha = 0.52f), style = MaterialTheme.typography.labelSmall)
+            Text(ds("Created by"), color = Color.White.copy(alpha = 0.52f), style = MaterialTheme.typography.labelSmall)
             Text(creator, color = if (personId != null) colors.accent else Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun EpisodeHubSideCard(
-    item: MediaItem,
-    selection: TvEpisodeSelection?,
-    canDownloadShows: Boolean,
-    onPlayEpisode: (MediaItem, Int, Int) -> Unit,
-    onChooseEpisodeSource: (MediaItem, Int, Int) -> Unit,
-    onDownloadEpisode: (MediaItem, Int, Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = TorveDesktopThemeTokens.colors
-    val rows = remember(item, selection) { episodeHubInfoRows(item, selection) }
-    Surface(
-        modifier = modifier.shadow(34.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp)),
-        color = Color(0xFF07101D).copy(alpha = 0.70f),
-        shape = RoundedCornerShape(28.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-    ) {
-        Box(
-            modifier = Modifier.background(
-                Brush.verticalGradient(
-                    0.00f to Color.White.copy(alpha = 0.08f),
-                    0.20f to Color(0xFFFFC857).copy(alpha = 0.04f),
-                    1.00f to Color.Black.copy(alpha = 0.14f),
-                ),
-            ),
-        ) {
-            Box(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .padding(horizontal = 24.dp)
-                    .background(Color.White.copy(alpha = 0.18f)),
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(11.dp),
-            ) {
-                Text("Episode hub", color = colors.accent, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                selection?.let {
-                    Text(
-                        "Selected: ${tvEpisodeShortLabel(it)}",
-                        color = Color.White.copy(alpha = 0.95f),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        it.episode.name.ifBlank { "Episode ${it.episode.episodeNumber}" },
-                        color = Color.White.copy(alpha = 0.72f),
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } ?: Text(
-                    "Choose an episode to enable play, sources, and download.",
-                    color = Color.White.copy(alpha = 0.68f),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CinematicIconActionButton(
-                        text = "Play Episode",
-                        contentDescription = "Play selected episode",
-                        icon = Icons.Filled.PlayArrow,
-                        primary = true,
-                        enabled = selection != null,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            selection?.let { onPlayEpisode(item, it.season.seasonNumber, it.episode.episodeNumber) }
-                        },
-                    )
-                    CinematicIconActionButton(
-                        text = "Sources",
-                        contentDescription = "Choose sources for selected episode",
-                        icon = Icons.Filled.Info,
-                        enabled = selection != null,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            selection?.let { onChooseEpisodeSource(item, it.season.seasonNumber, it.episode.episodeNumber) }
-                        },
-                    )
-                    CinematicIconActionButton(
-                        text = "Download",
-                        contentDescription = "Download selected episode",
-                        icon = Icons.Filled.Download,
-                        enabled = canDownloadShows && selection != null,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            selection?.let { onDownloadEpisode(item, it.season.seasonNumber, it.episode.episodeNumber) }
-                        },
-                    )
-                }
-
-                rows.forEachIndexed { index, row ->
-                    MetadataInfoRow(row)
-                    if (index < rows.lastIndex) {
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
-                    }
-                }
-            }
         }
     }
 }
@@ -1775,6 +1649,9 @@ private fun PremiumEpisodeCard(
     episode: Episode,
     selected: Boolean,
     canDownload: Boolean,
+    embyAvailable: Boolean? = null,
+    jellyfinAvailable: Boolean? = null,
+    plexAvailable: Boolean? = null,
     onSelect: () -> Unit,
     onPlay: () -> Unit,
     onSources: () -> Unit,
@@ -1798,7 +1675,7 @@ private fun PremiumEpisodeCard(
     val still = rememberCachedBitmap(
         if (item.isContentPlaceholder || item.isStubDetail) null else episode.stillUrl ?: movieBackdropUrl(item),
     )
-    val episodeRatings = item.ratings.withFallbackTmdbScore(episode.rating)
+    val episodeRatings = episode.rating.takeIf { it > 0.0 }?.let { com.torve.domain.model.MediaRatings(tmdbScore = it.toFloat()) }
     val episodeLabel = "S$seasonNumber E${episode.episodeNumber}"
     Surface(
         modifier = modifier
@@ -1849,6 +1726,9 @@ private fun PremiumEpisodeCard(
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(episodeLabel, color = colors.accent.copy(alpha = 0.92f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                if (embyAvailable != null) DesktopLibraryBadge(embyAvailable, "Emby")
+                if (jellyfinAvailable != null) DesktopLibraryBadge(jellyfinAvailable, "Jellyfin")
+                if (plexAvailable != null) DesktopLibraryBadge(plexAvailable, "Plex")
                 Text(
                     episode.name.ifBlank { "Episode ${episode.episodeNumber}" },
                     style = MaterialTheme.typography.titleMedium,
@@ -1926,6 +1806,7 @@ private fun DesktopMovieHeroContentCluster(
     onAddToLibrary: () -> Unit,
     onOpenPerson: (Int) -> Unit,
     onTrailer: (String) -> Unit,
+    libraryActions: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = TorveDesktopThemeTokens.colors
@@ -1945,7 +1826,7 @@ private fun DesktopMovieHeroContentCluster(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Filled.Movie, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
-                Text("Movie", color = colors.accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Text(ds("Movie"), color = colors.accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -1991,10 +1872,11 @@ private fun DesktopMovieHeroContentCluster(
             DetailSummary(overview = overview, colors = colors)
         }
 
+        libraryActions()
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             CinematicIconActionButton(
                 text = "Watch now",
-                contentDescription = "Play movie",
+                contentDescription = ds("Play movie"),
                 icon = Icons.Filled.PlayArrow,
                 primary = true,
                 onClick = { onPlay(item) },
@@ -2004,20 +1886,20 @@ private fun DesktopMovieHeroContentCluster(
                 ?.let { key ->
                 CinematicIconActionButton(
                     text = ds("Trailer"),
-                    contentDescription = "Play trailer",
+                    contentDescription = ds("Play trailer"),
                     icon = Icons.Filled.Theaters,
                     onClick = { onTrailer(key) },
                 )
                 }
             CinematicIconActionButton(
                 text = ds("Sources"),
-                contentDescription = "Choose sources",
+                contentDescription = ds("Choose sources"),
                 icon = Icons.Filled.Info,
                 onClick = { onChooseSource(item) },
             )
             CinematicIconActionButton(
                 text = ds("Download"),
-                contentDescription = "Download movie",
+                contentDescription = ds("Download movie"),
                 icon = Icons.Filled.Download,
                 enabled = canDownloadMovies,
                 onClick = { onDownloadMovie(item) },
@@ -2025,7 +1907,7 @@ private fun DesktopMovieHeroContentCluster(
             mediaLifecycleActionLabel(detailState, item)?.let { label ->
                 CinematicIconActionButton(
                     text = label,
-                    contentDescription = "Add movie to the permanent library",
+                    contentDescription = ds("Add movie to the permanent library"),
                     icon = Icons.Filled.LibraryAdd,
                     enabled = detailState.mediaLifecycleStatus?.canRequest == true && !detailState.isLoadingMediaLifecycle,
                     onClick = onAddToLibrary,
@@ -2318,7 +2200,7 @@ private fun DirectorMiniCredit(
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text("Directed by", color = Color.White.copy(alpha = 0.52f), style = MaterialTheme.typography.labelSmall)
+            Text(ds("Directed by"), color = Color.White.copy(alpha = 0.52f), style = MaterialTheme.typography.labelSmall)
             Text(director, color = if (directorId != null) colors.accent else Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -2364,7 +2246,7 @@ private fun MovieDetailsSideCard(
                     .padding(horizontal = 22.dp, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp),
             ) {
-                Text("Movie details", color = colors.accent, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(ds("Movie details"), color = colors.accent, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 rows.forEachIndexed { index, row ->
                     MetadataInfoRow(row)
                     if (index < rows.lastIndex || ratingChips.isNotEmpty()) {
@@ -2375,7 +2257,7 @@ private fun MovieDetailsSideCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.Top) {
                         Icon(Icons.Filled.Star, contentDescription = null, tint = colors.accent.copy(alpha = 0.86f), modifier = Modifier.size(18.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Text("Rating", color = Color.White.copy(alpha = 0.50f), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                            Text(ds("Rating"), color = Color.White.copy(alpha = 0.50f), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 ratingChips.forEach { RatingSourceChip(it) }
                             }
@@ -2412,12 +2294,12 @@ private fun MiniRecommendationRail(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("You might also like", color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(ds("You might also like"), color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             if (hasOverflow) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     DetailRailScrollButton(
                         icon = Icons.Filled.ChevronLeft,
-                        contentDescription = "Scroll recommendations left",
+                        contentDescription = ds("Scroll recommendations left"),
                         enabled = canScrollBackward,
                         size = 28.dp,
                         onClick = {
@@ -2429,7 +2311,7 @@ private fun MiniRecommendationRail(
                     )
                     DetailRailScrollButton(
                         icon = Icons.Filled.ChevronRight,
-                        contentDescription = "Scroll recommendations right",
+                        contentDescription = ds("Scroll recommendations right"),
                         enabled = canScrollForward,
                         size = 28.dp,
                         onClick = {
@@ -3027,7 +2909,7 @@ private fun CinematicDetailSidePanel(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                if (item.type == MediaType.SERIES) "Episode hub" else "Movie details",
+                if (item.type == MediaType.SERIES) ds("Episode hub") else ds("Movie details"),
                 color = colors.accent,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
@@ -3076,7 +2958,7 @@ private fun CinematicInfoLine(label: String, value: String) {
 private fun CinematicSectionHeader(title: String, subtitle: String, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(title, color = Color.White.copy(alpha = 0.96f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(subtitle, color = Color.White.copy(alpha = 0.62f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (subtitle.isNotBlank()) Text(subtitle, color = Color.White.copy(alpha = 0.62f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -3121,7 +3003,7 @@ private fun CinematicEpisodeCard(
 ) {
     val colors = TorveDesktopThemeTokens.colors
     val still = rememberCachedBitmap(episode.stillUrl)
-    val episodeRatings = item.ratings.withFallbackTmdbScore(episode.rating)
+    val episodeRatings = episode.rating.takeIf { it > 0.0 }?.let { com.torve.domain.model.MediaRatings(tmdbScore = it.toFloat()) }
     Surface(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onSelect),

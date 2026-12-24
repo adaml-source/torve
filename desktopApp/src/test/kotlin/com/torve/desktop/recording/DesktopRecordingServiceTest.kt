@@ -28,6 +28,71 @@ import kotlin.test.assertTrue
  * service's `openConnection` seam.
  */
 class DesktopRecordingServiceTest {
+    @Test
+    fun manifestIsNeverCommittedEvenWithFragmentedReadsAndOpaqueUrls() = runBlocking {
+        val prefixes = listOf("", "\uFEFF \r\n") + (248..257).map { " ".repeat(it) } +
+            listOf(" ".repeat(254) + "\uFEFF", " ".repeat(255) + "\u2003")
+        val copied = mutableListOf<Int>()
+        for ((index, prefix) in prefixes.withIndex()) {
+            val root = tmpDir("torve-manifest")
+            val storage = tmpDir("repo")
+            val repo = FileBackedRecordingRepository(storage)
+            val payload = (prefix + "#EXTM3U\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n").encodeToByteArray()
+            val service = DesktopRecordingService(
+                scheduler = RecordingScheduler(repo, nowMs = { 1000L }),
+                repository = repo,
+                allowlist = DownloadFolderAllowlist { listOf(root) },
+                recordingsRootProvider = { root },
+                nowMs = { 1000L },
+                openConnection = {
+                    object : RecordingHttpStream {
+                        override val input = object : ByteArrayInputStream(payload) {
+                            override fun read(dst: ByteArray, off: Int, len: Int) =
+                                super.read(dst, off, minOf(1, len))
+                        }
+                        override fun disconnect() = Unit
+                    }
+                },
+            )
+            val rec = mkRecording("manifest-$index", 1000L, 4000L)
+            repo.upsert(rec)
+            if (index % 2 == 0) service.runNow(rec) else service.tick()
+            val result = waitFor(repo, rec.id) { it.status in setOf(RecordingStatus.COMPLETED, RecordingStatus.FAILED) }
+            if (result.status == RecordingStatus.COMPLETED) {
+                copied += prefix.encodeToByteArray().size
+                continue
+            }
+            assertEquals(RecordingStatus.FAILED, result.status)
+            assertEquals(RecordingFailureReason.UPSTREAM_REJECTED, result.failureReason)
+            assertTrue(result.failureMessage.orEmpty().contains("HLS"))
+            assertEquals(RecordingStatus.FAILED, FileBackedRecordingRepository(storage).get(rec.id)?.status)
+            assertTrue(com.torve.desktop.ui.v2.recording.recordingFailureNotification(result).contains("MPEG-TS"))
+            assertTrue(root.walkTopDown().none { it.isFile && it.length() > 0 && it.extension == "ts" })
+        }
+        assertTrue(copied.isEmpty(), "Manifest marked completed after these padding byte counts: $copied")
+    }
+
+    @Test
+    fun splitPrefixThatIsNotAManifestIsCopiedIntact() = runBlocking {
+        val root = tmpDir("torve-recordings")
+        val repo = FileBackedRecordingRepository(tmpDir("repo"))
+        val payload = (" ".repeat(250) + "#EXTM3X").encodeToByteArray() + ByteArray(512) { it.toByte() }
+        val service = DesktopRecordingService(
+            scheduler = RecordingScheduler(repo, nowMs = { 1000L }),
+            repository = repo,
+            allowlist = DownloadFolderAllowlist { listOf(root) },
+            recordingsRootProvider = { root },
+            nowMs = { 1000L },
+            openConnection = { fakeStream(payload) },
+        )
+        val rec = mkRecording("split-prefix", 1000L, 4000L)
+        repo.upsert(rec)
+        service.runNow(rec)
+        val result = waitFor(repo, rec.id) { it.status in setOf(RecordingStatus.COMPLETED, RecordingStatus.FAILED) }
+        assertEquals(RecordingStatus.COMPLETED, result.status)
+        assertTrue(payload.contentEquals(File(result.filePath!!).readBytes()))
+    }
+
 
     private val tempDirs: MutableList<File> = mutableListOf()
 
@@ -96,6 +161,7 @@ class DesktopRecordingServiceTest {
         assertTrue(on.exists())
         assertTrue(on.canonicalPath.startsWith(root.canonicalPath))
         assertEquals(payload.size, on.length().toInt())
+        assertTrue(payload.contentEquals(on.readBytes()))
         val sidecar = File(on.parentFile, on.nameWithoutExtension + ".json")
         assertTrue(sidecar.exists(), "recording metadata sidecar should be written")
         assertTrue(!sidecar.readText().contains(rec.streamUrl), "sidecar must not expose stream URLs")

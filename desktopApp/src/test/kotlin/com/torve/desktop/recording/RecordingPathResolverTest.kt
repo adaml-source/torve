@@ -12,6 +12,15 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class RecordingPathResolverTest {
+    @Test
+    fun recordingPlaybackUriRetainsTheDriveAndEscapesFileName() {
+        val target = File(tempRoot("recording"), "Fixture #1 50%.ts")
+        val uri = java.net.URI(RecordingPathResolver.playbackUri(target.absolutePath))
+        assertEquals("file", uri.scheme)
+        assertTrue(uri.toASCIIString().startsWith("file:///"))
+        assertEquals(target.toPath(), java.nio.file.Paths.get(uri))
+    }
+
 
     private val tempDirs = mutableListOf<File>()
 

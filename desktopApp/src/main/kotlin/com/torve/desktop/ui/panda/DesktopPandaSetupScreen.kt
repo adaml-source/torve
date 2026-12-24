@@ -78,6 +78,7 @@ fun DesktopPandaSetupScreen(
     onComplete: () -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
+    LaunchedEffect(viewModel) { viewModel.openSetup() }
 
     // Close wizard automatically once the addon is installed and the user clicks done
     LaunchedEffect(state.addonInstalled) {
@@ -132,7 +133,10 @@ fun DesktopPandaSetupScreen(
         when (state.currentStep) {
             PandaSetupStep.SETUP_TYPE -> SetupTypeStep(state, viewModel)
             PandaSetupStep.PROVIDER -> ProviderStep(state, viewModel)
-            PandaSetupStep.AUTH -> AuthStep(state, viewModel)
+            PandaSetupStep.AUTH -> {
+                TorvePrimaryButton(text = ds("Usenet only"), onClick = { viewModel.selectSetupMode(PandaSetupMode.USENET_ONLY) })
+                AuthStep(state, viewModel)
+            }
             PandaSetupStep.SOURCES -> SourcesStep(state, viewModel)
             PandaSetupStep.USENET -> UsenetStep(state, viewModel)
             PandaSetupStep.QUALITY -> QualityStep(state, viewModel)
@@ -148,7 +152,7 @@ fun DesktopPandaSetupScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (state.currentStep == PandaSetupStep.SETUP_TYPE) {
+            if (state.currentStep == PandaSetupStep.AUTH) {
                 TorveGhostButton(text = ds("Close"), onClick = onBack)
             } else {
                 TorveGhostButton(text = ds("Back"), onClick = { viewModel.previousStep() })

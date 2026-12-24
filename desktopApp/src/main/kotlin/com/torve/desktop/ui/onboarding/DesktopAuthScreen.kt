@@ -1,11 +1,14 @@
 package com.torve.desktop.ui.onboarding
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -15,11 +18,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -44,7 +52,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.torve.presentation.pairing.TvPairingSignInViewModel
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,6 +67,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -61,6 +78,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -108,51 +126,72 @@ fun DesktopPremiumAuthScreen(
     releaseInfo: DesktopReleaseInfo,
     onExit: () -> Unit,
 ) {
+    var showEmail by remember { mutableStateOf(false) }
+    val navigate: () -> Unit = {
+        if (showEmail) {
+            authController.updatePassword("")
+            showEmail = false
+        } else onExit()
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF03070E))
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.Escape) {
-                    onExit()
+                    navigate()
                     true
                 } else {
                     false
                 }
             },
     ) {
-        TorveAuthBackground(modifier = Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().background(Color(0xFF0E1014)))
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val scale = minOf(maxWidth.value / 1920f, maxHeight.value / 1080f)
                 .coerceIn(0.68f, 1.0f)
             val showHero = maxWidth.value >= 1180f
+            val compact = maxHeight < 610.dp
+            val footerHeight = with(LocalDensity.current) { footerLineHeight(scale).toDp() * 2 + 16.dp }
+            if (showHero) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(.56f)) {
+                    Image(painterResource("spring-scene.png"), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0.65f to Color.Transparent, 1f to Color(0xFF0E1014))))
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.54f to Color.Transparent, 1f to Color(0xFF0E1014))))
+                    Column(Modifier.align(Alignment.BottomStart).padding(start = 54.dp, bottom = 98.dp)) {
+                        Text(ds("Pick up where you left off"), color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(18.dp))
+                        val uri = androidx.compose.ui.platform.LocalUriHandler.current
+                        androidx.compose.material3.TextButton(onClick = { uri.openUri("https://torve.app/credits.html#spring") }) {
+                            Text("Spring · Blender Studio · CC BY 4.0", color = Color.LightGray)
+                        }
+                    }
+                }
+            }
             var entryMode by remember { mutableStateOf(AuthEntryMode.SIGN_IN) }
             val isBusy = authState.phase == DesktopAuthPhase.LOADING ||
                 authState.phase == DesktopAuthPhase.RESTORING_SESSION
 
-            if (showHero) {
-                LeftHero(
-                    scale = scale,
-                    modifier = Modifier
-                        .offset(x = scaledDp(118f, scale), y = scaledDp(190f, scale))
-                        .size(width = scaledDp(720f, scale), height = scaledDp(790f, scale)),
-                )
-
+            if (!showEmail) {
+                DesktopAccountEntry(authController, isBusy, scale, compact = compact, onEmail = {
+                    entryMode = it
+                    showEmail = true
+                }, modifier = Modifier.align(if (showHero) Alignment.CenterEnd else Alignment.Center)
+                    .padding(horizontal = if (showHero) maxWidth * 0.1f else 24.dp, vertical = maxOf(48.dp, footerHeight)))
+                ExitButton(onClick = navigate, back = false, modifier = Modifier.align(Alignment.TopEnd).padding(12.dp))
+            } else if (showHero) {
+                val compactForm = maxHeight - footerHeight < 610.dp
                 AuthCardContent(
                     authState = authState,
                     authController = authController,
                     entryMode = entryMode,
                     onChangeMode = { entryMode = it },
                     isBusy = isBusy,
-                    onExit = onExit,
+                    onExit = navigate,
                     scale = scale,
-                    modifier = Modifier
-                        .offset(x = scaledDp(955f, scale), y = scaledDp(100f, scale))
-                        .size(
-                            width = scaledDp(740f, scale),
-                            height = scaledDp(if (entryMode == AuthEntryMode.REGISTER) 880f else 830f, scale),
-                        ),
+                    compact = compactForm,
+                    modifier = Modifier.wideAuthCard(scale, footerHeight, compactForm, entryMode == AuthEntryMode.REGISTER),
                 )
             } else {
                 AuthCardContent(
@@ -161,11 +200,12 @@ fun DesktopPremiumAuthScreen(
                     entryMode = entryMode,
                     onChangeMode = { entryMode = it },
                     isBusy = isBusy,
-                    onExit = onExit,
+                    onExit = navigate,
                     scale = scale,
+                    compact = compact,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(horizontal = scaledDp(24f, scale))
+                        .padding(start = scaledDp(24f, scale), end = scaledDp(24f, scale), bottom = maxOf(52.dp, footerHeight))
                         .size(
                             width = scaledDp(740f, scale),
                             height = scaledDp(if (entryMode == AuthEntryMode.REGISTER) 880f else 830f, scale),
@@ -178,6 +218,87 @@ fun DesktopPremiumAuthScreen(
                 scale = scale,
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+    }
+}
+
+// Padding constrains the scroll viewport. An offset would place part of it behind the footer.
+internal fun Modifier.wideAuthCard(scale: Float, footerHeight: Dp, compact: Boolean, register: Boolean) =
+    padding(
+        start = scaledDp(955f, scale),
+        top = if (compact) 16.dp else scaledDp(100f, scale),
+        bottom = footerHeight,
+    ).size(
+        width = scaledDp(740f, scale),
+        height = scaledDp(if (register) 880f else 830f, scale),
+    )
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DesktopAccountEntry(
+    auth: DesktopAuthController, busy: Boolean, scale: Float, compact: Boolean, onEmail: (AuthEntryMode) -> Unit, modifier: Modifier,
+) {
+    val methods by androidx.compose.runtime.produceState(initialValue = emptyList<String>(), auth) { value = auth.providers() }
+    val pairing = auth.pairing
+    val current = pairing?.state?.collectAsState()?.value
+    var method by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf(false) }
+    val browser = androidx.compose.ui.platform.LocalUriHandler.current
+    LaunchedEffect(method) { if (method != null) pairing?.start() }
+    DisposableEffect(pairing) { onDispose { pairing?.cancel() } }
+    LaunchedEffect(current, method) {
+        val provider = method ?: return@LaunchedEffect
+        when (current) {
+            is TvPairingSignInViewModel.State.Active -> {
+                val url = pairing?.browserAddress(provider)
+                if (url == null || runCatching { browser.openUri(url) }.isFailure) {
+                    error = true; method = null; pairing?.cancel()
+                }
+            }
+            is TvPairingSignInViewModel.State.SignedIn -> {
+                method = null
+                auth.retrySessionRestore()
+            }
+            is TvPairingSignInViewModel.State.Error, TvPairingSignInViewModel.State.Expired -> {
+                error = true; method = null
+            }
+            else -> Unit
+        }
+    }
+    val actionHeight = if (compact) 48.dp else 54.dp
+    Column(modifier.width(scaledDp(520f, scale)).verticalScroll(rememberScrollState()).padding(vertical = if (compact) 4.dp else 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(if (compact) 6.dp else 14.dp)) {
+        Image(painterResource("torve_wordmark.png"), "Torve", Modifier.width(scaledDp(240f, scale)).height(if (compact) 48.dp else 84.dp))
+        Text(ds("Sign in"), color = Color.White, style = MaterialTheme.typography.headlineMedium)
+        if (error) Text("Couldn’t finish sign-in. Try again or use email.", color = Color.White)
+        if (method != null) {
+            Text("Confirm the matching code in your browser.", color = Color.White)
+            Text((current as? TvPairingSignInViewModel.State.Active)?.code.orEmpty(), color = Color.White,
+                style = MaterialTheme.typography.headlineMedium)
+            androidx.compose.material3.TextButton(onClick = { pairing?.cancel(); method = null }) { Text("Cancel") }
+        } else {
+            methods.forEach { provider ->
+                androidx.compose.material3.Button(onClick = { method = provider; error = false }, enabled = !busy,
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+                    modifier = Modifier.fillMaxWidth().height(actionHeight)) {
+                    Image(painterResource("signin_$provider.png"), null, Modifier.size(if (provider == "apple") 30.dp else 20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(if (provider == "apple") "Continue with Apple" else "Continue with Google")
+                }
+            }
+            androidx.compose.material3.Button(onClick = { onEmail(AuthEntryMode.SIGN_IN) }, enabled = !busy,
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xffffca54), contentColor = Color.Black),
+                modifier = Modifier.fillMaxWidth().height(actionHeight)) { Text(ds("Continue with email")) }
+            androidx.compose.material3.OutlinedButton(onClick = { onEmail(AuthEntryMode.REGISTER) }, enabled = !busy,
+                modifier = Modifier.fillMaxWidth().height(actionHeight)) { Text(ds("Create account"), color = Color.White) }
+            FlowRow(horizontalArrangement = Arrangement.Center) {
+                for ((label, page) in listOf("Privacy policy" to "privacy", "Terms of use" to "terms")) {
+                    androidx.compose.material3.TextButton(onClick = { runCatching { browser.openUri("https://www.torve.app/$page.html") } }) {
+                        Text(ds(label), color = Color.LightGray)
+                    }
+                }
+            }
         }
     }
 }
@@ -246,7 +367,7 @@ private fun LeftHero(
         )
 
         Text(
-            text = "Sign in to continue watching, searching,\nand managing your Torve setup across\nall your devices.",
+            text = ds("Sign in to continue watching, searching,\nand managing your Torve setup across\nall your devices."),
             style = MaterialTheme.typography.bodyLarge.copy(
                 fontSize = scaledSp(22f, scale),
                 lineHeight = scaledSp(32f, scale),
@@ -283,7 +404,7 @@ private fun LeftHero(
             )
             Column(verticalArrangement = Arrangement.spacedBy(scaledDp(4f, scale))) {
                 Text(
-                    text = "Secure. Private. Yours.",
+                    text = ds("Secure. Private. Yours."),
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = scaledSp(16f, scale),
                         lineHeight = scaledSp(20f, scale),
@@ -292,7 +413,7 @@ private fun LeftHero(
                     color = Color(0xFFF4F6FA),
                 )
                 Text(
-                    text = "Your data is encrypted and never shared.",
+                    text = ds("Your data is encrypted and never shared."),
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = scaledSp(15f, scale),
                         lineHeight = scaledSp(20f, scale),
@@ -367,12 +488,16 @@ private fun AuthCardContent(
     isBusy: Boolean,
     onExit: () -> Unit,
     scale: Float,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = TorveDesktopThemeTokens.colors
     val shape = RoundedCornerShape(scaledDp(30f, scale))
     val isRegister = entryMode == AuthEntryMode.REGISTER
-    val cardTopPadding = if (isRegister) 50f else 70f
+    // The alternate action moves when a field is added. Start the new form at its first input.
+    val firstInput = remember { FocusRequester() }
+    var changedMode by remember { mutableStateOf(false) }
+    if (changedMode) LaunchedEffect(entryMode) { firstInput.requestFocus() }
     val logoTitleGap = if (isRegister) 37f else 35f
     val afterSubtitleGap = if (isRegister) 36f else 24f
     val labelBottomGap = if (isRegister) 10f else 12f
@@ -411,36 +536,31 @@ private fun AuthCardContent(
                 .background(Color.White.copy(alpha = 0.045f)),
         )
 
-        ExitButton(
-            onClick = onExit,
-            scale = scale,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = scaledDp(24f, scale), end = scaledDp(24f, scale)),
-        )
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .padding(top = 52.dp)
+                .verticalScroll(key(entryMode) { rememberScrollState() })
                 .padding(
                     start = scaledDp(68f, scale),
-                    top = scaledDp(cardTopPadding, scale),
+                    top = 0.dp,
                     end = scaledDp(68f, scale),
                     bottom = 0.dp,
                 ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Image(
-                painter = painterResource("torve_wordmark.png"),
-                contentDescription = "Torve",
-                modifier = Modifier.size(width = scaledDp(310f, scale), height = scaledDp(87f, scale)),
-                contentScale = ContentScale.Fit,
-            )
-
-            Spacer(Modifier.height(scaledDp(logoTitleGap, scale)))
+            if (!compact) {
+                Image(
+                    painter = painterResource("torve_wordmark.png"),
+                    contentDescription = "Torve",
+                    modifier = Modifier.size(width = scaledDp(310f, scale), height = scaledDp(87f, scale)),
+                    contentScale = ContentScale.Fit,
+                )
+                Spacer(Modifier.height(scaledDp(logoTitleGap, scale)))
+            }
 
             Text(
-                text = if (entryMode == AuthEntryMode.SIGN_IN) "Welcome back" else "Create your account",
+                text = if (entryMode == AuthEntryMode.SIGN_IN) ds("Sign in") else ds("Create your account"),
                 style = MaterialTheme.typography.headlineLarge.copy(
                     fontSize = scaledSp(34f, scale),
                     lineHeight = scaledSp(41f, scale),
@@ -452,30 +572,16 @@ private fun AuthCardContent(
 
             Spacer(Modifier.height(scaledDp(10f, scale)))
 
-            Text(
-                text = if (entryMode == AuthEntryMode.SIGN_IN) {
-                    "Sign in to continue to Torve."
-                } else {
-                    "Save your library and sync settings across every device."
-                },
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = scaledSp(19f, scale),
-                    lineHeight = scaledSp(27f, scale),
-                    fontWeight = FontWeight.Normal,
-                ),
-                color = Color(0xFFA8B2C4),
-                textAlign = TextAlign.Center,
-            )
-
             Spacer(Modifier.height(scaledDp(afterSubtitleGap, scale)))
 
             if (isRegister) {
-                AuthFieldLabel("Display name", scale)
+                AuthFieldLabel(ds("Display name"), scale)
                 Spacer(Modifier.height(scaledDp(labelBottomGap, scale)))
                 AuthInput(
                     value = authState.displayName,
+                    modifier = Modifier.focusRequester(firstInput),
                     onValueChange = authController::updateDisplayName,
-                    placeholder = "Your name",
+                    placeholder = ds("Your name"),
                     leadingIcon = Icons.Filled.Person,
                     height = inputHeight,
                     scale = scale,
@@ -483,12 +589,13 @@ private fun AuthCardContent(
                 Spacer(Modifier.height(scaledDp(fieldGap, scale)))
             }
 
-            AuthFieldLabel("Email", scale)
+            AuthFieldLabel(ds("Email"), scale)
             Spacer(Modifier.height(scaledDp(labelBottomGap, scale)))
             AuthInput(
                 value = authState.email,
+                modifier = if (isRegister) Modifier else Modifier.focusRequester(firstInput),
                 onValueChange = authController::updateEmail,
-                placeholder = "Enter your email",
+                placeholder = ds("Enter your email"),
                 leadingIcon = Icons.Filled.Email,
                 keyboardType = KeyboardType.Email,
                 height = inputHeight,
@@ -497,13 +604,13 @@ private fun AuthCardContent(
 
             Spacer(Modifier.height(scaledDp(fieldGap, scale)))
 
-            AuthFieldLabel("Password", scale)
+            AuthFieldLabel(ds("Password"), scale)
             Spacer(Modifier.height(scaledDp(labelBottomGap, scale)))
             var passwordVisible by remember { mutableStateOf(false) }
             AuthInput(
                 value = authState.password,
                 onValueChange = authController::updatePassword,
-                placeholder = "Enter your password",
+                placeholder = ds("Enter your password"),
                 leadingIcon = Icons.Filled.Lock,
                 keyboardType = KeyboardType.Password,
                 visualTransformation = if (passwordVisible) {
@@ -519,7 +626,7 @@ private fun AuthCardContent(
                             } else {
                                 Icons.Filled.Visibility
                             },
-                            contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                            contentDescription = ds(if (passwordVisible) "Hide password" else "Show password"),
                             tint = Color(0xFFB5BED0),
                             modifier = Modifier.size(scaledDp(22f, scale)),
                         )
@@ -540,7 +647,7 @@ private fun AuthCardContent(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     TorveAuthLinkButton(
-                        text = "Forgot password?",
+                        text = ds("Forgot password?"),
                         onClick = authController::requestPasswordReset,
                         scale = scale,
                         enabled = !isBusy,
@@ -580,9 +687,9 @@ private fun AuthCardContent(
 
             GoldCtaButton(
                 text = when {
-                    isBusy -> "Working"
-                    entryMode == AuthEntryMode.REGISTER -> "Create account"
-                    else -> "Sign in"
+                    isBusy -> ds("Working...")
+                    entryMode == AuthEntryMode.REGISTER -> ds("Create account")
+                    else -> ds("Sign in")
                 },
                 enabled = !isBusy,
                 onClick = {
@@ -597,19 +704,20 @@ private fun AuthCardContent(
 
             Spacer(Modifier.height(scaledDp(primaryToDividerGap, scale)))
 
-            DividerWithLabel(label = "or", scale = scale)
+            DividerWithLabel(label = ds("or"), scale = scale)
 
             Spacer(Modifier.height(scaledDp(dividerToSecondaryGap, scale)))
 
             SecondaryAccountAction(
                 inviteText = if (entryMode == AuthEntryMode.SIGN_IN) {
-                    "New to Torve?"
+                    ds("New to Torve?")
                 } else {
-                    "Already have an account?"
+                    ds("Already have an account?")
                 },
-                actionText = if (entryMode == AuthEntryMode.SIGN_IN) "Create account" else "Sign in",
+                actionText = if (entryMode == AuthEntryMode.SIGN_IN) ds("Create account") else ds("Sign in"),
                 enabled = !isBusy,
                 onClick = {
+                    changedMode = true
                     onChangeMode(
                         if (entryMode == AuthEntryMode.SIGN_IN) AuthEntryMode.REGISTER
                         else AuthEntryMode.SIGN_IN,
@@ -630,20 +738,35 @@ private fun AuthCardContent(
                 )
             }
         }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            ExitButton(onClick = onExit, back = true)
+            if (compact) {
+                Image(
+                    painterResource("torve_wordmark.png"), "Torve",
+                    Modifier.size(width = 128.dp, height = 36.dp),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+        }
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun ExitButton(
+internal fun ExitButton(
     onClick: () -> Unit,
-    scale: Float,
+    back: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     val focused by interactionSource.collectIsFocusedAsState()
     val pressed by interactionSource.collectIsPressedAsState()
-    val shape = RoundedCornerShape(scaledDp(999f, scale))
+    val label = if (back) ds("Back") else ds("Quit app")
+    val shape = RoundedCornerShape(50)
     val active = hovered || focused
     val background = when {
         pressed -> Color.White.copy(alpha = 0.10f)
@@ -651,7 +774,7 @@ private fun ExitButton(
         else -> Color.White.copy(alpha = 0.035f)
     }
     val borderColor = when {
-        focused -> Gold.copy(alpha = 0.32f)
+        focused -> Gold
         else -> Color(0xFFA0AFCD).copy(alpha = 0.14f)
     }
     val iconColor = if (active || pressed) {
@@ -659,26 +782,35 @@ private fun ExitButton(
     } else {
         Color(0xFFCDD7E8).copy(alpha = 0.62f)
     }
-    Box(
-        modifier = modifier
-            .size(scaledDp(40f, scale))
-            .background(color = background, shape = shape)
-            .border(BorderStroke(scaledDp(1f, scale), borderColor), shape)
-            .hoverable(interactionSource)
-            .focusable(interactionSource = interactionSource)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
+    TooltipArea(
+        tooltip = {
+            Text(label, color = Color.White, modifier = Modifier.background(Color(0xFF253044)).padding(8.dp))
+        },
+        modifier = modifier,
     ) {
-        Icon(
-            imageVector = Icons.Filled.Close,
-            contentDescription = "Quit app",
-            tint = iconColor,
-            modifier = Modifier.size(scaledDp(20f, scale)),
-        )
+        Row(
+            modifier = Modifier
+                .height(36.dp)
+                .background(color = background, shape = shape)
+                .border(BorderStroke(if (focused) 2.dp else 1.dp, borderColor), shape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = androidx.compose.ui.semantics.Role.Button,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (back) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Close,
+                contentDescription = null,
+                tint = iconColor,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(label, color = Color(0xFFE0E7F2), style = MaterialTheme.typography.labelLarge)
+        }
     }
 }
 
@@ -701,12 +833,13 @@ private fun AuthFieldLabel(
 }
 
 @Composable
-private fun AuthInput(
+internal fun AuthInput(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
     leadingIcon: ImageVector,
     scale: Float,
+    modifier: Modifier = Modifier,
     height: Float = 66f,
     keyboardType: KeyboardType = KeyboardType.Text,
     visualTransformation: VisualTransformation = VisualTransformation.None,
@@ -730,18 +863,20 @@ private fun AuthInput(
         Modifier
     }
 
+    // Let Material measure the text and its padding. Reserve the focus inset in both states.
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(scaledDp(height, scale))
+            .heightIn(min = scaledDp(height, scale))
             .background(focusGlow, shape)
-            .padding(if (focused) scaledDp(1f, scale) else 0.dp),
+            .padding(scaledDp(1f, scale)),
+        propagateMinConstraints = true,
     ) {
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
-            modifier = Modifier
-                .fillMaxSize()
+            modifier = modifier
+                .fillMaxWidth()
                 .then(keyHandler),
             singleLine = true,
             interactionSource = interactionSource,
@@ -797,7 +932,7 @@ private fun AuthInput(
 }
 
 @Composable
-private fun GoldCtaButton(
+internal fun GoldCtaButton(
     text: String,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -806,7 +941,9 @@ private fun GoldCtaButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(scaledDp(14f, scale))
+    val focused by interactionSource.collectIsFocusedAsState()
+    val radius = scaledDp(14f, scale)
+    val shape = RoundedCornerShape(radius)
     val brush = Brush.verticalGradient(
         colors = if (hovered && enabled) {
             listOf(Color(0xFFF6D072), Color(0xFFE0A544))
@@ -827,10 +964,18 @@ private fun GoldCtaButton(
             )
             .clip(shape)
             .background(brush, shape)
-            .hoverable(interactionSource)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = androidx.compose.ui.semantics.Role.Button,
+                enabled = enabled,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
+        if (focused && enabled) {
+            Box(Modifier.matchParentSize().padding(3.dp).border(2.dp, content, RoundedCornerShape(radius - 3.dp)))
+        }
         Row(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
@@ -977,6 +1122,8 @@ fun TorveAuthLinkButton(
     )
 }
 
+private fun footerLineHeight(scale: Float) = (18f * scale).coerceAtLeast(16f).sp
+
 @Composable
 private fun Footer(
     releaseInfo: DesktopReleaseInfo,
@@ -987,29 +1134,22 @@ private fun Footer(
         .removePrefix("Version ")
         .trim()
     val footerStyle = MaterialTheme.typography.labelSmall.copy(
-        fontSize = scaledSp(14f, scale),
-        lineHeight = scaledSp(18f, scale),
+        fontSize = (14f * scale).coerceAtLeast(12f).sp,
+        lineHeight = footerLineHeight(scale),
         fontWeight = FontWeight.Normal,
     )
-    val footerColor = Color(0xFF96A0B4).copy(alpha = 0.52f)
+    val footerColor = Color(0xFFBBC5D6)
 
     Box(modifier = modifier) {
-        Text(
-            text = "© 2026 Torve. AGPL-3.0-or-later.",
-            style = footerStyle,
-            color = footerColor,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = scaledDp(34f, scale)),
-        )
-        Text(
-            text = "Version $versionLabel • ${releaseInfo.channel}",
-            style = footerStyle,
-            color = footerColor,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = scaledDp(128f, scale), bottom = scaledDp(34f, scale)),
-        )
+        Column(
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .background(Color(0xFF0E1014), RoundedCornerShape(6.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("© 2026 Torve. AGPL-3.0-or-later.", style = footerStyle, color = footerColor)
+            Text("Version $versionLabel • ${releaseInfo.channel}", style = footerStyle, color = footerColor)
+        }
     }
 }
 

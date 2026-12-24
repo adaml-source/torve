@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.trailer
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -383,7 +385,7 @@ private fun PopupTrailerLayout(
                     IconButton(onClick = onEnterFullscreen) {
                         Icon(
                             Icons.Filled.Fullscreen,
-                            contentDescription = "Enter fullscreen",
+                            contentDescription = ds("Enter fullscreen"),
                             tint = colors.textPrimary,
                         )
                     }
@@ -397,7 +399,7 @@ private fun PopupTrailerLayout(
                 }) {
                     Icon(
                         Icons.Filled.OpenInNew,
-                        contentDescription = "Open on YouTube",
+                        contentDescription = ds("Open on YouTube"),
                         tint = colors.textPrimary,
                     )
                 }
@@ -486,7 +488,7 @@ private fun FullscreenTrailerLayout(
                 IconButton(onClick = onExitFullscreen) {
                     Icon(
                         Icons.Filled.FullscreenExit,
-                        contentDescription = "Exit fullscreen",
+                        contentDescription = ds("Exit fullscreen"),
                         tint = Color.White,
                     )
                 }
@@ -499,14 +501,14 @@ private fun FullscreenTrailerLayout(
                 }) {
                     Icon(
                         Icons.Filled.OpenInNew,
-                        contentDescription = "Open on YouTube",
+                        contentDescription = ds("Open on YouTube"),
                         tint = Color.White,
                     )
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(
                         Icons.Filled.Close,
-                        contentDescription = "Close",
+                        contentDescription = ds("Close"),
                         tint = Color.White,
                     )
                 }
@@ -560,7 +562,7 @@ private fun VideoOrPlaceholder(
                 modifier = Modifier.padding(24.dp),
             ) {
                 Text(
-                    text = "In-app trailer playback failed.",
+                    text = ds("In-app trailer playback failed."),
                     style = MaterialTheme.typography.titleSmall,
                     color = Color.White,
                 )
@@ -617,7 +619,7 @@ private fun VideoOrPlaceholder(
                 )
                 if (installerState == com.torve.desktop.trailer.YtDlpInstaller.State.DOWNLOADING) {
                     Text(
-                        text = "One-time ~25MB download from yt-dlp's official GitHub releases.",
+                        text = ds("One-time ~25MB download from yt-dlp's official GitHub releases."),
                         color = Color.White.copy(alpha = 0.55f),
                         style = MaterialTheme.typography.labelSmall,
                     )

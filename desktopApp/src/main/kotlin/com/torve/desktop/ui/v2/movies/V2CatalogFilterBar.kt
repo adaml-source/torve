@@ -293,11 +293,10 @@ fun V2CatalogFilterBar(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         workerProgress?.value?.takeIf { it.running }?.let { p ->
-            val pct = if (p.totalGenres > 0) (p.processedGenres * 100 / p.totalGenres) else 0
-            Text(
-                text = "Pre-caching catalog: ${p.processedGenres}/${p.totalGenres} genres ($pct%) - current: ${p.currentLabel}. Genre clicks will be instant once this completes.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.accent,
+            if (p.totalGenres > 0) androidx.compose.material3.LinearProgressIndicator(
+                progress = { (p.processedGenres.toFloat() / p.totalGenres).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = colors.accent, trackColor = colors.fieldSurface,
             )
         }
 
@@ -377,14 +376,6 @@ fun V2CatalogFilterBar(
             }
         }
 
-        if (activeCount > 0 && !aiMode) {
-            Text(
-                text = "$activeCount active",
-                modifier = Modifier.padding(horizontal = 4.dp),
-                color = colors.textSecondary,
-                style = MaterialTheme.typography.labelMedium,
-            )
-        }
     }
 }
 @Composable

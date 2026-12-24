@@ -2,11 +2,21 @@ package com.torve.desktop.adult
 
 import com.torve.domain.diagnostics.DiagnosticsRedactor
 import com.torve.platform.TorveRuntimeDebug
+import com.torve.util.DisplayTextDecoder
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+
+// Do not pass server-provided error text or URLs to a notification or crash report.
+enum class IndexerIssue(val label: String) {
+    CREDENTIALS("Usenet indexer rejected the credentials. Check the API key in Sources."),
+    LIMIT("Usenet indexer limit reached. Try again later."),
+    UNAVAILABLE("Couldn’t load the Usenet indexer. Other sources are still available."),
+}
+
+internal class IndexerFailure(val issue: IndexerIssue) : IllegalStateException(issue.label)
 
 /**
  * Minimal Newznab API client for the desktop Adult catalog.
@@ -179,7 +189,7 @@ class NewznabClient {
         limit: Int,
         types: List<String>,
     ): List<NewznabItem> {
-        var firstParsed: List<NewznabItem> = emptyList()
+        var firstParsed: List<NewznabItem>? = null
         for (type in types.distinct()) {
             val params = linkedMapOf(
                 "t" to type,
@@ -194,16 +204,16 @@ class NewznabClient {
                 params["q"] = query.trim()
             }
             val url = buildUrl(baseUrl, params)
-            val xml = fetchOrNull(url) ?: continue
+            val xml = fetchOrNull(url, catalogue = true) ?: continue
             val parsed = parseItems(xml, baseUrl).sortedByDateDesc()
-            if (firstParsed.isEmpty()) firstParsed = parsed
+            if (firstParsed == null) firstParsed = parsed
             if (parsed.isNotEmpty()) {
                 newznabDebugLog { "TORVE NEWZNAB | type=$type cat=$category query=${!query.isNullOrBlank()} items=${parsed.size}" }
                 return parsed
             }
         }
         newznabDebugLog { "TORVE NEWZNAB | empty after fallback cat=$category query=${!query.isNullOrBlank()} types=${types.joinToString(",")}" }
-        return firstParsed
+        return firstParsed ?: throw IndexerFailure(IndexerIssue.UNAVAILABLE)
     }
 
     /**
@@ -237,27 +247,49 @@ class NewznabClient {
         return "$base/api?$qs"
     }
 
-    private fun fetchOrNull(url: String): String? = runCatching {
+    private fun fetchOrNull(url: String, catalogue: Boolean = false): String? = try {
         val req = HttpRequest.newBuilder(URI(url))
             .timeout(Duration.ofSeconds(20))
             .header("Accept", "application/xml, text/xml")
+            .header("User-Agent", com.torve.data.usenet.NewznabClient.USER_AGENT)
             .GET()
             .build()
         val resp = http.send(req, HttpResponse.BodyHandlers.ofString())
         val body = resp.body().orEmpty()
         newznabDebugLog { "TORVE NEWZNAB | GET status=${resp.statusCode()} bodyBytes=${body.length}" }
-        if (resp.statusCode() in 200..299) body else null
-    }.getOrNull()
+        when {
+            resp.statusCode() in 200..299 -> body
+            !catalogue -> null
+            resp.statusCode() == 401 -> throw IndexerFailure(IndexerIssue.CREDENTIALS)
+            resp.statusCode() == 429 -> throw IndexerFailure(IndexerIssue.LIMIT)
+            else -> {
+                checkIndexerError(body)
+                null // Some indexers only support one of the requested search types.
+            }
+        }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (failure: IndexerFailure) {
+        throw failure
+    } catch (_: java.io.IOException) {
+        if (catalogue) throw IndexerFailure(IndexerIssue.UNAVAILABLE)
+        null
+    }
+
+    private fun checkIndexerError(xml: String) {
+        val tag = Regex("""<error\b[^>]*>""", RegexOption.IGNORE_CASE).find(xml)?.value ?: return
+        val code = Regex("""\bcode\s*=\s*['"](\d+)['"]""", RegexOption.IGNORE_CASE)
+            .find(tag)?.groupValues?.get(1)
+        throw IndexerFailure(when {
+            code == "100" || tag.contains("incorrect user credentials", ignoreCase = true) ->
+                IndexerIssue.CREDENTIALS
+            code == "429" || tag.contains("rate limit", ignoreCase = true) -> IndexerIssue.LIMIT
+            else -> IndexerIssue.UNAVAILABLE
+        })
+    }
 
     private fun parseItems(xml: String, baseUrl: String): List<NewznabItem> {
-        // Newznab error envelope: <error code="100" description="Incorrect user credentials"/>.
-        // Surface as an exception so the page banner shows what the
-        // indexer said instead of an empty grid.
-        val errMatch = Regex(
-            "<error[^>]*description=\"([^\"]*)\"[^>]*/>",
-            RegexOption.IGNORE_CASE,
-        ).find(xml)
-        if (errMatch != null) error("Indexer rejected the request: ${errMatch.groupValues[1]}")
+        checkIndexerError(xml)
         val out = mutableListOf<NewznabItem>()
         val itemRegex = Regex("<item>([\\s\\S]*?)</item>", RegexOption.IGNORE_CASE)
         for (match in itemRegex.findAll(xml)) {
@@ -277,7 +309,7 @@ class NewznabClient {
             // multiple times for items that span subcategories.
             val category = newznabAttr(body, "category")
             out += NewznabItem(
-                title = decodeEntities(title),
+                title = DisplayTextDecoder.decodeReleaseTitle(title),
                 nzbUrl = normalizeNzbUrl(link, baseUrl),
                 guid = guid?.let(::decodeEntities)?.trim(),
                 pubDate = pubDate?.trim(),
@@ -298,7 +330,7 @@ class NewznabClient {
             val body = match.groupValues[2]
             val parent = NewznabCategory(
                 id = attrValue(attrs, "id") ?: continue,
-                name = decodeEntities(attrValue(attrs, "name") ?: ""),
+                name = DisplayTextDecoder.decode(attrValue(attrs, "name") ?: ""),
             )
             val subcats = Regex("<subcat\\b([^>]*)/?>", RegexOption.IGNORE_CASE)
                 .findAll(body)
@@ -306,7 +338,7 @@ class NewznabClient {
                     val subAttrs = sub.groupValues[1]
                     NewznabCategory(
                         id = attrValue(subAttrs, "id") ?: return@mapNotNull null,
-                        name = decodeEntities(attrValue(subAttrs, "name") ?: ""),
+                        name = DisplayTextDecoder.decode(attrValue(subAttrs, "name") ?: ""),
                     )
                 }
                 .toList()
@@ -325,7 +357,7 @@ class NewznabClient {
                     val attrs = tag.groupValues[1]
                     NewznabCategory(
                         id = attrValue(attrs, "id") ?: return@mapNotNull null,
-                        name = decodeEntities(attrValue(attrs, "name") ?: ""),
+                        name = DisplayTextDecoder.decode(attrValue(attrs, "name") ?: ""),
                     )
                 }
                 .filter { it.isAdultCategory() }

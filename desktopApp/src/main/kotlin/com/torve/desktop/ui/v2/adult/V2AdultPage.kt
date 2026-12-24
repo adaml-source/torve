@@ -57,6 +57,7 @@ import com.torve.desktop.ui.components.TorvePrimaryButton
 import com.torve.desktop.ui.components.TorveSecondaryButton
 import com.torve.desktop.ui.components.TorveTextField
 import com.torve.desktop.ui.theme.TorveDesktopThemeTokens
+import com.torve.desktop.adult.NzbResolutionTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -136,6 +137,7 @@ fun V2AdultPage(
     val configured = indexerUrl.isNotBlank() && indexerApiKey.isNotBlank()
     // guid → status text for the row that's currently resolving via TorBox
     var resolveStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val resolutionTracker = remember { NzbResolutionTracker() }
     var needsFolderPrompt by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = saved.scrollIndex,
@@ -268,7 +270,7 @@ fun V2AdultPage(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.shellBackground),
+            ,
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(start = 72.dp, end = 24.dp, top = 16.dp, bottom = 16.dp)) {
             TorvePageHeader(
@@ -291,7 +293,7 @@ fun V2AdultPage(
                             color = colors.textPrimary,
                         )
                         Text(
-                            text = "Direct in-app playback needs a download client. Open streaming-source setup and choose TorBox (cloud), or enable Usenet with an NzbDAV integration.",
+                            text = ds("Direct in-app playback needs a download client. Open streaming-source setup and choose TorBox (cloud), or enable Usenet with an NzbDAV integration."),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                         )
@@ -351,7 +353,7 @@ fun V2AdultPage(
                             IconButton(onClick = ::clearSearch) {
                                 Icon(
                                     imageVector = Icons.Filled.Close,
-                                    contentDescription = "Clear search",
+                                    contentDescription = ds("Clear search"),
                                 )
                             }
                         }
@@ -403,11 +405,7 @@ fun V2AdultPage(
             // visible across scrolling so the user always knows something
             // is happening even if the row scrolled offscreen.
             val activeResolutions = resolveStatus.entries
-                .filter { (_, msg) ->
-                    !msg.startsWith("Failed") &&
-                        !msg.contains("error", ignoreCase = true) &&
-                        !msg.contains("invalid", ignoreCase = true)
-                }
+                .filter { (key, _) -> resolutionTracker.isWorking(key) }
             if (activeResolutions.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Surface(
@@ -448,7 +446,7 @@ fun V2AdultPage(
                                 color = colors.textPrimary,
                             )
                             Text(
-                                text = "This device cannot read the saved indexer key. Open streaming setup → Usenet, re-enter the indexer API key (and TorBox key if needed), then save the connections. Adult results will update automatically.",
+                                text = ds("This device cannot read the saved indexer key. Open streaming setup → Usenet, re-enter the indexer API key (and TorBox key if needed), then save the connections. Adult results will update automatically."),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
                             )
@@ -460,7 +458,7 @@ fun V2AdultPage(
                                 color = colors.textPrimary,
                             )
                             Text(
-                                text = "Add an indexer such as SceneNZBs or NZBgeek under Settings → Connections → Streaming sources → Usenet.",
+                                text = ds("Add an indexer such as SceneNZBs or NZBgeek under Settings → Connections → Streaming sources → Usenet."),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
                             )
@@ -481,7 +479,7 @@ fun V2AdultPage(
                     tone = TorveBannerTone.Info,
                 )
                 items.isEmpty() -> Text(
-                    "No results.",
+                    ds("No results."),
                     color = colors.textSecondary,
                 )
                 else -> LazyColumn(
@@ -496,10 +494,11 @@ fun V2AdultPage(
                         NewznabRow(
                             item = item,
                             statusText = status,
+                            isWorking = resolutionTracker.isWorking(rowKey),
                             torboxConfigured = resolver.isConfigured,
                             showReconfigure = isAuthFailure,
                             downloadEnabled = downloadManager != null,
-                            onPlay = {
+                            onPlay = play@{
                                 // Set status synchronously BEFORE the launch so the
                                 // Play button flips to "Working..." on the same frame
                                 // as the click. Critical: dispatch the resolve onto
@@ -507,19 +506,26 @@ fun V2AdultPage(
                                 // in java.net.http) doesn't freeze the Compose
                                 // dispatcher - without this, the UI is dead for
                                 // ~30s while the NZB downloads from the indexer.
-                                if (resolveStatus[rowKey] != null) return@NewznabRow
+
+                                if (!resolutionTracker.start(rowKey)) return@play
                                 resolveStatus = resolveStatus + (rowKey to "Starting...")
                                 scope.launch {
-                                    val res = withContext(Dispatchers.IO) {
-                                        resolver.resolve(playableNzbUrl(item.nzbUrl)) { msg ->
-                                            resolveStatus = resolveStatus + (rowKey to msg)
+                                    resolutionTracker.run(rowKey) {
+                                        val res = withContext(Dispatchers.IO) {
+                                            resolver.resolve(playableNzbUrl(item.nzbUrl)) { msg ->
+                                                scope.launch {
+                                                    if (resolutionTracker.isWorking(rowKey)) {
+                                                        resolveStatus = resolveStatus + (rowKey to msg)
+                                                    }
+                                                }
+                                            }
                                         }
-                                    }
-                                    res.onSuccess { resolved ->
-                                        resolveStatus = resolveStatus - rowKey
-                                        onPlayStream(resolved.streamUrl, resolved.fileName, resolved.sizeBytes)
-                                    }.onFailure { t ->
-                                        resolveStatus = resolveStatus + (rowKey to (t.message ?: "Unknown error"))
+                                        res.onSuccess { resolved ->
+                                            resolveStatus = resolveStatus - rowKey
+                                            onPlayStream(resolved.streamUrl, resolved.fileName, resolved.sizeBytes)
+                                        }.onFailure { t ->
+                                            resolveStatus = resolveStatus + (rowKey to (t.message ?: "Unknown error"))
+                                        }
                                     }
                                 }
                             },
@@ -531,39 +537,46 @@ fun V2AdultPage(
                                     // gates on the per-surface folder being
                                     // configured; if not, surface a banner
                                     // that routes to Settings.
-                                    if (resolveStatus[rowKey] != null) return@download
+
                                     if (!dm.isDownloadFolderConfigured(DesktopDownloadManager.NzbDownloadSurface.ADULT)) {
                                         needsFolderPrompt = "Set an Adult download folder before downloading."
                                         return@download
                                     }
+                                    if (!resolutionTracker.start(rowKey)) return@download
                                     resolveStatus = resolveStatus + (rowKey to "Starting...")
                                     scope.launch {
-                                        val res = withContext(Dispatchers.IO) {
-                                            resolver.resolve(playableNzbUrl(item.nzbUrl)) { msg ->
-                                                resolveStatus = resolveStatus + (rowKey to msg)
+                                        resolutionTracker.run(rowKey) {
+                                            val res = withContext(Dispatchers.IO) {
+                                                resolver.resolve(playableNzbUrl(item.nzbUrl)) { msg ->
+                                                    scope.launch {
+                                                        if (resolutionTracker.isWorking(rowKey)) {
+                                                            resolveStatus = resolveStatus + (rowKey to msg)
+                                                        }
+                                                    }
+                                                }
                                             }
-                                        }
-                                        res.onSuccess { resolved ->
-                                            resolveStatus = resolveStatus - rowKey
-                                            val outcome = dm.queueNzbDownload(
-                                                title = resolved.fileName.ifBlank { item.title },
-                                                streamUrl = resolved.streamUrl,
-                                                sizeBytes = resolved.sizeBytes,
-                                                surface = DesktopDownloadManager.NzbDownloadSurface.ADULT,
-                                            )
-                                            if (outcome is DesktopDownloadManager.QueueResult.NeedsFolder) {
-                                                needsFolderPrompt = "Set an Adult download folder before downloading."
-                                            } else if (outcome is DesktopDownloadManager.QueueResult.Error) {
-                                                resolveStatus = resolveStatus + (rowKey to outcome.message)
+                                            res.onSuccess { resolved ->
+                                                resolveStatus = resolveStatus - rowKey
+                                                val outcome = dm.queueNzbDownload(
+                                                    title = resolved.fileName.ifBlank { item.title },
+                                                    streamUrl = resolved.streamUrl,
+                                                    sizeBytes = resolved.sizeBytes,
+                                                    surface = DesktopDownloadManager.NzbDownloadSurface.ADULT,
+                                                )
+                                                if (outcome is DesktopDownloadManager.QueueResult.NeedsFolder) {
+                                                    needsFolderPrompt = "Set an Adult download folder before downloading."
+                                                } else if (outcome is DesktopDownloadManager.QueueResult.Error) {
+                                                    resolveStatus = resolveStatus + (rowKey to outcome.message)
+                                                }
+                                            }.onFailure { t ->
+                                                val message = t.message ?: "Unknown error"
+                                                resolveStatus = resolveStatus + (rowKey to message)
+                                                launchGuardLog(
+                                                    "adult_download_resolve_failed",
+                                                    "type" to t::class.simpleName,
+                                                    "message" to DiagnosticsRedactor.redact(message).take(300),
+                                                )
                                             }
-                                        }.onFailure { t ->
-                                            val message = t.message ?: "Unknown error"
-                                            resolveStatus = resolveStatus + (rowKey to message)
-                                            launchGuardLog(
-                                                "adult_download_resolve_failed",
-                                                "type" to t::class.simpleName,
-                                                "message" to DiagnosticsRedactor.redact(message).take(300),
-                                            )
                                         }
                                     }
                                 }
@@ -581,6 +594,7 @@ fun V2AdultPage(
 private fun NewznabRow(
     item: NewznabItem,
     statusText: String?,
+    isWorking: Boolean,
     torboxConfigured: Boolean,
     showReconfigure: Boolean = false,
     downloadEnabled: Boolean = false,
@@ -651,8 +665,6 @@ private fun NewznabRow(
             } else {
                 // Once an attempt is finished (success or non-auth failure)
                 // re-enable Play so the user can retry without a refresh.
-                val isWorking = statusText != null && statusText !in listOf("") &&
-                    !statusText.startsWith("Failed") && !statusText.startsWith("TorBox error")
                 if (downloadEnabled && onDownload != null) {
                     TorveSecondaryButton(
                         text = ds("Download"),

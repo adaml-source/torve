@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.v2.library
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -120,7 +122,7 @@ fun LocalLibraryView(
                 }
                 if (state.folders.isEmpty()) {
                     Text(
-                        text = "No folders yet - pick one of your media drives and Torve will index every video file inside.",
+                        text = ds("No folders yet - pick one of your media drives and Torve will index every video file inside."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary,
                     )

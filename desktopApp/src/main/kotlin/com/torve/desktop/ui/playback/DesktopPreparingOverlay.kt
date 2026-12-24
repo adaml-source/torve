@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.playback
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -86,7 +88,7 @@ fun DesktopPreparingOverlay(
                         strokeWidth = 3.dp,
                     )
                     Text(
-                        text = "Preparing your stream",
+                        text = ds("Preparing your stream"),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary,

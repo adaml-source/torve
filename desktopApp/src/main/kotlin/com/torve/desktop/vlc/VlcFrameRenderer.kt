@@ -20,8 +20,10 @@ import java.util.concurrent.atomic.AtomicReference
  * The two never reference the same image simultaneously.
  */
 class VlcFrameRenderer(
+    private val onFirstFrameDrawn: () -> Unit = {},
     private val onVideoDimensionsChanged: (Int, Int) -> Unit = { _, _ -> },
 ) {
+    private val presented = java.util.concurrent.atomic.AtomicBoolean()
     @Volatile var videoWidth: Int = 0; private set
     @Volatile var videoHeight: Int = 0; private set
 
@@ -35,7 +37,7 @@ class VlcFrameRenderer(
             videoWidth = sourceWidth
             videoHeight = sourceHeight
             writeImage = BufferedImage(sourceWidth, sourceHeight, BufferedImage.TYPE_INT_ARGB)
-            readImage.set(BufferedImage(sourceWidth, sourceHeight, BufferedImage.TYPE_INT_ARGB))
+            readImage.set(null)
             onVideoDimensionsChanged(sourceWidth, sourceHeight)
             println("TORVE VLC FRAME | format: ${sourceWidth}x${sourceHeight}")
             return RV32BufferFormat(sourceWidth, sourceHeight)
@@ -47,19 +49,24 @@ class VlcFrameRenderer(
     }
 
     val renderCallback: RenderCallback = RenderCallback { _: MediaPlayer, nativeBuffers: Array<out ByteBuffer>, bufferFormat: BufferFormat ->
+        copyFrame(nativeBuffers[0], bufferFormat)
+    }
+
+    internal fun copyFrame(buffer: ByteBuffer, bufferFormat: BufferFormat) {
         val w = bufferFormat.width
         val h = bufferFormat.height
-        val img = writeImage ?: return@RenderCallback
-        if (img.width != w || img.height != h) return@RenderCallback
+        val img = writeImage ?: return
+        if (img.width != w || img.height != h) return
 
         // Copy native pixel data (RV32 = BGRA) into the BufferedImage
-        val pixelBuffer = nativeBuffers[0].asIntBuffer()
+        val pixelBuffer = buffer.asIntBuffer()
         val raster = (img.raster.dataBuffer as DataBufferInt).data
-        pixelBuffer.get(raster, 0, raster.size.coerceAtMost(pixelBuffer.remaining()))
+        if (pixelBuffer.remaining() < raster.size) return
+        pixelBuffer.get(raster)
 
         // Swap: write image becomes read image, previous read becomes write
         val previousRead = readImage.getAndSet(img)
-        writeImage = previousRead
+        writeImage = previousRead ?: BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
         frameCount++
     }
 
@@ -72,6 +79,10 @@ class VlcFrameRenderer(
     fun latestFrame(): ImageBitmap? {
         val img = readImage.get() ?: return null
         return runCatching { img.toComposeImageBitmap() }.getOrNull()
+    }
+
+    internal fun frameDrawn() {
+        if (frameCount > 0 && readImage.get() != null && presented.compareAndSet(false, true)) onFirstFrameDrawn()
     }
 
     fun release() {

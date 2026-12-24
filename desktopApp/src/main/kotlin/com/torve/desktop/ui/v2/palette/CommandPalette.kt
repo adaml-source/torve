@@ -257,6 +257,6 @@ private fun HintChip(key: String, label: String) {
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             )
         }
-        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+        Text(ds(label), style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
     }
 }

@@ -25,6 +25,7 @@ import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.ButtonGroup
+import com.torve.desktop.ui.l10n.desktopUiText
 import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JComboBox
@@ -293,9 +294,9 @@ private class TopInfoBar : JPanel() {
 
     fun updateState(playbackState: String, bufferingMode: String?, runtimeVersion: String?,
                     toastMessage: String?, audioTrack: String?, subtitleTrack: String?) {
-        stateChip.text = playbackState
+        stateChip.text = desktopUiText(playbackState)
         detailChip.text = listOfNotNull(bufferingMode, audioTrack, subtitleTrack, runtimeVersion).firstOrNull() ?: "Torve"
-        toastChip.text = toastMessage ?: ""
+        toastChip.text = toastMessage?.let(::desktopUiText) ?: ""
         toastChip.isVisible = !toastMessage.isNullOrBlank()
     }
 
@@ -328,8 +329,8 @@ private class BufferingPanel : JPanel() {
         g2.color = Color(8, 12, 20, 228); g2.fillRoundRect(x, y, cw, ch, 28, 28)
         g2.color = CHROME_BORDER; g2.drawRoundRect(x, y, cw, ch, 28, 28)
         g2.color = CHROME_TEXT; g2.font = FONT_BODY
-        g2.drawString("Buffering ${percent.roundToInt()}%", x + 18, y + 28)
-        modeLabel?.let { g2.color = CHROME_TEXT_SEC; g2.font = FONT_LABEL; g2.drawString(it, x + 18, y + 46) }
+        g2.drawString(desktopUiText("Buffering ${percent.roundToInt()}%"), x + 18, y + 28)
+        modeLabel?.let { g2.color = CHROME_TEXT_SEC; g2.font = FONT_LABEL; g2.drawString(desktopUiText(it), x + 18, y + 46) }
         g2.color = CHROME_SLIDER_BG; g2.fillRoundRect(x + 18, y + 54, cw - 36, 6, 6, 6)
         g2.color = CHROME_ACCENT
         g2.fillRoundRect(x + 18, y + 54, ((cw - 36) * (percent.coerceIn(0f, 100f) / 100f)).roundToInt(), 6, 6, 6)
@@ -349,7 +350,7 @@ private class ControlBar(
     private val volumeSlider = ChromeSlider(0, 200)
     private val elapsedLabel = JLabel("0:00")
     private val totalLabel = JLabel("0:00")
-    private val statusLabel = JLabel("Ready")
+    private val statusLabel = JLabel(desktopUiText("Ready"))
     private val playPauseButton = ChromeIconButton(ChromeIcon.PLAY, ChromeButtonTone.PRIMARY)
     private val stopButton = ChromeIconButton(ChromeIcon.STOP, ChromeButtonTone.SURFACE)
     private val backButton = ChromeIconButton(ChromeIcon.BACK, ChromeButtonTone.SURFACE)
@@ -436,7 +437,7 @@ private class ControlBar(
         val pos = engine.getTime().coerceAtLeast(0)
         if (!draggingTimeline && dur > 0) progressSlider.value = ((pos.toDouble() / dur) * 1000).roundToInt().coerceIn(0, 1000)
         elapsedLabel.text = formatTime(pos); totalLabel.text = formatTime(dur)
-        statusLabel.text = buildStatusLine(bufferPercent)
+        statusLabel.text = desktopUiText(buildStatusLine(bufferPercent))
         playPauseButton.icon = if (engine.isPlaying()) ChromeIcon.PAUSE else ChromeIcon.PLAY
         fullscreenButton.icon = if (engine.fullscreen.isFullscreen) ChromeIcon.FULLSCREEN_EXIT else ChromeIcon.FULLSCREEN_ENTER
         volumeButton.icon = if (engine.volume.isMuted()) ChromeIcon.VOLUME_MUTED else ChromeIcon.VOLUME
@@ -459,14 +460,14 @@ private class ControlBar(
         add(metricLabel("Cache", engine.getBufferingPreset().label))
     }
 
-    private fun metricLabel(title: String, value: String) = JLabel("$title: $value").apply { font = FONT_LABEL; foreground = CHROME_TEXT_MUTED }
+    private fun metricLabel(title: String, value: String) = JLabel("${desktopUiText(title)}: $value").apply { font = FONT_LABEL; foreground = CHROME_TEXT_MUTED }
 
     private fun groupPanel() = RoundedChromePanel(fill = CHROME_PANEL, stroke = CHROME_BORDER, arc = 22).apply { layout = FlowLayout(FlowLayout.LEFT, 8, 8) }
 
     private fun buildStatusLine(bufferPercent: Float?) = when {
-        bufferPercent != null -> "Buffering ${bufferPercent.roundToInt()}%  •  ${engine.getBufferingPreset().label}"
-        engine.isPaused() -> "Paused  •  ${engine.currentPlaybackStateLabel()}"
-        else -> "${engine.currentPlaybackStateLabel()}  •  ${engine.getBufferingPreset().label}"
+        bufferPercent != null -> "${desktopUiText("Buffering ${bufferPercent.roundToInt()}%")}  •  ${desktopUiText(engine.getBufferingPreset().label)}"
+        engine.isPaused() -> "${desktopUiText("Paused")}  •  ${desktopUiText(engine.currentPlaybackStateLabel())}"
+        else -> "${desktopUiText(engine.currentPlaybackStateLabel())}  •  ${desktopUiText(engine.getBufferingPreset().label)}"
     }
 
     // ── Menus ───────────────────────────────────────────────────
@@ -483,41 +484,41 @@ private class ControlBar(
     private fun showAudioMenu(anchor: JComponent) {
         val popup = chromePopupMenu()
         val tracks = engine.audio.getTracks()
-        if (tracks.isEmpty()) popup.add(disabledItem("No audio tracks"))
+        if (tracks.isEmpty()) popup.add(disabledItem(desktopUiText("No audio tracks")))
         else tracks.forEach { t -> popup.add(radioMenuItem(t.label, t.isSelected) { engine.audio.selectTrack(t.id); onShowToast("Audio: ${t.label}") }) }
         popup.addSeparator()
-        popup.add(actionItem("Audio Delay -50 ms") { engine.audio.decreaseDelay(); onShowToast("Audio delay ${engine.audio.getDelay()} ms") })
-        popup.add(actionItem("Audio Delay +50 ms") { engine.audio.increaseDelay(); onShowToast("Audio delay ${engine.audio.getDelay()} ms") })
-        popup.add(actionItem("Audio Sync...") { openDelayDialog(true) })
+        popup.add(actionItem(desktopUiText("Audio Delay -50 ms")) { engine.audio.decreaseDelay(); onShowToast("Audio delay ${engine.audio.getDelay()} ms") })
+        popup.add(actionItem(desktopUiText("Audio Delay +50 ms")) { engine.audio.increaseDelay(); onShowToast("Audio delay ${engine.audio.getDelay()} ms") })
+        popup.add(actionItem(desktopUiText("Audio Sync...")) { openDelayDialog(true) })
         popup.show(anchor, 0, -popup.preferredSize.height)
     }
 
     private fun showSubtitleMenu(anchor: JComponent) {
         val popup = chromePopupMenu()
-        popup.add(radioMenuItem("Subtitles Off", !engine.subtitle.isEnabled()) { engine.subtitle.disable(); onShowToast("Subtitles off") })
+        popup.add(radioMenuItem(desktopUiText("Subtitles Off"), !engine.subtitle.isEnabled()) { engine.subtitle.disable(); onShowToast("Subtitles off") })
         val tracks = engine.subtitle.getTracks()
         if (tracks.isNotEmpty()) { popup.addSeparator(); tracks.forEach { t -> popup.add(radioMenuItem(t.label, t.isSelected) { engine.subtitle.selectTrack(t.id); onShowToast("Subs: ${t.label}") }) } }
         popup.addSeparator()
-        popup.add(actionItem("Subtitle Delay -50 ms") { engine.subtitle.decreaseDelay(); onShowToast("Sub delay ${engine.subtitle.getDelay()} ms") })
-        popup.add(actionItem("Subtitle Delay +50 ms") { engine.subtitle.increaseDelay(); onShowToast("Sub delay ${engine.subtitle.getDelay()} ms") })
-        popup.add(actionItem("Subtitle Sync...") { openDelayDialog(false) })
+        popup.add(actionItem(desktopUiText("Subtitle Delay -50 ms")) { engine.subtitle.decreaseDelay(); onShowToast("Sub delay ${engine.subtitle.getDelay()} ms") })
+        popup.add(actionItem(desktopUiText("Subtitle Delay +50 ms")) { engine.subtitle.increaseDelay(); onShowToast("Sub delay ${engine.subtitle.getDelay()} ms") })
+        popup.add(actionItem(desktopUiText("Subtitle Sync...")) { openDelayDialog(false) })
         popup.show(anchor, 0, -popup.preferredSize.height)
     }
 
     private fun showSettingsMenu(anchor: JComponent) {
         val popup = chromePopupMenu()
-        val pictureMenu = JMenu("Picture Mode").apply { styleMenu(this) }
-        DesktopAspectMode.entries.forEach { m -> pictureMenu.add(radioMenuItem(m.label, m == engine.getAspectMode()) { engine.setAspectRatio(m); onShowToast("Picture: ${m.label}") }) }
+        val pictureMenu = JMenu(desktopUiText("Picture Mode")).apply { styleMenu(this) }
+        DesktopAspectMode.entries.forEach { m -> pictureMenu.add(radioMenuItem(desktopUiText(m.label), m == engine.getAspectMode()) { engine.setAspectRatio(m); onShowToast("Picture: ${desktopUiText(m.label)}") }) }
         popup.add(pictureMenu)
-        val bufferMenu = JMenu("Buffering").apply { styleMenu(this) }
-        DesktopBufferingPreset.entries.forEach { p -> bufferMenu.add(radioMenuItem(p.label, p == engine.getBufferingPreset()) { engine.setBufferingPreset(p); onShowToast("${p.label} selected") }) }
-        bufferMenu.addSeparator(); bufferMenu.add(disabledItem("Applies when next stream opens"))
+        val bufferMenu = JMenu(desktopUiText("Buffering")).apply { styleMenu(this) }
+        DesktopBufferingPreset.entries.forEach { p -> bufferMenu.add(radioMenuItem(desktopUiText(p.label), p == engine.getBufferingPreset()) { engine.setBufferingPreset(p); onShowToast("${desktopUiText(p.label)} selected") }) }
+        bufferMenu.addSeparator(); bufferMenu.add(disabledItem(desktopUiText("Applies when next stream opens")))
         popup.add(bufferMenu)
-        popup.add(actionItem("Audio Sync...") { openDelayDialog(true) })
-        popup.add(actionItem("Subtitle Sync...") { openDelayDialog(false) })
-        popup.add(actionItem("Equalizer...") { openEqualizerDialog() })
-        popup.add(actionItem("Media Info...") { openDiagnosticsDialog() })
-        popup.add(actionItem("Take Snapshot") {
+        popup.add(actionItem(desktopUiText("Audio Sync...")) { openDelayDialog(true) })
+        popup.add(actionItem(desktopUiText("Subtitle Sync...")) { openDelayDialog(false) })
+        popup.add(actionItem(desktopUiText("Equalizer...")) { openEqualizerDialog() })
+        popup.add(actionItem(desktopUiText("Media Info...")) { openDiagnosticsDialog() })
+        popup.add(actionItem(desktopUiText("Take Snapshot")) {
             val snap = runCatching { engine.captureSnapshotToLibrary() }.getOrNull()
             onShowToast(if (snap != null) "Snapshot saved" else "Snapshot failed")
         })
@@ -529,11 +530,11 @@ private class ControlBar(
     private fun createDialog(title: String): JDialog {
         val owner = ownerProvider()
         val dialog = if (owner is java.awt.Frame) {
-            JDialog(owner, title, true)
+            JDialog(owner, desktopUiText(title), true)
         } else if (owner is java.awt.Dialog) {
-            JDialog(owner, title, true)
+            JDialog(owner, desktopUiText(title), true)
         } else {
-            JDialog(null as java.awt.Frame?, title, true)
+            JDialog(null as java.awt.Frame?, desktopUiText(title), true)
         }
         dialog.background = CHROME_DIALOG_BG
         dialog.contentPane.background = CHROME_DIALOG_BG
@@ -562,7 +563,7 @@ private class ControlBar(
     }
 
     private fun openEqualizerDialog() {
-        val dialog = createDialog("Equalizer")
+        val dialog = createDialog(desktopUiText("Equalizer"))
         dialog.contentPane = EqualizerPanel(engine, onShowToast)
         dialog.setSize(640, 620)
         dialog.setLocationRelativeTo(ownerProvider())
@@ -570,7 +571,7 @@ private class ControlBar(
     }
 
     private fun openDiagnosticsDialog() {
-        val dialog = createDialog("Media Info")
+        val dialog = createDialog(desktopUiText("Media Info"))
         dialog.contentPane = DiagnosticsPanel(engine)
         dialog.setSize(620, 520)
         dialog.setLocationRelativeTo(ownerProvider())
@@ -621,18 +622,18 @@ private class DelayPanel(
     init {
         layout = BorderLayout(0, 18)
         border = BorderFactory.createEmptyBorder(20, 22, 20, 22)
-        val descriptionLabel = JLabel(description).apply { font = FONT_BODY_SMALL; foreground = CHROME_TEXT_SEC }
+        val descriptionLabel = JLabel(desktopUiText(description)).apply { font = FONT_BODY_SMALL; foreground = CHROME_TEXT_SEC }
         val valueLabel = JLabel("${valueProvider()} ms", SwingConstants.CENTER).apply { font = FONT_VALUE; foreground = CHROME_ACCENT }
         val slider = ChromeSlider(-10_000, 10_000).apply { value = valueProvider().toInt() }
         slider.addChangeListener { valueLabel.text = "${slider.value} ms"; onValueChanged(slider.value.toLong()) }
-        add(JPanel().apply { isOpaque = false; layout = BoxLayout(this, BoxLayout.Y_AXIS); add(JLabel(title).apply { font = FONT_TITLE; foreground = CHROME_TEXT }); add(Box.createVerticalStrut(4)); add(descriptionLabel) }, BorderLayout.NORTH)
+        add(JPanel().apply { isOpaque = false; layout = BoxLayout(this, BoxLayout.Y_AXIS); add(JLabel(desktopUiText(title)).apply { font = FONT_TITLE; foreground = CHROME_TEXT }); add(Box.createVerticalStrut(4)); add(descriptionLabel) }, BorderLayout.NORTH)
         add(valueLabel, BorderLayout.CENTER)
         add(JPanel(BorderLayout(0, 14)).apply {
             isOpaque = false; add(slider, BorderLayout.CENTER)
             add(JPanel(FlowLayout(FlowLayout.CENTER, 8, 0)).apply {
                 isOpaque = false
                 add(dialogButton("-250") { slider.value -= 250 }); add(dialogButton("-50") { slider.value -= 50 })
-                add(dialogButton("Reset") { slider.value = 0 }); add(dialogButton("+50") { slider.value += 50 }); add(dialogButton("+250") { slider.value += 250 })
+                add(dialogButton(desktopUiText("Reset")) { slider.value = 0 }); add(dialogButton("+50") { slider.value += 50 }); add(dialogButton("+250") { slider.value += 250 })
             }, BorderLayout.SOUTH)
         }, BorderLayout.SOUTH)
     }
@@ -646,7 +647,7 @@ private class EqualizerPanel(
     init {
         layout = BorderLayout(0, 12); border = BorderFactory.createEmptyBorder(20, 22, 20, 22)
         val snapshot = engine.equalizer.snapshot()
-        val enableBox = JCheckBox("Enable equalizer").apply { isSelected = snapshot.enabled; font = FONT_BODY; foreground = CHROME_TEXT; isOpaque = false }
+        val enableBox = JCheckBox(desktopUiText("Enable equalizer")).apply { isSelected = snapshot.enabled; font = FONT_BODY; foreground = CHROME_TEXT; isOpaque = false }
         val presetCombo = JComboBox(snapshot.presets.toTypedArray()).apply {
             selectedItem = snapshot.presetName; font = FONT_BODY_SMALL
             foreground = CHROME_TEXT; background = CHROME_PANEL
@@ -655,11 +656,11 @@ private class EqualizerPanel(
         val preampSlider = ChromeSlider(snapshot.minLevel.roundToInt(), snapshot.maxLevel.roundToInt()).apply { value = snapshot.preamp.roundToInt() }
         val content = JPanel().apply { isOpaque = false; layout = BoxLayout(this, BoxLayout.Y_AXIS) }
         if (!snapshot.available) {
-            content.add(JLabel("Equalizer unavailable until VLC is initialized.").apply { foreground = CHROME_TEXT_SEC; font = FONT_BODY })
+            content.add(JLabel(desktopUiText("Equalizer unavailable until VLC is initialized.")).apply { foreground = CHROME_TEXT_SEC; font = FONT_BODY })
         } else {
-            content.add(enableBox); content.add(Box.createVerticalStrut(14)); content.add(sectionHeader("Preset")); content.add(presetCombo)
-            content.add(Box.createVerticalStrut(16)); content.add(sectionHeader("Preamp")); content.add(preampSlider)
-            content.add(Box.createVerticalStrut(16)); content.add(sectionHeader("Bands"))
+            content.add(enableBox); content.add(Box.createVerticalStrut(14)); content.add(sectionHeader(desktopUiText("Preset"))); content.add(presetCombo)
+            content.add(Box.createVerticalStrut(16)); content.add(sectionHeader(desktopUiText("Preamp"))); content.add(preampSlider)
+            content.add(Box.createVerticalStrut(16)); content.add(sectionHeader(desktopUiText("Bands")))
             snapshot.bands.forEach { band ->
                 val bs = ChromeSlider(snapshot.minLevel.roundToInt(), snapshot.maxLevel.roundToInt()).apply { value = band.level.roundToInt() }
                 content.add(JPanel(BorderLayout(10, 0)).apply {
@@ -673,7 +674,7 @@ private class EqualizerPanel(
         enableBox.addActionListener { engine.equalizer.setEnabled(enableBox.isSelected); onShowToast(if (enableBox.isSelected) "Equalizer on" else "Equalizer off") }
         presetCombo.addActionListener { (presetCombo.selectedItem as? String)?.let { engine.equalizer.applyPreset(it); onShowToast("Preset: $it") } }
         preampSlider.addChangeListener { engine.equalizer.setPreamp(preampSlider.value.toFloat()) }
-        add(JLabel("Equalizer").apply { font = FONT_TITLE; foreground = CHROME_TEXT }, BorderLayout.NORTH)
+        add(JLabel(desktopUiText("Equalizer")).apply { font = FONT_TITLE; foreground = CHROME_TEXT }, BorderLayout.NORTH)
         add(JScrollPane(content).apply { border = BorderFactory.createEmptyBorder(); viewport.isOpaque = false; isOpaque = false; background = CHROME_DIALOG_BG; viewport.background = CHROME_DIALOG_BG }, BorderLayout.CENTER)
     }
 }
@@ -685,9 +686,9 @@ private class DiagnosticsPanel(private val engine: VlcDesktopPlaybackEngine) : R
     init {
         layout = BorderLayout(0, 12); border = BorderFactory.createEmptyBorder(20, 22, 20, 22)
         grid.isOpaque = false
-        add(JLabel("Media Diagnostics").apply { font = FONT_TITLE; foreground = CHROME_TEXT }, BorderLayout.NORTH)
+        add(JLabel(desktopUiText("Media Diagnostics")).apply { font = FONT_TITLE; foreground = CHROME_TEXT }, BorderLayout.NORTH)
         add(JScrollPane(grid).apply { border = BorderFactory.createEmptyBorder(); viewport.isOpaque = false; isOpaque = false; background = CHROME_DIALOG_BG; viewport.background = CHROME_DIALOG_BG }, BorderLayout.CENTER)
-        add(JPanel(FlowLayout(FlowLayout.RIGHT, 8, 0)).apply { isOpaque = false; add(dialogButton("Refresh") { refresh() }) }, BorderLayout.SOUTH)
+        add(JPanel(FlowLayout(FlowLayout.RIGHT, 8, 0)).apply { isOpaque = false; add(dialogButton(desktopUiText("Refresh")) { refresh() }) }, BorderLayout.SOUTH)
         refresh()
     }
     private fun refresh() {
@@ -697,13 +698,13 @@ private class DiagnosticsPanel(private val engine: VlcDesktopPlaybackEngine) : R
             "Audio" to (d.audioTrack ?: "Default"), "Subtitle" to (d.subtitleTrack ?: "Off"),
             "Speed" to String.format("%.2fx", d.playbackSpeed), "Buffer" to (d.bufferingMode ?: "Auto"),
             "Audio Delay" to "${d.audioDelay} ms", "Sub Delay" to "${d.subtitleDelay} ms",
-            "Picture" to (d.aspectMode ?: engine.getAspectMode().label),
+            "Picture" to desktopUiText(d.aspectMode ?: engine.getAspectMode().label),
             "Runtime" to (d.runtimePath ?: "Unknown"), "Version" to (d.vlcVersion ?: "Unknown"),
         ).forEachIndexed { i, (l, v) -> addRow(i, l, v) }
         grid.revalidate(); grid.repaint()
     }
     private fun addRow(i: Int, label: String, value: String) {
-        grid.add(JLabel(label).apply { font = FONT_LABEL; foreground = CHROME_TEXT_MUTED }, GridBagConstraints().apply { gridx = 0; gridy = i; anchor = GridBagConstraints.NORTHWEST; insets = Insets(0, 0, 10, 18) })
+        grid.add(JLabel(desktopUiText(label)).apply { font = FONT_LABEL; foreground = CHROME_TEXT_MUTED }, GridBagConstraints().apply { gridx = 0; gridy = i; anchor = GridBagConstraints.NORTHWEST; insets = Insets(0, 0, 10, 18) })
         grid.add(JLabel("<html>${value.replace("\n", "<br/>")}</html>").apply { font = FONT_BODY_SMALL; foreground = CHROME_TEXT }, GridBagConstraints().apply { gridx = 1; gridy = i; weightx = 1.0; fill = GridBagConstraints.HORIZONTAL; insets = Insets(0, 0, 10, 0) })
     }
 }

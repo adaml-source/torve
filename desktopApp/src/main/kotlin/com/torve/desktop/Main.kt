@@ -1,5 +1,7 @@
 package com.torve.desktop
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -666,6 +668,7 @@ private fun bootstrapDesktop(): BootstrapState {
             bulkDownloadManager = bulkDownloadManager,
             streamRepository = streamRepository,
             settingsViewModel = settingsViewModel,
+            userIdProvider = koin.get<com.torve.data.auth.UserIdProvider>(),
         )
         downloadManager.onDownloadsChanged = {
             downloadViewModel.loadDownloads()
@@ -675,6 +678,7 @@ private fun bootstrapDesktop(): BootstrapState {
         downloadCatalogueViewModel.onFileDelete = downloadManager::deleteManagedFile
 
         val authController = DesktopAuthController(
+            pairing = koin.get(),
             authClient = authClient,
             accountSessionCoordinator = accountSessionCoordinator,
             subscriptionViewModel = subscriptionViewModel,
@@ -693,10 +697,6 @@ private fun bootstrapDesktop(): BootstrapState {
                     com.torve.desktop.playback.PlayerModePreferences.write(actualMode)
                 }
             }
-            com.torve.desktop.playback.PlayerEngineStartup.record(
-                requested = actualMode,
-                actual = actualMode,
-            )
             engine to actualMode
         }
         val playbackEngine = playbackEngineAndMode.first
@@ -728,6 +728,8 @@ private fun bootstrapDesktop(): BootstrapState {
                 playbackEngine = playbackEngine,
                 localFirstPlaybackRouter = koin.get<com.torve.desktop.lanlibrary.LocalFirstPlaybackRouter>(),
                 telemetry = koin.get<com.torve.domain.telemetry.TelemetryEmitter>(),
+                jellyfinLibrary = koin.get<com.torve.data.integrations.JellyfinLibraryOverlayService>(),
+                userIds = koin.get<com.torve.data.auth.UserIdProvider>(),
             ),
             libraryDetailController = DesktopSearchController(
                 metadataRepository = metadataRepository,
@@ -899,7 +901,7 @@ private fun TorveDesktopPreview(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    text = "Starting shared desktop bootstrap...",
+                                    text = ds("Starting shared desktop bootstrap..."),
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = colors.textSecondary,
                                 )
@@ -934,7 +936,7 @@ private fun TorveDesktopPreview(
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
                                 Text(
-                                    text = "Desktop bootstrap failed",
+                                    text = ds("Desktop bootstrap failed"),
                                     style = MaterialTheme.typography.headlineMedium,
                                     color = colors.error,
                                     fontWeight = FontWeight.SemiBold,
@@ -1057,6 +1059,16 @@ private fun DesktopRuntimePane(
         }
     }
 
+    val settingsState by runtime.settingsViewModel.state.collectAsState()
+    val strings = remember(settingsState.appLanguage) {
+        com.torve.desktop.ui.l10n.desktopStringsFor(settingsState.appLanguage)
+    }
+    androidx.compose.runtime.SideEffect {
+        com.torve.desktop.ui.l10n.DesktopNativeCopy.strings = strings
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.torve.desktop.ui.l10n.LocalDesktopStrings provides strings,
+    ) {
     when (val state = shellState) {
         DesktopShellState.Resolving -> RestoringPane(authState = authController.state.value)
 
@@ -1125,6 +1137,7 @@ private fun DesktopRuntimePane(
             setupRecoveryMessage = state.admission.setupRecoveryMessage,
         )
     }
+    }
 }
 
 @Composable
@@ -1142,7 +1155,7 @@ private fun StatusPanel(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = "Session lifecycle",
+                text = ds("Session lifecycle"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -1173,7 +1186,7 @@ private fun RestoringPane(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Restoring session",
+                text = ds("Restoring session"),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -1202,18 +1215,18 @@ private fun SignInPane(
         ) {
             Text(
                 text = when (authState.phase) {
-                    DesktopAuthPhase.AUTH_ERROR -> "Authentication error"
-                    DesktopAuthPhase.LOADING -> "Working..."
-                    DesktopAuthPhase.LOGGED_OUT -> "Sign in"
-                    DesktopAuthPhase.RESTORING_SESSION -> "Restoring session"
-                    DesktopAuthPhase.LOGGED_IN -> "Signed in"
+                    DesktopAuthPhase.AUTH_ERROR -> ds("Authentication error")
+                    DesktopAuthPhase.LOADING -> ds("Working...")
+                    DesktopAuthPhase.LOGGED_OUT -> ds("Sign in")
+                    DesktopAuthPhase.RESTORING_SESSION -> ds("Restoring session")
+                    DesktopAuthPhase.LOGGED_IN -> ds("Signed in")
                 },
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
             )
 
             Text(
-                text = "Use your existing Torve account. Desktop reuses the shared backend auth client and session storage.",
+                text = ds("Use your existing Torve account. Desktop reuses the shared backend auth client and session storage."),
                 style = MaterialTheme.typography.bodyMedium,
             )
 
@@ -1221,7 +1234,7 @@ private fun SignInPane(
                 value = authState.email,
                 onValueChange = authController::updateEmail,
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Email") },
+                label = { Text(ds("Email")) },
                 singleLine = true,
                 enabled = !isBusy,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
@@ -1231,7 +1244,7 @@ private fun SignInPane(
                 value = authState.password,
                 onValueChange = authController::updatePassword,
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Password") },
+                label = { Text(ds("Password")) },
                 singleLine = true,
                 enabled = !isBusy,
                 visualTransformation = PasswordVisualTransformation(),
@@ -1252,7 +1265,7 @@ private fun SignInPane(
                             strokeWidth = 2.dp,
                         )
                     } else {
-                        Text("Sign In")
+                        Text(ds("Sign In"))
                     }
                 }
 
@@ -1260,7 +1273,7 @@ private fun SignInPane(
                     onClick = authController::retrySessionRestore,
                     enabled = !isBusy,
                 ) {
-                    Text("Restore Session")
+                    Text(ds("Restore Session"))
                 }
             }
         }

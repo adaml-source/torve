@@ -12,6 +12,17 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class TvShowDetailsPresentationTest {
+    @Test
+    fun first_visit_prefers_regular_episodes_but_explicit_specials_still_play() {
+        val special = season(number = 0, episodes = listOf(episode(number = 1)))
+        val first = season(number = 1, episodes = listOf(episode(number = 1)))
+        val item = show(seasons = listOf(special, first))
+        val fresh = DesktopSearchDetailUiState(detailItem = item)
+        assertEquals(first, selectedTvEpisodeContext(item, fresh)?.season)
+        assertEquals(special, selectedTvEpisodeContext(item, fresh.copy(selectedSeasonNumber = 0))?.season)
+        assertEquals(special, selectedTvEpisodeContext(show(seasons = listOf(special)), fresh)?.season)
+    }
+
 
     @Test
     fun selected_episode_uses_loaded_selected_season_and_episode() {

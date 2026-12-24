@@ -1,5 +1,7 @@
 package com.torve.desktop.updates
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -89,7 +91,7 @@ fun UpdateBanner(
                 }
                 Column(modifier = Modifier.padding(end = 4.dp)) {
                     Text(
-                        text = "Update available",
+                        text = ds("Update available"),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary,
@@ -135,7 +137,7 @@ fun UpdateBanner(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
-                        contentDescription = "Dismiss",
+                        contentDescription = ds("Dismiss"),
                         tint = colors.textMuted,
                         modifier = Modifier.size(18.dp),
                     )

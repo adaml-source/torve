@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.v2.discovery
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -183,40 +185,28 @@ fun DiscoveryControls(
                 value = query,
                 onValueChange = onQueryChange,
                 placeholder = config.searchPlaceholder,
-                showGeminiReady = config.showGeminiReady && isGeminiReady,
+                showGeminiReady = filtersExpanded && config.showGeminiReady && isGeminiReady,
                 onSubmit = onSearchSubmit,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.weight(1f),
             )
             if (config.showAiSearch) {
                 CinematicGlassPill(
-                    text = if (aiLoading) "Asking" else "AI Search",
+                    text = ds(if (aiLoading) "Asking" else "AI Search"),
                     icon = Icons.Filled.AutoAwesome,
                     selected = isAiSearchActive,
                     enabled = true,
                     onClick = onAiSearchClick,
-                    contentDescription = if (isAiSearchActive) "AI Search active" else "AI Search",
+                    contentDescription = ds(if (isAiSearchActive) "AI Search active" else "AI Search"),
                 )
             }
             CinematicGlassPill(
-                text = if (!filtersExpanded && activeFilterCount > 0) "Filters $activeFilterCount" else "Filters",
+                text = ds("Filters") + if (activeFilterCount > 0) "  $activeFilterCount" else "",
                 icon = Icons.Filled.Tune,
                 selected = filtersExpanded,
                 onClick = onFiltersClick,
-                contentDescription = if (filtersExpanded) "Collapse filters" else "Expand filters",
+                contentDescription = ds(if (filtersExpanded) "Collapse filters" else "Expand filters"),
             )
-            if (!filtersExpanded) {
-                allowedDropdowns
-                    .filter {
-                        it.key == DiscoveryDropdownKey.RatingSource ||
-                            it.key == DiscoveryDropdownKey.Rating ||
-                            it.key == DiscoveryDropdownKey.Sort
-                    }
-                    .take(3)
-                    .forEach { dropdown ->
-                        FilterDropdownPill(dropdown)
-                    }
-            }
-            if (config.showReset) {
+            if (config.showReset && filtersExpanded && canReset) {
                 CinematicGlassPill(
                     text = "Reset",
                     icon = Icons.Filled.Refresh,
@@ -224,7 +214,7 @@ fun DiscoveryControls(
                     enabled = canReset,
                     quiet = true,
                     onClick = onResetClick,
-                    contentDescription = "Reset filters",
+                    contentDescription = ds("Reset filters"),
                 )
             }
         }
@@ -279,7 +269,7 @@ fun DiscoveryControls(
         if (config.showMoodChips && moods.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(
-                    text = "MOOD",
+                    text = ds("MOOD"),
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.78f),
                     fontWeight = FontWeight.SemiBold,
@@ -336,30 +326,7 @@ fun AdaptiveHeroControlBackdrop(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(26.dp))
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        Color.Black.copy(alpha = 0.42f),
-                        Color.Black.copy(alpha = 0.22f),
-                        Color.Black.copy(alpha = 0.08f),
-                    ),
-                    radius = 980f,
-                ),
-            )
-            .background(
-                Brush.horizontalGradient(
-                    0.0f to Color.Black.copy(alpha = 0.26f),
-                    0.58f to Color.Black.copy(alpha = 0.12f),
-                    1.0f to Color.Transparent,
-                ),
-            )
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-    ) {
-        content()
-    }
+    Box(modifier.padding(vertical = 4.dp)) { content() }
 }
 
 @Composable
@@ -375,19 +342,12 @@ fun CinematicSearchBar(
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val hovered by interactionSource.collectIsHoveredAsState()
-    val background by animateColorAsState(
-        if (focused || hovered) Color(0xFF101827).copy(alpha = 0.70f)
-        else Color(0xFF0B1220).copy(alpha = 0.60f),
-        animationSpec = tween(160),
-        label = "cinematicSearchBg",
-    )
     val border by animateColorAsState(
         if (focused) colors.accent.copy(alpha = 0.58f)
         else Color.White.copy(alpha = 0.16f),
         animationSpec = tween(160),
         label = "cinematicSearchBorder",
     )
-    val glowAlpha by animateFloatAsState(if (focused) 0.22f else 0f, tween(160), label = "cinematicSearchGlow")
     val keyModifier = if (onSubmit != null) {
         Modifier.onPreviewKeyEvent { event ->
             if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
@@ -403,17 +363,10 @@ fun CinematicSearchBar(
 
     Box(
         modifier = modifier
-            .widthIn(min = 360.dp, max = 660.dp)
-            .height(52.dp)
-            .background(colors.accent.copy(alpha = glowAlpha), RoundedCornerShape(26.dp))
-            .padding(1.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.08f), background, background),
-                ),
-            )
-            .border(BorderStroke(1.dp, border), RoundedCornerShape(24.dp))
+            .height(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.fieldSurface)
+            .border(BorderStroke(1.dp, border), RoundedCornerShape(12.dp))
             .hoverable(interactionSource)
             .semantics { contentDescription = placeholder },
         contentAlignment = Alignment.CenterStart,
@@ -485,7 +438,7 @@ private fun GeminiReadyCapsule() {
                 .background(Color(0xFF66E6A5)),
         )
         Text(
-            text = "Gemini ready",
+            text = ds("Gemini ready"),
             style = MaterialTheme.typography.labelMedium,
             color = Color.White.copy(alpha = 0.70f),
             maxLines = 1,
@@ -592,13 +545,11 @@ fun CinematicGlassPill(
         tween(150),
         label = "glassPillIcon",
     )
-    val glowAlpha by animateFloatAsState(if (activeFocus) 0.18f else 0f, tween(150), label = "glassPillGlow")
 
     Surface(
         modifier = modifier
             .scale(scale)
-            .clip(CircleShape)
-            .background(colors.accent.copy(alpha = glowAlpha), CircleShape)
+            .clip(RoundedCornerShape(12.dp))
             .hoverable(interactionSource, enabled)
             .focusable(enabled, interactionSource)
             .clickable(
@@ -609,7 +560,7 @@ fun CinematicGlassPill(
             )
             .semantics { this.contentDescription = contentDescription },
         color = background,
-        shape = CircleShape,
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, border),
     ) {
         Row(
@@ -704,7 +655,7 @@ fun BrandFilterChip(
                 contentDescription = "$chipKind ${item.name}" + if (selected) ", selected" else ""
             },
         color = background,
-        shape = CircleShape,
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, border),
     ) {
         Row(
@@ -828,15 +779,13 @@ fun MoodFilterChip(
         tween(150),
         label = "moodBorder",
     )
-    val glowAlpha by animateFloatAsState(if (activeFocus || selected) 0.16f else 0f, tween(150), label = "moodGlow")
     val iconColor = if (selected) colors.accent.copy(alpha = 0.95f) else Color(0xFFFFF4D8).copy(alpha = 0.78f)
     val textColor = if (selected) Color(0xFFFFE9B9) else Color(0xFFFFF8EA).copy(alpha = 0.94f)
 
     Surface(
         modifier = Modifier
             .scale(scale)
-            .clip(CircleShape)
-            .background(colors.accent.copy(alpha = glowAlpha), CircleShape)
+            .clip(RoundedCornerShape(12.dp))
             .hoverable(interactionSource)
             .focusable(true, interactionSource)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
@@ -844,7 +793,7 @@ fun MoodFilterChip(
                 contentDescription = "Mood ${mood.label}" + if (selected) ", selected" else ""
             },
         color = background,
-        shape = CircleShape,
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, border),
     ) {
         Box {

@@ -84,8 +84,11 @@ fun V2MoviesPage(
     onOpenAiProviderSettings: (() -> Unit)? = null,
     keywordSearch: (() -> KeywordSearchService)? = null,
     tmdb: (() -> TmdbApiClient)? = null,
+    homeState: com.torve.presentation.home.HomeUiState = com.torve.presentation.home.HomeUiState(),
 ) {
     val state by catalogViewModel.state.collectAsState()
+    val heroSettings = remember { org.koin.core.context.GlobalContext.get().get<com.torve.presentation.settings.SettingsViewModel>() }
+    val heroState by heroSettings.state.collectAsState()
     val colors = TorveDesktopThemeTokens.colors
     val nzbScope = rememberCoroutineScope()
     // Local in-page search filter. Stays UI-side: filters the visible
@@ -108,7 +111,7 @@ fun V2MoviesPage(
         }
     }
     LaunchedEffect(nzbCatalogService, nzbIndexerType, nzbIndexerUrl, nzbIndexerApiKey) {
-        if (nzbCatalogService != null && nzbIndexerUrl.isNotBlank() && nzbIndexerApiKey.isNotBlank()) {
+        if (nzbCatalogService != null) {
             nzbCatalogService.ensureLoaded(
                 scope = nzbScope,
                 indexerType = nzbIndexerType,
@@ -157,32 +160,21 @@ fun V2MoviesPage(
         }
     }
 
-    val heroItem = remember(state.trendingItems) { state.trendingItems.firstOrNull() }
-    val backdrop = rememberCachedBitmap(heroItem?.backdropUrl)
+    val heroItem = remember(state, homeState, heroState.moviesHeroEnabled, heroState.tmdbCatalogueEnabled) {
+        if (heroState.moviesHeroEnabled) com.torve.presentation.home.FeaturedDiscovery.catalogue(
+            homeState, state, heroState.tmdbCatalogueEnabled, com.torve.domain.model.MediaType.MOVIE).firstOrNull() else null
+    }
     val logo = rememberCachedBitmap(heroItem?.logoUrl)
-    val variant = (heroItem?.backdropUrl?.hashCode() ?: 0).absoluteValue % 4
-    val gradTop by animateColorAsState(when (variant) { 0 -> Color(0xFF1A0E05); 1 -> Color(0xFF0A0F1E); 2 -> Color(0xFF140A1E); else -> Color(0xFF0A1614) }, label = "mGT")
-
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val vpH = maxHeight
+        val compact = maxWidth < 960.dp
+        val showArtwork = com.torve.desktop.ui.v2.components.usesArtwork()
+        val scene = heroItem?.backdropUrl?.takeIf { it.isNotBlank() && heroState.moviesHeroEnabled && showArtwork }
+        val heroHeight = if (scene == null) 316.dp else (vpH * 0.46f).coerceIn(320.dp, 460.dp)
 
         Box(Modifier.fillMaxSize()) {
-            // Backdrop pinned behind page
-            Box(Modifier.fillMaxWidth().height(vpH).background(Brush.verticalGradient(listOf(gradTop, colors.shellBackground)))) {
-                backdrop?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-            }
-            Box(
-                Modifier.fillMaxWidth().height(vpH).background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.25f to Color.Transparent,
-                        0.50f to colors.shellBackground.copy(alpha = 0.50f),
-                        0.72f to colors.shellBackground.copy(alpha = 0.82f),
-                        1.0f to colors.shellBackground.copy(alpha = 0.96f),
-                    ),
-                ),
-            )
-
+            com.torve.desktop.ui.v2.components.CatalogueBackdrop(scene, true,
+                Modifier.fillMaxWidth().height(heroHeight + 156.dp))
             val isFilteredView = state.selectedGenreId != null ||
                 state.filter.isActive ||
                 state.providerId != null ||
@@ -262,9 +254,9 @@ fun V2MoviesPage(
 
             Column(Modifier.fillMaxSize().verticalScroll(scrollState)) {
                 // Hero area
-                Box(Modifier.fillMaxWidth().height(vpH * 0.75f)) {
+                if (heroState.moviesHeroEnabled && heroItem != null) Box(Modifier.fillMaxWidth().height(heroHeight)) {
                     if (heroItem != null) {
-                        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(0.5f).padding(start = 72.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(if (compact) .8f else .56f).padding(start = 72.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Surface(color = colors.accent.copy(alpha = 0.2f), shape = RoundedCornerShape(4.dp)) {
                                 Text(ds("Movie"), Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = colors.accent)
                             }
@@ -306,6 +298,12 @@ fun V2MoviesPage(
                 // Filtered path is handled above (separate Column without
                 // verticalScroll, sibling to this one). When we reach here
                 // the catalog is in unfiltered/rails mode.
+
+                if (nzbCatalogService != null) {
+                    nzbCatalogService.issue.collectAsState().value?.let { issue ->
+                        com.torve.desktop.ui.v2.nzbmovies.IndexerNotice(issue) { nzbCatalogService.retry(nzbScope) }
+                    }
+                }
 
                 // Rails (10 total: 3 core + 7 extra).
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {

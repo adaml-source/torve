@@ -1,5 +1,7 @@
 package com.torve.desktop.ui.detail
 
+import com.torve.desktop.ui.l10n.ds
+
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -171,7 +173,7 @@ fun DesktopDetailDrawer(
             detail?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Overview",
+                        text = ds("Overview"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -187,7 +189,7 @@ fun DesktopDetailDrawer(
 
             if (selectedOrDetail.type == MediaType.SERIES && detail?.seasons?.isNotEmpty() == true) {
                 Text(
-                    text = "Episode and season browsing lives in the full detail route.",
+                    text = ds("Episode and season browsing lives in the full detail route."),
                     style = MaterialTheme.typography.bodySmall,
                     color = TorveDesktopThemeTokens.colors.textMuted,
                 )
@@ -339,7 +341,7 @@ fun DesktopFullDetailPage(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Director",
+                    text = ds("Director"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = TorveDesktopThemeTokens.colors.textPrimary,
@@ -377,7 +379,7 @@ fun DesktopFullDetailPage(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "Cast",
+                    text = ds("Cast"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = TorveDesktopThemeTokens.colors.textPrimary,
@@ -583,7 +585,7 @@ fun DesktopSourceTrustSummaryCard(
     ) {
         if (selected == null) {
             Text(
-                text = "No source candidate is selected yet.",
+                text = ds("No source candidate is selected yet."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = TorveDesktopThemeTokens.colors.textSecondary,
             )
