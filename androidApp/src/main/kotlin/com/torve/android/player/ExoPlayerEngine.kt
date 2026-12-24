@@ -503,7 +503,9 @@ class ExoPlayerEngine(
             ): androidx.media3.exoplayer.audio.AudioSink {
                 val sink = DefaultAudioSink.Builder(context)
                     .setAudioProcessorChain(
-                        DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor, equalizerProcessor),
+                        SpeedSafeAudioChain(
+                            DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor, equalizerProcessor),
+                        ),
                     )
                     .build()
                 return DelayCompatibleAudioSink(sink) { delayProcessor.getDelayMs() != 0 }
