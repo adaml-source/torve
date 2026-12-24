@@ -84,6 +84,15 @@ class PlaylistCountrySetupTest {
         assertEquals(listOf("Paris"), repo.getChannels("A").map { it.name })
     }
 
+    @Test fun closingTheFirstQuestionKeepsTheTicks() = setup("DE") { model, import, _ ->
+        model.loadPlaylists()
+        import.setup.first { it != null }
+        model.toggleSetupCountry("FR")
+        model.dismissCountrySetup()
+        model.openCountrySetup()
+        assertEquals(setOf("DE", "FR"), import.setup.first { it != null }!!.selected)
+    }
+
     @Test fun aManualRefreshAsksWithTheLastAnswerTicked() = setup("DE") { model, import, repo ->
         model.loadPlaylists()
         import.setup.first { it != null }
