@@ -23,6 +23,8 @@ import com.torve.domain.diagnostics.DiagnosticsRedactor
 import com.torve.domain.repository.ChannelRepository
 import com.torve.domain.repository.ChannelPlaylistSummary
 import com.torve.domain.repository.PlaylistAddProgress
+import com.torve.domain.repository.PlaylistCountries
+import com.torve.domain.repository.PlaylistCountryChoice
 import com.torve.domain.repository.PlaylistEditException
 import com.torve.domain.repository.PlaylistEditResult
 import com.torve.domain.repository.EpgRefreshProgress
@@ -109,7 +111,11 @@ class ChannelRepositoryImpl(
     private val sqlDriver: SqlDriver,
     private val featurePreferences: com.torve.domain.repository.PreferencesRepository? = null,
     private val playlistGuides: PlaylistGuideStore? = null,
+    /** Only for apps with a country screen: a new list then waits for the answer before importing. */
+    private val askForCountries: Boolean = false,
 ) : ChannelRepository {
+    private val countryStore = PlaylistCountryStore(database)
+    private val openGroupLock = Mutex()
 
     private fun uid(): String = userIdProvider.currentDataUserId()
 
@@ -153,6 +159,8 @@ class ChannelRepositoryImpl(
         // On a Fire TV Stick, committing 2,000 rows at a time saved about 2.6 times as fast as 40.
         private const val CHANNEL_COMMIT_SIZE = 2_000
         private const val CHANNEL_DELETE_STEP = 500
+        private const val OPENED_GROUP_SORT_BASE = 10_000_000
+        private const val OPENED_GROUP_FRESH_MS = 24 * 3_600_000L
         private const val BULK_CHANNEL_INSERT_QUERY_ID = 1_947_204_611
         private const val M3U_MAX_BODY_BYTES = 32 * 1024 * 1024
         private const val M3U_INITIAL_BODY_BUFFER_BYTES = 256 * 1024
@@ -680,6 +688,12 @@ class ChannelRepositoryImpl(
 
         currentCoroutineContext().ensureActive()
         if (owner != uid()) throw CancellationException("The active profile changed")
+        val groups = providerGroups(liveCategories, vodCategories, seriesCategories)
+        if (askForCountries && groups.byCountry().size > 1) {
+            val saved = saveXtreamPlaylistConfig(name, server, username, password, id, explicitEpgUrl)
+            countryStore.saveGroups(owner, saved.id, groups)
+            return saved
+        }
         val (liveCount, _) = refreshPlaylistMutexFor(id).withLock {
             withXtreamPassword(owner, id, password) {
                 persistXtreamChannelsStreaming(
@@ -767,6 +781,138 @@ class ChannelRepositoryImpl(
         )
     }
 
+    private fun providerGroups(live: List<XtreamCategory>, vod: List<XtreamCategory>, series: List<XtreamCategory>) =
+        listOf(ChannelContentType.LIVE to live, ChannelContentType.VOD_MOVIE to vod, ChannelContentType.VOD_SERIES to series)
+            .flatMap { (type, categories) ->
+                categories.filter { it.categoryId.isNotBlank() }.map { ProviderGroup(it.categoryId, it.categoryName, type) }
+            }
+
+    private fun needsCountryChoice(owner: String, playlistId: String): Boolean =
+        askForCountries && countryStore.choice(owner, playlistId) == null &&
+            database.torveQueries.getPreference(owner, channelActiveGenerationPrefKey(playlistId)).executeAsOneOrNull() == null &&
+            countryStore.groups(owner, playlistId).byCountry().size > 1
+
+    override suspend fun getPlaylistCountries(playlistId: String): PlaylistCountries? = withContext(ioDispatcher) {
+        val owner = uid()
+        val playlist = database.torveQueries.getPlaylist(owner, playlistId).executeAsOneOrNull()
+        val server = playlist?.server
+        val username = playlist?.username
+        if (playlist?.type != "xtream" || server == null || username == null) return@withContext null
+        if (countryStore.groups(owner, playlistId).isEmpty()) {
+            val password = loadXtreamPassword(owner, playlistId) ?: throw XtreamAccountRejected(inactive = false)
+            val live = xtreamClient.getLiveCategories(server, username, password)
+            suspend fun optional(load: suspend () -> List<XtreamCategory>) = try {
+                load()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val vod = optional { xtreamClient.getVodCategories(server, username, password) }
+            val series = optional { xtreamClient.getSeriesCategories(server, username, password) }
+            requireCurrentOwner(owner)
+            countryStore.saveGroups(owner, playlistId, providerGroups(live, vod, series))
+        }
+        PlaylistCountries(
+            playlistId, countryStore.groups(owner, playlistId).byCountry(),
+            countryStore.choice(owner, playlistId), needsCountryChoice(owner, playlistId),
+        )
+    }
+
+    override suspend fun awaitsCountryChoice(playlistId: String) = withContext(ioDispatcher) { needsCountryChoice(uid(), playlistId) }
+
+    override suspend fun choosePlaylistCountries(playlistId: String, choice: PlaylistCountryChoice) = withContext(ioDispatcher) {
+        require(choice.all || choice.countries.isNotEmpty()) { "Choose at least one country" }
+        val owner = uid()
+        checkNotNull(database.torveQueries.getPlaylist(owner, playlistId).executeAsOneOrNull()) { "Playlist not found" }
+        countryStore.saveChoice(owner, playlistId, choice)
+    }
+
+    /** Film and series groups of the chosen countries whose contents have not been loaded yet. */
+    private fun unopenedGroups(playlistId: String): List<ProviderGroup> {
+        val owner = uid()
+        val limit = countryStore.choice(owner, playlistId).limited() ?: return emptyList()
+        val opened = countryStore.opened(owner, playlistId).keys
+        return countryStore.groups(owner, playlistId)
+            .filter { it.type != ChannelContentType.LIVE && limit.includes(it.name) && countryStore.openedKey(it.type, it.title) !in opened }
+            .distinctBy { it.type to it.title }
+    }
+
+    private suspend fun openGroupIfNeeded(playlistId: String, title: String, type: ChannelContentType) {
+        if (type != ChannelContentType.VOD_MOVIE && type != ChannelContentType.VOD_SERIES) return
+        val owner = uid()
+        val limit = countryStore.choice(owner, playlistId).limited() ?: return
+        val key = countryStore.openedKey(type, title)
+        fun openedAt(): Long? = countryStore.opened(owner, playlistId)[key]
+        fun fresh() = openedAt()?.let { Clock.System.now().toEpochMilliseconds() - it in 0 until OPENED_GROUP_FRESH_MS } == true
+        if (fresh()) return
+        openGroupLock.withLock {
+            if (fresh()) return
+            requireCurrentOwner(owner)
+            val groups = countryStore.groups(owner, playlistId).filter { it.type == type && it.title == title && limit.includes(it.name) }
+            val playlist = database.torveQueries.getPlaylist(owner, playlistId).executeAsOneOrNull() ?: return
+            val server = playlist.server ?: return
+            val username = playlist.username ?: return
+            if (groups.isEmpty()) return
+            try {
+                val password = loadXtreamPassword(owner, playlistId) ?: throw XtreamAccountRejected(inactive = false)
+                val channels = LinkedHashMap<String, Channel>()
+                for (group in groups) {
+                    val names = mapOf(group.id to XtreamCategory(categoryId = group.id, categoryName = group.name))
+                    if (type == ChannelContentType.VOD_MOVIE) {
+                        xtreamClient.streamVodStreams(server, username, password, categoryId = group.id) { stream ->
+                            channels[stream.streamId] = xtreamClient.mapVodStreamToChannel(
+                                stream.copy(categoryId = group.id), names, server, username, password, playlistId)
+                        }
+                    } else {
+                        xtreamClient.streamSeries(server, username, password, categoryId = group.id) { series ->
+                            channels[series.seriesId] = xtreamClient.mapSeriesStreamToChannel(
+                                series.copy(categoryId = group.id), names, server, username, password, playlistId)
+                        }
+                    }
+                }
+                val now = Clock.System.now().toEpochMilliseconds()
+                database.transaction {
+                    requireCurrentOwner(owner)
+                    // A refresh that finishes meanwhile keeps this group, because it copies whatever is active then.
+                    val active = getActiveChannelGeneration(playlistId) ?: return@transaction
+                    sqlDriver.execute(null, """DELETE FROM iptv_channel WHERE user_id = ? AND playlist_id = ?
+                        AND generation_id = ? AND content_type = ? AND group_title = ?""", 5) {
+                        bindString(0, owner); bindString(1, playlistId); bindLong(2, active)
+                        bindString(3, type.name); bindString(4, title)
+                    }
+                    insertChannelGroupAllRaw(owner, playlistId, active, channels.values.toList(), OPENED_GROUP_SORT_BASE, now)
+                    countryStore.saveOpened(owner, playlistId, countryStore.opened(owner, playlistId) + (key to now))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // An older copy of this group is better than an error.
+                if (openedAt() == null) throw failure
+            }
+        }
+    }
+
+    /** Moves the opened film and series groups into the new import, unless the account or the choice changed. */
+    private fun keepOpenedGroups(owner: String, playlistId: String, from: Long?, to: Long, limit: PlaylistCountryChoice?,
+        server: String, credentials: String) {
+        val opened = countryStore.opened(owner, playlistId)
+        if (opened.isEmpty()) return
+        val kept = if (limit == null || from == null) emptyMap() else opened.filterKeys { key ->
+            val type = key.substringBefore('|')
+            val title = key.substringAfter('|')
+            val path = if (type == ChannelContentType.VOD_MOVIE.name) "movie" else "series"
+            val prefix = "$server/$path/$credentials/"
+            limit.includes(title.removePrefix("VOD: ")) && sqlDriver.execute(null, """UPDATE iptv_channel SET generation_id = ?
+                WHERE user_id = ? AND playlist_id = ? AND generation_id = ? AND content_type = ? AND group_title = ?
+                AND substr(stream_url, 1, ?) = ?""", 8) {
+                bindLong(0, to); bindString(1, owner); bindString(2, playlistId); bindLong(3, from)
+                bindString(4, type); bindString(5, title); bindLong(6, prefix.length.toLong()); bindString(7, prefix)
+            }.value > 0L
+        }
+        if (kept != opened) countryStore.saveOpened(owner, playlistId, kept)
+    }
+
     private suspend fun fetchXtreamLiveChannels(
         server: String,
         username: String,
@@ -775,10 +921,19 @@ class ChannelRepositoryImpl(
         liveCategories: List<XtreamCategory>,
         writer: BoundedChannelBatchWriter,
         requireComplete: Boolean = false,
-    ) {
+        choice: PlaylistCountryChoice? = null,
+    ): Int {
         val categoryMap = liveCategories.associateBy { it.categoryId }
+        val accepted = choice.limited()?.let { limit ->
+            liveCategories.filter { limit.includes(it.categoryName) }.mapTo(HashSet()) { it.categoryId }
+        }
+        val acceptUnknown = choice.limited()?.includes("") ?: true
+        var received = 0
         try {
             xtreamClient.streamLiveStreams(server, username, password) { stream ->
+                received++
+                if (accepted != null && stream.categoryId !in accepted &&
+                    !(acceptUnknown && stream.categoryId !in categoryMap)) return@streamLiveStreams
                 val key = stream.streamId.ifBlank { "${stream.name.orEmpty()}:${stream.categoryId.orEmpty()}" }
                 writer.add(key, xtreamClient.mapLiveStreamToChannel(stream, categoryMap, server, username, password, playlistId))
             }
@@ -797,7 +952,9 @@ class ChannelRepositoryImpl(
             channelDebugLog("Xtream live fetch failed for playlist $playlistId: ${t.message}")
         }
         writer.flush()
-        println("XtreamLiveCatalog: playlistId=$playlistId mode=all rows=${writer.count} categories=${liveCategories.size}")
+        println("XtreamLiveCatalog: playlistId=$playlistId mode=${if (accepted == null) "all" else "countries"} " +
+            "received=$received rows=${writer.count} categories=${accepted?.size ?: liveCategories.size}")
+        return received
     }
 
     private suspend fun fetchXtreamVodChannels(
@@ -1099,6 +1256,7 @@ class ChannelRepositoryImpl(
             }
             database.transaction {
                 database.deletePlaylistRows(owner, id)
+                countryStore.remove(owner, id)
                 val q = database.torveQueries
                 if (q.getPreference(owner, "channels_selected_playlist").executeAsOneOrNull() == id) {
                     q.deletePreference(owner, "channels_selected_playlist")
@@ -1255,6 +1413,12 @@ class ChannelRepositoryImpl(
             val vodCategoryMs = 0L
             val seriesCategoryMs = 0L
 
+            requireCurrentOwner(owner)
+            val groups = providerGroups(categories, vodCategories, seriesCategories)
+            countryStore.saveGroups(owner, playlistId, groups)
+            val choice = countryStore.choice(owner, playlistId)
+            if (needsCountryChoice(owner, playlistId)) return
+
             val xtreamEpgUrl = playlist.epg_url ?: buildXtreamEpgUrl(
                 server = playlist.server,
                 username = playlist.username,
@@ -1275,6 +1439,7 @@ class ChannelRepositoryImpl(
                 vodCategories = vodCategories,
                 seriesCategories = seriesCategories,
                 updatedAt = now,
+                choice = choice,
             )
             val persistenceMs = persistenceStartedAt.elapsedNow().inWholeMilliseconds
             println(
@@ -1377,7 +1542,8 @@ class ChannelRepositoryImpl(
                     val password = requireNotNull(loadXtreamPassword(expectedOwner, playlistId))
                     checkOwner()
                     val categories = xtreamClient.getLiveCategories(server, username, password)
-                    fetchXtreamLiveChannels(server, username, password, playlistId, categories, writer, requireComplete = true)
+                    fetchXtreamLiveChannels(server, username, password, playlistId, categories, writer, requireComplete = true,
+                        choice = countryStore.choice(expectedOwner, playlistId))
                 } else {
                     val body = playlistHttpClient.prepareGet(playlist.url).execute { response ->
                         check(response.status.isSuccess()) { "Playlist unavailable" }
@@ -1452,6 +1618,8 @@ class ChannelRepositoryImpl(
         if (featurePreferences?.isAppFeatureEnabled(OptionalAppFeature.CHANNELS) == false || owner != uid()) return false
         val playlist = database.torveQueries.getPlaylist(userId = owner, playlistId = playlistId).executeAsOneOrNull()
             ?: return false
+        // Without channels the guide would be downloaded in full and match nothing.
+        if (needsCountryChoice(owner, playlistId)) return false
         val password = if (playlist.type == "xtream") loadXtreamPassword(owner, playlistId) else null
         val source = playlist.epg_url?.trim()?.takeIf { it.isNotEmpty() } ?: if (
             playlist.type == "xtream" && playlist.server != null && playlist.username != null && password != null
@@ -1592,7 +1760,7 @@ class ChannelRepositoryImpl(
     override suspend fun getVodCategoryCounts(playlistId: String): List<Pair<String, Long>> {
         repairChannelCatalogIfNeeded(playlistId)
         val generationId = getActiveChannelGeneration(playlistId) ?: return emptyList()
-        return if (database.torveQueries.countHiddenChannelIds().executeAsOne() == 0L) {
+        val loaded = if (database.torveQueries.countHiddenChannelIds().executeAsOne() == 0L) {
             database.torveQueries
                 .getVodCategoryCountsForPlaylistUnfiltered(userId = uid(), playlistId = playlistId, generationId = generationId)
                 .executeAsList()
@@ -1603,12 +1771,15 @@ class ChannelRepositoryImpl(
                 .executeAsList()
                 .map { row -> (row.group_title ?: "VOD") to row.channel_count }
         }
+        val names = loaded.mapTo(HashSet()) { it.first }
+        return loaded + unopenedGroups(playlistId).map { it.title }.distinct().filter { it !in names }.map { it to 0L }
     }
 
     override suspend fun getVodCategoryTypeCounts(playlistId: String): List<VodCategoryTypeCount> {
         repairChannelCatalogIfNeeded(playlistId)
         val generationId = getActiveChannelGeneration(playlistId) ?: return emptyList()
-        return if (database.torveQueries.countHiddenChannelIds().executeAsOne() == 0L) {
+        val unopened = unopenedGroups(playlistId).map { VodCategoryTypeCount(it.title, it.type, 0L, opened = false) }
+        return unopened + if (database.torveQueries.countHiddenChannelIds().executeAsOne() == 0L) {
             database.torveQueries
                 .getVodCategoryTypeCountsForPlaylistUnfiltered(userId = uid(), playlistId = playlistId, generationId = generationId)
                 .executeAsList()
@@ -1648,6 +1819,10 @@ class ChannelRepositoryImpl(
      * Load channels for a single category only — avoids materializing the full playlist.
      */
     override suspend fun getChannelsForCategory(playlistId: String, categoryName: String): List<Channel> {
+        if (categoryName.startsWith("VOD: ")) {
+            openGroupIfNeeded(playlistId, categoryName, ChannelContentType.VOD_MOVIE)
+            openGroupIfNeeded(playlistId, categoryName, ChannelContentType.VOD_SERIES)
+        }
         repairChannelCatalogIfNeeded(playlistId)
         val generationId = getActiveChannelGeneration(playlistId) ?: return emptyList()
         val rows = if (categoryName == "Ungrouped") {
@@ -1710,6 +1885,7 @@ class ChannelRepositoryImpl(
         limit: Int,
     ): List<Channel> {
         repairChannelCatalogIfNeeded(playlistId)
+        openGroupIfNeeded(playlistId, categoryName, type)
         val generationId = getActiveChannelGeneration(playlistId) ?: return emptyList()
         val rows = if (categoryName == "Ungrouped") {
             database.torveQueries.getChannelsForPlaylistCategoryNullContentType(
@@ -2084,6 +2260,7 @@ class ChannelRepositoryImpl(
         query: String?,
         limit: Int,
     ): List<Channel> {
+        if (query == null) groups.forEach { openGroupIfNeeded(playlistId, it, type) }
         val generation = getActiveChannelGeneration(playlistId) ?: return emptyList()
         return database.torveQueries.getVodChannelsForCountry(
             userId = uid(),
@@ -2335,7 +2512,10 @@ class ChannelRepositoryImpl(
         vodCategories: List<XtreamCategory>,
         seriesCategories: List<XtreamCategory>,
         updatedAt: Long,
+        choice: PlaylistCountryChoice? = null,
     ): Pair<Int, Int> {
+        val limit = choice.limited()
+        var received = 0
         val context = currentCoroutineContext()
         fun checkOwner() {
             context.ensureActive()
@@ -2369,7 +2549,7 @@ class ChannelRepositoryImpl(
             }
             // A writer's deduplication IDs are released before the next group starts.
             val liveCount = writer(0).let { live ->
-                fetchXtreamLiveChannels(server, username, password, playlistId, liveCategories, live, requireComplete = true)
+                received = fetchXtreamLiveChannels(server, username, password, playlistId, liveCategories, live, requireComplete = true, choice = choice)
                 lastChannelForNotify = live.last
                 live.count
             }
@@ -2395,7 +2575,8 @@ class ChannelRepositoryImpl(
                     bindString(3, type.name)
                 }.value
 
-            val vodCount = writer(liveCount).let { vod ->
+            // With chosen countries, films and series are loaded when their group is opened.
+            val vodCount = if (limit != null) 0 else writer(liveCount).let { vod ->
                 fetchXtreamVodChannels(
                     server, username, password, playlistId, vodCategories, vod,
                     hadMovies = { hadCatalog(ChannelContentType.VOD_MOVIE, "movie") },
@@ -2413,7 +2594,7 @@ class ChannelRepositoryImpl(
             }
 
             // --- Series: still needs full in-memory dedup, but live+VOD are already GC-eligible ---
-            var seriesChannels = fetchXtreamSeriesChannels(server, username, password, playlistId, seriesCategories) {
+            var seriesChannels = if (limit != null) emptyList() else fetchXtreamSeriesChannels(server, username, password, playlistId, seriesCategories) {
                 hadCatalog(ChannelContentType.VOD_SERIES, "series")
             }
             val seriesCount = seriesChannels.size
@@ -2421,7 +2602,8 @@ class ChannelRepositoryImpl(
             checkOwner()
 
             // Empty-replacement guard: don't wipe an existing playlist if the server returned nothing.
-            if (!shouldAcceptIncomingChannelSnapshot(existingChannelCount, totalCount)) {
+            val chosenButEmpty = limit != null && (received > 0 || existingChannelCount == 0)
+            if (!chosenButEmpty && !shouldAcceptIncomingChannelSnapshot(existingChannelCount, totalCount)) {
                 channelDebugLog(
                     "ChannelCatalog: streaming rejected empty replacement playlistId=$playlistId " +
                         "existing=$existingChannelCount incoming=$totalCount",
@@ -2533,6 +2715,7 @@ class ChannelRepositoryImpl(
                 if (q.countChannelsForPlaylistGeneration(ownerId, playlistId, newGeneration).executeAsOne() != totalCount.toLong()) {
                     throw PlaylistImportException()
                 }
+                keepOpenedGroups(ownerId, playlistId, existingGeneration, newGeneration, limit, "${server.trimEnd('/')}", "$username/$password")
                 database.torveQueries.insertPlaylist(
                     user_id = ownerId,
                     id = playlistId,

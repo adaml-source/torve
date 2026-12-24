@@ -21,7 +21,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PlaylistRefreshGuardTest {
-    private val host = "https://fixture.invalid"
+    internal val host = "https://fixture.invalid"
     private val original = """[{"series_id":"3","name":"Series"}]"""
     private val revised = """[{"series_id":"4","name":"Revised"}]"""
     private val goodFeed = "#EXTM3U\n#EXTINF:-1,Station\n$host/station.ts"
@@ -106,8 +106,8 @@ class PlaylistRefreshGuardTest {
         }
         fun generation() = db.torveQueries.getPreference(users.currentDataUserId(), "channel_active_generation_A")
             .executeAsOne()
-        fun repository() = ChannelRepositoryImpl(
-            db, client, M3uParser(), EpgParser(), XtreamClient(client, Json { ignoreUnknownKeys = true }, client), this, users, driver,
+        fun repository(ask: Boolean = false) = ChannelRepositoryImpl(
+            db, client, M3uParser(), EpgParser(), XtreamClient(client, Json { ignoreUnknownKeys = true }, client), this, users, driver, askForCountries = ask,
         ).also { repo ->
             // Route the repository's dedicated M3U transport to the same offline provider.
             for (field in listOf("playlistHttpClient", "epgHttpClient")) {

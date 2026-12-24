@@ -68,6 +68,9 @@ class FamilyChannelRepository(private val raw: ChannelRepository, private val fa
     override suspend fun addXtreamPlaylist(name: String, server: String, username: String, password: String, id: String?, epgUrl: String?): ChannelPlaylist { family.requireParent(); return raw.addXtreamPlaylist(name, server, username, password, id, epgUrl) }
     override suspend fun saveM3uPlaylistConfig(name: String, url: String, epgUrl: String?, id: String?): ChannelPlaylist { family.requireParent(); return raw.saveM3uPlaylistConfig(name, url, epgUrl, id) }
     override suspend fun saveXtreamPlaylistConfig(name: String, server: String, username: String, password: String, id: String?, epgUrl: String?): ChannelPlaylist { family.requireParent(); return raw.saveXtreamPlaylistConfig(name, server, username, password, id, epgUrl) }
+    override suspend fun getPlaylistCountries(playlistId: String): PlaylistCountries? =
+        if (family.state.value.isKids) null else raw.getPlaylistCountries(playlistId)
+    override suspend fun choosePlaylistCountries(playlistId: String, choice: PlaylistCountryChoice) { family.requireParent(); raw.choosePlaylistCountries(playlistId, choice) }
     override suspend fun removePlaylist(id: String) { family.requireParent(); raw.removePlaylist(id) }
     override suspend fun editPlaylist(id: String, name: String, address: String, username: String?, newPassword: String?): PlaylistEditResult {
         family.requireParent()

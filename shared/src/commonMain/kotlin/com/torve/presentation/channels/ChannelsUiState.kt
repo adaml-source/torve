@@ -74,6 +74,8 @@ data class ChannelsUiState(
     val isSyncingSavedPlaylists: Boolean = false,
     val isAddingPlaylist: Boolean = false,
     val addPlaylistProgress: PlaylistAddProgress? = null,
+    /** The selected list is empty because its countries have not been chosen yet. */
+    val countrySetupPending: Boolean = false,
     val isCheckingEpg: Boolean = false,
     val epgCheckMessage: String? = null,
     val epgCheckSuccess: Boolean? = null,

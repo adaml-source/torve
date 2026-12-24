@@ -44,6 +44,8 @@ data class VodCategoryTypeCount(
     val contentType: ChannelContentType,
     val count: Long,
     val countryTag: String? = null,
+    /** False for a provider group whose contents load when it is opened; its [count] is not known yet. */
+    val opened: Boolean = true,
 )
 
 data class VodCountryFilter(
@@ -101,6 +103,12 @@ interface ChannelRepository {
         epgUrl = epgUrl,
     )
     suspend fun removePlaylist(id: String)
+    /** Null for lists without separate provider groups, such as plain M3U links. */
+    suspend fun getPlaylistCountries(playlistId: String): PlaylistCountries? = null
+    /** True while a new list waits for its countries. Reads only what is stored. */
+    suspend fun awaitsCountryChoice(playlistId: String): Boolean = false
+    /** Saves the choice; the next refresh applies it. */
+    suspend fun choosePlaylistCountries(playlistId: String, choice: PlaylistCountryChoice) {}
     suspend fun editPlaylist(
         id: String,
         name: String,
