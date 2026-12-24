@@ -267,25 +267,35 @@ class IptvAndPandaProviderHealthCheckerTest {
 
     @Test
     fun `trakt unconfigured without token`() = runTest {
-        val out = TraktProviderHealthChecker { null }.check()
+        val out = TraktProviderHealthChecker(tokenSource = { null }).check()
         assertEquals(ProviderHealthStatus.UNCONFIGURED, out.status)
     }
 
     @Test
-    fun `trakt green with token`() = runTest {
-        val out = TraktProviderHealthChecker { "abc" }.check()
+    fun `trakt yellow until verified`() = runTest {
+        assertEquals(ProviderHealthStatus.YELLOW, TraktProviderHealthChecker(tokenSource = { "test" }).check().status)
+    }
+
+    @Test
+    fun `trakt green with verified token`() = runTest {
+        val out = TraktProviderHealthChecker(tokenSource = { "abc" }, probe = { com.torve.domain.integrations.ConnectionProbeResult.CONNECTED }).check()
         assertEquals(ProviderHealthStatus.GREEN, out.status)
     }
 
     @Test
     fun `simkl unconfigured without token`() = runTest {
-        val out = SimklProviderHealthChecker { "" }.check()
+        val out = SimklProviderHealthChecker(tokenSource = { "" }).check()
         assertEquals(ProviderHealthStatus.UNCONFIGURED, out.status)
     }
 
     @Test
-    fun `simkl green with token`() = runTest {
-        val out = SimklProviderHealthChecker { "tok" }.check()
+    fun `simkl yellow until verified`() = runTest {
+        assertEquals(ProviderHealthStatus.YELLOW, SimklProviderHealthChecker(tokenSource = { "test" }).check().status)
+    }
+
+    @Test
+    fun `simkl green with verified token`() = runTest {
+        val out = SimklProviderHealthChecker(tokenSource = { "tok" }, probe = { com.torve.domain.integrations.ConnectionProbeResult.CONNECTED }).check()
         assertEquals(ProviderHealthStatus.GREEN, out.status)
     }
 }

@@ -34,7 +34,7 @@ private data class EpgProgrammeInsert(
     val xmltvChannelId: String?,
     val startTime: Long,
     val endTime: Long,
-    val title: String,
+    val detail: BroadcastDetail,
 )
 
 private data class ChannelMeta(
@@ -143,34 +143,36 @@ private fun consumeChannelTag(
     )
 }
 
-private fun consumeProgrammeTagAndReadTitle(
-    parser: XmlPullParser,
-    shouldCaptureTitle: Boolean,
-): String? {
-    val startDepth = parser.depth
-    var title: String? = null
+internal data class BroadcastDetail(
+    val title: String, val subTitle: String?, val description: String?, val artwork: String?,
+)
 
+/** Parse only retained programmes, keeping metadata bounded even for multi-day feeds. */
+internal fun readBroadcastDetail(parser: XmlPullParser): BroadcastDetail {
+    val depth = parser.depth
+    var title: String? = null
+    var subtitle: String? = null
+    var description: String? = null
+    var artwork: String? = null
     while (true) {
         when (parser.next()) {
             XmlPullParser.END_DOCUMENT -> break
-            XmlPullParser.END_TAG -> {
-                if (parser.depth == startDepth) break
-            }
-            XmlPullParser.START_TAG -> {
-                when (parser.name) {
-                    "title" -> {
-                        if (shouldCaptureTitle && title.isNullOrBlank()) {
-                            title = readTagTextCapped(parser, TITLE_MAX_LEN)
-                        } else {
-                            skipCurrentTag(parser)
-                        }
+            XmlPullParser.END_TAG -> if (parser.depth == depth) break
+            XmlPullParser.START_TAG -> when (parser.name) {
+                "title" -> if (title == null) title = readTagTextCapped(parser, TITLE_MAX_LEN) else skipCurrentTag(parser)
+                "sub-title" -> if (subtitle == null) subtitle = readTagTextCapped(parser, TITLE_MAX_LEN) else skipCurrentTag(parser)
+                "desc" -> if (description == null) description = readTagTextCapped(parser, 512) else skipCurrentTag(parser)
+                "icon" -> {
+                    if (artwork == null) artwork = parser.getAttributeValue(null, "src")?.trim()?.takeIf {
+                        it.length <= 2048 && (it.startsWith("https://") || it.startsWith("http://"))
                     }
-                    else -> skipCurrentTag(parser)
+                    skipCurrentTag(parser)
                 }
+                else -> skipCurrentTag(parser)
             }
         }
     }
-    return title?.take(TITLE_MAX_LEN)?.trim()?.ifEmpty { null }
+    return BroadcastDetail(title?.trim()?.ifBlank { null } ?: "Unknown", subtitle, description, artwork)
 }
 
 internal suspend fun EpgParser.parseXmlTvStreamingToDb(
@@ -248,7 +250,7 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDb(
                 )
             }
             programmeBatch.forEach { row ->
-                db.torveQueries.insertEpgProgramme(
+                db.torveQueries.insertEpgProgrammeWithArtwork(
                     user_id = userId,
                     playlist_id = playlistId,
                     generation_id = generationId,
@@ -257,7 +259,10 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDb(
                     xmltv_channel_id = row.xmltvChannelId,
                     start_time = row.startTime,
                     end_time = row.endTime,
-                    title = row.title,
+                    title = row.detail.title,
+                    sub_title = row.detail.subTitle,
+                    description = row.detail.description,
+                    icon_url = row.detail.artwork,
                 )
             }
         }
@@ -357,7 +362,7 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDb(
                         totalProgrammesSeen++
                         if (totalProgrammesSeen > MAX_PROGRAMMES_SCANNED) {
                             abortedByGlobalCap = true
-                            consumeProgrammeTagAndReadTitle(xmlParser, shouldCaptureTitle = false)
+                            skipCurrentTag(xmlParser)
                             break
                         }
                         if (totalProgrammesSeen % PROGRESS_SCAN_INTERVAL == 0) {
@@ -379,21 +384,21 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDb(
                             ?.takeIf { it.isNotEmpty() }
                         if (epgChannelKey == null) {
                             programmesSkippedByNoMapping++
-                            consumeProgrammeTagAndReadTitle(xmlParser, shouldCaptureTitle = false)
+                            skipCurrentTag(xmlParser)
                             eventType = xmlParser.next()
                             continue
                         }
 
                         if (channelMatcher == null && channelFilter != null && epgChannelKey !in channelFilter) {
                             programmesSkippedByChannelFilter++
-                            consumeProgrammeTagAndReadTitle(xmlParser, shouldCaptureTitle = false)
+                            skipCurrentTag(xmlParser)
                             eventType = xmlParser.next()
                             continue
                         }
 
                         if (startRaw.isNullOrBlank() || stopRaw.isNullOrBlank() || xmltvChannelId.isBlank()) {
                             programmesSkippedByInvalidTime++
-                            consumeProgrammeTagAndReadTitle(xmlParser, shouldCaptureTitle = false)
+                            skipCurrentTag(xmlParser)
                             eventType = xmlParser.next()
                             continue
                         }
@@ -402,14 +407,14 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDb(
                         val stopMs = parseXmltvTimestamp(stopRaw)
                         if (startMs <= 0L || stopMs <= startMs) {
                             programmesSkippedByInvalidTime++
-                            consumeProgrammeTagAndReadTitle(xmlParser, shouldCaptureTitle = false)
+                            skipCurrentTag(xmlParser)
                             eventType = xmlParser.next()
                             continue
                         }
 
                         if (stopMs < windowStartMs || startMs > windowEndMs) {
                             programmesSkippedByWindow++
-                            consumeProgrammeTagAndReadTitle(xmlParser, shouldCaptureTitle = false)
+                            skipCurrentTag(xmlParser)
                             eventType = xmlParser.next()
                             continue
                         }
@@ -417,21 +422,18 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDb(
                         val channelCount = programmeCountsByChannel[epgChannelKey] ?: 0
                         if (channelCount >= maxPerChannel) {
                             programmesSkippedByCap++
-                            consumeProgrammeTagAndReadTitle(xmlParser, shouldCaptureTitle = false)
+                            skipCurrentTag(xmlParser)
                             eventType = xmlParser.next()
                             continue
                         }
 
                         if (programmesKept >= maxTotal) {
                             abortedByGlobalCap = true
-                            consumeProgrammeTagAndReadTitle(xmlParser, shouldCaptureTitle = false)
+                            skipCurrentTag(xmlParser)
                             break
                         }
 
-                        val title = consumeProgrammeTagAndReadTitle(xmlParser, shouldCaptureTitle = true)
-                            ?.take(TITLE_MAX_LEN)
-                            ?.ifBlank { null }
-                            ?: "Unknown"
+                        val detail = readBroadcastDetail(xmlParser)
 
                         if (channelMatcher == null) {
                             val channelMeta = channelMetaByKey[epgChannelKey]
@@ -449,7 +451,7 @@ internal suspend fun EpgParser.parseXmlTvStreamingToDb(
                                 xmltvChannelId = xmltvChannelId,
                                 startTime = startMs,
                                 endTime = stopMs,
-                                title = title,
+                                detail = detail,
                             ),
                         )
                         programmesKept++

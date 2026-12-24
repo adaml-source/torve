@@ -32,11 +32,13 @@ class ReplayPlaybackStore internal constructor(
     private suspend fun read(): Map<String, ReplayProgress> = runCatching {
         json.decodeFromString<Map<String, ReplayProgress>>(local.getString(key()).orEmpty())
     }.getOrDefault(emptyMap())
-    suspend fun startPosition(id: String): Long {
-        val expected = owner(); var result = 0L
-        personalScope { if (owner() == expected) result = ReplayProgressPolicy.start(read()[id]) }
-        return result.takeIf { owner() == expected } ?: 0L
+    suspend fun progress(id: String): ReplayProgress? {
+        val expected = owner()
+        var result: ReplayProgress? = null
+        personalScope { if (owner() == expected) result = read()[id] }
+        return result?.takeIf { owner() == expected && ReplayProgressPolicy.start(it) > 0 }
     }
+    suspend fun startPosition(id: String): Long = progress(id)?.positionMs ?: 0L
     suspend fun save(expectedOwner: String, id: String, position: Long, duration: Long, hasRenderedOutput: Boolean) {
         personalScope { lock.withLock {
             if (owner() != expectedOwner || !hasRenderedOutput) return@withLock

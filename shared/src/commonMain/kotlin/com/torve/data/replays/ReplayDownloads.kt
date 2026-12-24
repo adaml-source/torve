@@ -12,13 +12,13 @@ object ReplayDownloads {
 
     fun plan(owner: String, event: ReplayEvent, option: ReplaySourceOption): Download {
         val game = option.gameTitle?.trim()?.takeIf { it.isNotEmpty() }
-        val mediaId = event.id + (game?.let { ":" + WebReplayUrls.identity(it) } ?: "")
+        val mediaId = ReplayPresentation.mediaId(event, game)
         return Download(
             id = PREFIX + WebReplayUrls.identity("$owner|$mediaId"),
             mediaId = mediaId,
             mediaType = MediaType.MOVIE,
-            title = if (game == null || event.title == game) event.title else "$game · ${event.title}",
-            posterUrl = event.artwork,
+            title = ReplayPresentation.title(event, game),
+            posterUrl = null,
             streamUrl = PREFIX + WebReplayUrls.identity(option.id) + ":" + fingerprint(option),
         )
     }

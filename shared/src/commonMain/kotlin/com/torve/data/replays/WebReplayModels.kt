@@ -11,13 +11,15 @@ import kotlinx.serialization.Serializable
     fun mediaItem() = MediaItem(id = id, title = title, type = MediaType.MOVIE, posterUrl = artwork,
         backdropUrl = artwork, familySourceKey = "web-replays")
 }
-data class ReplayPage(val events: List<ReplayEvent>, val next: String? = null)
+data class ReplayPage(val events: List<ReplayEvent>, val next: String? = null,
+    val sections: List<String> = emptyList(), val numberedArchive: Boolean = false)
 data class ReplaySourceOption(val id: String, val title: String, val url: String, val referrer: String, val gameTitle: String? = null)
 data class ResolvedReplay(val url: String, val headers: Map<String, String> = emptyMap())
 @Serializable data class ReplayProgress(val positionMs: Long, val durationMs: Long, val updatedAt: Long)
 @Serializable data class ReplayConfiguration(val enabled: Boolean = false, val websites: List<ReplayWebsite> = emptyList())
 @Serializable internal data class ReplayCache(val events: List<ReplayEvent> = emptyList(), val savedAt: Long = 0,
-    val nextPages: Map<String, String> = emptyMap())
+    val nextPages: Map<String, String> = emptyMap(),
+    val sections: Map<String, List<String>> = emptyMap())
 data class WebReplayState(val owner: String = "", val loaded: Boolean = false, val enabled: Boolean = false,
     val websites: List<ReplayWebsite> = emptyList(), val events: List<ReplayEvent> = emptyList(),
     val loading: Boolean = false, val hasMore: Boolean = false, val error: String? = null)

@@ -9,6 +9,7 @@ import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
+import io.ktor.http.isSuccess
 import io.ktor.utils.io.readAvailable
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
@@ -67,6 +68,14 @@ class XtreamClient(
 ) {
     private val xtreamHttpClient: HttpClient by lazy {
         streamingHttpClient ?: HttpClientFactory.createEpgStreamingClient(forceIdentityEncoding = false)
+    }
+
+    private fun HttpResponse.requireFullDocument() {
+        // These requests do not ask for a byte range. A prefix can itself be
+        // valid JSON and must not be used to replace an entire catalog.
+        check(status.isSuccess() && status.value != 206 && headers[HttpHeaders.ContentRange] == null) {
+            "Xtream request did not return a complete document"
+        }
     }
 
     /**
@@ -216,7 +225,13 @@ class XtreamClient(
             parameter("password", password)
             action?.let { parameter("action", it) }
             extraParams.forEach { (key, value) -> parameter(key, value) }
-        }.execute { it.safeXtreamBodyAsText() }
+        }.execute { response ->
+            if (response.status.value == 401 || response.status.value == 403) {
+                throw XtreamAccountRejected(inactive = false)
+            }
+            response.requireFullDocument()
+            response.safeXtreamBodyAsText()
+        }
         return json.decodeFromString(deserializer, raw)
     }
 
@@ -236,6 +251,9 @@ class XtreamClient(
             parameter("_t", Clock.System.now().toEpochMilliseconds().toString())
             extraParams.forEach { (key, value) -> parameter(key, value) }
         }.execute { response ->
+            // These groups are used to reconstruct the movie catalog when
+            // the provider cannot serve it in a single request.
+            if (action == "get_vod_categories") response.requireFullDocument()
             response.decodeXtreamJsonList(
                 json = json,
                 deserializer = deserializer,
@@ -333,7 +351,7 @@ class XtreamClient(
             if (read == 0) continue
             decoder.consume(chunk, 0, read)
         }
-        decoder.finish()
+        decoder.finish(requireComplete = true)
     }
 
     private suspend fun <T> streamJsonList(
@@ -353,6 +371,9 @@ class XtreamClient(
             parameter("_t", Clock.System.now().toEpochMilliseconds().toString())
             extraParams.forEach { (key, value) -> parameter(key, value) }
         }.execute { response ->
+            // A denied optional entitlement does not invalidate accessible live channels.
+            if (response.status.value == 403 && (action == "get_series" || action == "get_vod_streams")) return@execute
+            response.requireFullDocument()
             response.streamXtreamJsonList(
                 json = json,
                 deserializer = deserializer,
@@ -380,7 +401,10 @@ class XtreamClient(
             XTREAM_MAX_JSON_BODY_BYTES
         },
         deserializer = XtreamLiveStream.serializer(),
-        onItem = onStream,
+        onItem = { row ->
+            check(row.streamId.isNotBlank()) { "Missing Xtream live stream ID" }
+            onStream(row)
+        },
     )
 
     suspend fun streamVodStreams(
@@ -401,7 +425,10 @@ class XtreamClient(
             XTREAM_MAX_JSON_BODY_BYTES
         },
         deserializer = XtreamVodStream.serializer(),
-        onItem = onStream,
+        onItem = { row ->
+            check(row.streamId.isNotBlank()) { "Missing Xtream movie ID" }
+            onStream(row)
+        },
     )
 
     suspend fun streamSeries(
@@ -416,7 +443,10 @@ class XtreamClient(
         action = "get_series",
         maxBytes = XTREAM_STREAMING_ALL_STREAM_MAX_JSON_BODY_BYTES,
         deserializer = XtreamSeries.serializer(),
-        onItem = onSeries,
+        onItem = { row ->
+            check(row.seriesId.isNotBlank()) { "Missing Xtream series ID" }
+            onSeries(row)
+        },
     )
 
     fun mapLiveStreamToChannel(
@@ -669,6 +699,7 @@ internal class XtreamJsonListStreamDecoder<T>(
     private var escaped = false
     private var seenItems = 0
     private var failedItems = 0
+    private var afterComma = false
     private val decoded = mutableListOf<T>()
     private val itemBuffer = GrowingXtreamByteBuffer(XTREAM_MAX_JSON_ITEM_BYTES)
     private val wrappedBuffer = GrowingXtreamByteBuffer(
@@ -682,7 +713,10 @@ internal class XtreamJsonListStreamDecoder<T>(
         }
     }
 
-    fun finish(): List<T> {
+    fun finish(requireComplete: Boolean = false): List<T> {
+        if (requireComplete && (mode == Mode.BEFORE_ROOT || failedItems > 0)) {
+            error("Invalid Xtream JSON response.")
+        }
         when (mode) {
             Mode.BEFORE_ROOT -> return emptyList()
             Mode.ARRAY_BETWEEN_ITEMS, Mode.ARRAY_SCALAR, Mode.ARRAY_ITEM -> {
@@ -690,10 +724,11 @@ internal class XtreamJsonListStreamDecoder<T>(
             }
             Mode.WRAPPED_OBJECT -> {
                 val raw = wrappedBuffer.decodeToString()
-                val rows = json.parseToJsonElement(raw).flexRows()
+                val rows = json.parseToJsonElement(raw).flexRows(requireComplete)
                 val items = rows.mapNotNull { row ->
                     runCatching { json.decodeFromJsonElement(deserializer, row) }.getOrNull()
                 }
+                if (requireComplete && items.size != rows.size) error("Invalid Xtream JSON response.")
                 if (onItemDecoded != null) {
                     items.forEach { onItemDecoded.invoke(it) }
                     return emptyList()
@@ -739,9 +774,21 @@ internal class XtreamJsonListStreamDecoder<T>(
     }
 
     private fun consumeBetweenItems(byte: Byte) {
-        if (byte.isJsonWhitespace() || byte.toInt().toChar() == ',') return
-        when (byte.toInt().toChar()) {
-            ']' -> mode = Mode.DONE
+        if (byte.isJsonWhitespace()) return
+        val char = byte.toInt().toChar()
+        if (char == ',') {
+            if (seenItems == 0 || afterComma) failedItems++
+            afterComma = true
+            return
+        }
+        if (char == ']') {
+            if (afterComma) failedItems++
+            mode = Mode.DONE
+            return
+        }
+        if (seenItems > 0 && !afterComma) failedItems++
+        afterComma = false
+        when (char) {
             '{', '[' -> {
                 mode = Mode.ARRAY_ITEM
                 itemDepth = 1
@@ -751,6 +798,9 @@ internal class XtreamJsonListStreamDecoder<T>(
                 itemBuffer.append(byte)
             }
             else -> {
+                // Buffered metadata can skip a scalar. A streamed catalog
+                // must not silently turn an error string into an empty list.
+                failedItems++
                 mode = Mode.ARRAY_SCALAR
                 inString = byte.toInt().toChar() == '"'
                 escaped = false
@@ -1173,13 +1223,26 @@ private fun JsonObject.toXtreamSeriesEpisode(fallbackSeason: Int? = null): Xtrea
     )
 }
 
-private fun JsonElement.flexRows(): List<JsonObject> = when (this) {
+private fun JsonElement.flexRows(requireComplete: Boolean): List<JsonObject> = when (this) {
     is JsonArray -> mapNotNull { it as? JsonObject }
     is JsonObject -> {
         val nestedArray = listOf("data", "results", "items", "streams", "series", "movies", "vod")
             .firstNotNullOfOrNull { key -> get(key) as? JsonArray }
-        nestedArray?.mapNotNull { it as? JsonObject }
-            ?: values.mapNotNull { it as? JsonObject }
+        val entries = nestedArray ?: values
+        val rows = entries.filterIsInstance<JsonObject>()
+        if (requireComplete) {
+            val error = get("error")
+            val failed = error != null && error !is JsonNull &&
+                (error as? JsonPrimitive)?.contentOrNull?.lowercase() !in setOf("", "false", "0")
+            val success = (get("success") as? JsonPrimitive)?.contentOrNull?.lowercase()
+            // Support an explicit empty array and object maps keyed by ID,
+            // but reject error objects and wrappers containing invalid rows.
+            check(!failed && success != "false" && success != "0" &&
+                (nestedArray != null || rows.isNotEmpty()) && entries.size == rows.size) {
+                "Invalid Xtream catalog wrapper"
+            }
+        }
+        rows
     }
     else -> emptyList()
 }

@@ -54,6 +54,7 @@ interface StreamRepository {
         debridAccounts: Map<DebridServiceType, String> = emptyMap(),
         preferences: StreamPreferences = StreamPreferences(),
         fetchPolicy: StreamFetchPolicy = StreamFetchPolicy.FULL,
+        refresh: Boolean = false,
         onPartialResults: suspend (StreamFetchResult) -> Unit,
     ): StreamFetchResult = fetchStreamsWithFeedback(type, imdbId, contentId, title, season, episode, addons, debridAccounts, preferences, fetchPolicy)
 

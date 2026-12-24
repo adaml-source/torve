@@ -38,7 +38,7 @@ data class WatchNowQuality(
 
     fun withinSizeRange(stream: ParsedStream): Boolean {
         if ((minMb == 0 && maxMb == 0) || !stream.isTorrentOrDebridStream()) return true
-        val bytes = parseStreamSizeBytes(stream.size?.replace(',', '.'))?.takeIf { it > 0 } ?: return false
+        val bytes = parseStreamSizeBytes(stream.size)?.takeIf { it > 0 } ?: return false
         return bytes >= minMb * 1048576L && (maxMb == 0 || bytes <= maxMb * 1048576L)
     }
 

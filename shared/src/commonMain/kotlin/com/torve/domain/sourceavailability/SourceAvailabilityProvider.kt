@@ -28,6 +28,10 @@ interface SourceAvailabilityAggregator {
     suspend fun lookup(tmdbId: Int, mediaType: MediaType): SourceAvailabilityRecord
     suspend fun lookupBatch(items: List<Pair<Int, MediaType>>): Map<Int, SourceAvailabilityRecord>
 
+    /** Search can contain a movie and a series with the same numeric id. */
+    suspend fun lookupForSearch(items: List<Pair<Int, MediaType>>): Map<Pair<Int, MediaType>, SourceAvailabilityRecord> =
+        items.distinct().associateWith { (id, type) -> lookup(id, type) }
+
     /** Automatic rail enrichment yields to interactive lookups. */
     suspend fun lookupForHome(items: List<Pair<Int, MediaType>>): Map<Int, SourceAvailabilityRecord> =
         lookupBatch(items)

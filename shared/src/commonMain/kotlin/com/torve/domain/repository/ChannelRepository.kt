@@ -162,6 +162,9 @@ interface ChannelRepository {
     suspend fun clearRecentlyViewedChannels()
     /** Remove all playlists, channels, favorites, and credential caches. Called on sign-out. */
     suspend fun clearAll()
+    suspend fun getLiveChannelsForGroups(playlistId: String, groups: List<String>): List<Channel> =
+        groups.flatMap { getChannelsForCategory(playlistId, it) }
+
     suspend fun getChannelsByContentType(playlistId: String, type: ChannelContentType): List<EnrichedChannel>
     suspend fun getCategoryCounts(playlistId: String): List<Pair<String, Long>>
     suspend fun getLiveCategoryCounts(playlistId: String): List<Pair<String, Long>>

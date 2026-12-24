@@ -3,10 +3,15 @@ package com.torve.domain.model
 private val trailingDelimitedDigitsRegex = Regex("""(?:^|[_:/-])(\d+)$""")
 private val imdbIdRegex = Regex("""tt\d{6,}""")
 
+// VOD display keys end with a release year. Provider keys can end with a
+// stream number or a URL hash. Neither namespace is a metadata identifier.
+private fun String.isPlaylistVodKey(): Boolean =
+    startsWith("vod:", ignoreCase = true) || startsWith("vod_source:", ignoreCase = true)
+
 fun String.extractTmdbIdOrNull(): Int? {
     val raw = trim()
     if (raw.isBlank()) return null
-    if (raw.startsWith("jf_")) return null
+    if (raw.startsWith("jf_") || raw.isPlaylistVodKey()) return null
 
     raw.toIntOrNull()?.let { return it }
 
@@ -38,5 +43,6 @@ fun String.extractImdbIdOrNull(): String? {
     if ("tt" !in this) return null
     val raw = trim()
     if (raw.isBlank()) return null
+    if (raw.isPlaylistVodKey()) return null
     return imdbIdRegex.find(raw)?.value
 }

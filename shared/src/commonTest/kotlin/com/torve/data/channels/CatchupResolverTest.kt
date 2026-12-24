@@ -1,6 +1,7 @@
 package com.torve.data.channels
 
 import com.torve.domain.model.Channel
+import com.torve.domain.model.LiveTvEpgResolver
 import com.torve.domain.model.EpgProgramme
 import io.ktor.client.HttpClient
 import kotlinx.serialization.json.Json
@@ -11,6 +12,26 @@ import kotlin.test.assertTrue
 class CatchupResolverTest {
 
     private val resolver = CatchupResolver()
+
+    @Test
+    fun providerShiftOverridesHeaderAndReplayUsesTheDisplayedDstWindow() {
+        val channels = M3uParser().parse(
+            "#EXTM3U tvg-shift=\"1\"\n#EXTINF:-1 tvg-id=\"guide\",East\nhttps://unit.invalid/a\n" +
+                "#EXTINF:-1 tvg-id=\"guide\" tvg-shift=\"-1\",West\nhttps://unit.invalid/b", "A",
+        ).channels
+        assertEquals(listOf(1, -1), channels.map { it.tvgShift })
+        val xml = EpgParser()
+        val start = xml.parseXmltvTimestamp("20261025023000 +0200")
+        val end = xml.parseXmltvTimestamp("20261025023000 +0100")
+        val show = EpgProgramme("A::guide", start, end, "Show")
+        for (stream in channels) {
+            val shift = requireNotNull(stream.tvgShift) * 3_600_000L
+            val shifted = LiveTvEpgResolver.resolveProgrammes(stream, "A", mapOf(show.channelId to listOf(show))).single()
+            assertEquals(3_600_000L, shifted.endTime - shifted.startTime)
+            val url = CatchupResolver().resolveAt(stream.copy(catchupDays = 1, catchupType = "default"), shifted, (end + shift) / 1000)
+            assertEquals("${stream.url}?utc=${(start + shift) / 1000}&lutc=${(end + shift) / 1000}", url)
+        }
+    }
 
     @Test
     fun xtreamReplay_buildsTimeshiftUrlFromStandardLiveUrl() {
@@ -28,7 +49,7 @@ class CatchupResolverTest {
             title = "Race Replay",
         )
 
-        val replayUrl = resolver.resolve(channel, programme)
+        val replayUrl = resolver.resolveAt(channel, programme, nowSec = programme.endTime / 1000)
 
         assertEquals(
             "https://iptv.example.com/timeshift/user123/pass456/60/2024-03-29:14-20/98765.ts",
@@ -79,7 +100,8 @@ class CatchupResolverTest {
             title = "Replay",
         )
 
-        val shiftedUrl = resolver.resolve(
+        val shiftedUrl = resolver.resolveAt(
+            nowSec = original.endTime / 1000,
             channel = channel,
             programme = original.copy(startTime = original.startTime + 60_000L),
         )

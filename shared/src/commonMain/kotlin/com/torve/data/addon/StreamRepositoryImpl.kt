@@ -140,14 +140,12 @@ class StreamRepositoryImpl(
 
     private data class PrefetchedStreamBatch(
         val streams: List<ParsedStream>,
-        val fetchedAt: Long,
         val policy: StreamFetchPolicy,
         val addons: List<InstalledAddon>,
         val preferences: StreamPreferences,
         val providerStats: List<com.torve.domain.model.ProviderSourceStat> = emptyList(),
     ) {
-        fun isUsableFor(requestedPolicy: StreamFetchPolicy, now: Long): Boolean {
-            if (now - fetchedAt > STARTUP_CACHE_TTL_MS) return false
+        fun isUsableFor(requestedPolicy: StreamFetchPolicy): Boolean {
             return when (requestedPolicy) {
                 StreamFetchPolicy.FULL -> policy == StreamFetchPolicy.FULL
                 StreamFetchPolicy.PLAYBACK_STARTUP -> true
@@ -156,7 +154,7 @@ class StreamRepositoryImpl(
     }
 
     private val memoryMutex = Mutex()
-    private val startupCache = mutableMapOf<String, PrefetchedStreamBatch>()
+    private val startupCache = StreamBatchCache<PrefetchedStreamBatch>()
     private val lastRequestByStreamKey = linkedMapOf<String, StreamRequestKey>()
     private val warmupRegistry = ContentWarmupRegistry()
     private val streamRuntimeFilter = ParsedStreamRuntimeFilter(
@@ -212,8 +210,9 @@ class StreamRepositoryImpl(
         debridAccounts: Map<DebridServiceType, String>,
         preferences: StreamPreferences,
         fetchPolicy: StreamFetchPolicy,
+        refresh: Boolean,
         onPartialResults: suspend (StreamFetchResult) -> Unit,
-    ): StreamFetchResult = fetchStreamsInternal(type, imdbId, contentId, title, season, episode, addons, debridAccounts, preferences, fetchPolicy, onPartialResults)
+    ): StreamFetchResult = fetchStreamsInternal(type, imdbId, contentId, title, season, episode, addons, debridAccounts, preferences, fetchPolicy, onPartialResults, refresh)
 
     private suspend fun fetchStreamsInternal(
         type: MediaType,
@@ -227,6 +226,7 @@ class StreamRepositoryImpl(
         preferences: StreamPreferences,
         fetchPolicy: StreamFetchPolicy,
         onPartialResults: (suspend (StreamFetchResult) -> Unit)?,
+        refresh: Boolean = false,
     ): StreamFetchResult = coroutineScope {
         family?.initialize()
         val familyStamp = family?.sessionKey()
@@ -260,11 +260,15 @@ class StreamRepositoryImpl(
 
         val now = Clock.System.now().toEpochMilliseconds()
         var providerStats = emptyList<com.torve.domain.model.ProviderSourceStat>()
-        val cached = memoryMutex.withLock {
-            startupCache[request.contentKey]
-                ?.takeIf { it.isUsableFor(fetchPolicy, now) && it.addons == familyAddons && it.preferences == preferences }
-                ?.also { batch -> providerStats = batch.providerStats.map { it.copy(fromCache = true) } }?.streams
+        val lookup = memoryMutex.withLock {
+            if (familyStamp != family?.sessionKey()) return@coroutineScope StreamFetchResult(emptyList())
+            startupCache.open(request.contentKey, familyStamp, now, refresh) {
+                it.isUsableFor(fetchPolicy) && it.addons == familyAddons && it.preferences == preferences
+            }
         }
+        val cached = lookup.hit?.also { batch ->
+            providerStats = batch.providerStats.map { it.copy(fromCache = true) }
+        }?.streams
 
         val baseStreams = cached ?: run {
             val localStreams = streamAggregationSourceOverride?.resolveStreams(
@@ -323,20 +327,19 @@ class StreamRepositoryImpl(
             // lookup.
             if (mergedStreams.isNotEmpty()) {
                 memoryMutex.withLock {
-                    startupCache[request.contentKey] = PrefetchedStreamBatch(
+                    if (familyStamp == family?.sessionKey()) startupCache.store(lookup, PrefetchedStreamBatch(
                         streams = mergedStreams,
-                        fetchedAt = now,
                         policy = fetchPolicy,
                         addons = familyAddons.toList(),
                         preferences = preferences, providerStats = providerStats,
-                    )
+                    ))
                 }
             }
             mergedStreams
         }
 
         val usenet = usenetSearch.await()
-        val combined = (baseStreams + usenet.streams).distinctBy { it.directUrl ?: it.infoHash ?: it.title }
+        val combined = deduplicateStreams(baseStreams + usenet.streams)
         val allowedStreams = grantFamilyStreams(combined.filterNot { preferences.excludeSeasonPacks && it.isSeasonPack() }, familyAddons, type, contentId, imdbId, title, familyStamp)
         rememberStreamRequest(request, allowedStreams)
         val memoryAdjustedStreams = applyResolveMemory(request, allowedStreams)
@@ -437,7 +440,10 @@ class StreamRepositoryImpl(
     }
 
     override suspend fun authorizePreparedStream(stream: ParsedStream, resolved: ResolvedStream): ResolvedStream {
-        stream.episodeTarget?.requireCompatibleFile(resolved.fileName ?: stream.fileName)
+        stream.episodeTarget?.let { wanted ->
+            wanted.requireCompatibleFile(resolved.fileName)
+            if (wanted.matchesSource(stream) == false) throw wanted.unavailable()
+        }
         family?.initialize()
         val grant = requireFamilyStreamGrant(stream)
         if (grant != null) {
@@ -922,15 +928,13 @@ override suspend fun resolveStreamWithFallback(
         request: SourceAccelerationRequest,
     ): StartupCandidateBackendModel {
         val isDirect = directUrl != null
-        val confidenceReasons = accelerationConfidenceReasons.ifEmpty {
+        val episodeMatch = episodeTarget?.matchesSource(this)
+        val confidenceReasons = accelerationConfidenceReasons.filterNot {
+            it == StartupConfidenceReasonCode.EXACT_EPISODE_MATCH && episodeMatch == false
+        }.ifEmpty {
             buildList {
-                add(
-                    if (request.isEpisodeRequest) {
-                        StartupConfidenceReasonCode.EXACT_EPISODE_MATCH
-                    } else {
-                        StartupConfidenceReasonCode.EXACT_CONTENT_MATCH
-                    },
-                )
+                if (!request.isEpisodeRequest) add(StartupConfidenceReasonCode.EXACT_CONTENT_MATCH)
+                else if (episodeMatch == true) add(StartupConfidenceReasonCode.EXACT_EPISODE_MATCH)
                 if (recentSuccessCount > 0) add(StartupConfidenceReasonCode.RECENT_SUCCESS)
                 if (isDirect) add(StartupConfidenceReasonCode.DIRECT_PLAYABLE_URL)
                 if (isCached) add(StartupConfidenceReasonCode.HASH_CACHED)
@@ -944,7 +948,9 @@ override suspend fun resolveStreamWithFallback(
             else -> ReadinessState.LOOKUP_ONLY
         }
         return StartupCandidateBackendModel(
-            streamKey = accelerationMemoryId ?: accelerationSourceKey ?: streamMemoryKey(this),
+            // The picker and player compare this in-memory key with ranked files.
+            // Keep the backend memory ID separate and preserve durable resolve keys.
+            streamKey = playbackFileKey(),
             title = title,
             qualityLabel = quality,
             addonName = addonName,
@@ -1043,12 +1049,12 @@ override suspend fun resolveStreamWithFallback(
     }
 
     private companion object {
-        const val STARTUP_CACHE_TTL_MS = 2 * 60 * 1000L
         const val MAX_TRACKED_STREAM_KEYS = 512
     }
 }
 
 private fun startupIdentityKey(stream: ParsedStream): String {
+    if (stream.fileIdx != null || (stream.infoHash != null && stream.fileName != null)) return stream.playbackFileKey()
     return stream.accelerationMemoryId
         ?: stream.accelerationSourceKey
         ?: stream.directUrl
@@ -1058,6 +1064,7 @@ private fun startupIdentityKey(stream: ParsedStream): String {
 }
 
 private fun streamMemoryKey(stream: ParsedStream): String {
+    if (stream.fileIdx != null || (stream.infoHash != null && stream.fileName != null)) return stream.playbackFileKey()
     return stream.accelerationMemoryId
         ?: stream.directUrl
         ?: stream.magnetUrl

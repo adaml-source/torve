@@ -21,6 +21,8 @@ enum class StreamRejectionReason {
     UNKNOWN_LANGUAGE,
     NOT_CACHED,
     SEASON_PACK,
+    EPISODE_MISMATCH,
+    UNKNOWN_QUALITY,
     CODEC_PREFERENCE,
     HDR_PREFERENCE,
 }
@@ -48,9 +50,17 @@ object StreamAutoSelectionPolicy {
         if (preferences.excludeSeasonPacks && stream.isSeasonPack()) {
             return rejected(StreamRejectionReason.SEASON_PACK, "Season packs are excluded")
         }
+        val target = stream.episodeTarget
+        if (target != null && context.automatic && !target.allowsAutomaticSelection(stream)) {
+            return rejected(StreamRejectionReason.EPISODE_MISMATCH, "Episode could not be verified")
+        }
         val quality = StreamQuality.fromString(stream.quality)
+        if (quality == StreamQuality.UNKNOWN && context.automatic &&
+            preferences.minQuality.rank < StreamQuality.SD_480P.rank) {
+            return rejected(StreamRejectionReason.UNKNOWN_QUALITY, "Source resolution is unknown")
+        }
         if (quality != StreamQuality.UNKNOWN) {
-            if (quality.rank < preferences.maxQuality.rank) {
+            if (preferences.maxQuality != StreamQuality.UNKNOWN && quality.rank < preferences.maxQuality.rank) {
                 return rejected(StreamRejectionReason.ABOVE_MAXIMUM_QUALITY, "Above maximum quality")
             }
             if (quality.rank > preferences.minQuality.rank) {
@@ -139,10 +149,14 @@ object StreamAutoSelectionPolicy {
         StreamPolicyDecision(eligible = false, rejectionReason = reason, explanation = explanation)
 }
 
+private val streamSize = Regex("""(?<![\d.,])(\d+(?:[.,]\d+)?)\s*([TGMK]I?B)\b""", RegexOption.IGNORE_CASE)
+
+internal fun extractStreamSize(text: String): String? =
+    streamSize.find(text, text.indexOf("💾").coerceAtLeast(0))?.value ?: streamSize.find(text)?.value
+
 fun parseStreamSizeBytes(size: String?): Long? {
-    val text = size?.trim()?.uppercase()?.takeIf { it.isNotBlank() } ?: return null
-    val match = Regex("""([\d.]+)\s*(TIB|TB|GIB|GB|MIB|MB|KIB|KB)""").find(text) ?: return null
-    val value = match.groupValues[1].toDoubleOrNull() ?: return null
+    val match = streamSize.find(size?.uppercase() ?: return null) ?: return null
+    val value = match.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
     val multiplier = when (match.groupValues[2]) {
         "TIB", "TB" -> 1024.0 * 1024.0 * 1024.0 * 1024.0
         "GIB", "GB" -> 1024.0 * 1024.0 * 1024.0

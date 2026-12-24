@@ -579,19 +579,31 @@ fun normalizeReleaseIdentity(value: String?): NormalizedReleaseIdentity {
     return NormalizedReleaseIdentity(seriesStem, releaseGroup, pattern)
 }
 
-fun continuationSourceKey(stream: ParsedStream): String = stream.accelerationMemoryId
-    ?: stream.accelerationSourceKey
-    ?: stream.infoHash?.let { hash -> "hash:${hash.lowercase()}:${stream.fileIdx ?: -1}" }
-    ?: stream.magnetUrl
-    ?: stream.directUrl?.let(::canonicalPlaybackUrl)
-    ?: listOf(
-        stream.addonName.trim().lowercase(),
-        normalizeReleaseIdentity(stream.title).seriesStem.orEmpty(),
-        normalizeReleaseIdentity(stream.title).releaseGroup.orEmpty(),
-        stream.quality.trim().lowercase(),
-        stream.codec.orEmpty().trim().lowercase(),
-        stream.size.orEmpty().trim().lowercase(),
-    ).joinToString("|")
+fun continuationSourceKey(stream: ParsedStream): String {
+    // Pack-level service IDs must not merge sibling files in retries or failure history.
+    if (stream.fileIdx != null || (!stream.infoHash.isNullOrBlank() && !stream.fileName.isNullOrBlank())) {
+        return stream.playbackFileKey()
+    }
+    if (!stream.infoHash.isNullOrBlank() && !stream.directUrl.isNullOrBlank()) {
+        return canonicalPlaybackUrl(stream.directUrl)
+    }
+    return stream.accelerationMemoryId
+        ?: stream.accelerationSourceKey
+        ?: stream.infoHash?.let { hash -> "hash:${hash.lowercase()}:-1" }
+        ?: stream.magnetUrl?.let { magnet ->
+            // A bare magnet can describe multiple named files. Trackers do not identify a file.
+            if (stream.directUrl.isNullOrBlank()) stream.playbackFileKey() else magnet
+        }
+        ?: stream.directUrl?.let(::canonicalPlaybackUrl)
+        ?: listOf(
+            stream.addonName.trim().lowercase(),
+            normalizeReleaseIdentity(stream.title).seriesStem.orEmpty(),
+            normalizeReleaseIdentity(stream.title).releaseGroup.orEmpty(),
+            stream.quality.trim().lowercase(),
+            stream.codec.orEmpty().trim().lowercase(),
+            stream.size.orEmpty().trim().lowercase(),
+        ).joinToString("|")
+}
 
 private val EPISODE_TOKEN = Regex(
     "(?i)(?:^|[^a-z0-9])(?:S\\d{1,2}[ ._-]*E\\d{1,3}|\\d{1,2}x\\d{1,3}|EP(?:ISODE)?[ ._-]*\\d{1,3}|E\\d{1,3})(?:$|[^a-z0-9])",

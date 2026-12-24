@@ -33,12 +33,16 @@ class CatchupResolver(private val onResolved: (String, String) -> Unit = { _, _ 
     fun resolve(
         channel: Channel,
         programme: EpgProgramme,
-    ): String? {
+    ): String? = resolveAt(channel, programme, Clock.System.now().epochSeconds)
+
+    internal fun resolveAt(channel: Channel, programme: EpgProgramme, nowSec: Long): String? {
+        if (!canCatchup(channel)) return null
         val type = channel.catchupType?.lowercase() ?: return null
         val startSec = programme.startTime / 1000
+        if (startSec < nowSec - (channel.catchupDays ?: 0) * 86_400L) return null
         // A current programme's scheduled end may be in the future, but the
         // archive only exists up to the live edge.
-        val endSec = minOf(programme.endTime / 1000, Clock.System.now().epochSeconds)
+        val endSec = minOf(programme.endTime / 1000, nowSec)
         if (endSec <= startSec) return null
         val durationSec = endSec - startSec
 
@@ -47,20 +51,22 @@ class CatchupResolver(private val onResolved: (String, String) -> Unit = { _, _ 
                 val template = channel.catchupSource
                 if (template.isNullOrBlank()) {
                     // Default: append ?utc={start}&lutc={end} to stream URL
-                    "${channel.url}?utc=$startSec&lutc=$endSec"
+                    appendQuery(channel.url, "utc=$startSec&lutc=$endSec")
                 } else {
                     replacePlaceholders(template, startSec, endSec, durationSec)
                 }
             }
             "append" -> {
                 val suffix = channel.catchupSource ?: "?utc={utc}&lutc={end}"
-                channel.url + replacePlaceholders(suffix, startSec, endSec, durationSec)
+                val resolved = replacePlaceholders(suffix, startSec, endSec, durationSec)
+                if (resolved.startsWith("?") || resolved.startsWith("&")) appendQuery(channel.url, resolved)
+                else channel.url + resolved
             }
             "shift" -> {
-                val shiftSec = Clock.System.now().epochSeconds - startSec
+                val shiftSec = nowSec - startSec
                 val template = channel.catchupSource
                 if (template.isNullOrBlank()) {
-                    "${channel.url}?timeshift=$shiftSec"
+                    appendQuery(channel.url, "timeshift=$shiftSec")
                 } else {
                     replacePlaceholders(template, startSec, endSec, durationSec)
                         .replace("{offset}", shiftSec.toString())
@@ -75,6 +81,16 @@ class CatchupResolver(private val onResolved: (String, String) -> Unit = { _, _ 
                 replacePlaceholders(template, startSec, endSec, durationSec)
             }
         }.also { onResolved(channel.url, it) }
+    }
+
+    private fun appendQuery(url: String, parameters: String): String {
+        val base = url.substringBefore('#')
+        val fragment = url.removePrefix(base)
+        val additions = parameters.trimStart('?', '&').split('&').filter { it.isNotBlank() }
+        val replaced = additions.mapTo(mutableSetOf()) { it.substringBefore('=') }
+        val retained = base.substringAfter('?', "").split('&')
+            .filter { it.isNotEmpty() && it.substringBefore('=') !in replaced }
+        return base.substringBefore('?') + "?" + (retained + additions).joinToString("&") + fragment
     }
 
     private fun replacePlaceholders(
@@ -125,7 +141,8 @@ class CatchupResolver(private val onResolved: (String, String) -> Unit = { _, _ 
                 append(utc.minute.toString().padStart(2, '0'))
             }
             val durationMinutes = ((durationSec + 59) / 60).coerceAtLeast(1)
-            return "${parsed.serverBase}/timeshift/${parsed.username}/${parsed.password}/$durationMinutes/$startLabel/${parsed.streamId}.${parsed.extension}"
+            val suffix = liveUrl.dropWhile { it != '?' && it != '#' }
+            return "${parsed.serverBase}/timeshift/${parsed.username}/${parsed.password}/$durationMinutes/$startLabel/${parsed.streamId}.${parsed.extension}$suffix"
         }
 
         // Preserve the legacy fallback for non-standard provider URLs.
@@ -145,7 +162,7 @@ private data class XtreamLiveUrlParts(
     val extension: String,
 ) {
     companion object {
-        private val LIVE_URL_PATTERN = Regex("""^(https?://.+?)/live/([^/]+)/([^/]+)/([^/.]+)\.([A-Za-z0-9]+)(?:\?.*)?$""")
+        private val LIVE_URL_PATTERN = Regex("""^(https?://.+?)/live/([^/]+)/([^/]+)/([^/.]+)\.([A-Za-z0-9]+)(?:[?#].*)?$""")
 
         fun parse(url: String): XtreamLiveUrlParts? {
             val match = LIVE_URL_PATTERN.matchEntire(url) ?: return null

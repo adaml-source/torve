@@ -430,17 +430,27 @@ WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :gener
 GROUP BY group_title, content_type, tvg_country
 ORDER BY group_title ASC, content_type ASC;
 
+-- Order the matching group only. Unary + keeps SQLite from walking the entire
+-- playlist via the generation_sort index for each group on remote key repeats.
 getChannelsForPlaylistCategory:
 SELECT *
 FROM iptv_channel
 WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId AND group_title = :groupTitle
   AND NOT EXISTS (SELECT 1 FROM iptv_hidden_channel WHERE hidden_id = stable_id)
-ORDER BY sort_index ASC;
+ORDER BY +sort_index ASC;
 
 getChannelsForPlaylistCategoryNull:
 SELECT *
 FROM iptv_channel
 WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId AND group_title IS NULL
+  AND NOT EXISTS (SELECT 1 FROM iptv_hidden_channel WHERE hidden_id = stable_id)
+ORDER BY +sort_index ASC;
+
+getVisibleLiveChannelsForGroups:
+SELECT * FROM iptv_channel
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId
+  AND content_type IN ('LIVE','UNKNOWN')
+  AND COALESCE(group_title, 'Ungrouped') IN :groups
   AND NOT EXISTS (SELECT 1 FROM iptv_hidden_channel WHERE hidden_id = stable_id)
 ORDER BY sort_index ASC;
 
@@ -546,6 +556,19 @@ getChannelForPlaylistGeneration:
 SELECT *
 FROM iptv_channel
 WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId AND stable_id = :stableId;
+
+channelIdentityPage:
+SELECT stable_id, name, stream_url, tvg_id, sort_index, kodi_props FROM iptv_channel
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId
+AND sort_index > :afterIndex ORDER BY sort_index LIMIT 256;
+
+restoreLiteralRoute:
+UPDATE iptv_channel SET kodi_props = :properties
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId AND stable_id = :oldId;
+
+upgradeChannelKey:
+UPDATE OR IGNORE iptv_channel SET stable_id = :newId
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId AND stable_id = :oldId;
 
 getEpgChannelMappingRowsForPlaylist:
 SELECT stable_id, name, tvg_id, tvg_name, tvg_country, group_title
@@ -692,6 +715,10 @@ SELECT COUNT(*) FROM iptv_favorite WHERE user_id = :userId AND channel_id = :cha
 deleteFavoritesForPlaylist:
 DELETE FROM iptv_favorite WHERE user_id = :userId AND playlist_id = :playlistId;
 
+upgradeFavoriteKey:
+UPDATE OR IGNORE iptv_favorite SET channel_id = :newId
+WHERE user_id = :userId AND playlist_id = :playlistId AND channel_id = :oldId;
+
 deleteAllFavorites:
 DELETE FROM iptv_favorite WHERE user_id = :userId;
 
@@ -722,6 +749,10 @@ SELECT * FROM iptv_recent WHERE user_id = :userId ORDER BY viewed_at DESC;
 
 deleteRecentChannelsForPlaylist:
 DELETE FROM iptv_recent WHERE user_id = :userId AND playlist_id = :playlistId;
+
+upgradeRecentKey:
+UPDATE OR IGNORE iptv_recent SET channel_id = :newId
+WHERE user_id = :userId AND playlist_id = :playlistId AND channel_id = :oldId;
 
 deleteOldRecentChannels:
 DELETE FROM iptv_recent WHERE user_id = :userId AND viewed_at < :cutoffMs;
@@ -844,14 +875,15 @@ CREATE TABLE iptv_epg_programme (
     end_time INTEGER NOT NULL,
     title TEXT NOT NULL,
     sub_title TEXT,
-    description TEXT
+    description TEXT,
+    icon_url TEXT
 );
 
 CREATE INDEX idx_iptv_epg_programme_user_playlist_generation_time ON iptv_epg_programme(user_id, playlist_id, generation_id, start_time, end_time);
 CREATE INDEX idx_iptv_epg_programme_user_playlist_generation_channel_time ON iptv_epg_programme(user_id, playlist_id, generation_id, epg_channel_key, start_time);
 
 getEpgProgrammesForPlaylist:
-SELECT epg_channel_key, xmltv_channel_id, start_time, end_time, title, sub_title, description
+SELECT epg_channel_key, xmltv_channel_id, start_time, end_time, title, sub_title, description, icon_url
 FROM iptv_epg_programme
 WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId
 ORDER BY epg_channel_key ASC, start_time ASC;
@@ -868,7 +900,7 @@ FROM iptv_epg_programme
 WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId;
 
 getEpgProgrammesForPlaylistWindow:
-SELECT epg_channel_key, xmltv_channel_id, start_time, end_time, title, sub_title, description
+SELECT epg_channel_key, xmltv_channel_id, start_time, end_time, title, sub_title, description, icon_url
 FROM iptv_epg_programme
 WHERE user_id = :userId
   AND playlist_id = :playlistId
@@ -878,7 +910,7 @@ WHERE user_id = :userId
 ORDER BY epg_channel_key ASC, start_time ASC;
 
 getEpgProgrammesForPlaylistWindowLimited:
-SELECT epg_channel_key, xmltv_channel_id, start_time, end_time, title, sub_title, description
+SELECT epg_channel_key, xmltv_channel_id, start_time, end_time, title, sub_title, description, icon_url
 FROM iptv_epg_programme
 WHERE user_id = :userId
   AND playlist_id = :playlistId
@@ -889,7 +921,7 @@ ORDER BY epg_channel_key ASC, start_time ASC
 LIMIT :rowLimit;
 
 getEpgProgrammesForChannelWindowLimited:
-SELECT epg_channel_key, xmltv_channel_id, start_time, end_time, title, sub_title, description
+SELECT epg_channel_key, xmltv_channel_id, start_time, end_time, title, sub_title, description, icon_url
 FROM iptv_epg_programme
 WHERE user_id = :userId
   AND playlist_id = :playlistId
@@ -926,14 +958,20 @@ INSERT INTO iptv_epg_programme (
     xmltv_channel_id, start_time, end_time, title, sub_title, description
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+insertEpgProgrammeWithArtwork:
+INSERT INTO iptv_epg_programme (
+    user_id, playlist_id, generation_id, channel_id, epg_channel_key,
+    xmltv_channel_id, start_time, end_time, title, sub_title, description, icon_url
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
 mergeEpgProgrammes:
 INSERT INTO iptv_epg_programme (
     user_id, playlist_id, generation_id, channel_id, epg_channel_key,
-    xmltv_channel_id, start_time, end_time, title, sub_title, description
+    xmltv_channel_id, start_time, end_time, title, sub_title, description, icon_url
 )
 SELECT incoming.user_id, incoming.playlist_id, CAST(:targetGeneration AS INTEGER), incoming.channel_id,
        incoming.epg_channel_key, incoming.xmltv_channel_id, incoming.start_time, incoming.end_time,
-       incoming.title, incoming.sub_title, incoming.description
+       incoming.title, incoming.sub_title, incoming.description, incoming.icon_url
 FROM iptv_epg_programme AS incoming
 WHERE incoming.user_id = :userId AND incoming.playlist_id = :playlistId AND incoming.generation_id = :sourceGeneration
 AND NOT EXISTS (

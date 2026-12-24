@@ -1,5 +1,6 @@
 package com.torve.data.progress
 
+import app.cash.sqldelight.coroutines.asFlow
 import com.torve.data.auth.UserIdProvider
 import com.torve.data.metadata.TmdbApiClient
 import com.torve.data.metadata.TmdbMappers
@@ -22,6 +23,7 @@ import com.torve.domain.model.MediaType
 import com.torve.domain.model.MediaItem
 import com.torve.domain.model.continueWatchingIdentityKeys
 import com.torve.domain.model.WatchProgress
+import com.torve.domain.integrations.RemoteWatchState
 import com.torve.domain.player.PlaybackViewingCoverage
 import com.torve.domain.player.ViewedRange
 import kotlinx.serialization.json.Json
@@ -34,6 +36,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import com.torve.util.ioDispatcher
 import kotlinx.coroutines.withContext
@@ -109,7 +117,20 @@ class WatchProgressRepositoryImpl(
     }
 
     override suspend fun getProgress(mediaId: String): WatchProgress? = withContext(ioDispatcher) {
-        val userId = userIdProvider.currentDataUserId()
+        readProgress(userIdProvider.currentDataUserId(), mediaId)
+    }
+
+    override fun observeProgress(mediaId: String): Flow<WatchProgress?> = flow {
+        // Household merges write SQLite directly, bypassing progressChanges.
+        val owner = userIdProvider.currentDataUserId()
+        emitAll(database.torveQueries.getProgress(owner, mediaId).asFlow()
+            .map { readProgress(owner, mediaId) }
+            .distinctUntilChanged()
+            .flowOn(ioDispatcher)
+            .takeWhile { owner == userIdProvider.currentDataUserId() })
+    }
+
+    private fun readProgress(userId: String, mediaId: String): WatchProgress? =
         database.torveQueries.getProgress(userId = userId, mediaId = mediaId).executeAsOneOrNull()?.let { row ->
             WatchProgress(
                 mediaId = row.media_id,
@@ -126,7 +147,6 @@ class WatchProgressRepositoryImpl(
                 verifiedWatched = completionState(row.user_id, row.media_id, row.media_type, row.season_number, row.episode_number),
             )
         }
-    }
 
     override suspend fun playbackCoverage(progress: WatchProgress): PlaybackViewingCoverage? = withContext(ioDispatcher +
         com.torve.data.auth.capturePersonalDataScope(userIdProvider)) {
@@ -143,6 +163,13 @@ class WatchProgressRepositoryImpl(
 
     override suspend fun saveProgress(progress: WatchProgress) = persistProgress(progress)
     override suspend fun saveBookmark(progress: WatchProgress) = persistProgress(progress.copy(verifiedWatched = progress.verifiedWatched ?: false), verifiedCompletion = false)
+
+    override suspend fun applyRemoteBookmark(expected: WatchProgress, report: RemoteWatchState) =
+        withContext(ioDispatcher + com.torve.data.auth.capturePersonalDataScope(userIdProvider)) {
+            val updated = database.applyRemoteBookmark(userIdProvider.currentDataUserIdOrNull(), expected, report)
+            if (updated) _progressChanges.tryEmit(Unit)
+            updated
+        }
 
     private fun completionState(user: String, media: String, type: String, season: Long?, episode: Long?): Boolean? =
         database.torveQueries.getPlaybackCoverage(user, media, type, season ?: -1, episode ?: -1).executeAsOneOrNull()?.let { it.completed == 1L }

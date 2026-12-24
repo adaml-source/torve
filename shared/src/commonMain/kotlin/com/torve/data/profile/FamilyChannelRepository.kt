@@ -33,6 +33,9 @@ class FamilyChannelRepository(private val raw: ChannelRepository, private val fa
     override suspend fun getChannelsForCategory(playlistId: String, categoryName: String) = raw.getChannelsForCategory(playlistId, categoryName).filter(::visible)
     override suspend fun getChannelsForContentType(playlistId: String, type: ChannelContentType, limit: Int) = raw.getChannelsForContentType(playlistId, type, limit).filter(::visible)
     override suspend fun getChannelsForCategoryContentType(playlistId: String, categoryName: String, type: ChannelContentType, limit: Int) = raw.getChannelsForCategoryContentType(playlistId, categoryName, type, limit).filter(::visible)
+    override suspend fun getLiveChannelsForGroups(playlistId: String, groups: List<String>) =
+        raw.getLiveChannelsForGroups(playlistId, groups.filter { family.allowsSource("channels:$playlistId:$it") })
+            .filter(::visible)
     override suspend fun getChannelsByContentType(playlistId: String, type: ChannelContentType) = raw.getChannelsByContentType(playlistId, type).filter { visible(it.channel) }
     override suspend fun getEpg(playlistId: String): EpgData {
         val data = raw.getEpg(playlistId)

@@ -11,6 +11,8 @@ import com.torve.domain.repository.BackendPremiumResult
 import com.torve.domain.repository.DeviceLocalSettingsRepository
 import com.torve.domain.repository.SubscriptionRepository
 import com.torve.platform.torveVerboseLog
+import com.torve.util.ioDispatcher
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 
 internal object SubscriptionEntitlementCacheKeys {
@@ -61,12 +63,13 @@ class SubscriptionRepositoryImpl(
 ) : SubscriptionRepository {
 
     private fun uid(): String = authClient.authUserFlow.value?.id ?: ""
-    private fun isSignedIn(): Boolean = authClient.authUserFlow.value != null
 
     override suspend fun getActiveSubscription(): Subscription? {
-        if (!isSignedIn()) return null
-        val row = database.torveQueries.getActiveSubscription(userId = uid()).executeAsOneOrNull()
-            ?: return null
+        val owner = authClient.authUserFlow.value?.id ?: return null
+        val row = withContext(ioDispatcher) {
+            database.torveQueries.getActiveSubscription(userId = owner).executeAsOneOrNull()
+        } ?: return null
+        if (uid() != owner) return null
         return Subscription(
             id = row.id,
             tier = SubscriptionTier.valueOf(row.tier),
@@ -89,8 +92,9 @@ class SubscriptionRepositoryImpl(
     }
 
     override suspend fun ensureFreeTier() {
-        if (getActiveSubscription() == null) {
-            persistFreeTier()
+        val owner = authClient.authUserFlow.value?.id ?: return
+        if (getActiveSubscription() == null && owner == uid()) {
+            persistFreeTier(owner, onlyIfMissing = true)
         }
     }
 
@@ -105,14 +109,16 @@ class SubscriptionRepositoryImpl(
     }
 
     override suspend fun refreshFromBackendDetailed(): BackendPremiumResult {
+        val owner = authClient.authUserFlow.value?.id ?: return offlineBackendResult()
         val token = authClient.getValidAccessToken()
             ?: return offlineBackendResult()
         torveVerboseLog { "SUBSCRIPTION_BACKEND refresh_start free_software=true" }
         return try {
             val accessState = deviceApi.getAccessState(token)
                 ?: return offlineBackendResult()
+            if (owner != uid()) return offlineBackendResult()
             cacheBackendAccessSnapshot()
-            persistFreeTier()
+            persistFreeTier(owner)
             torveVerboseLog {
                 "SUBSCRIPTION_BACKEND refresh_result status=active accessTier=${accessState.access_tier ?: "free"} free_software=true"
             }
@@ -129,21 +135,26 @@ class SubscriptionRepositoryImpl(
         refreshFromBackendDetailed()
     }
 
-    private suspend fun persistFreeTier() {
-        if (!isSignedIn()) return
-        val uid = uid()
-        val now = Clock.System.now().toEpochMilliseconds()
-        database.torveQueries.deactivateAllSubscriptions(userId = uid)
-        database.torveQueries.insertSubscription(
-            user_id = uid,
-            id = "sub_free",
-            tier = SubscriptionTier.FREE.name,
-            purchase_token = null,
-            expires_at = null,
-            is_active = 1,
-            platform = "free_software",
-            purchased_at = now,
-        )
+    private suspend fun persistFreeTier(owner: String, onlyIfMissing: Boolean = false) {
+        withContext(ioDispatcher) {
+            database.transaction {
+                if (owner != uid()) return@transaction
+                if (onlyIfMissing && database.torveQueries.getActiveSubscription(userId = owner)
+                        .executeAsOneOrNull() != null) return@transaction
+                val now = Clock.System.now().toEpochMilliseconds()
+                database.torveQueries.deactivateAllSubscriptions(userId = owner)
+                database.torveQueries.insertSubscription(
+                    user_id = owner,
+                    id = "sub_free",
+                    tier = SubscriptionTier.FREE.name,
+                    purchase_token = null,
+                    expires_at = null,
+                    is_active = 1,
+                    platform = "free_software",
+                    purchased_at = now,
+                )
+            }
+        }
     }
 
     private suspend fun cacheBackendAccessSnapshot() {

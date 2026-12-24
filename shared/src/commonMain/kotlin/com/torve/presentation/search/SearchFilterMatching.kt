@@ -32,3 +32,13 @@ fun SearchFilter.order(items: List<MediaItem>): List<MediaItem> = when (sortBy) 
     SortOption.REVENUE_DESC -> items // Revenue is ordered by discover; MediaItem has no revenue field.
     else -> items.sortedByDescending { it.popularity ?: 0.0 }
 }
+
+/** Re-evaluate only the constraints enrichment can change, preserving relevance and stable ties. */
+fun SearchFilter.projectRatings(items: List<MediaItem>): List<MediaItem> {
+    val floors = SearchFilter(minImdbScore = minImdbScore, minTmdbScore = minTmdbScore, minTorveScore = minTorveScore)
+    val accepted = if (floors.isActive) items.filter { floors.matches(it) } else items
+    return when (sortBy) {
+        SortOption.IMDB_SCORE_DESC, SortOption.TORVE_SCORE_DESC -> order(accepted)
+        else -> accepted
+    }
+}
