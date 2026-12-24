@@ -1527,7 +1527,7 @@ fun TvIptvScreen(
         val safe = com.torve.android.tv.tvSafeArea()
         val extra = (safe.horizontal - 26.dp).coerceAtLeast(0.dp)
         Column(Modifier.fillMaxSize().padding(start = extra, end = extra,
-            bottom = if (activePlaybackSession == null) safe.vertical else 5.dp)) {
+            bottom = safe.vertical)) {
             if (header) TvEpgPreviewPanel(
                 focusedChannel, focusedProgramme, isActive && !isSubRouteActive, state.epgState,
                 groupName, channelsInGroup.size, nowMs,
@@ -1712,7 +1712,8 @@ fun TvIptvScreen(
             }
             Box(Modifier.padding(horizontal = 32.dp)) {
                 LiveFooter(guideStatus, loadingGroup, focusedZone == FocusZone.CHANNEL_LIST, targetIsDetails,
-                    inToolbar = focusedZone == FocusZone.GUIDE_TOOLS, returnToGroups = toolbarFromGroups)
+                    inToolbar = focusedZone == FocusZone.GUIDE_TOOLS, returnToGroups = toolbarFromGroups,
+                    besidePlaybackBar = activePlaybackSession != null)
             }
         }
 

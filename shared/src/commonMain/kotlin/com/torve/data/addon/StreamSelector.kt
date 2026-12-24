@@ -18,7 +18,9 @@ class StreamSelector(
     fun rankWithPresetFallback(streams: List<ParsedStream>, preferences: StreamPreferences,
         deviceCaps: DeviceCodecCaps, context: StreamSelectionContext = StreamSelectionContext()): List<ParsedStream> {
         val matching = rankPlayableVariants(streams, preferences, deviceCaps, selectionContext = context)
-        if (matching.isNotEmpty() || preferences.sourceFallbackPolicy != com.torve.domain.model.SourceFallbackPolicy.BEST_AVAILABLE) return matching
+        // A cinema recording often claims a high resolution. It must not hide proper copies below the preferred limits.
+        if (matching.any { !it.isCinemaRecording() } ||
+            preferences.sourceFallbackPolicy != com.torve.domain.model.SourceFallbackPolicy.BEST_AVAILABLE) return matching
         // An explicit Best available preference can relax content rules, never the decoder or quality cap.
         return rankPlayableVariants(streams, preferences.copy(minQuality = StreamQuality.SD_480P,
             minSourceSizePerHourBytes = 0, sourceLanguageMatchMode = com.torve.domain.model.SourceLanguageMatchMode.PREFER,
@@ -116,6 +118,7 @@ class StreamSelector(
                         SourceLanguages.normalize(language)?.let { it in SourceLanguages.codes(stream) } == true
                     }.takeIf { it >= 0 } ?: Int.MAX_VALUE
                 })
+            .cinemaRecordingsLast()
     }
 
     /**

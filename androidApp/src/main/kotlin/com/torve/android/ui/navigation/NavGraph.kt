@@ -66,6 +66,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -98,6 +99,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.torve.android.R
@@ -2610,6 +2612,8 @@ internal fun PersistentPlaybackBar(
     requestInitialFocus: Boolean = false,
     focusRequestId: Long = 0L,
     onNavigateAway: () -> Unit = {},
+    /** TV only: a single line that fits into the footer of the channel guide. */
+    compact: Boolean = false,
 ) {
     if (isTv) {
         TvPersistentPlaybackBar(
@@ -2620,6 +2624,7 @@ internal fun PersistentPlaybackBar(
             requestInitialFocus = requestInitialFocus,
             focusRequestId = focusRequestId,
             onNavigateAway = onNavigateAway,
+            compact = compact,
         )
         return
     }
@@ -2722,6 +2727,8 @@ internal fun PersistentPlaybackBar(
     }
 }
 
+internal val TV_COMPACT_PLAYBACK_BAR_HEIGHT = 42.dp
+
 @Composable
 private fun TvPersistentPlaybackBar(
     session: ActivePlaybackSession,
@@ -2731,6 +2738,7 @@ private fun TvPersistentPlaybackBar(
     requestInitialFocus: Boolean,
     focusRequestId: Long,
     onNavigateAway: () -> Unit,
+    compact: Boolean,
 ) {
     val returnFocusRequester = remember { FocusRequester() }
     val toggleFocusRequester = remember { FocusRequester() }
@@ -2756,9 +2764,58 @@ private fun TvPersistentPlaybackBar(
         }
     }
 
+    val actions: @Composable (Modifier) -> Unit = { rowModifier ->
+        Row(
+            modifier = rowModifier,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TvPlaybackBarButton(
+                compact = compact,
+                label = stringResource(R.string.player_background_return),
+                icon = Icons.Filled.PlayArrow,
+                focused = focusedAction == "return",
+                onFocused = { focusedAction = if (it) "return" else focusedAction.takeUnless { value -> value == "return" } },
+                onClick = onResume,
+                modifier = Modifier
+                    .weight(1.2f)
+                    .focusRequester(returnFocusRequester)
+                    .focusProperties { right = toggleFocusRequester },
+            )
+            TvPlaybackBarButton(
+                compact = compact,
+                label = stringResource(
+                    if (session.isPlaying) R.string.common_pause else R.string.common_play,
+                ),
+                icon = if (session.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                focused = focusedAction == "toggle",
+                onFocused = { focusedAction = if (it) "toggle" else focusedAction.takeUnless { value -> value == "toggle" } },
+                onClick = onTogglePlayback,
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(toggleFocusRequester)
+                    .focusProperties {
+                        left = returnFocusRequester
+                        right = stopFocusRequester
+                    },
+            )
+            TvPlaybackBarButton(
+                compact = compact,
+                label = stringResource(R.string.player_background_stop),
+                icon = Icons.Filled.Close,
+                focused = focusedAction == "stop",
+                onFocused = { focusedAction = if (it) "stop" else focusedAction.takeUnless { value -> value == "stop" } },
+                onClick = onStop,
+                modifier = Modifier
+                    .weight(0.9f)
+                    .focusRequester(stopFocusRequester)
+                    .focusProperties { left = toggleFocusRequester },
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
-            .width(480.dp)
+            .then(if (compact) Modifier.width(420.dp).height(TV_COMPACT_PLAYBACK_BAR_HEIGHT) else Modifier.width(480.dp))
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
                     onNavigateAway()
@@ -2775,6 +2832,24 @@ private fun TvPersistentPlaybackBar(
                 shape = RoundedCornerShape(14.dp),
             ),
     ) {
+        if (compact) {
+            Row(
+                modifier = Modifier.fillMaxSize().padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = localizedUiText(session.title.ifBlank { "Now playing" }),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                actions(Modifier.width(262.dp))
+            }
+            return@Column
+        }
         Column(
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
         ) {
@@ -2801,51 +2876,7 @@ private fun TvPersistentPlaybackBar(
             )
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            TvPlaybackBarButton(
-                label = stringResource(R.string.player_background_return),
-                icon = Icons.Filled.PlayArrow,
-                focused = focusedAction == "return",
-                onFocused = { focusedAction = if (it) "return" else focusedAction.takeUnless { value -> value == "return" } },
-                onClick = onResume,
-                modifier = Modifier
-                    .weight(1.2f)
-                    .focusRequester(returnFocusRequester)
-                    .focusProperties { right = toggleFocusRequester },
-            )
-            TvPlaybackBarButton(
-                label = stringResource(
-                    if (session.isPlaying) R.string.common_pause else R.string.common_play,
-                ),
-                icon = if (session.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                focused = focusedAction == "toggle",
-                onFocused = { focusedAction = if (it) "toggle" else focusedAction.takeUnless { value -> value == "toggle" } },
-                onClick = onTogglePlayback,
-                modifier = Modifier
-                    .weight(1f)
-                    .focusRequester(toggleFocusRequester)
-                    .focusProperties {
-                        left = returnFocusRequester
-                        right = stopFocusRequester
-                    },
-            )
-            TvPlaybackBarButton(
-                label = stringResource(R.string.player_background_stop),
-                icon = Icons.Filled.Close,
-                focused = focusedAction == "stop",
-                onFocused = { focusedAction = if (it) "stop" else focusedAction.takeUnless { value -> value == "stop" } },
-                onClick = onStop,
-                modifier = Modifier
-                    .weight(0.9f)
-                    .focusRequester(stopFocusRequester)
-                    .focusProperties { left = toggleFocusRequester },
-            )
-        }
+        actions(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp))
 
         LinearProgressIndicator(
             progress = { progress },
@@ -2864,22 +2895,30 @@ private fun TvPlaybackBarButton(
     onFocused: (Boolean) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     androidx.compose.material3.Button(
         onClick = onClick,
-        modifier = modifier.onFocusChanged { onFocused(it.isFocused) },
+        modifier = modifier
+            .then(if (compact) Modifier.height(34.dp) else Modifier)
+            .onFocusChanged { onFocused(it.isFocused) },
         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
             containerColor = if (focused) Amber else Color.White.copy(alpha = 0.10f),
             contentColor = if (focused) Color.Black else Color.White,
         ),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            horizontal = 10.dp,
-            vertical = 8.dp,
+            horizontal = if (compact) 6.dp else 10.dp,
+            vertical = if (compact) 0.dp else 8.dp,
         ),
     ) {
-        Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(text = localizedUiText(label), maxLines = 1)
+        Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(if (compact) 14.dp else 18.dp))
+        Spacer(modifier = Modifier.width(if (compact) 4.dp else 6.dp))
+        Text(
+            text = localizedUiText(label),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = if (compact) MaterialTheme.typography.labelMedium else LocalTextStyle.current,
+        )
     }
 }
 

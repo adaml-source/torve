@@ -240,6 +240,10 @@ class AccountSessionCoordinator(
     private val _restoreProgress = MutableStateFlow(RestoreProgress())
     val restoreProgress: StateFlow<RestoreProgress> = _restoreProgress.asStateFlow()
 
+    private val _connectionsRestored = MutableStateFlow(false)
+    /** True once this account's saved connections were fetched, so a missing one is really missing. */
+    val connectionsRestored: StateFlow<Boolean> = _connectionsRestored.asStateFlow()
+
     /**
      * Restore an existing session on cold start.
      * Does NOT re-import playlists/integrations if local data already exists.
@@ -501,6 +505,7 @@ class AccountSessionCoordinator(
                 } finally {
                     _state.value = AccountSessionState()
                     _restoreProgress.value = RestoreProgress()
+                    _connectionsRestored.value = false
                     settingsRefreshNotifier.notifyRefresh(Clock.System.now().toEpochMilliseconds())
                 }
             }
@@ -1120,10 +1125,12 @@ class AccountSessionCoordinator(
         forceCredentials: Boolean = false,
     ): IntegrationRestoreResult {
         val ids = userIdProvider
-        return if (ids == null) restoreIntegrationsInScope(token, forceCredentials)
+        val result = if (ids == null) restoreIntegrationsInScope(token, forceCredentials)
         else withContext(com.torve.data.auth.PersonalDataScope(ids.currentUserId(), ids.currentProfileId())) {
             restoreIntegrationsInScope(token, forceCredentials)
         }
+        if (result.failures == 0) _connectionsRestored.value = true
+        return result
     }
 
     suspend fun onProfileChanged() {

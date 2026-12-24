@@ -372,6 +372,10 @@ class AndroidProviderHealthInit(
         // collector; exits with the scope on process death.
         observerScope.launch { refreshOnSettings.observe() }
         observerScope.launch {
+            com.torve.presentation.providerhealth.IptvHealthRefresh(channelsHealth.states,
+                recheck = { coordinator.runCheck(it)?.join() }).observe()
+        }
+        observerScope.launch {
             val key = SeerrProviderHealthChecker.PROVIDER_KEY
             seerrGuestRequests.sessionChanges.collect {
                 coordinator.checking.first { key !in it }

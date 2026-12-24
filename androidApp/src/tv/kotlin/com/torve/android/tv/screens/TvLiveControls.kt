@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.unit.dp
 import com.torve.android.tv.components.tvSettingsLabel as localizedUiText
+import com.torve.android.ui.navigation.TV_COMPACT_PLAYBACK_BAR_HEIGHT
 
 @Composable
 internal fun LiveTool(
@@ -91,9 +92,10 @@ internal fun LiveToolbar(
 
 @Composable
 internal fun LiveFooter(status: String, loading: Boolean, inGroups: Boolean, details: Boolean,
-    inToolbar: Boolean, returnToGroups: Boolean) {
-    Row(Modifier.fillMaxWidth().height(35.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+    inToolbar: Boolean, returnToGroups: Boolean, besidePlaybackBar: Boolean = false) {
+    // The compact playback bar sits in the right half of this line, so the listings keep their height.
+    Row(Modifier.fillMaxWidth().height(if (besidePlaybackBar) TV_COMPACT_PLAYBACK_BAR_HEIGHT else 35.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         if (loading) LiveText(localizedUiText("Browse another group at any time"), 11, liveGray)
         else {
             val hints = when {
@@ -101,14 +103,16 @@ internal fun LiveFooter(status: String, loading: Boolean, inGroups: Boolean, det
                 inGroups -> listOf("OK" to "Channels", "Menu" to "Filters", "Back" to "Toolbar")
                 else -> listOf("OK" to if (details) "Details" else "Watch live", "Menu" to "Options", "Back" to "Groups")
             }
-            hints.forEach { (key, hint) ->
+            hints.forEach { (key, action) ->
+                // Menu goes to the playback bar while a channel plays in the background.
+                val hint = if (besidePlaybackBar && key == "Menu") "Playback" else action
                 LiveText(localizedUiText(key), 10, Color.White,
                     Modifier.background(liveRule, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
                 LiveText(localizedUiText(hint), 11, liveGray, Modifier.padding(end = 9.dp))
             }
         }
         Spacer(Modifier.weight(1f))
-        LiveText(status, 11, liveGray, Modifier.widthIn(max = 390.dp))
+        if (!besidePlaybackBar) LiveText(status, 11, liveGray, Modifier.widthIn(max = 390.dp))
     }
 }
 

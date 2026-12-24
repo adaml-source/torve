@@ -446,9 +446,11 @@ fun TvRoot(
         }
     }
 
-    LaunchedEffect(signedInUserId, lastCredentialImportEpoch, credentialNudgeDismissed) {
+    val connectionsRestored by tvAccountCoordinator.connectionsRestored.collectAsState()
+    LaunchedEffect(signedInUserId, lastCredentialImportEpoch, credentialNudgeDismissed, connectionsRestored) {
         showCredentialTransferNudge = false
-        if (signedInUserId == null || credentialNudgeDismissed) return@LaunchedEffect
+        // The account may still be bringing the setup. Offering another device before that is wrong.
+        if (signedInUserId == null || credentialNudgeDismissed || !connectionsRestored) return@LaunchedEffect
         delay(1_200L)
         val shouldShow = withContext(Dispatchers.IO) {
             runCatching { transferRecoveryProvider.snapshot().shouldShowRecoveryCard }
@@ -2699,7 +2701,6 @@ fun TvRoot(
         navController.popBackStack(TvRoutes.SUB_NAV_START, inclusive = false)
         selectedTopRoute = TvRoutes.SETTINGS
     }
-    var playbackDockHeight by remember { mutableStateOf(0.dp) }
     TvScaffold(
         isFullscreen = isPlayerRoute || isSubRouteActive,
         // Existing content padding already protects part of the focus bounds.
@@ -3269,8 +3270,7 @@ fun TvRoot(
                                             pendingContentEntryRoute = null
                                             focusRestoreTrigger++
                                         }
-                                        Box(Modifier.fillMaxSize().padding(bottom =
-                                            if (ActivePlaybackState.session != null && isTabVisible) playbackDockHeight else 0.dp)) {
+                                        Box(Modifier.fillMaxSize()) {
                                         TvIptvScreen(
                                             previewAllowed = !TvPremiumAccess.isPremiumLocked(TvEntitledFeature.STREAM_PLAYBACK, accessTier),
                                             drawBackground = false,
@@ -3684,7 +3684,7 @@ fun TvRoot(
                 ) {
                     com.torve.android.tv.components.TvSettingsStyle(enabled = selectedTopRoute == TvRoutes.SETTINGS) {
                     TvNavHost(
-                        onPlaybackDockMeasured = { playbackDockHeight = it },
+                        compactPlaybackBar = selectedTopRoute == TvRoutes.IPTV && !isSubRouteActive,
                         personalScopeKey = "$signedInUserId:$activeProfileId",
                         navController = navController,
                         railFocusRequester = railFocusRequester,
