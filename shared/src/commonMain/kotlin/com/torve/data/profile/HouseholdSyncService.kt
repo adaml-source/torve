@@ -79,6 +79,8 @@ internal fun householdPollSignals(state: StateFlow<HouseholdSyncState>): Flow<Un
     state.map { it.lastSyncedAt }.distinctUntilChanged().collectLatest {
         while (currentCoroutineContext().isActive) {
             delay(30_000L)
+            // Reading the whole ledger takes a TV a second or two, so let someone finish browsing first.
+            com.torve.data.replays.BrowseInput.awaitPause(quietMs = 4_000L, limitMs = 120_000L)
             send(Unit)
         }
     }
@@ -139,6 +141,7 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                                     query.executeAsList().associateWith { "true" }
                             }.distinctUntilChanged().map { Unit },
                         ).debounce(1_000L).collect {
+                            if (initial) com.torve.data.replays.BrowseInput.awaitPause(quietMs = 2_000L, limitMs = 15_000L)
                             refresh(force = initial)
                             initial = false
                         }
