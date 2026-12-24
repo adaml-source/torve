@@ -1,6 +1,7 @@
 package com.torve.android.tv
 
 import android.view.KeyEvent
+import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
@@ -32,11 +33,17 @@ internal fun TvMenuTrailer(videoId: String, onClose: () -> Unit, onUnavailable: 
     TorveRemoteDialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val focus = remember { FocusRequester() }
         var player by remember(videoId) { mutableStateOf<WebView?>(null) }
+        // Let the window take the remote before the browser starts, so Back works at once.
+        var focused by remember { mutableStateOf(false) }
         Box(
             Modifier.fillMaxSize().background(Color.Black).testTag("tv.menu.trailer")
                 .focusRequester(focus)
                 .onPreviewKeyEvent { event ->
                     val key = event.nativeKeyEvent
+                    if (key.keyCode == KeyEvent.KEYCODE_BACK) {
+                        if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) close()
+                        return@onPreviewKeyEvent true
+                    }
                     val command = when (key.keyCode) {
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ->
                             "player.getPlayerState()===1?player.pauseVideo():player.playVideo()"
@@ -52,7 +59,7 @@ internal fun TvMenuTrailer(videoId: String, onClose: () -> Unit, onUnavailable: 
                     true
                 }.focusable(),
         ) {
-            ReplayYouTubeEmbed(
+            if (focused) ReplayYouTubeEmbed(
                 videoId, Modifier.fillMaxSize(), trailer = true, onReady = {},
                 onState = { state ->
                     when (state) {
@@ -61,9 +68,20 @@ internal fun TvMenuTrailer(videoId: String, onClose: () -> Unit, onUnavailable: 
                     }
                 },
                 onError = { failed = true },
-                onViewReady = { player = it },
+                onViewReady = {
+                    player = it
+                    // The page must never hold the remote's focus.
+                    it.isFocusableInTouchMode = false
+                    it.isFocusable = false
+                    it.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                },
             )
         }
-        LaunchedEffect(Unit) { withFrameNanos { }; focus.requestFocus() }
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            focus.requestFocus()
+            withFrameNanos { }
+            focused = true
+        }
     }
 }

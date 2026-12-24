@@ -63,6 +63,9 @@ internal class SyncFixture(
         auth = AuthClient(local, storage, endpoint.client, { error("Unexpected call") }, { error("Unexpected registration") })
     }
     val household = HouseholdSyncService(db, auth, api, ids, notifier, automatic = false)
+    /** The app's own setting: edits are announced, so an unchanged account needs no library read. */
+    fun trackedHousehold() = HouseholdSyncService(db, auth, api, ids, notifier, automatic = false,
+        tracksChanges = true, fetchIntervalMs = 0L)
     val settings = AccountSettingsRepositoryImpl(auth, api, local, notifier, db, ids::currentProfileId)
     val preferences = AccountAwarePreferencesRepository(local, settings, ids)
 

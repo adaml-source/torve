@@ -29,13 +29,14 @@ internal fun ReplayYouTubeEmbed(videoId: String, modifier: Modifier = Modifier,
     val state by rememberUpdatedState(onState)
     val error by rememberUpdatedState(onError)
     val web = remember(videoId) {
-        try { WebView(context) } catch (_: RuntimeException) { null }
+        try { if (inlinePreview) PreviewBrowser.take(context) else WebView(context) } catch (_: RuntimeException) { null }
     }
     if (web == null) {
         LaunchedEffect(videoId) { error(-3) }
         return
     }
     val active = remember(web) { AtomicBoolean(true) }
+    val rendererGone = remember(web) { AtomicBoolean(false) }
     var playerReady by remember(web) { mutableStateOf(false) }
     DisposableEffect(web, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -49,9 +50,10 @@ internal fun ReplayYouTubeEmbed(videoId: String, modifier: Modifier = Modifier,
         onDispose {
             active.set(false)
             lifecycle.removeObserver(observer)
-            web.stopLoading(); web.loadUrl("about:blank")
+            web.stopLoading()
             web.removeJavascriptInterface("TorveYouTube")
-            web.removeAllViews(); web.destroy()
+            if (inlinePreview && !rendererGone.get()) PreviewBrowser.giveBack(web)
+            else { web.loadUrl("about:blank"); web.removeAllViews(); web.destroy() }
         }
     }
     // Prepare the official player without starting video. Only attach it
@@ -74,6 +76,7 @@ internal fun ReplayYouTubeEmbed(videoId: String, modifier: Modifier = Modifier,
                     if (request.isForMainFrame && active.get()) error(-2)
                 }
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    rendererGone.set(true)
                     if (active.get()) error(-3)
                     return true
                 }

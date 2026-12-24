@@ -229,6 +229,7 @@ internal fun TvPreviewTrailer(item: MediaItem, modifier: Modifier, sound: Boolea
             onDispose { controls.started = false; controls.full = false; controls.web = null }
         }
         BackHandler(controls.full) { controls.full = false }
+        com.torve.android.tv.ImmediateBackHandler(controls.full) { controls.full = false }
         val full = controls.full
         val window = LocalConfiguration.current
         val width = if (full) window.screenWidthDp.dp else maxWidth

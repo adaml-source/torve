@@ -48,13 +48,17 @@ class AccountSettingsApi(
 ) {
     private fun baseUrl() = baseUrlProvider().trimEnd('/')
 
-    suspend fun getAccountSettings(accessToken: String): AccountSettingsDto {
+    suspend fun getAccountSettings(accessToken: String): AccountSettingsDto =
+        parseAccountSettingsResponse(getAccountSettingsBody(accessToken))
+
+    /** The raw reply lets a caller recognise an unchanged account without decoding it. */
+    internal suspend fun getAccountSettingsBody(accessToken: String): String {
         val response = httpClient.get("${baseUrl()}/me/account-settings") {
             bearerAuth(accessToken)
             appendBackendHeaders()
         }
         if (!response.status.isSuccess()) throw AccountApiException(response.status.value, "GET /me/account-settings")
-        return parseAccountSettingsResponse(response.bodyAsText())
+        return response.bodyAsText()
     }
 
     /**
@@ -535,7 +539,7 @@ class AccountApiException(
  * in the settings map that the backend may return. Nulls are filtered
  * out — they represent deleted keys.
  */
-private fun parseAccountSettingsResponse(raw: String): AccountSettingsDto {
+internal fun parseAccountSettingsResponse(raw: String): AccountSettingsDto {
     val root = lenientJson.parseToJsonElement(raw).jsonObject
     val settingsObj = root["settings"]?.jsonObject ?: JsonObject(emptyMap())
     val filtered = mutableMapOf<String, String>()
