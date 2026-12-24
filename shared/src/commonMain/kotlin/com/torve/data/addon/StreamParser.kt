@@ -33,7 +33,7 @@ object StreamParser {
         val quality = extractQuality("$qualityFromName $mainTitle")
 
         val size = extractStreamSize(fullText)
-            ?: stream.behaviorHints?.videoSize?.takeIf { it > 0 }?.let { bytes -> "${bytes / 1_048_576.0} MB" }
+            ?: stream.behaviorHints?.videoSize?.takeIf { it > 0 }?.let(::streamSizeLabel)
 
         // Extract seeds (👤 pattern)
         val seedsMatch = Regex("👤\\s*(\\d+)").find(fullText)
