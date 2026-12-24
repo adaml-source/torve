@@ -168,8 +168,10 @@ class DesktopSearchController(
                 return@launch
             }
 
-            val rawSimilar = runCatching { metadataRepository.getSimilar(type, tmdbId) }
-                .getOrDefault(emptyList())
+            val rawSimilar = com.torve.presentation.detail.relatedTitles(
+                recommended = { metadataRepository.getRecommendations(type, tmdbId) },
+                similar = { metadataRepository.getSimilar(type, tmdbId) },
+            ).distinctBy { it.id }.filterNot { it.tmdbId == tmdbId }.take(20)
 
             // Phase 1: hydrate from local ratings cache so the user sees
             // multi-pill ratings on first paint when they're cached.

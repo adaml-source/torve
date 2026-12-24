@@ -343,7 +343,7 @@ class StreamRepositoryImpl(
         val allowedStreams = grantFamilyStreams(combined.filterNot { preferences.excludeSeasonPacks && it.isSeasonPack() }, familyAddons, type, contentId, imdbId, title, familyStamp)
         rememberStreamRequest(request, allowedStreams)
         val memoryAdjustedStreams = applyResolveMemory(request, allowedStreams)
-        applyRuntimeStreamFilters(withEpisodeTarget(memoryAdjustedStreams).sortedByDescending { it.score }).copy(
+        applyRuntimeStreamFilters(withEpisodeTarget(memoryAdjustedStreams).sortedByDescending { it.score }.cinemaRecordingsLast()).copy(
             providerStats = providerStats + usenet.providerStats, sourceErrors = usenet.sourceErrors,
             noSourceConfigured = fetchPolicy == StreamFetchPolicy.FULL && family?.state?.value?.isKids != true &&
                 combined.isEmpty() && providerStats.isEmpty() && usenet.providerStats.isEmpty() &&

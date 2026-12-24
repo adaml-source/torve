@@ -477,7 +477,11 @@ class StreamRepositoryImplRuntimeFilterTest {
 
         val result = repository.fetchTestStreamsWithFeedback()
 
-        assertEquals(streams.map { it.title }, result.streams.map { it.title })
+        // Nothing is hidden. The cinema recording only moves behind the proper copies.
+        assertEquals(
+            listOf("Movie.2026.1080p.WEB-DL", "Movie.2026.2160p.WEB-DL.DV.Atmos", "Movie.2026.HDCAM.x264"),
+            result.streams.map { it.title },
+        )
         assertEquals(0, result.filterFeedback.hiddenCount)
     }
 

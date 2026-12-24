@@ -8,6 +8,12 @@ import com.torve.domain.model.ChannelPlaylist
 import com.torve.domain.player.LiveAudioOutputMode
 import com.torve.domain.repository.PlaylistAddProgress
 import com.torve.domain.repository.EpgRefreshProgress
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
 
 enum class ChannelsSubTab { LIVE, FAVOURITES, GUIDE, MOVIES }
 
@@ -45,13 +51,17 @@ fun EpgRefreshProgress.userMessage(): String = when (phase) {
 
 /** Lightweight bridge that exposes channel state only after Channels is opened. */
 class ChannelsStateRelay {
-    private var source: kotlinx.coroutines.flow.StateFlow<ChannelsUiState>? = null
+    private val source = MutableStateFlow<StateFlow<ChannelsUiState>?>(null)
 
-    fun attach(source: kotlinx.coroutines.flow.StateFlow<ChannelsUiState>) {
-        this.source = source
+    /** Follows the channel state from the moment Channels is opened. Nothing is emitted before that. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val states: Flow<ChannelsUiState> = source.filterNotNull().flatMapLatest { it }
+
+    fun attach(source: StateFlow<ChannelsUiState>) {
+        this.source.value = source
     }
 
-    fun snapshot(): ChannelsUiState = source?.value ?: ChannelsUiState()
+    fun snapshot(): ChannelsUiState = source.value?.value ?: ChannelsUiState()
 }
 
 data class ChannelsUiState(

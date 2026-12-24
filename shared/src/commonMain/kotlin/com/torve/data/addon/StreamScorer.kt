@@ -42,6 +42,7 @@ class StreamScorer {
         return streams
             .map { it.copy(score = score(it, preferences)) }
             .sortedByDescending { it.score }
+            .cinemaRecordingsLast()
     }
 
     // --- Compatibility (0..28) ---

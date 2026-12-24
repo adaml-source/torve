@@ -8,7 +8,9 @@ import com.torve.data.addon.SourceContinuationSessionStore
 import com.torve.data.addon.SourceProfile
 import com.torve.data.addon.StreamContinuationSelector
 import com.torve.data.addon.StreamSelector
+import com.torve.data.addon.cinemaRecordingsLast
 import com.torve.data.addon.isAddonHostedUrl
+import com.torve.data.addon.isCinemaRecording
 import com.torve.data.acceleration.StreamHandoffApiException
 import com.torve.data.debrid.DebridMissingException
 import com.torve.data.debrid.DebridNeedsReconnectException
@@ -479,10 +481,10 @@ class DetailViewModel(
                 _state.update { it.copy(isLoadingSimilar = true, similarError = null) }
                 try {
                     val similarCandidates = mutableListOf<MediaItem>()
-                    similarCandidates += runCatching { metadataRepo.getSimilar(type, id) }.getOrDefault(emptyList())
-                    if (similarCandidates.size < 12) {
-                        similarCandidates += runCatching { metadataRepo.getRecommendations(type, id) }.getOrDefault(emptyList())
-                    }
+                    similarCandidates += relatedTitles(
+                        recommended = { metadataRepo.getRecommendations(type, id) },
+                        similar = { metadataRepo.getSimilar(type, id) },
+                    )
                     if (similarCandidates.size < 12) {
                         val genreFallback = item.genreIds.firstOrNull()?.toString()
                         similarCandidates += runCatching {
@@ -1590,6 +1592,8 @@ class DetailViewModel(
 
                 if (shouldAutoPlay && startupPresentation.rankedPlayable.isNotEmpty() &&
                     preferences.watchNowQuality.priority(startupPresentation.rankedPlayable.first()) == 0 &&
+                    // Other sources are still on their way, and any of them may be a proper copy.
+                    !startupPresentation.rankedPlayable.first().isCinemaRecording() &&
                     StreamContinuationSelector().canStartFromPartialResults(startupPresentation.rankedPlayable, continuationReference)) {
                     val bestStartup = startupPresentation.rankedPlayable.first()
                     _state.update {
@@ -2431,7 +2435,7 @@ class DetailViewModel(
         // Compatibility and the user's filters remain authoritative before continuity ranking.
         val continued = if (continuationReference == null) playable else
             StreamContinuationSelector().rankSourcesForContinuation(playable, continuationReference).map { it.stream }
-        val rankedPlayable = continued.sortedBy { preferences.watchNowQuality.priority(it) }
+        val rankedPlayable = continued.sortedBy { preferences.watchNowQuality.priority(it) }.cinemaRecordingsLast()
         val rankedKeys = rankedPlayable.mapTo(linkedSetOf()) { it.presentationKey() }
         val remaining = enriched
             .filterNot { it.presentationKey() in rankedKeys }
@@ -2444,7 +2448,7 @@ class DetailViewModel(
             )
 
         return StreamPresentationResult(
-            ordered = rankedPlayable + remaining,
+            ordered = (rankedPlayable + remaining).cinemaRecordingsLast(),
             rankedPlayable = rankedPlayable,
         )
     }
@@ -2459,12 +2463,12 @@ class DetailViewModel(
             startupStreams = startupPresentation.ordered,
             fullStreams = fullPresentation.ordered,
             keySelector = { it.presentationKey() },
-        )
+        ).cinemaRecordingsLast()
         val mergedRankedPlayable = DetailPlaybackStartupOrchestrator.mergeStreams(
             startupStreams = startupPresentation.rankedPlayable,
             fullStreams = fullPresentation.rankedPlayable,
             keySelector = { it.presentationKey() },
-        )
+        ).cinemaRecordingsLast()
 
         if (mergedOrdered.isEmpty()) return StreamPresentationResult(emptyList(), emptyList())
 
