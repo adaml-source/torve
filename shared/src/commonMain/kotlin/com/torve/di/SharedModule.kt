@@ -590,7 +590,8 @@ val sharedModule = module {
 
     // Channel Repository
     single { com.torve.data.channels.PlaylistGuideStore(get(), get(), get(), get()) }
-    single<ChannelRepository> { com.torve.data.profile.FamilyChannelRepository(ChannelRepositoryImpl(get(), get(), get(), get(), get(), get(), get(), get(), get(), playlistGuides = get()), get()) }
+    single<ChannelRepository> { com.torve.data.profile.FamilyChannelRepository(ChannelRepositoryImpl(get(), get(), get(), get(), get(), get(), get(), get(), get(), playlistGuides = get(),
+        askForCountries = getOrNull<com.torve.presentation.channels.CountryImport>() != null), get()) }
 
     // Download Repository
     single<DownloadRepository> { DownloadRepositoryImpl(get(), get(), family = get()) }
@@ -1256,7 +1257,7 @@ val sharedModule = module {
             // build time + emit health to drive the stale banner.
             epgCorrectionRepository = get(),
             epgCorrectionViewModel = get(),
-            stateRelay = get(), family = get(), playlistGuides = get(),
+            stateRelay = get(), family = get(), playlistGuides = get(), countryImport = getOrNull(),
         )
     }
     factory {
