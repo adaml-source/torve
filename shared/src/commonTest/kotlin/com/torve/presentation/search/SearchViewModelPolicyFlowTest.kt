@@ -3,6 +3,7 @@ package com.torve.presentation.search
 import com.torve.data.contentpolicy.ContentPolicyRepository
 import com.torve.data.metadata.TmdbKeyword
 import com.torve.data.metadata.TmdbPerson
+import com.torve.domain.model.AgeCertification
 import com.torve.domain.model.CatalogShelf
 import com.torve.domain.model.ContentAgeBand
 import com.torve.domain.model.ContentPolicyState
@@ -49,11 +50,14 @@ class SearchViewModelPolicyFlowTest {
     @Test
     fun activeProfileLimitAlsoAppliesToSearchResults() = runTest(dispatcher) {
         val familyItem = mediaItem(id = "tmdb-1", title = "Family Movie", adult = false)
-            .copy(genreIds = listOf(16))
+            .copy(ageCertifications = listOf(AgeCertification("US", "PG")))
         val restrictedItem = mediaItem(id = "tmdb-2", title = "Horror Movie", adult = false)
-            .copy(genreIds = listOf(27))
+            .copy(ageCertifications = listOf(AgeCertification("US", "R")))
+        // A genre is not age evidence, so an unrated title stays hidden.
+        val unratedItem = mediaItem(id = "tmdb-3", title = "Unrated Movie", adult = false)
+            .copy(genreIds = listOf(16))
         val viewModel = SearchViewModel(
-            metadataRepo = FakeMetadataRepository(listOf(familyItem, restrictedItem)),
+            metadataRepo = FakeMetadataRepository(listOf(familyItem, restrictedItem, unratedItem)),
             prefsRepo = FakePreferencesRepository(),
             contentPolicyRepository = FakeContentPolicyRepository(ContentPolicyState.unrestricted()),
             profileRepository = FixedProfileRepository(
