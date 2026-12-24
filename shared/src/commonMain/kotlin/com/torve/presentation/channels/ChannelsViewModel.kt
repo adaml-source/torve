@@ -95,7 +95,8 @@ class ChannelsViewModel(
     private val countryImport: CountryImport? = null,
 ) {
     /** Lists whose country question was closed; it stays available from the channel screen and Settings. */
-    private val postponedCountrySetups = mutableSetOf<String>()
+    /** Closed first questions with their ticks, so opening one again does not start over. */
+    private val postponedCountrySetups = mutableMapOf<String, Set<String>>()
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val _state = family?.let { com.torve.data.profile.ProfilePolicyStateFlow(it, ChannelsUiState()) } ?: MutableStateFlow(ChannelsUiState())
     val state: StateFlow<ChannelsUiState> = _state.asStateFlow()
@@ -1800,6 +1801,7 @@ class ChannelsViewModel(
         val selected = when {
             choice?.all == true -> codes
             choice != null -> choice.countries intersect codes
+            playlistId in postponedCountrySetups -> postponedCountrySetups.getValue(playlistId) intersect codes
             else -> _state.value.selectedCountries.map(CategoryNameCleaner::normalizeCountryCode).toSet().intersect(codes)
                 .ifEmpty { setOfNotNull(import.deviceCountry()?.let(CategoryNameCleaner::normalizeCountryCode)).intersect(codes) }
         }
@@ -1850,7 +1852,7 @@ class ChannelsViewModel(
 
     fun dismissCountrySetup() {
         val setup = countryImport?.open?.value ?: return
-        if (setup.firstImport) postponedCountrySetups += setup.playlistId
+        if (setup.firstImport) postponedCountrySetups[setup.playlistId] = setup.selected
         countryImport.open.value = null
     }
 
