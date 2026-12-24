@@ -1,5 +1,6 @@
 package com.torve.data.profile
 
+import com.torve.data.replays.BrowseInput
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +29,28 @@ class HouseholdPollTimingTest {
         advanceTimeBy(2L)
         assertEquals(listOf(32_600L), pulls)
         observer.cancel()
+    }
+
+    @Test
+    fun aPollWaitsWhileTheRemoteIsUsedButNotForever() = runTest {
+        // The last press never ages in virtual time, as if somebody kept browsing.
+        BrowseInput.moved()
+        try {
+            val ticks = mutableListOf<Long>()
+            val observer = backgroundScope.launch {
+                householdPollSignals(MutableStateFlow(HouseholdSyncState())).collect { ticks += currentTime }
+            }
+            advanceTimeBy(149_999L)
+            assertEquals(emptyList(), ticks)
+            advanceTimeBy(2L)
+            assertEquals(listOf(150_000L), ticks)
+            BrowseInput.forget()
+            advanceTimeBy(30_000L)
+            assertEquals(listOf(150_000L, 180_000L), ticks)
+            observer.cancel()
+        } finally {
+            BrowseInput.forget()
+        }
     }
 
     @Test

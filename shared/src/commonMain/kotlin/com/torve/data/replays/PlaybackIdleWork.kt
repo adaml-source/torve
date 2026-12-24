@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -22,6 +23,8 @@ object BrowseInput {
 
     fun moved() { lastInput.value = TimeSource.Monotonic.markNow() }
 
+    internal fun forget() { lastInput.value = null }
+
     suspend fun yieldToNavigation() {
         val started = TimeSource.Monotonic.markNow()
         while (true) {
@@ -31,6 +34,18 @@ object BrowseInput {
                 2_000L - started.elapsedNow().inWholeMilliseconds)
             if (remaining <= 0L) return
             delay(remaining)
+        }
+    }
+
+    /** Hold routine background work until the remote has been still for [quietMs], but never longer than [limitMs]. */
+    suspend fun awaitPause(quietMs: Long, limitMs: Long) {
+        withTimeoutOrNull(limitMs) {
+            while (true) {
+                val last = lastInput.value ?: break
+                val remaining = quietMs - last.elapsedNow().inWholeMilliseconds
+                if (remaining <= 0L) break
+                delay(remaining)
+            }
         }
     }
 }
