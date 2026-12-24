@@ -5,6 +5,20 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class MediaFavoriteKeyTest {
+    @Test fun unmatchedPlexTitlesCanBeFavoritedWithoutCollidingAcrossServers() {
+        val first = MediaItem("plex:server-one:10", type = MediaType.MOVIE, title = "Local Film")
+        val second = first.copy(id = "plex:server-two:10")
+        assertEquals("movie:plex:server-one:10", first.favoriteMediaKey())
+        assertTrue(first.toMediaFavorite().matchesMediaItemFavorite(first))
+        assertTrue(!first.toMediaFavorite().matchesMediaItemFavorite(second))
+        assertEquals(first.id, first.toMediaFavorite().toMediaItem().id)
+    }
+    @Test fun addingATmdbCrossIdLaterDoesNotLoseTheExistingPlexFavorite() {
+        val selected = MediaItem("tt1234567", imdbId = "tt1234567", type = MediaType.MOVIE, title = "Film")
+        val favorite = selected.toMediaFavorite()
+        assertTrue(favorite.matchesMediaItemFavorite(selected.copy(tmdbId = 42)))
+        assertTrue(!favorite.matchesMediaItemFavorite(selected.copy(tmdbId = 42, type = MediaType.SERIES)))
+    }
 
     @Test
     fun favoriteMediaKey_usesBackendWireMediaType() {

@@ -4,6 +4,7 @@ import com.torve.domain.model.SourceLanguageMatchMode
 import com.torve.domain.model.StreamPreferences
 import com.torve.domain.model.StreamQuality
 import com.torve.domain.model.UnknownSourceMetadataPolicy
+import kotlin.math.roundToLong
 
 data class StreamSelectionContext(
     val durationMs: Long? = null,
@@ -150,6 +151,14 @@ object StreamAutoSelectionPolicy {
 }
 
 private val streamSize = Regex("""(?<![\d.,])(\d+(?:[.,]\d+)?)\s*([TGMK]I?B)\b""", RegexOption.IGNORE_CASE)
+
+/** A provider's byte count in the units [parseStreamSizeBytes] reads back, such as "715 MB" or "4.2 GB". */
+internal fun streamSizeLabel(bytes: Long): String {
+    val megabytes = bytes / 1_048_576.0
+    if (megabytes < 1_024) return "${megabytes.roundToLong().coerceAtLeast(1)} MB"
+    val tenths = (megabytes / 102.4).roundToLong()
+    return "${tenths / 10}.${tenths % 10} GB"
+}
 
 internal fun extractStreamSize(text: String): String? =
     streamSize.find(text, text.indexOf("💾").coerceAtLeast(0))?.value ?: streamSize.find(text)?.value

@@ -31,7 +31,7 @@ data class StreamEpisodeTarget(val season: Int, val episode: Int) {
         return fileMatch ?: pathMatch ?: matchesFile(stream.title)
     }
 
-    internal fun allowsAutomaticSelection(stream: ParsedStream): Boolean {
+    fun allowsAutomaticSelection(stream: ParsedStream): Boolean {
         matchesSource(stream)?.let { return it }
         if ((stream.fileIdx ?: -1) >= 0) return true
         if (stream.isSeasonPack()) return false

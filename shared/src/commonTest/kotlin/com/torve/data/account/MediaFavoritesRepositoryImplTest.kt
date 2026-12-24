@@ -93,6 +93,16 @@ class MediaFavoritesRepositoryImplTest {
             assertEquals("Test Movie", api.upsertFavorite?.title)
             assertTrue(repository.state.value.lastError == null)
 
+            val plex = MediaItem("plex:server-one:10", type = MediaType.MOVIE, title = "Plex Film")
+            repository.toggleFavorite(plex)
+            advanceUntilIdle()
+            assertTrue("movie:plex:server-one:10" in repository.state.value.favoriteKeys)
+            assertEquals("Plex Film", repository.state.value.items.first().title)
+            repository.toggleFavorite(plex)
+            advanceUntilIdle()
+            assertTrue("movie:plex:server-one:10" !in repository.state.value.favoriteKeys)
+            assertTrue("movie:123" in repository.state.value.favoriteKeys)
+
             repository.clearSessionState()
         } finally {
             repositoryScope.cancel()

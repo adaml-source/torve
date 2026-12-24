@@ -3488,12 +3488,14 @@ class ChannelRepositoryImpl(
         if (!removeUnfinished) {
             val active = getActiveChannelGeneration(playlistId) ?: return
             if (q.getPreference(owner, channelKeyVersionPreference(playlistId)).executeAsOneOrNull() == active.toString()) return
-            database.transaction {
-                if (getActiveChannelGeneration(playlistId) == active) database.upgradeChannelKeys(owner, playlistId, active)
+            repairOnFreshSnapshot {
+                database.transaction {
+                    if (getActiveChannelGeneration(playlistId) == active) database.upgradeChannelKeys(owner, playlistId, active)
+                }
             }
             return
         }
-        while (!removeUnfinishedStep(owner, playlistId)) Unit
+        repairOnFreshSnapshot { while (!removeUnfinishedStep(owner, playlistId)) Unit }
     }
 
     private fun removeUnfinishedStep(owner: String, playlistId: String): Boolean {

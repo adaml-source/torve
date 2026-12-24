@@ -11,6 +11,25 @@ import kotlin.test.assertTrue
 class StreamAggregatorTest {
 
     @Test
+    fun userManagedManifestsNeverReceiveSavedDebridCredentials() {
+        val addon = installedAddon("https://torrentio.strem.fun/manifest.json", listOf("stream"))
+        val urls = resolveStreamAddonBaseUrls(
+            addons = listOf(addon),
+            debridAccounts = mapOf(com.torve.domain.model.DebridServiceType.TORBOX to "private-test-key"),
+            configureProviders = false,
+        )
+        assertEquals(listOf("https://torrentio.strem.fun"), urls)
+        assertFalse(urls.any { "private-test-key" in it })
+    }
+
+    @Test
+    fun userManagedConfiguredManifestsRemainUnchanged() {
+        val base = "https://provider.example/u/user-configured-token"
+        val addon = installedAddon("$base/manifest.json", listOf("stream"))
+        assertEquals(listOf(base), resolveStreamAddonBaseUrls(listOf(addon), configureProviders = false))
+    }
+
+    @Test
     fun parseSizeToBytes_gb() {
         val result = StreamAggregator.parseSizeToBytes("1.5 GB")
         assertEquals((1.5 * 1024 * 1024 * 1024).toLong(), result)

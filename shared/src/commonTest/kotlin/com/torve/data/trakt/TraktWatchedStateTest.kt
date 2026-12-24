@@ -73,6 +73,22 @@ class TraktWatchedStateTest {
         assertEquals("trakt_watched_77_5_12", traktWatchedHistoryId("77", 5, 12))
     }
 
+    @Test
+    fun showProgressIncludesCompletedSpecialsAndRespectsProgressResets() {
+        val progress = TraktShowWatchedProgress(
+            resetAt = "2026-08-01T00:00:00Z",
+            seasons = listOf(
+                TraktShowProgressSeason(0, listOf(TraktShowProgressEpisode(1, true, "2026-08-02T00:00:00Z"))),
+                TraktShowProgressSeason(2, listOf(
+                    TraktShowProgressEpisode(1, true, "2026-07-01T00:00:00Z"),
+                    TraktShowProgressEpisode(2, true, "2026-08-02T00:00:00Z"),
+                    TraktShowProgressEpisode(3, false, null),
+                )),
+            ),
+        )
+        assertEquals(listOf(0 to 1, 2 to 2), progress.episodeMarkers().map { it.season to it.episode })
+    }
+
     private fun watchedShow(
         lastWatchedAt: String = "2026-08-04T00:00:00Z",
         resetAt: String? = null,

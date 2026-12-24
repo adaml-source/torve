@@ -1435,11 +1435,24 @@ class ChannelsViewModel(
 
     // --- Add playlist ---
 
+    // Desktop submits inline without opening the dialog, so remember when the banner belongs to an add.
+    private var draftErrorKey: String? = null
+    private val ChannelsUiState.ownsAddError: Boolean
+        get() = showAddPlaylist || (error != null && error == draftErrorKey)
+
+    private fun reportAddFailure(failure: Exception) {
+        val key = playlistImportError(failure).messageKey
+        draftErrorKey = key
+        _state.update { it.copy(isAddingPlaylist = false, addPlaylistProgress = null, error = key) }
+    }
+
     fun showAddPlaylistDialog() {
+        draftErrorKey = null
         _state.update { it.copy(showAddPlaylist = true, error = null) }
     }
 
     fun dismissAddPlaylistDialog() {
+        draftErrorKey = null
         importJob?.cancel()
         importJob = null
         _state.update {
@@ -1651,6 +1664,7 @@ class ChannelsViewModel(
         if (st.newPlaylistName.isBlank() || st.newPlaylistUrl.isBlank()) return
 
         // Publish synchronously so repeated Add presses cannot queue duplicate imports.
+        draftErrorKey = null
         _state.update { it.copy(isAddingPlaylist = true, addPlaylistProgress = null, error = null) }
         importJob = scope.launch {
             try {
@@ -1690,13 +1704,7 @@ class ChannelsViewModel(
                 throw cancelled
             } catch (e: Exception) {
                 ensureActive()
-                _state.update {
-                    it.copy(
-                        isAddingPlaylist = false,
-                        addPlaylistProgress = null,
-                        error = playlistImportError(e).messageKey,
-                    )
-                }
+                reportAddFailure(e)
             }
         }
     }
@@ -1707,6 +1715,7 @@ class ChannelsViewModel(
             st.newXtreamUsername.isBlank() || st.newXtreamPassword.isBlank()
         ) return
 
+        draftErrorKey = null
         _state.update { it.copy(isAddingPlaylist = true, addPlaylistProgress = null, error = null) }
         importJob = scope.launch {
             try {
@@ -1746,13 +1755,7 @@ class ChannelsViewModel(
                 throw cancelled
             } catch (e: Exception) {
                 ensureActive()
-                _state.update {
-                    it.copy(
-                        isAddingPlaylist = false,
-                        addPlaylistProgress = null,
-                        error = playlistImportError(e).messageKey,
-                    )
-                }
+                reportAddFailure(e)
             }
         }
     }
@@ -2019,7 +2022,7 @@ class ChannelsViewModel(
         manualRefreshJob?.cancel()
         backgroundRefreshJob?.cancel()
         manualRefreshJob = scope.launch {
-            _state.update { it.copy(isLoadingChannels = true, error = if (it.showAddPlaylist) it.error else null) }
+            _state.update { it.copy(isLoadingChannels = true, error = if (it.ownsAddError) it.error else null) }
             try {
                 withContext(backgroundDispatcher) {
                     if (includeEpg) channelRepo.refreshPlaylist(playlistId)
@@ -2049,7 +2052,7 @@ class ChannelsViewModel(
                     current.copy(
                         isLoadingChannels = false,
                         // The open Add sheet uses the same error field for its own submission.
-                        error = if (current.showAddPlaylist) current.error else playlistImportError(e).messageKey,
+                        error = if (current.ownsAddError) current.error else playlistImportError(e).messageKey,
                     )
                 }
             }
@@ -2238,6 +2241,7 @@ class ChannelsViewModel(
     }
 
     internal fun clearInMemoryCatalogForAccountTransition() {
+        draftErrorKey = null
         accountRevision++
         epgRefreshRequestId++
         selectionRevision++
@@ -2471,7 +2475,7 @@ class ChannelsViewModel(
                 selectedPlaylistId = playlistId,
                 countrySetupPending = false,
                 isLoadingChannels = !hasCachedCategories,
-                error = if (base.showAddPlaylist) base.error else null,
+                error = if (base.ownsAddError) base.error else null,
             )
         }
         catalogLoadJob = scope.launch {
@@ -2633,7 +2637,7 @@ class ChannelsViewModel(
                     current.copy(
                         isLoadingChannels = false,
                         error = when {
-                            current.showAddPlaylist -> current.error
+                            current.ownsAddError -> current.error
                             current.hasUsableCatalogFor(playlistId) -> null
                             else -> UserFacingError.CHANNEL_LOAD_FAILED.messageKey
                         },
@@ -2652,7 +2656,7 @@ class ChannelsViewModel(
         val playlistId = _state.value.selectedPlaylistId ?: return
         selectGroup(categoryName)
         val selectionGeneration = categorySelectionGeneration
-        _state.update { it.copy(isLoadingChannels = true, error = if (it.showAddPlaylist) it.error else null) }
+        _state.update { it.copy(isLoadingChannels = true, error = if (it.ownsAddError) it.error else null) }
         categoryLoadJob = scope.launch {
             try {
             val categoryChannels = withContext(backgroundDispatcher) {
@@ -2686,7 +2690,7 @@ class ChannelsViewModel(
                     if (current.selectedPlaylistId != playlistId || categorySelectionGeneration != selectionGeneration) current
                     else current.copy(
                         isLoadingChannels = false,
-                        error = if (current.showAddPlaylist) current.error else "Could not load this channel group. Try again.",
+                        error = if (current.ownsAddError) current.error else "Could not load this channel group. Try again.",
                     )
                 }
             }
@@ -3088,7 +3092,7 @@ class ChannelsViewModel(
             // earlier transient failure so other UI surfaces (Settings
             // → Sources, provider-health rows, banners) don't keep
             // reporting "load failed" against a working catalogue.
-            val clearedError = if (liveEnriched.isNotEmpty() && !current.showAddPlaylist) null else current.error
+            val clearedError = if (liveEnriched.isNotEmpty() && !current.ownsAddError) null else current.error
             // On a same-playlist refresh (background reload, EPG
             // catch-up), preserve the user's CURRENT selection instead
             // of restoring from prefs. Without this, a click on a new
@@ -3181,7 +3185,7 @@ class ChannelsViewModel(
                             channels = emptyList(),
                             groupedChannels = emptyMap(),
                             isLoadingChannels = false,
-                            error = if (current.showAddPlaylist) current.error else null,
+                            error = if (current.ownsAddError) current.error else null,
                         )
                     }
                     withContext(backgroundDispatcher) { persistCachedCategoriesNow(allCats) }
@@ -3223,7 +3227,7 @@ class ChannelsViewModel(
                     current.copy(
                         isLoadingChannels = false,
                         error = when {
-                            current.showAddPlaylist -> current.error
+                            current.ownsAddError -> current.error
                             preserveVisibleCatalog && current.hasUsableCatalogFor(playlistId) -> null
                             else -> UserFacingError.CHANNEL_LOAD_FAILED.messageKey
                         },

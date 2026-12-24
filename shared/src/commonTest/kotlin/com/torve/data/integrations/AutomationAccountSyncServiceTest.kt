@@ -24,6 +24,24 @@ class AutomationAccountSyncServiceTest {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Test
+    fun missingAccountBundleClearsOnlySyncedEntriesAndTheirKeys() = runTest {
+        val removed = instance("radarr-old", IntegrationStorageMode.ACCOUNT)
+        val legacy = instance("sonarr", IntegrationStorageMode.ACCOUNT, AutomationServiceType.SONARR)
+        val device = instance("living-room", IntegrationStorageMode.DEVICE_ONLY)
+        val repository = MutableAutomationRepository(
+            initial = listOf(removed to "old-key", legacy to "legacy-key", device to "device-key"),
+        )
+        val sync = service(repository)
+
+        assertTrue(sync.clearLocalAccountInstances(retainedIds = setOf(legacy.id)))
+        assertEquals(listOf(legacy, device), repository.list())
+        assertEquals(null, repository.apiKey(removed))
+        assertEquals("legacy-key", repository.apiKey(legacy))
+        assertEquals("device-key", repository.apiKey(device))
+        assertEquals(false, sync.clearLocalAccountInstances(retainedIds = setOf(legacy.id)))
+    }
+
+    @Test
     fun completeAccountBundleReplacesAccountEntriesAndPreservesDeviceOnlyEntries() = runTest {
         val old = instance("old", IntegrationStorageMode.ACCOUNT)
         val local = instance("living-room", IntegrationStorageMode.DEVICE_ONLY)

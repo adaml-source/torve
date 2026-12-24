@@ -13,9 +13,9 @@ class PandaSetupViewModelTest {
     // ── Step navigation ──
 
     @Test
-    fun initialStepIsSetupType() {
+    fun initialStepIsConnections() {
         val state = PandaSetupUiState()
-        assertEquals(PandaSetupStep.SETUP_TYPE, state.currentStep)
+        assertEquals(PandaSetupStep.AUTH, state.currentStep)
         assertEquals(null, state.setupMode)
     }
 
@@ -26,8 +26,8 @@ class PandaSetupViewModelTest {
             currentStep = PandaSetupStep.AUTH,
         )
 
-        assertEquals(2, state.progressStepNumber())
-        assertEquals(6, state.progressStepCount())
+        assertEquals(1, state.progressStepNumber())
+        assertEquals(5, state.progressStepCount())
     }
 
     @Test
@@ -40,6 +40,19 @@ class PandaSetupViewModelTest {
 
         assertEquals(2, state.progressStepNumber())
         assertEquals(4, state.progressStepCount())
+    }
+
+    @Test fun reopeningReturnsToFirstPageWithoutDiscardingIndexerEdits() {
+        val editing = PandaSetupUiState(currentStep = PandaSetupStep.REVIEW, authLoading = true,
+            error = "old error", addonInstalled = true,
+            nzbIndexers = listOf(com.torve.data.panda.NzbIndexerRow("custom", "https://indexer.example/api", "saved-key")))
+        val reopened = editing.reopened()
+        assertEquals(PandaSetupStep.AUTH, reopened.currentStep)
+        assertEquals(1, reopened.progressStepNumber())
+        assertEquals(editing.nzbIndexers, reopened.nzbIndexers)
+        assertFalse(reopened.authLoading)
+        assertFalse(reopened.addonInstalled)
+        assertEquals(null, reopened.error)
     }
 
     @Test

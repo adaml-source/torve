@@ -10,14 +10,18 @@ import com.torve.domain.model.PlaylistType
 import com.torve.domain.model.stableChannelId
 import com.torve.domain.repository.ChannelRepository
 import com.torve.domain.repository.PreferencesRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -51,6 +55,36 @@ class ChannelsViewModelLocalFirstEpgTest {
 
     // ── Case 1: persisted EPG exists, in-memory cache empty ──
     // The guide must render from local DB data without triggering refreshEpg().
+    @Test
+    fun system_managed_lineup_replaces_a_station_without_a_second_startup_download() = runTest(dispatcher) {
+        val old = sampleChannel("p1", "Old station", "old").copy(groupTitle = "DE| News")
+        val added = sampleChannel("p1", "New station", "new").copy(groupTitle = "DE| News")
+        val rows = mutableMapOf("p1" to listOf(old))
+        val repo = EpgFakeChannelRepository(
+            playlists = listOf(samplePlaylist("p1").copy(lastUpdated = 1L)),
+            persistedChannels = rows, remoteChannels = mutableMapOf(), totalRows = 1,
+        )
+        val previous = ChannelsViewModel.systemManagesLiveLineup
+        ChannelsViewModel.systemManagesLiveLineup = true
+        try {
+            val vm = ChannelsViewModel(repo, FakePrefs(mutableMapOf("channels_selected_playlist" to "p1")),
+                backgroundDispatcher = dispatcher)
+            advanceUntilIdle()
+            vm.loadCategoryChannels("Germany News")
+            advanceUntilIdle()
+            assertEquals(listOf(old), vm.state.value.categoryChannels.map { it.channel })
+            rows["p1"] = listOf(added)
+            vm.backgroundLineupReady("p1")
+            assertFalse(vm.state.value.isLoadingChannels)
+            advanceUntilIdle()
+            assertEquals(listOf(added), vm.state.value.categoryChannels.map { it.channel })
+            assertEquals(0, repo.refreshCalls)
+            assertEquals(0, repo.epgRefreshCalls)
+        } finally {
+            ChannelsViewModel.systemManagesLiveLineup = previous
+        }
+    }
+
     @Test
     fun persisted_epg_renders_guide_without_network_refresh() = runTest(dispatcher) {
         val channel = sampleChannel("p1", "3sat HD", tvgId = "3sat.hd")
@@ -175,6 +209,226 @@ class ChannelsViewModelLocalFirstEpgTest {
         )
     }
 
+    @Test
+    fun selected_group_reads_programmes_outside_bounded_playlist_snapshot() = runTest(dispatcher) {
+        val channel = sampleChannel("p1", "US: ABC (WPLG) Miami", "wplg.miami")
+            .copy(groupTitle = "Miami / 60fps")
+        val channelKey = "p1::wplg.miami"
+        val expected = sampleProgramme(channelKey, "Miami evening news")
+        val cached = (1..160).associate { index ->
+            val key = "p1::other.$index"
+            key to listOf(sampleProgramme(key, "Other schedule $index"))
+        }
+        val repo = EpgFakeChannelRepository(
+            playlists = listOf(samplePlaylist("p1", epgUrl = "https://epg.example.com/xmltv")),
+            persistedChannels = mutableMapOf("p1" to listOf(channel)),
+            remoteChannels = mutableMapOf("p1" to listOf(channel)),
+            persistedEpg = mutableMapOf("p1" to EpgData(programmesByChannelKey = cached, programmes = cached.values.flatten(), generationId = 1L)),
+            databaseProgrammes = mapOf(channelKey to listOf(expected)),
+        )
+        val vm = ChannelsViewModel(repo, FakePrefs(mutableMapOf("channels_selected_playlist" to "p1")), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        vm.loadCategoryChannels("Miami / 60fps")
+        advanceUntilIdle()
+        vm.selectSubTab(ChannelsSubTab.GUIDE)
+        advanceUntilIdle()
+
+        assertEquals(listOf(expected), vm.guideProgrammesForChannel(channel))
+        assertEquals(0, repo.epgRefreshCalls, "Already imported programmes must be read without another provider download")
+        assertFalse(vm.state.value.isLoadingGuide)
+    }
+
+    @Test
+    fun live_guide_round_trips_keep_the_active_schedule_until_refresh_or_group_change() = runTest(dispatcher) {
+        val first = sampleChannel("p1", "News", "news").copy(groupTitle = "DE| News")
+        val second = sampleChannel("p1", "Sport", "sport").copy(groupTitle = "DE| Sport")
+        val news = sampleProgramme("p1::news", "News programme")
+        val sport = sampleProgramme("p1::sport", "Sport programme")
+        val repo = EpgFakeChannelRepository(
+            playlists = listOf(samplePlaylist("p1", "https://epg.example.com/xmltv")),
+            persistedChannels = mutableMapOf("p1" to listOf(first, second)),
+            remoteChannels = mutableMapOf("p1" to listOf(first, second)),
+            persistedEpg = mutableMapOf("p1" to EpgData(programmesByChannelKey = mapOf("p1::news" to listOf(news)))),
+            databaseProgrammes = mapOf("p1::sport" to listOf(sport)),
+            totalRows = 70_000L,
+        )
+        val vm = ChannelsViewModel(repo, FakePrefs(mutableMapOf("channels_selected_playlist" to "p1")), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        vm.loadCategoryChannels("Germany Sport")
+        advanceUntilIdle()
+        val initial = repo.epgRequests
+        vm.selectSubTab(ChannelsSubTab.GUIDE)
+        vm.selectSubTab(ChannelsSubTab.LIVE)
+        vm.selectSubTab(ChannelsSubTab.GUIDE)
+        advanceUntilIdle()
+        assertEquals(listOf(sport), vm.guideProgrammesForChannel(second))
+        val reads = repo.epgRequests
+        val downloads = repo.epgRefreshCalls
+        var spinners = 0
+        repeat(5) {
+            for (tab in listOf(ChannelsSubTab.LIVE, ChannelsSubTab.GUIDE)) {
+                vm.selectSubTab(tab)
+                if (vm.state.value.isLoadingGuide) spinners++
+                advanceUntilIdle()
+                assertEquals(listOf(sport), vm.guideProgrammesForChannel(second))
+            }
+        }
+        println("Guide switches: initial=${reads - initial} repeated=${repo.epgRequests - reads} loading=$spinners downloads=${repo.epgRefreshCalls - downloads}")
+        assertEquals(0, spinners)
+        assertEquals(reads, repo.epgRequests)
+        assertEquals(downloads, repo.epgRefreshCalls)
+        vm.backgroundGuideReady("unrelated-playlist")
+        advanceUntilIdle()
+        assertEquals(reads, repo.epgRequests)
+        vm.backgroundGuideReady("p1")
+        assertFalse(vm.state.value.isLoadingGuide)
+        assertEquals(listOf(sport), vm.guideProgrammesForChannel(second))
+        advanceUntilIdle()
+        assertEquals(reads + 1, repo.epgRequests)
+        vm.backgroundLineupReady("p1")
+        assertFalse(vm.state.value.isLoadingChannels)
+        advanceUntilIdle()
+        assertEquals("Germany Sport", vm.state.value.selectedGroup)
+        assertEquals(listOf(second), vm.state.value.categoryChannels.map { it.channel })
+        assertEquals(listOf(sport), vm.guideProgrammesForChannel(second))
+        assertEquals(downloads, repo.epgRefreshCalls)
+        vm.selectSubTab(ChannelsSubTab.LIVE)
+        vm.loadCategoryChannels("Germany News")
+        advanceUntilIdle()
+        vm.selectSubTab(ChannelsSubTab.GUIDE)
+        advanceUntilIdle()
+        assertEquals(listOf(first), vm.state.value.guideChannels.map { it.channel })
+        assertEquals(listOf(news), vm.guideProgrammesForChannel(first))
+        vm.ensureEpgLoaded(forceRefresh = true)
+        advanceUntilIdle()
+        assertEquals(downloads + 1, repo.epgRefreshCalls)
+        assertEquals(0, repo.fullLoadCalls)
+    }
+
+    @Test
+    fun large_playlist_guide_uses_category_rows_and_rebuilds_after_group_switch() = runTest(dispatcher) {
+        val first = sampleChannel("p1", "News", "news").copy(groupTitle = "DE| News")
+        val second = sampleChannel("p1", "Sport", "sport").copy(groupTitle = "DE| Sport")
+        val news = sampleProgramme("p1::news", "News programme")
+        val sport = sampleProgramme("p1::sport", "Sport programme")
+        val repo = EpgFakeChannelRepository(
+            playlists = listOf(samplePlaylist("p1", "https://epg.example.com/xmltv")),
+            persistedChannels = mutableMapOf("p1" to listOf(first, second)),
+            remoteChannels = mutableMapOf("p1" to listOf(first, second)),
+            persistedEpg = mutableMapOf("p1" to EpgData(programmesByChannelKey = mapOf("p1::news" to listOf(news)))),
+            databaseProgrammes = mapOf("p1::sport" to listOf(sport)),
+            totalRows = 70_000L,
+        )
+        val vm = ChannelsViewModel(repo, FakePrefs(mutableMapOf("channels_selected_playlist" to "p1")), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        vm.selectSubTab(ChannelsSubTab.GUIDE)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.channels.isEmpty(), "Large playlist must stay out of memory")
+        assertEquals(listOf(first), vm.state.value.guideChannels.map { it.channel })
+        vm.loadCategoryChannels("Germany Sport")
+        advanceUntilIdle()
+        assertEquals(listOf(second), vm.state.value.guideChannels.map { it.channel })
+        assertEquals(listOf(sport), vm.guideProgrammesForChannel(second))
+        assertFalse(vm.state.value.isLoadingGuide)
+        assertEquals(0, repo.epgRefreshCalls)
+        assertEquals(0, repo.fullLoadCalls)
+    }
+
+    @Test
+    fun count_rebuild_keeps_loaded_channels_in_expanded_groups() = runTest(dispatcher) {
+        val channel = sampleChannel("p1", "News", "news").copy(groupTitle = "DE| News")
+        val repo = EpgFakeChannelRepository(listOf(samplePlaylist("p1")),
+            mutableMapOf("p1" to listOf(channel)), mutableMapOf("p1" to listOf(channel)), totalRows = 70_000L)
+        val vm = ChannelsViewModel(repo, FakePrefs(mutableMapOf("channels_selected_playlist" to "p1")), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        vm.toggleCategoryExpanded("Germany News")
+        advanceUntilIdle()
+        vm.setSort(ChannelsSortType.NAME_AZ)
+        advanceUntilIdle()
+        assertTrue("Germany News" in vm.state.value.expandedCategories)
+        assertEquals(listOf(channel), vm.state.value.categories.first().channels.map { it.channel })
+    }
+
+    @Test
+    fun rapid_switch_advances_past_streams_sharing_a_guide_id_and_only_loads_the_last() = runTest(dispatcher) {
+        val first = sampleChannel("p1", "News HD", "news")
+        val second = first.copy(name = "News SD", url = "https://example.com/live/news-sd.m3u8")
+        val third = sampleChannel("p1", "Sport", "sport")
+        val channels = listOf(first, second, third)
+        val reads = mutableListOf<String>()
+        val writes = mutableListOf<String>()
+        val base = EpgFakeChannelRepository(listOf(samplePlaylist("p1")),
+            mutableMapOf("p1" to channels), mutableMapOf("p1" to channels))
+        val repo = object : ChannelRepository by base {
+            override suspend fun getProgrammes(channelId: String): List<EpgProgramme> {
+                reads += channelId
+                return listOf(sampleProgramme(channelId, "Live"))
+            }
+        }
+        val prefs = object : PreferencesRepository by FakePrefs(mutableMapOf("channels_selected_playlist" to "p1")) {
+            override suspend fun setString(key: String, value: String) {
+                if (key == "channels_selected_channel_p1") writes += value
+            }
+        }
+        val vm = ChannelsViewModel(repo, prefs, backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        reads.clear()
+        writes.clear()
+        vm.selectChannel(first)
+        advanceTimeBy(40)
+        assertEquals(second, vm.selectAdjacentChannel(1))
+        advanceTimeBy(40)
+        assertEquals(third, vm.selectAdjacentChannel(1))
+        assertEquals(third, vm.state.value.selectedChannel)
+        advanceUntilIdle()
+        assertEquals(listOf("p1::sport"), reads)
+        assertEquals(listOf(stableChannelId(third)), writes)
+    }
+
+    @Test
+    fun switching_ignores_late_guide_results_and_survives_preference_failure() = runTest(dispatcher) {
+        val first = sampleChannel("p1", "News", "news")
+        val second = sampleChannel("p1", "Sport", "sport")
+        val gate = CompletableDeferred<Unit>()
+        var started = false
+        var attemptedWrite = false
+        val base = EpgFakeChannelRepository(emptyList(), mutableMapOf(), mutableMapOf())
+        val repo = object : ChannelRepository by base {
+            override suspend fun getProgrammes(channelId: String): List<EpgProgramme> {
+                if (channelId == "p1::news") {
+                    started = true
+                    withContext(NonCancellable) { gate.await() }
+                }
+                return listOf(sampleProgramme(channelId, channelId))
+            }
+        }
+        val prefs = object : PreferencesRepository by FakePrefs() {
+            override suspend fun setString(key: String, value: String) {
+                if (key == "channels_selected_channel_p1") {
+                    attemptedWrite = true
+                    error("Preference store unavailable")
+                }
+            }
+        }
+        val vm = ChannelsViewModel(repo, prefs, backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        vm.selectChannel(first)
+        advanceUntilIdle()
+        assertTrue(started)
+        assertTrue(attemptedWrite)
+        vm.selectChannel(second)
+        advanceUntilIdle()
+        assertEquals("p1::sport", vm.state.value.programmes.single().channelId)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("p1::sport", vm.state.value.programmes.single().channelId)
+        vm.selectChannel(first)
+        assertTrue(vm.state.value.programmes.isEmpty())
+        vm.clearSelectedChannel()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.programmes.isEmpty())
+    }
+
     // ── Helpers ──
 
     private fun samplePlaylist(id: String, epgUrl: String? = null) = ChannelPlaylist(
@@ -212,20 +466,25 @@ private class EpgFakeChannelRepository(
     private val remoteChannels: MutableMap<String, List<Channel>>,
     private val persistedEpg: MutableMap<String, EpgData> = mutableMapOf(),
     private val refreshedEpg: MutableMap<String, EpgData> = mutableMapOf(),
+    private val databaseProgrammes: Map<String, List<EpgProgramme>> = emptyMap(),
+    private val totalRows: Long? = null,
 ) : ChannelRepository {
     private val favorites = linkedMapOf<String, Channel>()
     private val recents = linkedMapOf<String, Channel>()
     private val epgCache = mutableMapOf<String, EpgData>()
 
+    var fullLoadCalls: Int = 0; private set
     var refreshCalls: Int = 0; private set
     var epgRefreshCalls: Int = 0; private set
     var blockingEpgRefreshCalls: Int = 0; private set
+    var epgRequests: Int = 0; private set
     var epgDbReads: Int = 0; private set
 
     override suspend fun getPlaylists(): List<ChannelPlaylist> = playlists
     override suspend fun getChannels(playlistId: String): List<Channel> = persistedChannels[playlistId].orEmpty()
 
     override suspend fun getEnrichedChannels(playlistId: String): List<EnrichedChannel> {
+        fullLoadCalls++
         return getChannels(playlistId).map { ch ->
             val fav = favorites[stableChannelId(ch)]
             EnrichedChannel(channel = fav?.copy(isFavorite = true) ?: ch)
@@ -252,6 +511,7 @@ private class EpgFakeChannelRepository(
     }
 
     override suspend fun getEpg(playlistId: String): EpgData {
+        epgRequests++
         // Simulate the real getEpg: check in-memory cache first, then "DB".
         epgCache[playlistId]?.let { return it }
         epgDbReads++
@@ -263,7 +523,7 @@ private class EpgFakeChannelRepository(
     }
 
     override suspend fun getEpgLoadError(playlistId: String): String? = null
-    override suspend fun getProgrammes(channelId: String): List<EpgProgramme> = emptyList()
+    override suspend fun getProgrammes(channelId: String): List<EpgProgramme> = databaseProgrammes[channelId].orEmpty()
     override suspend fun searchChannels(query: String): List<Channel> = emptyList()
     override suspend fun getChannelsByGroup(playlistId: String): Map<String, List<Channel>> =
         getChannels(playlistId).groupBy { it.groupTitle ?: "Ungrouped" }
@@ -340,7 +600,7 @@ private class EpgFakeChannelRepository(
     }
 
     override suspend fun getTotalChannelCount(playlistId: String): Long {
-        return getChannels(playlistId).size.toLong()
+        return totalRows ?: getChannels(playlistId).size.toLong()
     }
 
     override fun syncHiddenChannelsToDb(hiddenIds: Set<String>) = Unit

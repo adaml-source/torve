@@ -32,7 +32,7 @@ https://unit.invalid/2.ts"""
         assertEquals("guide,2", playlist.epgUrl)
         assertEquals(7200, playlist.refreshSeconds)
         val (first, second) = playlist.channels
-        assertEquals(2, second.tvgShift)
+        assertEquals(2, second.tvgShift) // The header shift applies to stations without their own.
         assertEquals("Köln, Studio 1",first.name)
         assertEquals("sport",first.tvgId)
         assertEquals("News, Europe",first.tvgName)
@@ -96,5 +96,18 @@ https://unit.invalid/3.ts"""
         val raw = prefix + byteArrayOf(-1) + suffix + byteArrayOf(-16, -97)
         val result = EpgParser().parseXmlTvStreaming(packets(raw, 1), 0L, Long.MAX_VALUE)
         assertEquals("abc\uFFFDdef", result.channels.getValue("ok").displayName)
+    }
+
+    @Test fun preservesDesktopOrderAndDirectives() {
+        val rows = M3uParser().parse("""#EXTM3U
+#EXTINF:-1,One
+#EXTVLCOPT:example=ok
+#KODIPROP:example=retained
+https://unit.invalid/same
+#EXTINF:-1,Two
+https://unit.invalid/other""").channels
+        assertEquals(listOf("One", "Two"), rows.map { it.name })
+        assertEquals(listOf("example=ok"), rows.first().vlcOptions)
+        assertEquals("retained", rows.first().kodiProps["example"])
     }
 }

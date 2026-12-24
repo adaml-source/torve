@@ -111,6 +111,45 @@ class HouseholdRevisionTest {
     @Test fun deletionDuringFetchSurvivesUploadFailure() = editDuringFetch(null, offline = true)
     @Test fun newerServerRevisionStillBeatsOlderPlayback() = editDuringFetch(75000, revision = 150)
 
+    @Test fun childProfileEditsRewindsAndDeletionsRoundTripWithoutChangingAdultProgress() = runBlocking {
+        val endpoint = SyncEndpoint()
+        try {
+            SyncFixture(endpoint).use { first ->
+                SyncFixture(endpoint).use { second ->
+                    first.signIn()
+                    second.signIn()
+                    val a = first.db.torveQueries
+                    val b = second.db.torveQueries
+                    val child = com.torve.data.auth.profileDataUserId("alice", "child")
+                    a.insertProfile("alice", "child", "Child", 1, 0, null, "PG", 1)
+                    a.upsertProgress("alice", "item", "movie", "Adult", null, null, 8000, 90000, null, null, null, 100)
+                    suspend fun transfer(from: SyncFixture, to: SyncFixture) {
+                        assertTrue(from.household.refresh(force = true))
+                        assertTrue(to.household.refresh(force = true))
+                    }
+                    transfer(first, second)
+                    assertEquals("PG", b.getProfile("alice", "child").executeAsOne().max_content_rating)
+                    assertEquals("default", second.profile)
+                    b.updateProfileRating("G", "alice", "child")
+                    second.profile = "child"
+                    b.upsertProgress(child, "item", "movie", "Child", null, null, 20000, 90000, null, null, null, 200)
+                    transfer(second, first)
+                    assertEquals("G", a.getProfile("alice", "child").executeAsOne().max_content_rating)
+                    assertEquals(20000L, a.getProgress(child, "item").executeAsOne().position_ms)
+                    first.profile = "child"
+                    a.upsertProgress(child, "item", "movie", "Child", null, null, 4000, 90000, null, null, null, 300)
+                    transfer(first, second)
+                    assertEquals(4000L, b.getProgress(child, "item").executeAsOne().position_ms)
+                    b.deleteProgressByMediaId(child, "item")
+                    transfer(second, first)
+                    assertNull(a.getProgress(child, "item").executeAsOneOrNull())
+                    assertEquals(8000L, a.getProgress("alice", "item").executeAsOne().position_ms)
+                    assertEquals(8000L, b.getProgress("alice", "item").executeAsOne().position_ms)
+                }
+            }
+        } finally { endpoint.client.close() }
+    }
+
     private fun exercise(editedPosition: Long?, artworkFirst: Boolean) = runBlocking {
         val endpoint = SyncEndpoint()
         try {

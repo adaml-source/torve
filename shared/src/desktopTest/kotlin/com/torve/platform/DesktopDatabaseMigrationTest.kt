@@ -12,7 +12,6 @@ class DesktopDatabaseMigrationTest {
     @Test
     fun versionNineDatabaseReceivesCatalogTopItemsTable() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
-
         prepareMigrationFixture(driver, 9L)
         TorveDatabase.Schema.migrate(driver, 9L, TorveDatabase.Schema.version)
 
@@ -25,7 +24,6 @@ class DesktopDatabaseMigrationTest {
     @Test
     fun versionTenDatabaseReceivesPlaybackSegmentCache() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
-
         prepareMigrationFixture(driver, 10L)
         TorveDatabase.Schema.migrate(driver, 10L, TorveDatabase.Schema.version)
 
@@ -54,6 +52,28 @@ class DesktopDatabaseMigrationTest {
             database.resolveSibling(database.name + "-wal").delete()
             database.resolveSibling(database.name + "-shm").delete()
         }
+    }
+
+    @Test
+    fun guideMigrationPreservesProgrammesAndOnlyInvalidatesGuideLoadState() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            createLegacyGuideFixture(driver)
+            driver.execute(null, "INSERT INTO iptv_epg_programme VALUES ('playlist', 'channel', 'Saved programme', 1000, 2000)", 0)
+            driver.execute(null, "INSERT INTO preference VALUES ('viewer', 'epg_load_state_playlist', 'loaded')", 0)
+            driver.execute(null, "INSERT INTO preference VALUES ('viewer', 'language', 'de')", 0)
+            TorveDatabase.Schema.migrate(driver, 11L, TorveDatabase.Schema.version)
+            assertEquals("Saved programme", queryString(driver, "SELECT title FROM iptv_epg_programme"))
+            assertEquals(1L, queryLong(driver, "SELECT COUNT(*) FROM iptv_epg_programme WHERE sub_title IS NULL AND description IS NULL"))
+            assertEquals(0L, queryLong(driver, "SELECT COUNT(*) FROM preference WHERE key LIKE 'epg_load_state_%'"))
+            assertEquals("de", queryString(driver, "SELECT value FROM preference WHERE key = 'language'"))
+        } finally { driver.close() }
+    }
+
+    /** Relevant pre-v12 tables must exist before testing a v9/v10/v11 upgrade. */
+    private fun createLegacyGuideFixture(driver: JdbcSqliteDriver) {
+        driver.execute(null, "CREATE TABLE iptv_epg_programme (playlist_id TEXT NOT NULL, epg_channel_id TEXT NOT NULL, title TEXT NOT NULL, start_time INTEGER NOT NULL, end_time INTEGER NOT NULL)", 0)
+        driver.execute(null, "CREATE TABLE preference (user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(user_id, key))", 0)
     }
 
     private fun countSchemaObject(

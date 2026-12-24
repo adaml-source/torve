@@ -37,6 +37,33 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class ServarrAdministrationApiTest {
+    @Test fun disabledArrPreventsQueueLibrarySearchAndHealthNetworkRequests() = runTest {
+        var calls = 0
+        val prefs = object : com.torve.domain.repository.PreferencesRepository {
+            override suspend fun getString(key: String): String? = if (key == "app_feature_arr_stack_enabled") "false" else null
+            override suspend fun setString(key: String, value: String) = Unit
+            override suspend fun remove(key: String) = Unit
+        }
+        val http = client { calls++; jsonResponse("{}") }
+        val api = ServarrAdministrationApi(http, prefs)
+        assertIs<AutomationAdminResult.Failure>(api.queue(instance(AutomationServiceType.SONARR), "secret"))
+        assertIs<AutomationAdminResult.Failure>(api.listLibrary(instance(AutomationServiceType.RADARR), "secret"))
+        assertIs<AutomationAdminResult.Failure>(api.lookupMedia(instance(AutomationServiceType.SONARR), "secret", "Show"))
+        assertEquals(AutomationConnectionResult.Unsupported,
+            ServarrAdminClient(http, prefs).testConnection(instance(AutomationServiceType.RADARR), "secret"))
+        assertEquals(0, calls)
+    }
+    @Test fun queueUsesEmbeddedSeriesTitleAndIdentityInsteadOfReleaseFilename() = runTest {
+        val api = ServarrAdministrationApi(client { request ->
+            assertEquals("true", request.url.parameters["includeSeries"])
+            jsonResponse("""{"records":[{"id":7,"title":"Two.and.a.Half.Men.S02.1080p.BluRay","status":"warning","series":{"id":42,"title":"Two and a Half Men"}}]}""")
+        })
+        val rows = assertIs<AutomationAdminResult.Success<List<com.torve.domain.integrations.AutomationQueueItem>>>(
+            api.queue(instance(AutomationServiceType.SONARR), "secret")).value
+        assertEquals("Two and a Half Men", rows.single().title)
+        assertEquals(42, rows.single().mediaId)
+        assertEquals(com.torve.domain.integrations.AutomationMediaKind.SERIES, rows.single().mediaKind)
+    }
     @Test
     fun `capabilities are service specific`() {
         val api = ServarrAdministrationApi(client { jsonResponse("[]") })

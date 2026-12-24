@@ -201,6 +201,8 @@ class PlaylistDuplicateRepairTest {
             .getAllEpgProgrammeRowsForPlaylistGeneration(userId = user, playlistId = "p2", generationId = epgGeneration)
             .executeAsList()
         assertEquals(listOf("p2::news"), epgRows.map { it.epg_channel_key })
+        assertEquals("Programme subtitle", epgRows.single().sub_title)
+        assertEquals("Programme description", epgRows.single().description)
 
         assertNull(db.torveQueries.getPlaylist(userId = user, playlistId = "p1").executeAsOneOrNull())
         assertEquals(0, db.torveQueries.getAllFavorites(userId = user).executeAsList().count { it.playlist_id == "p1" })
@@ -317,7 +319,7 @@ class PlaylistDuplicateRepairTest {
             icon_url = null,
             updated_at = 100,
         )
-        torveQueries.insertEpgProgramme(
+        torveQueries.insertEpgProgrammeWithDetails(
             user_id = userId,
             playlist_id = playlistId,
             generation_id = generationId,
@@ -327,6 +329,8 @@ class PlaylistDuplicateRepairTest {
             start_time = 1000,
             end_time = 2000,
             title = "News at Ten",
+            sub_title = "Programme subtitle",
+            description = "Programme description",
         )
     }
 }

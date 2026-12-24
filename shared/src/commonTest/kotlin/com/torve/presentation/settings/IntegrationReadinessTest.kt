@@ -111,6 +111,32 @@ class IntegrationReadinessTest {
         )
     }
 
+    @Test
+    fun aHealthyTrackerDoesNotHideAnotherTrackersFailure() {
+        listOf(
+            SettingsUiState(traktConnected = true, traktError = "401", simklConnected = true),
+            SettingsUiState(traktConnected = true, simklConnected = true, simklError = "Connection failed"),
+            SettingsUiState(traktAccessToken = "saved-token", simklConnected = true),
+        ).forEach { settings ->
+            val tracking = buildIntegrationReadinessSummary(settings, emptyList()).item(IntegrationWorkflow.TRACKING)
+            assertEquals(IntegrationReadinessStatus.NEEDS_ATTENTION, tracking.status)
+            assertEquals(2, tracking.configuredCount)
+            assertTrue(tracking.detail.contains("needs attention"))
+            assertTrue(tracking.detail.contains("connected"))
+            assertFalse(tracking.detail.contains("saved-token"))
+        }
+    }
+
+    @Test
+    fun aBackgroundConnectionCheckDoesNotTurnAHealthyTrackerIntoAnError() {
+        val tracking = buildIntegrationReadinessSummary(
+            SettingsUiState(traktConnected = true, simklAccessToken = "saved-token", simklLoading = true),
+            emptyList(),
+        ).item(IntegrationWorkflow.TRACKING)
+        assertEquals(IntegrationReadinessStatus.READY, tracking.status)
+        assertEquals("Trakt connected.", tracking.detail)
+    }
+
     private fun instance(id: String, type: AutomationServiceType) = AutomationInstance(
         id = id,
         serviceType = type,

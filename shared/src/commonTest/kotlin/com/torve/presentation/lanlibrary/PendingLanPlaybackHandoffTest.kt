@@ -1,5 +1,6 @@
 package com.torve.presentation.lanlibrary
 
+import com.torve.data.integrations.PlexPlaybackFallback
 import com.torve.domain.lanlibrary.PlaybackRoute
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -32,6 +33,17 @@ class PendingLanPlaybackHandoffTest {
     }
 
     @Test
+    fun `inspection can peek without consuming or leaking credentials`() {
+        PendingLanPlaybackHandoff.stage(lan)
+        assertEquals(lan.headers, PendingLanPlaybackHandoff.peekFor(lan.url))
+        assertEquals(lan.headers, PendingLanPlaybackHandoff.peekFor(lan.url))
+        assertNull(PendingLanPlaybackHandoff.peekFor(lan.url + "other"))
+        assertNull(PendingLanPlaybackHandoff.peekFor("http://other/stream"))
+        assertEquals(lan.headers, PendingLanPlaybackHandoff.consumeFor(lan.url))
+        assertNull(PendingLanPlaybackHandoff.peekFor(lan.url))
+    }
+
+    @Test
     fun `headers travel from stage to consume on matching URL`() {
         PendingLanPlaybackHandoff.stage(lan)
         val out = PendingLanPlaybackHandoff.consumeFor(lan.url)
@@ -50,6 +62,46 @@ class PendingLanPlaybackHandoffTest {
         assertNotNull(out)
         assertEquals("library-secret", out["X-Emby-Token"])
         assertNull(PendingLanPlaybackHandoff.consumeFor(route.url))
+    }
+
+    @Test
+    fun `Plex headers require the exact authorized playback URL`() {
+        val url = "https://plex.test/library/parts/4/file.mkv"
+        val headers = mapOf("X-Plex-Token" to "plex-secret")
+        PendingLanPlaybackHandoff.stageExact(url, headers)
+        assertNull(PendingLanPlaybackHandoff.consumeFor(url + "?changed=1"))
+        assertNull(PendingLanPlaybackHandoff.consumeFor("https://other.test/library/parts/4/file.mkv"))
+        assertEquals(headers, PendingLanPlaybackHandoff.consumeFor(url))
+        assertNull(PendingLanPlaybackHandoff.consumeFor(url))
+    }
+
+    @Test
+    fun `selected Plex resolution is one shot and independent of the remux route`() {
+        val url = "https://plex.test/library/parts/4/file.mkv"
+        val hd = "https://plex.test/library/parts/5/file.mkv"
+        val plan = com.torve.data.integrations.PlexPlaybackQuality(2160, emptyList())
+        PendingLanPlaybackHandoff.stageExact(url, emptyMap(), isPlexUhd = true, qualityPlan = plan)
+        assertNull(PendingLanPlaybackHandoff.consumeSource(hd))
+        val selected = PendingLanPlaybackHandoff.consumeSource(url)
+        assertEquals(true, selected?.isPlexUhd)
+        assertEquals(plan, selected?.qualityPlan)
+        assertNull(PendingLanPlaybackHandoff.consumeSource(url))
+        PendingLanPlaybackHandoff.stageExact(hd, emptyMap())
+        val unassociated = PendingLanPlaybackHandoff.consumeSource(hd)
+        assertEquals(false, unassociated?.isPlexUhd)
+        assertNull(unassociated?.qualityPlan)
+    }
+
+    @Test
+    fun `Plex native fallback travels only with the authorized source`() {
+        val url = "https://plex.test/library/parts/4/file.mp4"
+        val headers = mapOf("X-Plex-Token" to "plex-secret")
+        val fallback = PlexPlaybackFallback("https://plex.test/video/:/transcode/universal/start.m3u8", headers, null, null)
+        PendingLanPlaybackHandoff.stageExact(url, headers, fallback)
+        assertNull(PendingLanPlaybackHandoff.consumeSource(fallback.url))
+        assertEquals(headers, PendingLanPlaybackHandoff.peekFor(url))
+        assertEquals(fallback, PendingLanPlaybackHandoff.consumeSource(url)?.nativeFallback)
+        assertNull(PendingLanPlaybackHandoff.consumeSource(url))
     }
 
     @Test

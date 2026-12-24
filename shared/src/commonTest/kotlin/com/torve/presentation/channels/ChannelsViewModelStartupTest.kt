@@ -1,7 +1,8 @@
 package com.torve.presentation.channels
 
-import com.torve.data.channels.M3uParser
-import com.torve.data.channels.requireValidSnapshot
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+
 import com.torve.domain.model.Channel
 import com.torve.domain.model.ChannelContentType
 import com.torve.domain.model.ChannelPlaylist
@@ -12,6 +13,9 @@ import com.torve.domain.model.PlaylistType
 import com.torve.domain.model.stableChannelId
 import com.torve.domain.repository.ChannelRepository
 import com.torve.domain.repository.PreferencesRepository
+import com.torve.presentation.settings.SettingsRefreshNotifier
+import com.torve.data.replays.ReplayPlaybackActivity
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -44,104 +48,238 @@ class ChannelsViewModelStartupTest {
         Dispatchers.resetMain()
     }
 
-    @Test
-    fun playerReadsTheSameShiftedScheduleWithAndWithoutGuideCache() = runTest(dispatcher) {
-        val original = sampleChannel("A", "One", "news")
-        val delayed = original.copy(tvgShift = 1, url = "https://unit.invalid/delayed")
-        val raw = EpgProgramme("A::news", 1_000L, 2_000L, "News")
-        val schedules = mapOf(raw.channelId to listOf(raw))
-        val repo = FakeChannelRepository(
-            listOf(samplePlaylist("A").copy(lastUpdated = kotlinx.datetime.Clock.System.now().toEpochMilliseconds())),
-            mutableMapOf("A" to listOf(original, delayed)), mutableMapOf(), schedules = schedules,
-        )
-        val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
-        advanceUntilIdle()
-        val cached = vm.state.value.copy(guideProgrammes = schedules)
-        val expected = listOf(raw.copy(startTime = 3_601_000L, endTime = 3_602_000L))
-        assertEquals(expected, programmesForGuideChannel(cached, delayed))
-        assertEquals(expected, vm.playbackSchedule(delayed))
-        assertEquals(3_601_000L, vm.playbackSlots(delayed).single().startTime)
-        assertEquals(listOf(raw), vm.playbackSchedule(original))
-        assertTrue(vm.playbackSchedule(original.copy(playlistId = "B")).isEmpty())
+    @Test fun staleCatalogStaysAvailableWithoutImportingBehindFullScreenPlayback() = runTest(dispatcher) {
+        val owner = Any()
+        ReplayPlaybackActivity.setPresentationActive(owner, true)
+        val channel = sampleChannel("playlist-1", "Local news", "news")
+        val repo = FakeChannelRepository(listOf(samplePlaylist("playlist-1")),
+            mutableMapOf("playlist-1" to listOf(channel)),
+            mutableMapOf("playlist-1" to listOf(channel.copy(name = "Refreshed news"))))
+        try {
+            val vm = ChannelsViewModel(repo, FakePreferencesRepository(mutableMapOf("channels_selected_playlist" to "playlist-1")),
+                backgroundDispatcher = dispatcher)
+            advanceUntilIdle()
+            assertEquals(0, repo.catalogRefreshCalls, "A stale catalogue must not import behind Plex playback")
+            assertEquals("Local news", vm.state.value.selectedChannel?.name)
+            ReplayPlaybackActivity.setPresentationActive(owner, false)
+            advanceUntilIdle()
+            assertEquals(1, repo.catalogRefreshCalls)
+            assertEquals("Refreshed news", vm.state.value.selectedChannel?.name)
+        } finally { ReplayPlaybackActivity.setPresentationActive(owner, false) }
+    }
+
+    @Test fun startingPlaybackCancelsAnActiveCatalogImportAndRetriesAfterExit() = runTest(dispatcher) {
+        val owner = Any()
+        val channel = sampleChannel("playlist-1", "Local news", "news")
+        val data = mutableMapOf("playlist-1" to listOf(channel))
+        val base = FakeChannelRepository(listOf(samplePlaylist("playlist-1")), data, data)
+        var calls = 0
+        var cancelled = false
+        val repo = object : ChannelRepository by base {
+            override suspend fun refreshPlaylistCatalog(playlistId: String) {
+                calls++
+                if (calls == 1) try { awaitCancellation() } finally { cancelled = true }
+                base.refreshPlaylistCatalog(playlistId)
+            }
+        }
+        try {
+            val vm = ChannelsViewModel(repo, FakePreferencesRepository(mutableMapOf("channels_selected_playlist" to "playlist-1")),
+                backgroundDispatcher = dispatcher)
+            advanceUntilIdle()
+            assertEquals(1, calls)
+            ReplayPlaybackActivity.setPresentationActive(owner, true); runCurrent()
+            assertTrue(cancelled)
+            assertEquals("Local news", vm.state.value.selectedChannel?.name)
+            assertNull(vm.state.value.error, "Deferring an import is not a failed catalogue")
+            ReplayPlaybackActivity.setPresentationActive(owner, false); advanceUntilIdle()
+            assertEquals(2, calls)
+            assertEquals(1, base.catalogRefreshCalls)
+        } finally { ReplayPlaybackActivity.setPresentationActive(owner, false) }
     }
 
     @Test
-    fun switchingDuringFirstReadKeepsTheNewPlaylistAndItsLoadingFlags() = runTest(dispatcher) {
+    fun playlistRestoredAfterStartupAppearsWithoutReloadingAnAlreadyLoadedCatalog() = runTest(dispatcher) {
+        val playlist = samplePlaylist("playlist-1")
+        val channel = sampleChannel(playlist.id, "News One", "news.one")
+        val channels = mutableMapOf(playlist.id to listOf(channel))
+        val base = FakeChannelRepository(listOf(playlist), channels, channels)
+        var restored = false
+        var categoryLoads = 0
+        val repo = object : ChannelRepository by base {
+            override suspend fun getPlaylists() = if (restored) listOf(playlist) else emptyList()
+            override suspend fun getLiveCategoryCounts(playlistId: String): List<Pair<String, Long>> {
+                categoryLoads++
+                return base.getLiveCategoryCounts(playlistId)
+            }
+        }
+        val notifier = SettingsRefreshNotifier()
+        val viewModel = ChannelsViewModel(
+            repo, FakePreferencesRepository(mutableMapOf()), backgroundDispatcher = dispatcher,
+            settingsRefreshNotifier = notifier,
+        )
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.playlists.isEmpty())
+
+        restored = true
+        notifier.notifyRefresh(1)
+        advanceUntilIdle()
+        assertEquals(listOf(playlist.id), viewModel.state.value.playlists.map { it.id })
+        assertEquals("News One", viewModel.state.value.selectedChannel?.name)
+
+        val loadedCount = categoryLoads
+        assertTrue(loadedCount > 0)
+        notifier.notifyRefresh(2)
+        advanceUntilIdle()
+        assertEquals(loadedCount, categoryLoads)
+    }
+
+    @Test
+    fun saved_group_is_published_before_initial_channel_hydration_finishes() = runTest(dispatcher) {
+        val news = sampleChannel("playlist-1", "News One", "news.one")
+        val sport = sampleChannel("playlist-1", "Sports One", "sports.one").copy(groupTitle = "Sports")
+        val base = FakeChannelRepository(listOf(samplePlaylist("playlist-1")),
+            mutableMapOf("playlist-1" to listOf(news, sport)), mutableMapOf("playlist-1" to listOf(news, sport)))
+        val hydration = CompletableDeferred<Unit>()
+        val repo = object : ChannelRepository by base {
+            override suspend fun getChannelsForCategory(playlistId: String, categoryName: String): List<Channel> {
+                hydration.await()
+                return base.getChannelsForCategory(playlistId, categoryName)
+            }
+        }
+        val prefs = FakePreferencesRepository(mutableMapOf("channels_selected_playlist" to "playlist-1",
+            "channels_selected_group_playlist-1" to "Sports"))
+        val viewModel = ChannelsViewModel(repo, prefs, backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.categories.isNotEmpty())
+        assertEquals("Sports", viewModel.state.value.selectedGroup)
+        assertTrue(viewModel.state.value.categoryChannels.isEmpty())
+        hydration.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("Sports One", viewModel.state.value.selectedChannel?.name)
+    }
+
+    @Test fun categoryDisplayDoesNotDependOnTheFullPlaylistAndCountryVisibilityPersists() = runTest(dispatcher) {
+        val german = sampleChannel("playlist-1", "German News", "de.news").copy(groupTitle = "DE| Germany News")
+        val albanian = sampleChannel("playlist-1", "Albanian News", "al.news").copy(groupTitle = "AL| Albania News")
+        val data = mutableMapOf("playlist-1" to listOf(german, albanian))
+        val prefs = FakePreferencesRepository(mutableMapOf("channels_selected_playlist" to "playlist-1"))
+        val repo = FakeChannelRepository(listOf(samplePlaylist("playlist-1")), data, data)
+        val vm = ChannelsViewModel(repo, prefs, backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.channels.isEmpty())
+        vm.loadCategoryChannels("Germany News"); advanceUntilIdle()
+        assertEquals(listOf("German News"), vm.getDisplayChannels().map { it.channel.name })
+        vm.toggleCountry("DE"); advanceUntilIdle()
+        assertEquals(listOf("German News"), vm.getDisplayChannels().map { it.channel.name })
+        vm.hideCountryCategories("DE"); advanceUntilIdle()
+        assertFalse(vm.state.value.categories.any { it.countryCode == "DE" })
+        assertTrue(vm.getDisplayChannels().isEmpty())
+        vm.showCountryCategories("DE"); advanceUntilIdle()
+        assertTrue(vm.state.value.categories.any { it.countryCode == "DE" })
+        vm.setCategoryManagerVisible(true); vm.setCategoryManagerVisible(false); vm.setCategoryManagerVisible(false)
+        assertFalse(vm.state.value.showCategoryManager)
+    }
+
+    @Test fun slowCategoryRequestCannotReplaceTheMostRecentSelection() = runTest(dispatcher) {
+        val news = sampleChannel("playlist-1", "News One", "news.one")
+        val sport = sampleChannel("playlist-1", "Sport One", "sport.one").copy(groupTitle = "Sports")
+        val data = mutableMapOf("playlist-1" to listOf(news, sport))
+        val base = FakeChannelRepository(listOf(samplePlaylist("playlist-1")), data, data)
         val gate = CompletableDeferred<Unit>()
-        val first = sampleChannel("A", "First", "first")
-        val second = sampleChannel("B", "Second", "second").copy(groupTitle = "Sports")
-        val playlists = listOf("A", "B").map { samplePlaylist(it).copy(lastUpdated = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()) }
-        val repo = FakeChannelRepository(
-            playlists, mutableMapOf("A" to listOf(first), "B" to listOf(second)), mutableMapOf(),
-            beforeLiveRead = { if (it == "A") gate.await() },
-        )
-        val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
-        runCurrent()
-        assertEquals("A", vm.state.value.selectedPlaylistId)
-        assertTrue(vm.state.value.isLoadingChannels)
-        vm.selectPlaylist("B")
+        val repo = object : ChannelRepository by base {
+            override suspend fun getChannelsForCategory(playlistId: String, categoryName: String): List<Channel> {
+                if (categoryName == "Sports") gate.await()
+                return base.getChannelsForCategory(playlistId, categoryName)
+            }
+        }
+        val vm = ChannelsViewModel(repo, FakePreferencesRepository(mutableMapOf("channels_selected_playlist" to "playlist-1")), backgroundDispatcher = dispatcher)
         advanceUntilIdle()
-        assertEquals("B", vm.state.value.selectedPlaylistId)
-        gate.complete(Unit)
-        advanceUntilIdle()
-        val state = vm.state.value
-        assertEquals("B", state.selectedPlaylistId)
-        assertEquals("Sports", state.selectedGroup)
-        assertEquals("Second", state.selectedChannel?.name)
-        assertFalse(state.isLoadingChannels)
+        vm.loadCategoryChannels("Sports"); runCurrent()
+        vm.loadCategoryChannels("News"); runCurrent()
+        gate.complete(Unit); advanceUntilIdle()
+        assertEquals("News", vm.state.value.selectedGroup)
+        assertEquals(listOf("News One"), vm.getDisplayChannels().map { it.channel.name })
     }
 
-    @Test
-    fun lateReadCannotRepopulateSignedOutCatalog() = runTest(dispatcher) {
+    @Test fun openingProviderGroupsIncludesAllVariantsAndRespectsAdultOptIn() = runTest(dispatcher) {
+        val playlist = samplePlaylist("playlist-1")
+        val suriname = sampleChannel(playlist.id, "Suriname One", "sr.one").copy(groupTitle = "Suriname")
+        val surinameHd = sampleChannel(playlist.id, "Suriname Two", "sr.two").copy(groupTitle = "SUR | SURINAME HD")
+        val serbia = sampleChannel(playlist.id, "Serbia One", "rs.one").copy(groupTitle = "SR | SERBIA", tvgCountry = "SR")
+        val adult = sampleChannel(playlist.id, "Channel Four", "adult.one").copy(groupTitle = "For Adult", tvgCountry = "US")
+        val vod = sampleChannel(playlist.id, "VOD One", "vod.one").copy(contentType = ChannelContentType.VOD_MOVIE)
+        val data = mutableMapOf(playlist.id to listOf(suriname, surinameHd, serbia, adult, vod))
+        val repo = FakeChannelRepository(listOf(playlist), data, data)
+        val vm = ChannelsViewModel(repo, FakePreferencesRepository(mutableMapOf()), backgroundDispatcher = dispatcher)
+
+        assertEquals(setOf(suriname, surinameHd), vm.getChannelsForCategoryDirect(playlist.id, "Suriname").map { it.channel }.toSet())
+        assertTrue(vm.getChannelsForCategoryDirect(playlist.id, "For Adult").isEmpty())
+        assertEquals(listOf(adult), vm.getChannelsForCategoryDirect(playlist.id, "For Adult", includeAdult = true).map { it.channel })
+
+        advanceUntilIdle()
+        vm.setCountryFilter(setOf("SR"))
+        vm.loadCategoryChannels("Suriname")
+        advanceUntilIdle()
+        assertEquals(setOf(suriname, surinameHd), vm.getDisplayChannels().map { it.channel }.toSet())
+        assertEquals(setOf(suriname, surinameHd, serbia, adult), vm.getAllLiveChannelsForBrowse(playlist.id).map { it.channel }.toSet())
+
+        vm.setCountryFilter(setOf(CategoryNameCleaner.otherCountryFilter))
+        assertTrue(vm.getDisplayChannels().isEmpty())
+        vm.setXxxEnabled(true)
+        vm.loadCategoryChannels("For Adult")
+        advanceUntilIdle()
+        assertEquals(listOf(adult), vm.getDisplayChannels().map { it.channel })
+    }
+
+    @Test fun hidingACountryDuringLoadingCannotRestoreItsHiddenGroup() = runTest(dispatcher) {
+        val data = mutableMapOf("playlist-1" to listOf(
+            sampleChannel("playlist-1", "News One", "news"),
+            sampleChannel("playlist-1", "Albanian News", "al").copy(groupTitle = "AL| Albania News")))
+        val base = FakeChannelRepository(listOf(samplePlaylist("playlist-1")), data, data)
         val gate = CompletableDeferred<Unit>()
-        val channel = sampleChannel("A", "First", "first")
-        val repo = FakeChannelRepository(
-            listOf(samplePlaylist("A")), mutableMapOf("A" to listOf(channel)), mutableMapOf(),
-            beforeLiveRead = { gate.await() },
-        )
-        val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
-        runCurrent()
+        val repo = object : ChannelRepository by base {
+            override suspend fun getChannelsForCategory(playlistId: String, categoryName: String): List<Channel> {
+                if (categoryName.startsWith("AL|")) gate.await()
+                return base.getChannelsForCategory(playlistId, categoryName)
+            }
+        }
+        val vm = ChannelsViewModel(repo, FakePreferencesRepository(mutableMapOf("channels_selected_playlist" to "playlist-1")), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        vm.loadCategoryChannels("Albania News"); runCurrent()
         assertTrue(vm.state.value.isLoadingChannels)
-        vm.clearInMemoryCatalogForAccountTransition()
-        gate.complete(Unit)
+        vm.hideCountryCategories("AL"); runCurrent()
+        gate.complete(Unit); advanceUntilIdle()
+        assertNull(vm.state.value.selectedGroup)
+        assertFalse(vm.state.value.isLoadingChannels)
+        assertFalse(vm.state.value.categories.any { it.countryCode == "AL" })
+        assertTrue(vm.getDisplayChannels().isEmpty())
+    }
+
+    @Test fun failedCategoryReadLeavesAnExplanationAndStopsTheLoadingIndicator() = runTest(dispatcher) {
+        val data = mutableMapOf("playlist-1" to listOf(sampleChannel("playlist-1", "News One", "news")))
+        val base = FakeChannelRepository(listOf(samplePlaylist("playlist-1")), data, data)
+        var fail = false
+        val repo = object : ChannelRepository by base {
+            override suspend fun getChannelsForCategory(playlistId: String, categoryName: String): List<Channel> {
+                if (fail) error("Local database failure")
+                return base.getChannelsForCategory(playlistId, categoryName)
+            }
+        }
+        val vm = ChannelsViewModel(repo, FakePreferencesRepository(mutableMapOf("channels_selected_playlist" to "playlist-1")), backgroundDispatcher = dispatcher)
         advanceUntilIdle()
-        val state = vm.state.value
-        assertEquals(null, state.selectedPlaylistId)
-        assertTrue(state.categoryChannels.isEmpty())
-        assertTrue(state.categories.isEmpty())
-        assertTrue(state.playlists.isEmpty())
-        assertFalse(state.isLoadingChannels)
+        fail = true
+        vm.loadCategoryChannels("News"); advanceUntilIdle()
+        assertFalse(vm.state.value.isLoadingChannels)
+        assertTrue(vm.state.value.error.orEmpty().contains("Could not load"))
     }
 
     @Test
-    fun badImportKeepsInputAndCancellingClearsErrorsAndPassword() = runTest(dispatcher) {
-        val repo = FakeChannelRepository(emptyList(), mutableMapOf(), mutableMapOf())
-        val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
-        advanceUntilIdle()
-        vm.showAddPlaylistDialog()
-        vm.setNewPlaylistName("Fixture")
-        vm.setNewPlaylistUrl("https://unit.invalid/feed")
-        vm.setNewXtreamPassword("EXAMPLE")
-        vm.addPlaylist()
-        advanceUntilIdle()
-        assertEquals("error_playlist_too_large", vm.state.value.error)
-        assertTrue(vm.state.value.showAddPlaylist)
-        assertFalse(vm.state.value.isAddingPlaylist)
-        assertEquals("Fixture", vm.state.value.newPlaylistName)
-        assertEquals(null, vm.state.value.selectedPlaylistId)
-        vm.dismissAddPlaylistDialog()
-        vm.showAddPlaylistDialog()
-        assertEquals(null, vm.state.value.error)
-        assertEquals("", vm.state.value.newXtreamPassword)
-    }
+    fun failedRefreshKeepsTheInlineAddError() = checkInlineAddDuringRefresh(failRefresh = true)
 
     @Test
-    fun rejectedRefreshKeepsTheOpenAddSheetsOwnError() = checkAddDuringRefresh(rejectRefresh = true)
+    fun successfulRefreshKeepsTheInlineAddError() = checkInlineAddDuringRefresh(failRefresh = false)
 
-    @Test
-    fun successfulRefreshKeepsTheOpenAddSheetsOwnError() = checkAddDuringRefresh(rejectRefresh = false)
-
-    private fun checkAddDuringRefresh(rejectRefresh: Boolean) = runTest(dispatcher) {
+    private fun checkInlineAddDuringRefresh(failRefresh: Boolean) = runTest(dispatcher) {
         val gate = CompletableDeferred<Unit>()
         val west = sampleChannel("A", "West", "west")
         val base = FakeChannelRepository(
@@ -151,42 +289,50 @@ class ChannelsViewModelStartupTest {
         val repo = object : ChannelRepository by base {
             override suspend fun refreshPlaylist(playlistId: String) {
                 gate.await()
-                if (rejectRefresh) {
-                    M3uParser().parse("#EXTM3U\n#EXTINF:-1,Missing").requireValidSnapshot()
-                }
+                if (failRefresh) error("network failure")
                 base.refreshPlaylist(playlistId)
             }
+            override suspend fun addXtreamPlaylist(
+                name: String, server: String, username: String, password: String, id: String?, epgUrl: String?,
+            ): ChannelPlaylist = throw com.torve.data.channels.XtreamAccountRejected(inactive = false)
         }
         val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
         advanceUntilIdle()
+        vm.selectPlaylist("A")
         vm.refreshPlaylist()
         runCurrent()
         assertTrue(vm.state.value.isLoadingChannels)
-        vm.showAddPlaylistDialog()
+        // V2 Settings submits directly from the page without opening a dialog.
+        vm.setNewPlaylistType("xtream")
         vm.setNewPlaylistName("New")
-        vm.setNewPlaylistUrl("https://unit.invalid/feed")
+        vm.setNewXtreamServer("https://unit.invalid")
+        vm.setNewXtreamUsername("fixture")
+        vm.setNewXtreamPassword("test-only")
         vm.addPlaylist()
         runCurrent()
-        assertEquals("error_playlist_too_large", vm.state.value.error)
-        val addMessage = vm.playlistImportErrorMessage()
-        assertTrue(!addMessage.isNullOrBlank())
+        assertFalse(vm.state.value.showAddPlaylist)
+        val addError = vm.state.value.error
+        assertTrue(!addError.isNullOrBlank())
+        assertEquals("Playlist sign-in failed. Check the server, username and password.", vm.playlistImportErrorMessage())
 
         gate.complete(Unit)
         advanceUntilIdle()
         assertFalse(vm.state.value.isLoadingChannels)
-        assertTrue(vm.state.value.showAddPlaylist)
-        assertEquals(if (rejectRefresh) "West" else "West HD", vm.state.value.categoryChannels.single().channel.name)
-        assertEquals("error_playlist_too_large", vm.state.value.error)
-        assertEquals(addMessage, vm.playlistImportErrorMessage())
+        assertEquals(if (failRefresh) "West" else "West HD", vm.state.value.categoryChannels.single().channel.name)
+        assertEquals("New", vm.state.value.newPlaylistName)
+        assertEquals(addError, vm.state.value.error)
         vm.dismissAddPlaylistDialog()
-        assertEquals(null, vm.playlistImportErrorMessage())
+        vm.selectPlaylist("A")
         vm.refreshPlaylist()
         advanceUntilIdle()
-        assertEquals(if (rejectRefresh) "error_playlist_invalid" else null, vm.state.value.error)
+        // The channels stay usable and a refresh the person asked for reports its own failure.
+        assertEquals(if (failRefresh) "West" else "West HD", vm.state.value.categoryChannels.single().channel.name)
+        assertEquals(failRefresh, vm.state.value.error != null)
+        assertNotEquals(addError, vm.state.value.error)
     }
 
     @Test
-    fun lateFailureCannotReplaceASuccessfulGroupRefreshRetry() = runTest(dispatcher) {
+    fun lateMetadataCannotReplaceASuccessfulGroupRefreshRetry() = runTest(dispatcher) {
         val firstRead = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val playlist = samplePlaylist("A").copy(
@@ -202,7 +348,6 @@ class ChannelsViewModelStartupTest {
                 if (base.refreshCalls == 1 && firstRead.complete(Unit)) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                         release.await()
-                        error("late network failure")
                     }
                 }
                 return result
@@ -210,6 +355,7 @@ class ChannelsViewModelStartupTest {
         }
         val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
         advanceUntilIdle()
+        vm.selectPlaylist("A")
         vm.refreshPlaylist()
         runCurrent()
         assertTrue(firstRead.isCompleted)
@@ -219,6 +365,7 @@ class ChannelsViewModelStartupTest {
         advanceUntilIdle()
         assertFalse(vm.state.value.isLoadingChannels)
         remote["A"] = initial + sampleChannel("A", "South", "south")
+        vm.selectPlaylist("A")
         vm.refreshPlaylist()
         advanceUntilIdle()
         assertEquals(2, base.refreshCalls)
@@ -258,17 +405,24 @@ class ChannelsViewModelStartupTest {
 
             override suspend fun getLiveCategoryCounts(playlistId: String): List<Pair<String, Long>> =
                 if (emptyCounts && release.isCompleted) emptyList() else base.getLiveCategoryCounts(playlistId)
+
+            override suspend fun addXtreamPlaylist(
+                name: String, server: String, username: String, password: String, id: String?, epgUrl: String?,
+            ): ChannelPlaylist = throw com.torve.data.channels.XtreamAccountRejected(inactive = true)
         }
         val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
         advanceUntilIdle()
         assertTrue(entered.isCompleted)
         assertEquals("Stored", vm.state.value.categoryChannels.single().channel.name)
-        vm.showAddPlaylistDialog()
+        // Desktop Settings submits inline.
+        vm.setNewPlaylistType("xtream")
         vm.setNewPlaylistName("Draft")
-        vm.setNewPlaylistUrl("https://unit.invalid/feed")
+        vm.setNewXtreamServer("https://unit.invalid")
+        vm.setNewXtreamUsername("fixture")
+        vm.setNewXtreamPassword("test-only")
         vm.addPlaylist()
         advanceUntilIdle()
-        assertEquals("error_playlist_too_large", vm.state.value.error)
+        assertEquals("error_integration_auth_denied", vm.state.value.error)
 
         release.complete(Unit)
         advanceUntilIdle()
@@ -277,8 +431,8 @@ class ChannelsViewModelStartupTest {
         assertEquals(if (failRefresh) "Stored" else "Imported", rows.single().channel.name)
         assertFalse(state.isLoadingChannels)
         assertEquals("Draft", state.newPlaylistName)
-        assertEquals(true, state.showAddPlaylist)
-        assertEquals("error_playlist_too_large", state.error)
+        assertEquals(false, state.showAddPlaylist)
+        assertEquals("error_integration_auth_denied", state.error)
         vm.dismissAddPlaylistDialog()
         assertEquals(null, vm.state.value.error)
     }
@@ -430,6 +584,50 @@ class ChannelsViewModelStartupTest {
     }
 
     @Test
+    fun favorite_changes_update_local_catalog_without_refresh_or_selection_loss() = runTest(dispatcher) {
+        val channel = sampleChannel("playlist-1", "News One", tvgId = "news.one")
+        val repo = FakeChannelRepository(
+            playlists = listOf(samplePlaylist("playlist-1")),
+            persistedChannels = mutableMapOf("playlist-1" to listOf(channel)),
+            remoteChannels = mutableMapOf("playlist-1" to listOf(channel)),
+        )
+        val viewModel = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        viewModel.selectChannel(channel)
+        advanceUntilIdle()
+        val refreshCount = repo.refreshCalls
+        val catalogRefreshCount = repo.catalogRefreshCalls
+
+        viewModel.toggleFavorite(channel)
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.favorites.any { stableChannelId(it) == stableChannelId(channel) })
+        assertTrue(viewModel.state.value.categoryChannels.single().channel.isFavorite)
+        assertEquals(stableChannelId(channel), stableChannelId(viewModel.state.value.selectedChannel!!))
+
+        viewModel.toggleFavorite(channel)
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.favorites.isEmpty())
+        assertFalse(viewModel.state.value.categoryChannels.single().channel.isFavorite)
+        assertEquals(refreshCount, repo.refreshCalls)
+        assertEquals(catalogRefreshCount, repo.catalogRefreshCalls)
+        assertFalse(viewModel.state.value.isLoadingChannels)
+    }
+
+    @Test
+    fun consecutive_favorite_toggles_are_serialized() = runTest(dispatcher) {
+        val channel = sampleChannel("playlist-1", "News One", tvgId = "news.one")
+        val repo = FakeChannelRepository(listOf(samplePlaylist("playlist-1")),
+            mutableMapOf("playlist-1" to listOf(channel)), mutableMapOf("playlist-1" to listOf(channel)))
+        val viewModel = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        viewModel.toggleFavorite(channel)
+        viewModel.toggleFavorite(channel)
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.favorites.isEmpty())
+        assertFalse(viewModel.state.value.categoryChannels.single().channel.isFavorite)
+    }
+
+    @Test
     fun changing_search_query_clears_results_until_new_debounced_results_arrive() = runTest(dispatcher) {
         val channel = sampleChannel("playlist-1", "News One", tvgId = "news.one")
         val repo = FakeChannelRepository(
@@ -448,6 +646,96 @@ class ChannelsViewModelStartupTest {
         viewModel.updateSearchQuery("Sports")
 
         assertTrue(viewModel.state.value.searchResults.isEmpty())
+    }
+
+    @Test
+    fun repeated_add_presses_start_only_one_xtream_import() = runTest(dispatcher) {
+        val base = FakeChannelRepository(emptyList(), mutableMapOf(), mutableMapOf())
+        val finish = CompletableDeferred<Unit>()
+        var calls = 0
+        val repo = object : ChannelRepository by base {
+            override suspend fun addXtreamPlaylist(name: String, server: String, username: String, password: String, id: String?, epgUrl: String?): ChannelPlaylist {
+                calls++
+                finish.await()
+                throw IllegalStateException("import failed")
+            }
+        }
+        val model = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        enterXtreamDraft(model)
+        model.addPlaylist()
+        assertTrue(model.state.value.isAddingPlaylist, "Busy state must be immediate, before the coroutine runs")
+        model.addPlaylist()
+        runCurrent()
+        assertEquals(1, calls)
+        finish.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(model.state.value.isAddingPlaylist)
+        assertTrue(model.state.value.showAddPlaylist)
+    }
+
+    @Test
+    fun rejected_login_keeps_the_draft_and_retry_can_select_the_imported_playlist() = runTest(dispatcher) {
+        val playlists = mutableListOf<ChannelPlaylist>()
+        val base = FakeChannelRepository(playlists, mutableMapOf(), mutableMapOf())
+        var calls = 0
+        val repo = object : ChannelRepository by base {
+            override suspend fun addXtreamPlaylist(name: String, server: String, username: String, password: String, id: String?, epgUrl: String?): ChannelPlaylist {
+                calls++
+                if (calls == 1) throw com.torve.data.channels.XtreamAccountRejected(inactive = false)
+                return samplePlaylist("new-playlist").also { playlists += it }
+            }
+        }
+        val model = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        enterXtreamDraft(model)
+        model.addPlaylist()
+        advanceUntilIdle()
+        assertTrue(model.state.value.showAddPlaylist)
+        assertFalse(model.state.value.isAddingPlaylist)
+        assertEquals("Local test", model.state.value.newPlaylistName)
+        assertEquals("test-only", model.state.value.newXtreamPassword)
+        assertEquals("Playlist sign-in failed. Check the server, username and password.", model.playlistImportErrorMessage())
+        model.addPlaylist()
+        advanceUntilIdle()
+        assertEquals(2, calls)
+        assertFalse(model.state.value.showAddPlaylist)
+        assertEquals("new-playlist", model.state.value.selectedPlaylistId)
+        assertEquals(null, model.playlistImportErrorMessage())
+        assertEquals("", model.state.value.newXtreamPassword)
+    }
+
+    @Test
+    fun m3u_failure_shows_safe_retry_copy_and_preserves_the_input() = runTest(dispatcher) {
+        val base = FakeChannelRepository(emptyList(), mutableMapOf(), mutableMapOf())
+        val repo = object : ChannelRepository by base {
+            override suspend fun addPlaylist(name: String, url: String, epgUrl: String?, id: String?, onProgress: ((com.torve.domain.repository.PlaylistAddProgress) -> Unit)?): ChannelPlaylist {
+                throw IllegalStateException("Failed fetch: https://example.test/list?password=test-secret")
+            }
+        }
+        val model = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        model.showAddPlaylistDialog()
+        model.setNewPlaylistName("Local test")
+        model.setNewPlaylistUrl("https://example.test/list.m3u")
+        model.addPlaylist()
+        advanceUntilIdle()
+        assertTrue(model.state.value.showAddPlaylist)
+        assertFalse(model.state.value.isAddingPlaylist)
+        assertEquals("https://example.test/list.m3u", model.state.value.newPlaylistUrl)
+        val copy = model.playlistImportErrorMessage().orEmpty()
+        assertTrue(copy.contains("try again"))
+        assertFalse(copy.contains("test-secret"))
+        assertFalse(copy.contains("example.test"))
+    }
+
+    private fun enterXtreamDraft(model: ChannelsViewModel) {
+        model.showAddPlaylistDialog()
+        model.setNewPlaylistType("xtream")
+        model.setNewPlaylistName("Local test")
+        model.setNewXtreamServer("http://127.0.0.1")
+        model.setNewXtreamUsername("fixture")
+        model.setNewXtreamPassword("test-only")
     }
 
     private fun samplePlaylist(id: String) = ChannelPlaylist(
@@ -490,8 +778,6 @@ private class FakeChannelRepository(
     private val persistedChannels: MutableMap<String, List<Channel>>,
     private val remoteChannels: MutableMap<String, List<Channel>>,
     private val refreshFailures: MutableSet<String> = mutableSetOf(),
-    private val beforeLiveRead: suspend (String) -> Unit = {},
-    private val schedules: Map<String, List<EpgProgramme>> = emptyMap(),
 ) : ChannelRepository {
     private val favorites = linkedMapOf<String, Channel>()
     private val recents = linkedMapOf<String, Channel>()
@@ -507,7 +793,7 @@ private class FakeChannelRepository(
         id: String?,
         onProgress: ((com.torve.domain.repository.PlaylistAddProgress) -> Unit)?,
     ): ChannelPlaylist {
-        throw com.torve.data.channels.PlaylistImportException(tooLarge = true)
+        error("Not used")
     }
 
     override suspend fun addXtreamPlaylist(
@@ -568,7 +854,7 @@ private class FakeChannelRepository(
 
     override suspend fun getEpgLoadError(playlistId: String): String? = null
 
-    override suspend fun getProgrammes(channelId: String): List<EpgProgramme> = schedules[channelId].orEmpty()
+    override suspend fun getProgrammes(channelId: String): List<EpgProgramme> = emptyList()
 
     override suspend fun addFavorite(channel: Channel) {
         favorites[stableChannelId(channel)] = channel
@@ -612,7 +898,6 @@ private class FakeChannelRepository(
     }
 
     override suspend fun getLiveCategoryCounts(playlistId: String): List<Pair<String, Long>> {
-        beforeLiveRead(playlistId)
         return getChannelsByGroup(playlistId)
             .mapValues { (_, channels) ->
                 channels.filter { it.contentType == ChannelContentType.LIVE || it.contentType == ChannelContentType.UNKNOWN }

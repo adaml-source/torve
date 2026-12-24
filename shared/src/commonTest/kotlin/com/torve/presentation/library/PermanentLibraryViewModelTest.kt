@@ -26,6 +26,20 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PermanentLibraryViewModelTest {
+    @Test fun disabledArrDoesNotLoadRequestsOrAutomationQueues() = runTest {
+        val instance = AutomationInstance("sonarr", AutomationServiceType.SONARR, "Shows", "http://sonarr.local")
+        val admin = RecordingAutomationAdminClient()
+        val preferences = object : com.torve.domain.repository.PreferencesRepository {
+            override suspend fun getString(key: String): String? = if (key == "app_feature_arr_stack_enabled") "false" else null
+            override suspend fun setString(key: String, value: String) = Unit
+            override suspend fun remove(key: String) = Unit
+        }
+        val vm = PermanentLibraryViewModel(EmptyLifecycleService, MemoryAutomationRepository(instance, "saved"), admin,
+            scope = this, featurePreferences = preferences)
+        runCurrent()
+        assertTrue(vm.state.value.items.isEmpty())
+        assertEquals(0, admin.snapshotCalls)
+    }
     @Test
     fun retryAndCancelUseTheExactQueueItemWithoutExposingCredentials() = runTest {
         AcquisitionRuntimeTelemetry.clearForTest()
@@ -121,6 +135,7 @@ private class MemoryAutomationRepository(
 }
 
 private class RecordingAutomationAdminClient : AutomationAdminClient {
+    var snapshotCalls = 0
     val retriedQueueIds = mutableListOf<Long>()
     val cancelledQueueIds = mutableListOf<Long>()
 
@@ -142,7 +157,7 @@ private class RecordingAutomationAdminClient : AutomationAdminClient {
                 monitored = true,
             ),
         ),
-    )
+    ).also { snapshotCalls++ }
 
     override suspend fun queue(
         instance: AutomationInstance,
@@ -158,7 +173,7 @@ private class RecordingAutomationAdminClient : AutomationAdminClient {
                 errorMessage = "Download client is unavailable",
             ),
         ),
-    )
+    ).also { snapshotCalls++ }
 
     override suspend fun retryQueueItem(
         instance: AutomationInstance,

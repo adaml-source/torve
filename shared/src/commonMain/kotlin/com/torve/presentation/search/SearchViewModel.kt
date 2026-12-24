@@ -51,6 +51,15 @@ import kotlin.time.TimeSource
 
 private val MediaItem.searchIdentity get() = type to id
 
+// Preserve the original classification and all title metadata. Movies and series can share an ID.
+internal fun CommittedSearchSlice.withSearchRatings(enriched: List<MediaItem>): CommittedSearchSlice {
+    val byKey = enriched.associateBy { it.searchIdentity }
+    return copy(ordered = ordered.map { tagged ->
+        val replacement = byKey[tagged.item.searchIdentity] ?: return@map tagged
+        tagged.copy(item = tagged.item.copy(ratings = replacement.ratings))
+    })
+}
+
 class SearchViewModel(
     private val metadataRepo: MetadataRepository,
     private val prefsRepo: PreferencesRepository,
@@ -655,20 +664,8 @@ class SearchViewModel(
             val apiKey = resolveMdbListApiKey()
             val enriched = runCatching { enricher.enrichList(items, apiKey, requirePrimaryProviders = true) }.getOrNull() ?: return@launch
             if (generation != searchGeneration.value) return@launch
-            val byKey = enriched.associateBy { it.searchIdentity }
             updateIfLatest(generation) { state ->
-                // Merge ONLY the ratings field from enrichment. Anything
-                // the classify() function reads (adult, title, overview,
-                // tagline, director, genres, genreIds, isContentPlaceholder,
-                // isStubDetail) is deliberately preserved from the already-
-                // committed item â€” enrichment is physically unable to flip
-                // an item from SAFE to SENSITIVE or vice versa.
-                val mergedSlice = state.committedSearchSlice.copy(
-                    ordered = state.committedSearchSlice.ordered.map { tagged ->
-                        val enrichedItem = byKey[tagged.item.searchIdentity] ?: return@map tagged
-                        tagged.copy(item = tagged.item.copy(ratings = enrichedItem.ratings))
-                    },
-                )
+                val mergedSlice = state.committedSearchSlice.withSearchRatings(enriched)
                 projectStateFor(
                     state.copy(committedSearchSlice = mergedSlice),
                     currentPolicySnapshot(),
@@ -685,14 +682,8 @@ class SearchViewModel(
             val apiKey = resolveMdbListApiKey()
             val enriched = runCatching { enricher.enrichList(items, apiKey, requirePrimaryProviders = true) }.getOrNull() ?: return@launch
             if (generation != searchGeneration.value) return@launch
-            val byKey = enriched.associateBy { it.searchIdentity }
             updateIfLatest(generation) { state ->
-                val mergedSlice = state.committedDiscoverSlice.copy(
-                    ordered = state.committedDiscoverSlice.ordered.map { tagged ->
-                        val enrichedItem = byKey[tagged.item.searchIdentity] ?: return@map tagged
-                        tagged.copy(item = tagged.item.copy(ratings = enrichedItem.ratings))
-                    },
-                )
+                val mergedSlice = state.committedDiscoverSlice.withSearchRatings(enriched)
                 projectStateFor(
                     state.copy(committedDiscoverSlice = mergedSlice),
                     currentPolicySnapshot(),
