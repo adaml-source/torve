@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import com.torve.util.ioDispatcher
 import kotlinx.coroutines.withContext
@@ -63,11 +64,20 @@ class WatchProgressRepositoryImpl(
     private val _progressChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     override val progressChanges: Flow<Unit> = _progressChanges.asSharedFlow()
 
+    private val adultFilter = AdultViewingFilter(database)
+    private val flagRequests = kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>())
+
+    override suspend fun withoutAdultTitles(items: List<WatchProgress>): List<WatchProgress> = withContext(ioDispatcher) {
+        adultFilter.keep(userIdProvider.currentDataUserId(), items)
+    }
+
     override suspend fun getInProgress(limit: Long): List<WatchProgress> = withContext(ioDispatcher) {
         val userId = userIdProvider.currentDataUserId()
-        val rows = database.torveQueries.getInProgress(userId = userId, limit = limit).executeAsList()
+        val rows = database.torveQueries.getInProgress(userId = userId,
+            // Read a few more, so left-out titles do not shorten the row.
+            limit = if (limit > 10_000) limit else limit + 40).executeAsList()
         // Return local data immediately — don't block on TMDB calls.
-        val result = rows.map { row ->
+        val saved = rows.map { row ->
             WatchProgress(
                 mediaId = row.media_id,
                 mediaType = MediaType.fromString(row.media_type),
@@ -83,9 +93,12 @@ class WatchProgressRepositoryImpl(
                 verifiedWatched = row.verified_completed?.let { it == 1L },
             )
         }
+        val result = adultFilter.keep(userId, saved).take(limit.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+        readAdultFlags(result.take(40))
         // Backfill missing poster/backdrop URLs from TMDB asynchronously.
         // This updates the DB so next read will have the URLs.
-        val needsEnrichment = rows.filter { it.poster_url.isNullOrBlank() || it.backdrop_url.isNullOrBlank() }
+        val offered = result.mapTo(mutableSetOf()) { it.mediaId }
+        val needsEnrichment = rows.filter { it.media_id in offered }.filter { it.poster_url.isNullOrBlank() || it.backdrop_url.isNullOrBlank() }
         if (needsEnrichment.isNotEmpty()) {
             CoroutineScope(ioDispatcher).launch {
                 for (row in needsEnrichment) {
@@ -114,6 +127,24 @@ class WatchProgressRepositoryImpl(
             }
         }
         result
+    }
+
+    /** TMDB is asked once per title. A failed request is simply tried again after the next start. */
+    private suspend fun readAdultFlags(items: List<WatchProgress>) {
+        val asked = flagRequests.value
+        val open = adultFilter.unchecked(items).filter { it.mediaType.name + it.mediaId !in asked }
+        if (open.isEmpty()) return
+        flagRequests.update { known -> known + open.map { it.mediaType.name + it.mediaId } }
+        CoroutineScope(ioDispatcher).launch {
+            for (item in open) {
+                val id = item.mediaId.extractTmdbIdOrNull() ?: continue
+                val adult = runCatching {
+                    if (item.mediaType == MediaType.MOVIE) tmdbClient.getMovieDetail(id).adult else tmdbClient.getTvDetail(id).adult
+                }.getOrNull() ?: continue
+                adultFilter.remember(item, adult)
+                if (adult) _progressChanges.tryEmit(Unit)
+            }
+        }
     }
 
     override suspend fun getProgress(mediaId: String): WatchProgress? = withContext(ioDispatcher) {
