@@ -148,15 +148,15 @@ private const val MIN_ALTERNATE_TRACK_SCORE_DELTA = 35
 private const val MPV_STALL_RECOVERY_DELAY_MS = 1_500L
 private const val LIVE_WATCHDOG_SAMPLE_MS = 2_000L
 private const val LIVE_WATCHDOG_STARTUP_GRACE_MS = 12_000L
-private const val LIVE_WATCHDOG_SOFT_STALL_MS = 5_000L
-private const val LIVE_WATCHDOG_HARD_STALL_MS = 8_000L
-private const val LIVE_WATCHDOG_RECOVERY_COOLDOWN_MS = 20_000L
-private const val LIVE_WATCHDOG_MIN_PROGRESS_MS = 400L
-private const val LIVE_WATCHDOG_RUBBERBAND_THRESHOLD_MS = 2_500L
-private const val LIVE_WATCHDOG_RUBBERBAND_SAMPLES = 2
-private const val LIVE_WATCHDOG_MIN_ENDED_POSITION_MS = 5_000L
 private const val LIVE_WATCHDOG_AUDIO_SINK_ERROR_THRESHOLD = 3
 private const val LIVE_WATCHDOG_AUDIO_SINK_ERROR_RECENT_MS = 15_000L
+
+/** Where the current live window begins on the media clock. Zero without a window. */
+private fun Player.liveWindowStartMs(): Long {
+    val timeline = currentTimeline
+    if (timeline.isEmpty) return 0L
+    return timeline.getWindow(currentMediaItemIndex, androidx.media3.common.Timeline.Window()).positionInFirstPeriodMs
+}
 
 private data class LivePlayerEngineSession(
     val id: LivePlayerEngineId,
@@ -1734,14 +1734,7 @@ fun TvLivePlayerScreen(
         val watchedSession = engineSession ?: return@LaunchedEffect
         if (playbackUrlOverride != null || activeReplayProgramme != null) return@LaunchedEffect
 
-        var lastPositionMs: Long? = null
-        var lastBufferedPositionMs: Long? = null
-        var peakPositionMs = 0L
-        var sawPlaybackClockAdvance = false
-        var rubberbandSamples = 0
-        var lastProgressAtMs = android.os.SystemClock.elapsedRealtime()
-        var lastSoftRecoveryAtMs = 0L
-        var lastHardRecoveryAtMs = 0L
+        val progress = TvLiveProgressWatch(android.os.SystemClock.elapsedRealtime())
         var lastAudioSinkErrorCount = 0
 
         delay(LIVE_WATCHDOG_STARTUP_GRACE_MS)
@@ -1760,6 +1753,7 @@ fun TvLivePlayerScreen(
             val playbackState = exo?.playbackState
             val positionMs = (exo?.currentPosition ?: activeState.positionMs).coerceAtLeast(0L)
             val bufferedPositionMs = exo?.bufferedPosition?.coerceAtLeast(0L)
+            val windowStartMs = exo?.liveWindowStartMs() ?: 0L
             val runtimeInfo = (watchedSession.engine as? ExoPlayerEngine)?.getPlaybackRuntimeInfo()
             val isPlaying = exo?.isPlaying ?: activeState.isPlaying
             val isBuffering = playbackState == Player.STATE_BUFFERING || activeState.isBuffering
@@ -1768,28 +1762,18 @@ fun TvLivePlayerScreen(
             val tuneConfirmed = activeState.liveTuneState == LiveTuneState.PLAYING_CONFIRMED ||
                 (isPlaying && !isIdle && (positionMs > 0L || (bufferedPositionMs ?: 0L) > 0L))
 
-            if (
-                isEnded &&
-                (
-                    sawPlaybackClockAdvance ||
-                        peakPositionMs >= LIVE_WATCHDOG_MIN_ENDED_POSITION_MS ||
-                        positionMs >= LIVE_WATCHDOG_MIN_ENDED_POSITION_MS
-                )
-            ) {
+            if (isEnded && progress.hasPlayed(positionMs)) {
                 Log.w(
                     "TvLiveWatchdog",
                     "Hard live recovery after EOS channel=${watchedChannel.name} " +
-                        "positionMs=$positionMs peakMs=$peakPositionMs engine=${watchedSession.id.storageValue}",
+                        "positionMs=$positionMs peakMs=${progress.peakPositionMs} engine=${watchedSession.id.storageValue}",
                 )
                 reloadCurrentChannel(message = "Restarting ended live stream.")
                 return@LaunchedEffect
             }
 
             if (!isPlaying || isIdle || !tuneConfirmed) {
-                lastProgressAtMs = nowMs
-                lastPositionMs = positionMs
-                lastBufferedPositionMs = bufferedPositionMs
-                rubberbandSamples = 0
+                progress.rest(nowMs, windowStartMs, positionMs, bufferedPositionMs)
                 lastAudioSinkErrorCount = runtimeInfo?.audioSinkErrorCount ?: lastAudioSinkErrorCount
                 continue
             }
@@ -1819,65 +1803,25 @@ fun TvLivePlayerScreen(
                 lastAudioSinkErrorCount = audioSinkErrorCount
             }
 
-            val previousPositionMs = lastPositionMs
-            val previousBufferedPositionMs = lastBufferedPositionMs
-            val positionAdvanced = previousPositionMs == null ||
-                positionMs >= previousPositionMs + LIVE_WATCHDOG_MIN_PROGRESS_MS
-            val bufferedAdvancedBeforeClock = !sawPlaybackClockAdvance &&
-                bufferedPositionMs != null &&
-                previousBufferedPositionMs != null &&
-                bufferedPositionMs >= previousBufferedPositionMs + LIVE_WATCHDOG_MIN_PROGRESS_MS
-
-            if (previousPositionMs != null && positionAdvanced) {
-                sawPlaybackClockAdvance = true
-            }
-
-            if (positionAdvanced || bufferedAdvancedBeforeClock) {
-                lastProgressAtMs = nowMs
-                rubberbandSamples = 0
-            }
-
-            if (positionMs > peakPositionMs) {
-                peakPositionMs = positionMs
-            }
-            val rubberbanded = peakPositionMs > 0L &&
-                positionMs + LIVE_WATCHDOG_RUBBERBAND_THRESHOLD_MS < peakPositionMs
-            if (rubberbanded) {
-                rubberbandSamples += 1
-            } else if (positionMs + LIVE_WATCHDOG_MIN_PROGRESS_MS >= peakPositionMs) {
-                rubberbandSamples = 0
-            }
-
-            lastPositionMs = positionMs
-            lastBufferedPositionMs = bufferedPositionMs
-
-            val stalledForMs = nowMs - lastProgressAtMs
-            val shouldSoftRecover = (
-                stalledForMs >= LIVE_WATCHDOG_SOFT_STALL_MS ||
-                    rubberbandSamples >= LIVE_WATCHDOG_RUBBERBAND_SAMPLES
-                ) &&
-                nowMs - lastSoftRecoveryAtMs >= LIVE_WATCHDOG_RECOVERY_COOLDOWN_MS
-            if (shouldSoftRecover && !isBuffering) {
-                lastSoftRecoveryAtMs = nowMs
+            progress.observe(nowMs, windowStartMs, positionMs, bufferedPositionMs)
+            val stalledForMs = progress.stalledForMs(nowMs)
+            if (!isBuffering && progress.takeLiveEdgeRecovery(nowMs)) {
                 Log.w(
                     "TvLiveWatchdog",
                     "Soft live recovery channel=${watchedChannel.name} " +
-                        "stallMs=$stalledForMs positionMs=$positionMs peakMs=$peakPositionMs " +
-                        "rubberbandSamples=$rubberbandSamples engine=${watchedSession.id.storageValue}",
+                        "stallMs=$stalledForMs positionMs=$positionMs peakMs=${progress.peakPositionMs} " +
+                        "rubberbandSamples=${progress.rubberbandSamples} engine=${watchedSession.id.storageValue}",
                 )
                 if (seekLiveEdgeForWatchdog(watchedSession)) {
                     errorBannerMessage = "Recovering live stream."
                 }
             }
 
-            val shouldHardRecover = stalledForMs >= LIVE_WATCHDOG_HARD_STALL_MS &&
-                nowMs - lastHardRecoveryAtMs >= LIVE_WATCHDOG_RECOVERY_COOLDOWN_MS
-            if (shouldHardRecover) {
-                lastHardRecoveryAtMs = nowMs
+            if (progress.takeRestart(nowMs)) {
                 Log.w(
                     "TvLiveWatchdog",
                     "Hard live recovery channel=${watchedChannel.name} " +
-                        "stallMs=$stalledForMs positionMs=$positionMs peakMs=$peakPositionMs " +
+                        "stallMs=$stalledForMs positionMs=$positionMs peakMs=${progress.peakPositionMs} " +
                         "buffering=$isBuffering engine=${watchedSession.id.storageValue}",
                 )
                 reloadCurrentChannel(message = "Restarting frozen stream.")
