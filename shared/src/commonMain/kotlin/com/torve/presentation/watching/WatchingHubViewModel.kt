@@ -131,8 +131,14 @@ class WatchingHubViewModel(private val metadata: MetadataRepository, private val
                     }
                 }
                 if (person != userIds.currentDataUserId()) return@launch
-                val allHistory = withContext(com.torve.util.ioDispatcher) { history.getAll() }
-                val allProgress = withContext(com.torve.util.ioDispatcher) { progress.getAllProgress() }
+                val savedHistory = withContext(com.torve.util.ioDispatcher) { history.getAll() }
+                val savedProgress = withContext(com.torve.util.ioDispatcher) { progress.getAllProgress() }
+                // One row per show is enough to leave an adult series out of Up Next.
+                val shows = savedProgress.filter { it.mediaType == com.torve.domain.model.MediaType.SERIES }.distinctBy { it.mediaId }
+                val adultShows = shows.mapTo(mutableSetOf()) { it.mediaId } -
+                    progress.withoutAdultTitles(shows).mapTo(mutableSetOf()) { it.mediaId }
+                val allProgress = if (adultShows.isEmpty()) savedProgress else savedProgress.filter { it.mediaId !in adultShows }
+                val allHistory = if (adultShows.isEmpty()) savedHistory else savedHistory.filter { it.mediaId !in adultShows }
                 val savedShows = withContext(com.torve.util.ioDispatcher) { watchlist.getByType("series") }
                 // Build these once. Scanning and copying the entire imported history for
                 // every show creates sustained allocation pressure on Fire TV.
