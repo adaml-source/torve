@@ -296,7 +296,17 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
             }
             // Profile application can fetch a PIN. Finish network calls before locking SQLite.
             val (progress, others) = remote.partition { it.kind == "progress" }
-            for (entry in others) if (acceptRemote(entry)) applyRemote(account, entry, token)
+            val (profiles, rows) = others.partition { it.kind == "profile" }
+            for (entry in profiles) if (acceptRemote(entry)) applyRemoteProfile(account, entry, token)
+            // A first sign-in can bring thousands of entries. One write per entry kept the
+            // database busy for minutes, while the account's connections waited behind it.
+            for (batch in rows.chunked(REMOTE_ROWS_PER_TRANSACTION)) {
+                if (account != userIds.currentUserIdOrNull()) return@withLock false
+                database.transaction {
+                    for (entry in batch) if (acceptRemote(entry)) applyRemoteRow(account, entry)
+                }
+                yield()
+            }
             if (account != userIds.currentUserIdOrNull()) return@withLock false
             // A profile switch during GET must not cause unrelated rows from the
             // other profile to be published. Recheck only its conflicting keys.
@@ -620,7 +630,7 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
         else queries.setPreference(account, PIN_QUEUE, remaining.joinToString("|"))
     }
 
-    private suspend fun applyRemote(account: String, entry: HouseholdRecord, token: String) {
+    private fun applyRemoteRow(account: String, entry: HouseholdRecord) {
         val person = profileDataUserId(account, entry.profile)
         val d = entry.data
         fun s(key: String) = d[key]?.jsonPrimitive?.contentOrNull
@@ -641,20 +651,6 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                 if (entry.deleted) queries.deletePreference(person, entry.id)
                 else s("value")?.let { queries.setPreference(person, entry.id, it) }
             }
-            "profile" -> {
-                if (entry.deleted) {
-                    if (entry.profile != "default") queries.deleteProfile(account, entry.profile)
-                    return
-                }
-                val existing = queries.getProfile(account, entry.profile).executeAsOneOrNull()
-                val protected = d["protected"]?.jsonPrimitive?.booleanOrNull == true
-                val pin = if (protected) runCatching { api.getIntegrationCredentials(token, "HOUSEHOLD_PIN:${entry.profile}")?.get("pin") }.getOrNull()
-                    ?: REMOTE_PIN_REQUIRED else null
-                if (account != userIds.currentUserIdOrNull()) return
-                queries.insertProfile(account, entry.profile, s("name") ?: "Profile", n("avatar") ?: 0,
-                    existing?.is_active ?: if (entry.profile == "default") 1L else 0L, pin, s("rating"), n("createdAt") ?: 0)
-                queries.setPreference(account, "household_profile_pin_revision_${entry.profile}", (n("pinRevision") ?: 0L).toString())
-            }
             "history" -> if (entry.deleted) queries.deleteHistory(person, entry.id) else
                 queries.insertHistory(person, entry.id, s("mediaId") ?: return, s("mediaType") ?: "movie", s("title") ?: "",
                     s("poster"), s("backdrop"), n("watchedAt") ?: 0, n("duration") ?: 0, n("season"), n("episode"), s("show"))
@@ -663,6 +659,25 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                     s("title") ?: "", s("poster"), s("backdrop"), d["rating"]?.jsonPrimitive?.doubleOrNull, n("year"),
                     s("genres"), n("addedAt") ?: 0, n("order") ?: 0)
         }
+    }
+
+    /** Can fetch a PIN, so it must stay outside a database transaction. */
+    private suspend fun applyRemoteProfile(account: String, entry: HouseholdRecord, token: String) {
+        if (entry.deleted) {
+            if (entry.profile != "default") queries.deleteProfile(account, entry.profile)
+            return
+        }
+        val d = entry.data
+        fun s(key: String) = d[key]?.jsonPrimitive?.contentOrNull
+        fun n(key: String) = d[key]?.jsonPrimitive?.longOrNull
+        val existing = queries.getProfile(account, entry.profile).executeAsOneOrNull()
+        val protected = d["protected"]?.jsonPrimitive?.booleanOrNull == true
+        val pin = if (protected) runCatching { api.getIntegrationCredentials(token, "HOUSEHOLD_PIN:${entry.profile}")?.get("pin") }.getOrNull()
+            ?: REMOTE_PIN_REQUIRED else null
+        if (account != userIds.currentUserIdOrNull()) return
+        queries.insertProfile(account, entry.profile, s("name") ?: "Profile", n("avatar") ?: 0,
+            existing?.is_active ?: if (entry.profile == "default") 1L else 0L, pin, s("rating"), n("createdAt") ?: 0)
+        queries.setPreference(account, "household_profile_pin_revision_${entry.profile}", (n("pinRevision") ?: 0L).toString())
     }
 
     private fun applyRemoteProgress(account: String, entry: HouseholdRecord, restoring: Boolean = false) {
@@ -705,6 +720,7 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
         val NAVIGATION_KEYS = setOf("custom_sections", "search_saved_lists_v1", "search_home_lists_v1", "web_replays_v1_settings")
         const val LEDGER = "household_sync_ledger_v1"
         private const val PIN_QUEUE = "household_sync_pin_queue_v1"
+        private const val REMOTE_ROWS_PER_TRANSACTION = 200
         const val REMOTE_PIN_REQUIRED = "__remote_pin_required__"
     }
 }

@@ -135,9 +135,8 @@ class AccountSettingsApi(
                 val dto: IntegrationCredentialsDto = lenientJson.decodeFromString(raw)
                 return dto.credentials
             } catch (e: Exception) {
-                if (e is AccountApiException) {
-                    if (e.statusCode == 401) throw e
-                }
+                // A refusal is final. Retrying it only delays the connections that follow.
+                if (e is AccountApiException || e is kotlinx.coroutines.CancellationException) throw e
                 lastError = e
                 torveVerboseLog {
                     "[IntegrationAPI] GET credentials FAILED for $integrationType " +

@@ -16,10 +16,12 @@ import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.core.readText
 import io.ktor.utils.io.readRemaining
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -190,6 +192,24 @@ class AuthClientRefreshRotationTest {
         assertEquals("user@torve.app", user.email)
         assertEquals("refresh_1", storage.values[AuthClient.KEY_AUTH_REFRESH_TOKEN])
         assertEquals("Torve User", settings.values[AuthClient.KEY_AUTH_DISPLAY_NAME])
+    }
+
+    @Test
+    fun signInIsAnnouncedEvenWhenPublishingTheAccountRemovesTheSignInScreen() = runTest {
+        val storage = FakeSecureStorage(mutableMapOf())
+        val client = buildAuthClient(storage, FakeDeviceLocalSettingsRepository(mutableMapOf())) {
+            authResponse("access_1", "refresh_1")
+        }
+        val screen = launch { client.signInViaPairing("access_1", "refresh_1", 900, "user-1", "user@torve.app", null, true, null) }
+        val gate = launch(start = CoroutineStart.UNDISPATCHED) { client.authUserFlow.first { it != null }; screen.cancel() }
+        screen.join()
+        gate.join()
+
+        assertEquals("user-1", client.getCurrentUser()?.id)
+        assertEquals("refresh_1", storage.values[AuthClient.KEY_AUTH_REFRESH_TOKEN])
+        assertEquals(1, client.newSignIns.value)
+        assertTrue(client.refreshTokens().success)
+        assertEquals(1, client.newSignIns.value, "A refreshed token is not a new sign-in")
     }
 
     private fun buildAuthClient(
