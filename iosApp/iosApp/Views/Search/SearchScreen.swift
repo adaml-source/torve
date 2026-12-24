@@ -301,6 +301,12 @@ struct SearchScreen: View {
         return parts.isEmpty ? "Filters applied" : parts.joined(separator: " · ")
     }
     @ViewBuilder private var titlesContent: some View {
+        if let error = wrapper.state.error, !items.isEmpty {
+            HStack {
+                Text(LocalizedStringKey(error)).font(.callout)
+                Button("Try again") { wrapper.viewModel.retry() }
+            }
+        }
         // Keep the result surface stable while new title requests run.
         if query.count >= 2 && !wrapper.state.hasActiveSearch && items.isEmpty && wrapper.state.error == nil && !wrapper.state.aiSearchEnabled {
             Text("Title suggestions appear as you type").font(.subheadline).foregroundStyle(.secondary)

@@ -24,8 +24,60 @@ import shared
     }
 }
 
-/// Read the retained session only. A pause must not start another detail lookup
-/// or borrow text, progress or episode data from a previous playback session.
+/// Playback metadata stays with the retained session. Only the two public
+/// title scores may be filled from the same batch used by the catalogue.
+private struct PauseTitleRatings: View {
+    @ObservedObject private var preferences = ApplePreferencesStore.shared
+    let item: MediaItem
+    let metadata: String
+    let largeText: Bool
+    @State private var imdb: Double?
+    @State private var critics: Int?
+
+    var body: some View {
+        let prefs = preferences.state.ratingPrefs
+        let enabled = prefs.showRatingsOnDetailPage ? Set(prefs.enabledProviders.map(\.name)) : Set<String>()
+        let showIMDb = enabled.contains("IMDB")
+        let showCritics = enabled.contains("ROTTEN_TOMATOES")
+        let scores = values(showIMDb: showIMDb, showCritics: showCritics)
+        HStack(spacing: 10) {
+            if !scores.isEmpty {
+                AppleRatingRow(values: scores, compact: true).layoutPriority(1)
+            }
+            if !metadata.isEmpty {
+                Text(metadata).font(AppleTypography.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.84)).lineLimit(largeText ? 2 : 1)
+            }
+        }
+        .task(id: enabled) {
+            guard let title = AppleIMDbEnrichment.title(item) else { return }
+            if showIMDb && !item.hasAppleIMDbScore && imdb == nil {
+                let score = await AppleIMDbBatch.shared.score(title)
+                guard !Task.isCancelled else { return }
+                imdb = score?.imdbScore
+            }
+            if showCritics && item.ratings?.rottenTomatoesScore == nil && critics == nil {
+                let row = await AppleIMDbBatch.shared.detail(title)
+                guard !Task.isCancelled else { return }
+                critics = row?.critics
+            }
+        }
+    }
+
+    private func values(showIMDb: Bool, showCritics: Bool) -> [AppleRatingValue] {
+        var result: [AppleRatingValue] = []
+        if showIMDb, let score = item.ratings?.imdbScore?.doubleValue ?? imdb,
+           score > 0, score <= 10 {
+            result.append(AppleRatingValue(provider: "IMDB", value: score.formatted(.number.precision(.fractionLength(1)))))
+        }
+        if showCritics, let score = item.ratings?.rottenTomatoesScore?.intValue ?? critics,
+           (0...100).contains(score) {
+            result.append(AppleRatingValue(provider: "ROTTEN_TOMATOES", value: "\(score)%"))
+        }
+        return result
+    }
+}
+
 struct ApplePauseStory: View {
     let title: String
     let token: String?
@@ -52,9 +104,6 @@ struct ApplePauseStory: View {
         let minutes = duration.isFinite && duration > 0 && duration < 31_536_000
             ? Int((duration / 60).rounded()) : item?.runtime?.intValue ?? 0
         if minutes > 0 { labels.append(summary(minutes)) }
-        if let score = item?.ratings?.imdbScore?.doubleValue ?? item?.rating?.doubleValue, score > 0, score <= 10 {
-            labels.append("★ " + score.formatted(.number.precision(.fractionLength(1))))
-        }
         if let names = item?.genres.prefix(2).map(\.name), !names.isEmpty {
             labels.append(names.joined(separator: ", "))
         }
@@ -103,7 +152,10 @@ struct ApplePauseStory: View {
                         .frame(maxHeight: compact ? 54 : 110, alignment: .leading)
                         .accessibilityElement(children: .ignore).accessibilityLabel(heading)
                     }
-                    if !metadata.isEmpty && height > 80 {
+                    if let item, height > 80 {
+                        PauseTitleRatings(item: item, metadata: metadata, largeText: type.isAccessibilitySize)
+                            .id([token ?? "", item.type.name, item.id, item.imdbId ?? "", item.tmdbId?.stringValue ?? ""].joined(separator: "|"))
+                    } else if !metadata.isEmpty && height > 80 {
                         Text(metadata).font(AppleTypography.caption.weight(.medium))
                             .foregroundStyle(.white.opacity(0.84)).lineLimit(type.isAccessibilitySize ? 2 : 1)
                     }

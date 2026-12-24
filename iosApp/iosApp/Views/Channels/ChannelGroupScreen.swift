@@ -5,6 +5,7 @@ import shared
 struct ChannelGroupScreen: View {
     @ObservedObject var wrapper: ChannelsViewModelWrapper
     let destination: ChannelGroupDestination
+    @Environment(AppRouter.self) private var router
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var mode: Mode
@@ -51,7 +52,10 @@ struct ChannelGroupScreen: View {
                     .allowsHitTesting(mode == .channels).accessibilityHidden(mode != .channels)
                 if hasOpenedGuide || mode == .guide {
                     ChannelsGuideView(wrapper: wrapper, groupName: destination.name, searchQuery: query,
-                                      groupCountry: destination.country, isVisible: mode == .guide)
+                                      groupCountry: destination.country, isVisible: mode == .guide) { channel, url in
+                        wrapper.selectChannel(channel)
+                        router.navigate(to: .channelPlayer(channelUrl: url, channelName: channel.name))
+                    }
                         .opacity(mode == .guide ? 1 : 0)
                         .allowsHitTesting(mode == .guide).accessibilityHidden(mode != .guide)
                 }

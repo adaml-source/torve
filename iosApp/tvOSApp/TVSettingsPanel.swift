@@ -11,8 +11,7 @@ struct TVSettingsGroup<Content: View>: View {
         VStack(alignment: .leading, spacing: 20) {
             Text(LocalizedStringKey(title)).font(AppleTypography.title3)
             content
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(24)
-            .modifier(AppleGlassSurface(radius: 22, interactive: false))
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
     }
 }
 
@@ -38,11 +37,12 @@ struct TVSettingsButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(TVLayout.controlFont)
-            .foregroundStyle(enabled ? AppleAccessTheme.text : AppleAccessTheme.muted)
+            .foregroundStyle(focused ? AppleAccessTheme.accent : enabled ? AppleAccessTheme.text : AppleAccessTheme.muted)
             .padding(.horizontal, horizontalPadding).padding(.vertical, verticalPadding)
             .frame(maxWidth: expanded ? .infinity : nil, minHeight: TVLayout.controlHeight, alignment: .leading)
-            .modifier(AppleGlassSurface(radius: 16, prominent: selected || focused, active: focused, interactive: false))
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(selected && !focused ? AppleAccessTheme.accent.opacity(0.45) : .clear, lineWidth: 1))
+            .background(focused ? AppleAccessTheme.accent.opacity(0.13) : selected ? AppleAccessTheme.text.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:12))
+            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(focused ? AppleAccessTheme.accent : .clear,lineWidth:3))
+            .overlay(alignment:.bottom) { if !focused && expanded { Divider().padding(.horizontal,16) } }
             .opacity(configuration.isPressed ? 0.8 : 1).focusEffectDisabled()
     }
 }
@@ -124,9 +124,10 @@ struct TVSettingsPanel: View {
     var close: (() -> Void)? = nil
     @ObservedObject private var preferences = ApplePreferencesStore.shared
     @StateObject private var channels = TVChannelSettingsStore()
-    @StateObject private var health = TVProviderHealthStore()
+    @ObservedObject private var health = TVProviderHealthStore.shared
+    @State private var showRows = false
     @Environment(\.dismiss) private var dismiss
-    @State private var selection = "Connections"
+    @State private var selection = ""
     @State private var opened = false
     @State private var previousSections: [String] = []
     @State private var server = ""
@@ -142,130 +143,359 @@ struct TVSettingsPanel: View {
     @ObservedObject private var accountStore = StoreKitManager.shared
     @State private var showAccount = false
     @State private var confirmSignOut = false
-    private let sectionGroups: [(String, [String])] = [
-        ("Profiles", ["Profiles", "Profiles & Family"]),
-        ("Sources & libraries", ["Connections", "Connection tests", "Content sources", "Usenet", "Sports Replays", "Jellyfin", "Plex", "Emby", "Seerr", "Library downloads & *Arr", "Channels", "NzbDAV"]),
-        ("Tracking & discovery", ["Streaming Services", "Trakt", "SIMKL", "MDBList", "AI"]),
-        ("Player & display", ["Playback", "Source filters", "OpenSubtitles", "Appearance", "Ratings"]),
-        ("Account & devices", ["Account", "Household", "Backup & Sync", "Receive credentials"]),
-        ("Help & advanced", ["Diagnostics"])
+    var warningPreview = false
+    @State private var section = "Account"
+    @State private var lastRows: [String:String] = [:]
+    @State private var serviceID = ""
+    @State private var returnService = ""
+    @AppStorage("tv.live.previews") private var livePreviews = true
+    @AppStorage("tv.live.muted") private var liveMuted = false
+    @Namespace private var formFocus
+    @Environment(\.resetFocus) private var resetFocus
+    private let sectionGroups: [(String,String,[String])] = [
+        ("Account","person",["Account","Profiles","Profiles & Family","Household","Backup & Sync","Receive credentials"]),
+        ("Sources","externaldrive",["Media servers","Content sources","Connections","OpenSubtitles","Sports Replays","Advanced sources"]),
+        ("Live TV","play.tv",["Channels","Programme guide","Channel groups","Channel previews"]),
+        ("Playback","play.circle",["Playback","Source filters","Audio & subtitles","Next episode & skips"]),
+        ("Home & display","rectangle.3.group",["Appearance","Home layout","Previews & trailers","Poster appearance","Ratings"]),
+        ("Library & sync","books.vertical",["Watch history & progress","Saved collections","MDBList","Backup & Sync","Hide watched titles","Streaming Services","Watch statistics"]),
+        ("Help & app","questionmark.circle",["Connection tests","App features","AI","Diagnostics","Support","About Torve"])
     ]
-    private var sections: [String] { sectionGroups.flatMap { $0.1 } }
+    private let branches = ["Media servers":["Plex","Jellyfin","Emby"], "Advanced sources":["Usenet","NzbDAV","Seerr","Library downloads & *Arr"], "Watch history & progress":["Trakt","SIMKL"]]
+    private var sections: [String] { sectionGroups.flatMap { $0.2 } + branches.values.flatMap { $0 } }
     private var vm: SettingsViewModel { preferences.vm }
     private var state: SettingsUiState { preferences.state }
+    private var attention: Bool { warningPreview && health.firstIssue != nil }
+    private var group: String { attention ? "Help & app" : section }
+    private var rows: [String] { branches[selection] ?? sectionGroups.first { $0.0 == group }?.2 ?? [] }
+    private var listing: Bool { selection.isEmpty || branches[selection] != nil }
+    private var title: String {
+        if attention { return health.issues.count == 1 ? "One connection needs attention" : "Connections need attention" }
+        if selection == "Service" { return currentService?.label ?? "Connection details" }
+        return selection.isEmpty ? section : label(selection)
+    }
+    private func label(_ name: String) -> String {
+        ["Account":"Sign in & devices","Connections":"Playback services","Content sources":"Extensions",
+         "Library downloads & *Arr":"Requests & automation","Channels":"Playlists","AI":"AI Search",
+         "Appearance":"Theme & language","Playback":"Video & quality","Ratings":"Ratings & badges",
+         "Source filters":"Choose a source","Backup & Sync":"Cloud backup","Streaming Services":"Streaming services"][name] ?? name
+    }
+    private func value(_ name: String) -> String {
+        switch name {
+        case "Account": return accountStore.accountID == nil ? "Guest" : "Signed in"
+        case "Media servers": return state.serverLibraryConfigured ? "Configured" : "Set up"
+        case "Playback": return state.maxQuality.label
+        case "Source filters": return state.autoPlayEnabled ? state.autoSourceMode.label : "Manual"
+        case "Previews & trailers": return TVFocusPreviewStore.shared.trailers ? "On" : "Off"
+        case "Channel previews": return !livePreviews ? "Off" : liveMuted ? "Muted" : "Sound on"
+        case "Connection tests": return health.firstIssue?.label ?? "View status"
+        case "Watch history & progress": return "Trakt, SIMKL"
+        case "Connections": return state.debridConnected ? "Connected" : "Set up"
+        case "Jellyfin": return !state.optionalAppFeatures.jellyfin ? "Off" : state.jellyfinConfigured ? "Configured" : "Set up"
+        case "Plex": return state.plexConnected || !state.plexServers.isEmpty ? "Configured" : "Set up"
+        case "Emby": return state.embyServers.isEmpty ? "Set up" : "Configured"
+        case "Trakt": return state.traktConnected ? "Connected" : "Not connected"
+        case "SIMKL": return state.simklConnected ? "Connected" : "Not connected"
+        case "Next episode & skips": return state.nextEpisodeMode.label
+        case "Advanced sources": return "Usenet, NzbDAV & requests"
+        case "About Torve": return Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
+        default: return ""
+        }
+    }
     private let appearanceLanguages: [(AppLanguage, String)] = [
         (.english, "English"), (.german, "Deutsch"), (.spanish, "Español"),
         (.french, "Français"), (.italian, "Italiano"), (.portuguese, "Português"), (.turkish, "Türkçe")
     ]
-    var body: some View {
-        AppleFamilySettingsGuard {
-        NavigationStack {
-        VStack(alignment: .leading, spacing: 20) {
+    private var currentService: ProviderHealthEntry? { health.entries.first { $0.providerKey == serviceID } }
+    private func sectionFor(_ page:String) -> String {
+        let parent = branches.first(where: { $0.value.contains(page) })?.key ?? page
+        return sectionGroups.first { $0.2.contains(parent) }?.0 ?? "Help & app"
+    }
+    private func open(_ name: String) {
+        if name == "Hide watched titles" { vm.setHideWatched(enabled: !state.hideWatched); return }
+        if selection == name { return }
+        if listing { lastRows[selection.isEmpty ? section : selection] = name }
+        previousSections.append(selection)
+        selection = name
+    }
+    private func jump(_ name: String) {
+        navigationFocus = nil
+        previousSections.removeAll()
+        selection = canonicalSection(name)
+        section = sectionFor(selection)
+        if let parent = branches.first(where: { $0.value.contains(selection) })?.key {
+            previousSections.append(parent)
+            lastRows[parent] = selection
+            lastRows[section] = parent
+        } else { lastRows[section] = selection }
+    }
+    private func back() {
+        if let previous = previousSections.popLast() { selection = previous; return }
+        if !selection.isEmpty && embedded { selection = ""; return }
+        if !embedded { dismiss(); return }
+        if navigationFocus?.hasPrefix("row.") == true { navigationFocus = "group." + section }
+        else { close?() }
+    }
+    private var categoryList: some View {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Settings").font(AppleTypography.title); Spacer()
-                if !embedded { Button("Done") { dismiss() }.focused($navigationFocus, equals: "done")
-                    .accessibilityIdentifier("settings.done")
-                    .onMoveCommand { if $0 == .down { navigationFocus = "section_\(selection)" } }
-                }
-            }
-            HStack(alignment: .top, spacing: 20) {
-                ScrollView { VStack(alignment: .leading, spacing: 12) {
-                ForEach(sectionGroups, id: \.0) { group in
-                    Text(LocalizedStringKey(group.0)).font(AppleTypography.caption.weight(.semibold))
-                        .foregroundStyle(AppleAccessTheme.muted).padding(.top, 10).padding(.horizontal, 12)
-                    ForEach(group.1, id: \.self) { title in Button {
-                    previousSections.removeAll(); selection = title
+                Text("Settings").font(.system(size: 37, weight: .semibold))
+                Spacer()
+                if !embedded { Button("Done") { dismiss() }.buttonStyle(TVSettingsButtonStyle(expanded:false)).accessibilityIdentifier("settings.done") }
+            }.frame(height: 74).padding(.bottom,12)
+            ForEach(sectionGroups, id:\.0) { item in
+                let active = group == item.0
+                Button {
+                    if !listing || !selection.isEmpty { selection = ""; previousSections.removeAll() }
+                    section = item.0
+                    DispatchQueue.main.async { navigationFocus = "row." + (lastRows[item.0] ?? item.2[0]) }
                 } label: {
-                    Text(LocalizedStringKey(title)).font(AppleTypography.body.weight(.medium)).lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.buttonStyle(TVSettingsButtonStyle(selected: title == selection))
-                    .focused($navigationFocus, equals: "section_\(title)")
-                    .accessibilityIdentifier("settings.section.\(title)")
+                    HStack(spacing: 17) {
+                        RoundedRectangle(cornerRadius: 3).fill(active ? AppleAccessTheme.accent : .clear).frame(width:5,height:46)
+                        Image(systemName:item.1).font(.system(size:27)).frame(width:34)
+                        Text(LocalizedStringKey(item.0)).font(.system(size:27,weight:.medium)).lineLimit(1).minimumScaleFactor(0.7)
+                        Spacer(minLength: 4)
+                    }.frame(height:78).foregroundStyle(active ? AppleAccessTheme.accent : AppleAccessTheme.text)
+                        .background(active ? AppleAccessTheme.accent.opacity(0.12) : .clear,in:RoundedRectangle(cornerRadius:12))
+                        .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(navigationFocus == "group." + item.0 ? AppleAccessTheme.accent : .clear,lineWidth:3))
+                }.buttonStyle(TVHeaderButtonStyle()).focusEffectDisabled().focused($navigationFocus,equals:"group." + item.0)
+                    // A direct route can only land in its own category. Restore the
+                    // other choices once the remote actually navigates the rail.
+                    .disabled(!selection.isEmpty && !active && navigationFocus?.hasPrefix("group.") != true)
+                    .accessibilityIdentifier("settings.group." + item.0)
                     .onMoveCommand { direction in
-                        if direction == .right { previousSections.removeAll(); selection = title }
-                        else if direction == .up && title == sections.first && !embedded { navigationFocus = "done" }
+                        if direction == .right {
+                            if !selection.isEmpty { resetFocus(in: formFocus) }
+                            else { navigationFocus = "row." + (lastRows[item.0] ?? item.2[0]) }
+                        }
+                        if direction == .up && item.0 == "Account" && embedded { close?() }
                     }
-                } }
-                }.padding(.horizontal, 12).padding(.vertical, 12) }.frame(width: 340).focusSection()
-                Divider()
-                ScrollViewReader { scroll in
+            }
+            Spacer(minLength:0)
+        }.frame(width:344).focusSection()
+    }
+    private func entry(_ id:String, _ name:String, _ detail:String, alert:Bool = false, action:@escaping ()->Void) -> some View {
+        Button(action:action) {
+            HStack(spacing:18) {
+                Text(LocalizedStringKey(name)).lineLimit(2).minimumScaleFactor(0.75)
+                Spacer(minLength:12)
+                if name == "Hide watched titles" {
+                    Image(systemName:state.hideWatched ? "checkmark.circle.fill":"circle").foregroundStyle(AppleAccessTheme.accent)
+                } else {
+                    if !detail.isEmpty { Text(LocalizedStringKey(detail)).font(.system(size:24))
+                        .foregroundStyle(alert ? Color(red:1,green:0.43,blue:0.42) : AppleAccessTheme.muted).lineLimit(1).minimumScaleFactor(0.7) }
+                    Image(systemName:"chevron.right").font(.system(size:20)).foregroundStyle(AppleAccessTheme.muted)
+                }
+            }
+        }.buttonStyle(TVSettingsButtonStyle(selected:attention && id == "Connection tests"))
+            .focused($navigationFocus,equals:"row."+id).accessibilityIdentifier("settings.section."+id)
+            .onMoveCommand { dir in if dir == .left { navigationFocus = "group." + section } }
+    }
+    private var trail: String {
+        let path = attention ? ["Settings","Help & app","Connection tests"] : ["Settings"] + (selection.isEmpty ? [] : [section]) + previousSections.filter { !$0.isEmpty }.map(label)
+        return path.map { appleLocalizedString($0, language:state.appLanguage.code) }.joined(separator:"  /  ")
+    }
+    private var detailPanel: some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text(verbatim:trail).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                if !health.issues.isEmpty { Text(health.issues.count == 1 ? "1 issue" : "\(health.issues.count) issues").foregroundStyle(Color.red) }
+                else { Label("This Apple TV",systemImage:"appletv") }
+            }.font(.system(size:22)).foregroundStyle(AppleAccessTheme.muted)
+            Text(LocalizedStringKey(title)).font(.system(size:45,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.65)
+                .accessibilityIdentifier("settings.page.title")
+            Divider().padding(.vertical,7)
+            ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        Text(LocalizedStringKey(selection)).font(AppleTypography.title2)
-                            .accessibilityIdentifier("settings.page.title")
-                        settingsContent
+                    VStack(alignment:.leading,spacing:listing ? 0 : 14) {
+                        if listing {
+                            ForEach(rows,id:\.self) { name in
+                                entry(name,label(name),value(name),alert:name=="Connection tests" && health.firstIssue != nil) { open(name) }
+                            }
+                        } else { settingsContent }
+                    }.frame(maxWidth:.infinity,alignment:.leading).padding(5)
+                        .buttonStyle(TVSettingsButtonStyle()).toggleStyle(TVSettingsToggleStyle())
+                }.id(selection + "|" + group).focusSection().focusScope(formFocus)
+                .task(id:selection) {
+                    if warningPreview { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    if listing {
+                        if navigationFocus?.hasPrefix("group.") != true || !selection.isEmpty {
+                            let key = selection.isEmpty ? section : selection
+                            navigationFocus = "row." + (lastRows[key] ?? rows.first ?? "")
+                        }
+                    } else if selection == "Connection tests" || selection == "Not set up" {
+                        let groupRows = selection == "Connection tests" ? health.visible : health.unused
+                        let first = groupRows.first { $0.providerKey == returnService } ?? groupRows.first
+                        navigationFocus = "row." + (first?.providerKey ?? "Media servers")
+                        if health.entries.contains(where:{ $0.status == .unknown }) && !health.running { health.coordinator.runAll() }
+                    } else { resetFocus(in: formFocus) }
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--german-proof-settings-audio") {
+                        try? await Task.sleep(for:.seconds(1)); proxy.scrollTo("playback.audio",anchor:.top)
                     }
-                        .font(AppleTypography.body).frame(maxWidth: .infinity, alignment: .leading)
-                        .buttonStyle(TVSettingsButtonStyle())
-                        .toggleStyle(TVSettingsToggleStyle())
-                        .padding(20)
-                }.frame(maxWidth: .infinity).id(selection)
-                    .focusSection()
-                #if DEBUG
-                .task(id: selection) {
-                    guard ProcessInfo.processInfo.arguments.contains("--german-proof-settings-audio") else { return }
-                    try? await Task.sleep(for: .seconds(1))
-                    scroll.scrollTo("playback.audio", anchor: .top)
-                }
-                #endif
+                    #endif
                 }
             }
-        }.padding(TVLayout.pageInset).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(AppleAccessTheme.background).buttonStyle(TVSettingsButtonStyle(expanded: false))
-            .onAppear {
-                if !opened {
-                    opened = true
-                    let requested = requestedSection?.wrappedValue ?? initialSection
-                    selection = canonicalSection(requested); debrid = initialProvider
-                    server = savedServer(for: selection); navigationFocus = "section_\(selection)"
-                }
-                vm.refreshSettings()
-            }
-            .onChange(of: requestedSection?.wrappedValue) { _, requested in
-                if let requested { previousSections.removeAll(); selection = canonicalSection(requested); navigationFocus = "section_\(selection)" }
-            }
-            .appleSubscriptionPresentation(isPresented: $showAccount)
-            .confirmationDialog("Sign out of Torve?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-                Button("Sign out", role: .destructive) { Task { await accountStore.signOut() } }
-                Button("Cancel", role: .cancel) { }
-            } message: { Text("Signing out does not cancel your App Store subscription.") }
-            .fullScreenCover(isPresented: $showPlaylistSetup) {
-                TVPlaylistSetup { showPlaylistSetup = false; channels.vm.loadPlaylists(recoverEmptyCatalog: true) }
-            }
-            .onChange(of: selection) { _, value in key = ""; server = savedServer(for: value) }
-            .onChange(of: navigationFocus) { previous, value in
-                guard let value else { return }
-                if previous == nil, value.hasPrefix("section_"), value != "section_" + selection {
-                    // Returning from content restores its own category, rather
-                    // than switching to whichever row happens to align vertically.
-                    DispatchQueue.main.async { navigationFocus = "section_" + selection }
-                    return
-                }
-                if value.hasPrefix("section_") {
-                    let title = String(value.dropFirst("section_".count))
-                    if sections.contains(title), selection != title { previousSections.removeAll(); selection = title }
-                }
-                contentFocused?()
-            }
-            .onChange(of: state.jellyfinServerUrl) { _, value in if selection == "Jellyfin" && server.isEmpty { server = value } }
-            .onChange(of: state.seerrServerUrl) { _, value in if selection == "Seerr" && server.isEmpty { server = value } }
-            .onExitCommand {
-                if let previous = previousSections.popLast() { selection = previous; navigationFocus = "section_\(previous)" }
-                else if let close { close() }
-                else { dismiss() }
-            }
-        }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+    }
+    private var hint: String {
+        if attention { return "Press Down to browse all settings." }
+        switch selection {
+        case "Connection tests": return "Select a service to retry or edit its connection."
+        case "App features": return "Turning a feature off keeps its saved connections."
+        case "Playback": return "Automatic 4K requires both a 4K limit and permission."
+        case "AI": return "Title search and spelling suggestions work without an AI key."
+        case "Channel previews": return "Preview sound is on unless you choose to mute it."
+        case "Backup & Sync": return "Backups are separate from watch history and playback progress."
+        default: return ""
         }
     }
+    var body: some View {
+        AppleFamilySettingsGuard {
+            NavigationStack {
+                VStack(spacing:16) {
+                    HStack(alignment:.top,spacing:34) { categoryList; Divider(); detailPanel }
+                    Divider()
+                    HStack(spacing:36) {
+                        Label(LocalizedStringKey(attention ? "Open tests" : "Select"),systemImage:"circle.circle")
+                        Label("Return",systemImage:"chevron.backward.square")
+                        Spacer()
+                        Text(LocalizedStringKey(hint)).lineLimit(2)
+                    }.font(.system(size:21)).foregroundStyle(AppleAccessTheme.muted).frame(minHeight:46)
+                }.padding(.horizontal,embedded ? 12 : TVLayout.pageInset).padding(.vertical,embedded ? 6 : TVLayout.pageInset)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+                    .background(AppleAccessTheme.background).navigationTitle("")
+                    .allowsHitTesting(!warningPreview)
+                    .onAppear {
+                        if !opened {
+                            opened = true; debrid = initialProvider
+                            if !embedded || !initialSection.isEmpty { jump(requestedSection?.wrappedValue ?? initialSection) }
+                            if selection.isEmpty && !warningPreview { navigationFocus = "group." + section }
+                            #if DEBUG && targetEnvironment(simulator)
+                            if let request=ProcessInfo.processInfo.arguments.first(where:{$0.hasPrefix("--review-search-settings=")}) {
+                                let target=String(request.dropFirst("--review-search-settings=".count))
+                                if let match=sectionGroups.first(where:{$0.0==target}) { section=match.0;selection="";navigationFocus="group."+section }
+                            }
+                            #endif
+                            server = savedServer(for:selection)
+                        }
+                        vm.refreshSettings()
+                    }
+                    .onChange(of:requestedSection?.wrappedValue) { _, value in if let value { jump(value) } }
+                    .onChange(of:state.jellyfinServerUrl) { _, value in if selection == "Jellyfin" && server.isEmpty { server = value } }
+                    .onChange(of:state.seerrServerUrl) { _, value in if selection == "Seerr" && server.isEmpty { server = value } }
+                    .onChange(of:selection) { _, page in key = ""; server = savedServer(for:page) }
+                    .onChange(of:navigationFocus) { previous, value in
+                        guard !warningPreview, let value else { return }
+                        if value.hasPrefix("group.") {
+                            guard selection.isEmpty || previous?.hasPrefix("group.") == true else { return }
+                            let name = String(value.dropFirst(6))
+                            if name != section || selection.isEmpty {
+                                section = name; selection = ""; previousSections.removeAll()
+                            }
+                        }
+                        contentFocused?()
+                    }
+                    .onExitCommand { back() }
+                    .appleSubscriptionPresentation(isPresented:$showAccount)
+                    .confirmationDialog("Sign out of Torve?",isPresented:$confirmSignOut,titleVisibility:.visible) {
+                        Button("Sign out",role:.destructive) { Task { await accountStore.signOut() } }
+                        Button("Cancel",role:.cancel) {}
+                    } message: { Text("Signing out does not cancel your App Store subscription.") }
+                    .fullScreenCover(isPresented:$showPlaylistSetup) {
+                        TVPlaylistSetup { showPlaylistSetup = false; channels.vm.loadPlaylists(recoverEmptyCatalog:true) }
+                    }
+            }
+        }
+    }
+
+    @ViewBuilder private var connectionList: some View {
+        let unused = selection == "Not set up"
+        let list = unused ? health.unused : health.visible
+        if list.isEmpty && !unused {
+            Text(health.running ? "Checking…" : "Connect a service to test it here.").foregroundStyle(AppleAccessTheme.muted)
+        }
+        ForEach(list,id:\.providerKey) { item in
+            entry(item.providerKey,item.label,health.detail(item),alert:health.warning(item)) {
+                serviceID = item.providerKey
+                returnService = serviceID
+                if item.category == .debrid {
+                    debrid = String(item.providerKey.dropFirst("debrid:".count)).uppercased()
+                }
+                open(unused ? health.destination(item) : "Service")
+            }
+        }
+        if !unused {
+            if !list.isEmpty {
+                Button(health.running ? "Checking…" : "Test configured connections") { health.coordinator.runAll() }
+                    .disabled(health.running).accessibilityIdentifier("connections.test-all")
+            }
+            entry("Media servers","Media servers","Plex, Jellyfin, Emby") { open("Media servers") }
+            if !health.unused.isEmpty { entry("unused","Not set up","Show services") { open("Not set up") } }
+        }
+    }
+    @ViewBuilder private var serviceActions: some View {
+        if let item = currentService {
+            Button {
+                health.coordinator.runCheck(providerKey:item.providerKey)
+            } label: {
+                HStack { Text("Retry connection"); Spacer(); Text(LocalizedStringKey(health.detail(item))).foregroundStyle(AppleAccessTheme.muted) }
+            }.disabled(health.checking.contains(item.providerKey)).accessibilityIdentifier("connection.test." + item.providerKey)
+            let destination = health.destination(item)
+            entry("edit","Edit connection",label(destination)) { open(destination) }
+            if health.warning(item), let message = item.message {
+                AppleUIText(message).foregroundStyle(AppleAccessTheme.muted).font(AppleTypography.caption)
+            }
+        }
+        Button("Open connection tests") { back() }
+    }
+    @ViewBuilder private var newControls: some View {
+        switch selection {
+        case "Connection tests","Not set up": connectionList
+        case "Saved collections": NavigationLink("Saved collections") { AppleSavedCollectionsScreen() }
+        case "Watch statistics": NavigationLink("Watch statistics") { TVWatchStatistics() }
+        case "Service": serviceActions
+        case "Channel previews":
+            Toggle("Channel previews",isOn:$livePreviews)
+            if livePreviews { Toggle("Mute previews",isOn:$liveMuted) }
+        case "Previews & trailers": TVFocusPreviewSettings()
+        case "Home layout": Button("Arrange Home rows") { showRows = true }.fullScreenCover(isPresented:$showRows) { TVHomeRowsEditor() }
+        case "Poster appearance": TVAppearanceCustomization()
+        case "Next episode & skips": TVEpisodeRules()
+        case "Audio & subtitles": TVPlaybackSettings(audioOnly:true)
+        case "App features":
+            Toggle("Jellyfin library",isOn:Binding(get:{state.optionalAppFeatures.jellyfin},set:{vm.setOptionalAppFeature(feature:.jellyfin,enabled:$0)}))
+            Toggle("Live channels",isOn:Binding(get:{state.optionalAppFeatures.channels},set:{vm.setOptionalAppFeature(feature:.channels,enabled:$0)}))
+            Toggle("Library automation",isOn:Binding(get:{state.optionalAppFeatures.arrStack},set:{vm.setOptionalAppFeature(feature:.arrStack,enabled:$0)}))
+        case "Support","About Torve":
+            if selection == "About Torve" {
+                let info = Bundle.main.infoDictionary
+                let version = info?["CFBundleShortVersionString"] as? String ?? ""
+                let build = info?["CFBundleVersion"] as? String ?? ""
+                Text(verbatim:"Torve  \(version) (\(build))").foregroundStyle(AppleAccessTheme.muted)
+            }
+            entry("tests","Connection tests",value("Connection tests")) { open("Connection tests") }
+            entry("diagnostics","Diagnostics","") { open("Diagnostics") }
+            HStack(spacing:32) {
+                TVQRCode(value:"mailto:support@torve.app").frame(width:210,height:210)
+                Text(verbatim:"support@torve.app")
+            }
+        default: EmptyView()
+        }
+    }
+
     private func canonicalSection(_ section: String) -> String {
         let value = ["Panda & Usenet", "Usenet & NZB indexers"].contains(section) ? "Usenet" : section
-        return sections.contains(value) ? value : "Connections"
+        return sections.contains(value) || branches.keys.contains(value) ? value : "Connections"
     }
     private func savedServer(for section: String) -> String {
         switch section { case "Jellyfin": state.jellyfinServerUrl; case "Seerr": state.seerrServerUrl; default: "" }
     }
     @ViewBuilder private var settingsContent: some View {
-        if ["Connections", "Jellyfin", "Plex", "Emby", "Seerr", "Library downloads & *Arr", "OpenSubtitles", "Channels", "NzbDAV", "Content sources", "Usenet", "Receive credentials"].contains(selection) {
+        if ["Connections", "Jellyfin", "Plex", "Emby", "Seerr", "Library downloads & *Arr", "OpenSubtitles", "Channels", "Channel groups", "Programme guide", "NzbDAV", "Content sources", "Usenet", "Receive credentials"].contains(selection) {
             ApplePremiumFeature(.sourceSetup) { configuredSettingsContent }
         } else { configuredSettingsContent }
     }
@@ -301,17 +531,8 @@ struct TVSettingsPanel: View {
             if state.debridLoading { ProgressView("Saving…") }
             else if state.debridConnected && state.debridProvider.name == debrid { Label("Connection saved", systemImage: "checkmark.circle").foregroundStyle(AppleAccessTheme.muted) }
             }
-            Button("Manage your extensions and playback services") { selection = "Content sources" }
-            Button("Connection tests") { selection = "Connection tests" }
-        case "Connection tests":
-            Button("Test all connections") { health.coordinator.runAll() }.accessibilityIdentifier("connections.test-all")
-            ForEach(health.entries, id: \.providerKey) { entry in
-                TVSettingsGroup(entry.label) {
-                    AppleUIText(entry.message ?? entry.status.name).font(AppleTypography.caption).foregroundStyle(AppleAccessTheme.muted)
-                    Button("Test connection") { health.coordinator.runCheck(providerKey: entry.providerKey) }
-                        .accessibilityIdentifier("connection.test." + entry.providerKey)
-                }
-            }
+            Button("Manage your extensions and playback services") { open("Content sources") }
+            Button("Connection tests") { open("Connection tests") }
         case "Trakt":
             tracking(trakt: true)
         case "SIMKL":
@@ -371,11 +592,12 @@ struct TVSettingsPanel: View {
                 personalTmdbError = nil
                 personalTmdbConfigured = (try? await AppleViewModels.shared.nativeFeatures().hasPersonalTmdbKey()) == true
             }
-        case "Channels":
+        case "Programme guide":
             TVSettingsGroup("EPG sources") {
                 AppleEpgSourcesSettings(model: channels.vm, state: channels.state)
             }
             .task { channels.vm.loadSavedEpgSources() }
+        case "Channels":
             TVSettingsGroup("Playlists") {
                 Button("Add playlist") {
                     if let addPlaylist { addPlaylist() } else { showPlaylistSetup = true }
@@ -388,6 +610,9 @@ struct TVSettingsPanel: View {
                         .disabled(channels.state.isLoadingChannels)
                 }
             }
+            Button("Programme guide") { open("Programme guide") }
+            Button("Channel groups") { open("Channel groups") }
+        case "Channel groups":
             TVCountryCategories(store: channels)
             if !channels.state.hiddenChannels.isEmpty { Button("Show hidden channels") { channels.state.hiddenChannels.forEach { channels.vm.toggleHiddenChannel(channelId: $0) } } }
             if let error = channels.state.error { AppleUIText(error).foregroundStyle(.red) }
@@ -402,6 +627,7 @@ struct TVSettingsPanel: View {
         case "Ratings":
             TVRatingSettings()
         case "Diagnostics":
+            Button("Connection tests") { open("Connection tests") }
             TVDiagnosticsSettings()
         case "NzbDAV":
             TVNzbdavSettings()
@@ -415,12 +641,11 @@ struct TVSettingsPanel: View {
                     if let language = appearanceLanguages.first(where: { $0.0.code == code })?.0 { vm.setAppLanguage(language: language) }
                 }), options: appearanceLanguages.map { TVChoiceOption(id: $0.0.code, label: languageFlag($0.0.code) + " " + $0.1) }, requestInitialFocus: false, settingsRow: true)
             }
-            TVAppearanceCustomization()
         case "Household":
             TVHouseholdSettings(showsTitle: false)
         case "Receive credentials":
             TVCredentialReceiver(showsTitle: false)
-        default: EmptyView()
+        default: newControls
         }
     }
     private func changePersonalTmdbKey(remove: Bool) {
@@ -463,11 +688,13 @@ struct TVSettingsPanel: View {
 }
 
 private struct TVPlaybackSettings: View {
+    var audioOnly = false
     @ObservedObject private var preferences = ApplePreferencesStore.shared
     @State private var editingSize = false
     private var state: SettingsUiState { preferences.state }
     private var vm: SettingsViewModel { preferences.vm }
     var body: some View {
+        if !audioOnly {
         TVSettingsGroup("Watch Now") {
             NavigationLink { WatchNowSettings() } label: {
                 Label("Watch Now priority", systemImage: "list.number")
@@ -485,15 +712,14 @@ private struct TVPlaybackSettings: View {
         }
         TVSettingsGroup("Automatic playback") {
             Toggle("Choose a source automatically", isOn: Binding(get: { state.autoPlayEnabled }, set: { vm.setAutoPlayEnabled(enabled: $0) }))
-            Toggle("Play the next episode", isOn: Binding(get: { state.autoPlayNextEpisodeEnabled }, set: { vm.setAutoPlayNextEpisodeEnabled(enabled: $0) }))
-            Toggle("Hide watched titles", isOn: Binding(get: { state.hideWatched }, set: { vm.setHideWatched(enabled: $0) })).accessibilityIdentifier("settings.hideWatched")
             Toggle("Exclude season packs", isOn: Binding(get: { state.excludeSeasonPacks }, set: { vm.setExcludeSeasonPacks(enabled: $0) })).accessibilityIdentifier("settings.excludeSeasonPacks")
-            Toggle("Keep subtitles above controls", isOn: Binding(get: { state.keepSubtitlesAboveControls }, set: { vm.setKeepSubtitlesAboveControls(enabled: $0) })).accessibilityIdentifier("settings.keepSubtitlesAboveControls")
+
             Toggle("Cached streams only", isOn: Binding(get: { state.cachedOnly }, set: { vm.setCachedOnly(enabled: $0) }))
             Toggle("Deduplicate Results", isOn: Binding(get: { state.dedupeResults }, set: { vm.setDedupeResultsEnabled(enabled: $0) }))
                 .accessibilityIdentifier("playback.deduplicate")
         }
         TVSettingsGroup("Source limits") {
+            Toggle("Allow automatic 4K",isOn:Binding(get:{state.allow4kAuto},set:{vm.setAllow4kAuto(enabled:$0)}))
             TVChoicePicker(title: "Maximum quality", identifier: "playback.maximumQuality",
                 selection: Binding(get: { state.maxQuality.name }, set: { AppleViewModels.shared.nativeFeatures().quality(maximum: true, name: $0) }),
                 options: [TVChoiceOption(id: "REMUX_4K", label: "4K Remux"), TVChoiceOption(id: "UHD_4K", label: "4K"),
@@ -530,6 +756,8 @@ private struct TVPlaybackSettings: View {
                 }), options: [TVChoiceOption(id: "AUTO", label: "Automatic"), TVChoiceOption(id: "PREFER_HDR", label: "Prefer HDR"),
                               TVChoiceOption(id: "SDR_ONLY", label: "SDR Only")], settingsRow: true)
         }
+        }
+        if audioOnly {
         TVSettingsGroup("Audio language") {
             TVPlaybackLanguageSettings(settingsRows: true)
             Toggle("Scan source audio", isOn: Binding(
@@ -540,11 +768,13 @@ private struct TVPlaybackSettings: View {
                 .font(AppleTypography.caption).foregroundStyle(AppleAccessTheme.muted)
         }.id("playback.audio")
         TVSettingsGroup("Subtitle language") {
+            Toggle("Keep subtitles above controls",isOn:Binding(get:{state.keepSubtitlesAboveControls},set:{vm.setKeepSubtitlesAboveControls(enabled:$0)}))
             TVChoicePicker(title: "Preferred subtitles", identifier: "playback.subtitleLanguage",
                 selection: Binding(get: { state.preferredSubtitleLanguage.uppercased() }, set: { vm.setPreferredSubtitleLanguage(language: $0.lowercased()) }),
                 options: [TVChoiceOption(id: "", label: "No preference")] + SourceLanguages.shared.allOptions().map { TVChoiceOption(id: $0.code, label: $0.label) }, settingsRow: true)
         }
-        .fullScreenCover(isPresented: $editingSize) {
+        }
+        Color.clear.frame(height:1).fullScreenCover(isPresented: $editingSize) {
             TVFileSizeLimitEditor(megabytes: state.maxFileSizeMb?.int32Value) { value in
                 vm.setMaxFileSizeMb(sizeMb: value.map { KotlinInt(int: $0) })
             }
@@ -890,5 +1120,35 @@ struct TVTrailerHandoff: View {
             Button("Open YouTube") { if let url = URL(string: "youtube://watch?v=\(videoID)") { UIApplication.shared.open(url) } }
             Button("Close") { dismiss() }
         }.padding(48).background(AppleAccessTheme.background).buttonStyle(AppleAccessButtonStyle())
+    }
+}
+
+private struct TVEpisodeRules: View {
+    @ObservedObject private var preferences = ApplePreferencesStore.shared
+    private var state:SettingsUiState { preferences.state }
+    private var vm:SettingsViewModel { preferences.vm }
+    var body: some View {
+        TVChoicePicker(title:"Play next episode",identifier:"settings.episode.next",selection:Binding(
+            get:{state.nextEpisodeMode.name},set:{vm.setNextEpisodeMode(mode:$0 == "OFF" ? .off : $0 == "AT_CREDITS" ? .atCredits : .atEnd)}),
+            options:[TVChoiceOption(id:"OFF",label:"Off"),TVChoiceOption(id:"AT_CREDITS",label:"At credits"),TVChoiceOption(id:"AT_END",label:"At episode end")],settingsRow:true)
+        Toggle("Detect intros & credits",isOn:Binding(get:{state.smartSegmentDetectionEnabled},set:{vm.setSmartSegmentDetectionEnabled(enabled:$0)}))
+        if state.smartSegmentDetectionEnabled {
+            segment("Intro",state.skipIntroMode.name) { vm.setSkipIntroMode(mode:$0) }
+            segment("Recap",state.skipRecapMode.name) { vm.setSkipRecapMode(mode:$0) }
+            segment("During credits",state.playNextDuringCreditsMode.name) { vm.setPlayNextDuringCreditsMode(mode:$0) }
+        }
+        Toggle("Protect post-credit scenes",isOn:Binding(get:{state.protectPostCreditScenes},set:{vm.setProtectPostCreditScenes(enabled:$0)}))
+        TVChoicePicker(title:"Prepare next episode",identifier:"settings.episode.prepare",selection:Binding(
+            get:{state.nextEpisodePreparationMode.name},set:{vm.setNextEpisodePreparationMode(mode:$0 == "OFF" ? .off : $0 == "RESOLVE_ONLY" ? .resolveOnly : .resolveAndBuffer)}),
+            options:[TVChoiceOption(id:"OFF",label:"Off"),TVChoiceOption(id:"RESOLVE_ONLY",label:"Resolve only"),TVChoiceOption(id:"RESOLVE_AND_BUFFER",label:"Resolve and buffer")],settingsRow:true)
+        if state.nextEpisodePreparationMode == .resolveAndBuffer {
+            TVChoicePicker(title:"Buffer limit",identifier:"settings.buffer.limit",selection:Binding(get:{String(state.nextEpisodePreloadMaxMb)},set:{ if let n=Int32($0){vm.setNextEpisodePreloadMaxMb(sizeMb:n)} }),
+                options:[64,128,256,512].map{TVChoiceOption(id:String($0),label:"\($0) MB")},settingsRow:true)
+            Toggle("Preload on Wi-Fi only",isOn:Binding(get:{state.nextEpisodePreloadWifiOnly},set:{vm.setNextEpisodePreloadWifiOnly(enabled:$0)}))
+        }
+    }
+    private func segment(_ name:String,_ selected:String,_ action:@escaping (SegmentActionMode)->Void) -> some View {
+        TVChoicePicker(title:name,identifier:"settings.segment."+name,selection:Binding(get:{selected},set:{ action($0 == "OFF" ? .off : $0 == "AUTOMATIC" ? .automatic : .showButton) }),
+            options:[TVChoiceOption(id:"OFF",label:"Off"),TVChoiceOption(id:"SHOW_BUTTON",label:"Show button"),TVChoiceOption(id:"AUTOMATIC",label:"Automatic")],settingsRow:true)
     }
 }

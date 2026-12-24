@@ -49,7 +49,6 @@ struct TVAppearanceCustomization: View {
     @State private var homeRows = false
     @State private var background = false
     var body: some View {
-        TVFocusPreviewSettings()
         TVSettingsGroup("Episode badges") {
             Toggle("Show remaining episodes", isOn: Binding(get: { preferences.state.showRemainingEpisodes },
                 set: { preferences.vm.setShowRemainingEpisodes(enabled: $0) }))

@@ -44,6 +44,17 @@ struct ServerLibraryArtworkView: View {
             let owner = features.owner()
             let requestKey = key
             guard features.canOpenExternalLibrary() else { bitmap = nil; loadedKey = nil; onImage?(nil); return }
+            // Only a catalogue hero without any server artwork can use the
+            // public cache. Authenticated requests stay in PlexLibraryImages.
+            if artwork == nil, fallback == nil, let url = AppleArtworkCache.publicImage(publicURL) {
+                let result = try? await AppleArtworkCache.shared.image(for: url)
+                guard !Task.isCancelled, requestKey == key, owner == features.owner(), features.canOpenExternalLibrary() else { return }
+                if let result {
+                    let image = UIImage(cgImage: result.image)
+                    bitmap = image; loadedKey = displayKey; onImage?(image)
+                    return
+                }
+            }
             let candidates = sources
             // A grid poster is already decoded. Paint it before waiting for the
             // larger hero, and keep it if the server's backdrop is unavailable.

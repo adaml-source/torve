@@ -10,6 +10,7 @@ struct TVTextEntryControl: View {
     @Binding var text: String
     var secure = false
     var search = false
+    var liveSearch = false
     var commit: ((String) -> Void)? = nil
     @Environment(\.isEnabled) private var enabled
 
@@ -38,6 +39,7 @@ struct TVTextEntryControl: View {
         let language = ApplePreferencesStore.shared.state.appLanguage.code
         let owner = AppleViewModels.shared.nativeFeatures().owner()
         let alert = UIAlertController(title: appleLocalizedString(title, language: language), message: nil, preferredStyle: .alert)
+        let original = text
         let editor = TVNativeEntrySession(alert: alert) { value in
             guard owner == AppleViewModels.shared.nativeFeatures().owner() else { return }
             text = value
@@ -50,8 +52,16 @@ struct TVTextEntryControl: View {
             field.returnKeyType = search ? .search : .done
             field.accessibilityIdentifier = "textEntry.input"
             field.delegate = editor
+            if liveSearch && !secure {
+                field.addAction(UIAction { [weak field] _ in
+                    guard owner == AppleViewModels.shared.nativeFeatures().owner(), let field else { return }
+                    text = field.text ?? ""
+                }, for: .editingChanged)
+            }
         }
-        alert.addAction(UIAlertAction(title: appleLocalizedString("Cancel", language: language), style: .cancel))
+        alert.addAction(UIAlertAction(title: appleLocalizedString("Cancel", language: language), style: .cancel) { _ in
+            if liveSearch && !secure && owner == AppleViewModels.shared.nativeFeatures().owner() { text = original }
+        })
         let apply = UIAlertAction(title: appleLocalizedString(search ? "Search" : "Done", language: language), style: .default) { _ in editor.apply() }
         alert.addAction(apply); alert.preferredAction = apply
         controller.present(alert, animated: true) { alert.textFields?.first?.becomeFirstResponder() }

@@ -66,7 +66,7 @@ struct SyncDevicePickerSheet: View {
                 if sending { ProgressView("Sending playback request…") }
                 if let message = error ?? sync.state.error { AppleUIText(message).foregroundStyle(.red) }
                 if !sent {
-                    NavigationLink { AppleCompanionScreen() } label: { Label("Pair a TV", systemImage: "qrcode") }
+                    NavigationLink { AppleCompanionScreen(initialAction: .pair) } label: { Label("Pair a TV", systemImage: "qrcode") }
                 }
             }
             .localizedNavigationTitle("Play on device")

@@ -7,7 +7,10 @@ struct ChannelsGuideView: View {
     var searchQuery: String = ""
     var groupCountry: String? = nil
     var isVisible = true
-    @Environment(AppRouter.self) private var router
+    var playbackRows: [EnrichedChannel]? = nil
+    var playingID: String? = nil
+    // The full-screen player has its own SwiftUI root. Its guide retunes in place.
+    let onWatch: (Channel, String) -> Void
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 78
     @ScaledMetric(relativeTo: .caption) private var timeBadgeWidth: CGFloat = 82
@@ -22,7 +25,8 @@ struct ChannelsGuideView: View {
     private var compactHeight: Bool { verticalSizeClass == .compact }
     private var timelineHeaderHeight: CGFloat { headerHeight * (compactHeight ? 0.8125 : 1) }
     private var channels: [EnrichedChannel] {
-        wrapper.viewModel.filterVisibleLiveChannels(channels: wrapper.state.guideChannels).filter { value in
+        if let playbackRows { return playbackRows }
+        return wrapper.viewModel.filterVisibleLiveChannels(channels: wrapper.state.guideChannels).filter { value in
             AppleChannelBrowsePolicy.shared.isDisplayable(channel: value.channel) &&
                 (groupName.map { AppleChannelBrowsePolicy.shared.belongsToCategory(channel: value.channel, categoryName: $0) } ?? true) &&
                 (searchQuery.isEmpty || value.channel.name.localizedCaseInsensitiveContains(searchQuery))
@@ -33,9 +37,10 @@ struct ChannelsGuideView: View {
         let visible = channels
         let loading = wrapper.isRefreshingGuide || wrapper.state.isLoadingChannels
         let bounds = wrapper.state.guideTimelineBounds()
+        let playback = playbackRows != nil
         return GeometryReader { geometry in
             let axis = GuideTimeline(bounds: bounds, pointsPerMinute: pointsPerMinute,
-                                     viewport: max(120, geometry.size.width - channelWidth))
+                                     viewport: max(120, geometry.size.width - channelWidth), playback: playback)
             VStack(spacing: 0) {
                 GuideNavigation(position: position, axis: axis, refreshing: wrapper.isRefreshingGuide,
                                 canRefresh: wrapper.canRefreshGuide, refresh: { wrapper.refreshGuide() })
@@ -50,22 +55,29 @@ struct ChannelsGuideView: View {
                     }.font(.callout).accessibilityElement(children: .combine).accessibilityIdentifier("guide.loading")
                 } else if !loading, let error = wrapper.state.guideError {
                     HStack { AppleUIText(error).font(.callout).foregroundStyle(.secondary); Spacer(); Button("Try again") { wrapper.refreshGuide() } }.padding(.horizontal, 16)
-                } else if !loading, let loaded = wrapper.state.epgState as? EpgStateLoaded,
+                } else if !playback, !loading, let loaded = wrapper.state.epgState as? EpgStateLoaded,
                           loaded.matchedChannelCount == 0, loaded.unmatchedChannelCount > 0, !visible.isEmpty {
                     NavigationLink(value: Route.channelsSettings) {
                         Label("No matching listings in this group. Check guide sources.", systemImage: "calendar.badge.exclamationmark")
                     }.font(.callout).padding(.horizontal, 16)
-                } else if !loading && wrapper.state.epgState is EpgStateNotConfigured {
+                } else if !playback && !loading && wrapper.state.epgState is EpgStateNotConfigured {
                     NavigationLink(value: Route.channelsSettings) {
                         Label("Manage playlists and guide", systemImage: "calendar.badge.plus")
                     }.font(.callout)
                 }
                 TimelineView(.animation(minimumInterval: 30, paused: !isVisible)) { context in
+                    ScrollViewReader { reader in
                     ScrollView(.vertical) {
                         LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                             Section {
                                 ForEach(visible, id: \.appleBrowseID) { value in
-                                    guideRow(value, now: context.date, axis: axis, loading: loading)
+                                    if playback {
+                                        PlaybackGuideLane(value: value, wrapper: wrapper, tick: context.date, active: isVisible) { slots, fetching in
+                                            guideRow(value, now: context.date, axis: axis, loading: loading || fetching, resolved: slots)
+                                        }
+                                    } else {
+                                        guideRow(value, now: context.date, axis: axis, loading: loading)
+                                    }
                                 }
                             } header: {
                                 HStack(spacing: 0) {
@@ -78,11 +90,18 @@ struct ChannelsGuideView: View {
                             }
                         }
                     }.accessibilityIdentifier("channels.guide.grid")
+                    .task(id: playingID) {
+                        if let playingID, visible.contains(where: { $0.channel.appleBrowseID == playingID }) {
+                            await Task.yield()
+                            reader.scrollTo(playingID, anchor: .center)
+                        }
+                    }
                     .overlay {
                         if visible.isEmpty && !loading && wrapper.state.guideError == nil {
                             ContentUnavailableView("No channels in this view", systemImage: "tv", description: Text("Change the search or enable countries and categories in Manage."))
                         }
                     }
+                }
                 }
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -134,6 +153,9 @@ struct ChannelsGuideView: View {
                     if let tag = label.quality {
                         Text(tag).font(.caption2.weight(.bold)).foregroundStyle(.secondary)
                     }
+                    if playingID == channel.appleBrowseID {
+                        Image(systemName: "speaker.wave.2.fill").foregroundStyle(AppleAccessTheme.accent)
+                    }
                     if channel.isFavorite { Image(systemName: "star.fill").font(.caption2).foregroundStyle(AppleAccessTheme.accent) }
                 }
                 Text(label.name).font(.caption.weight(.semibold)).lineLimit(2).truncationMode(.middle)
@@ -145,8 +167,8 @@ struct ChannelsGuideView: View {
 
     // Resolve only the lazy rows on screen. Horizontal scrolling updates the hosted
     // SwiftUI lanes without bridging or sorting the playlist and schedules per frame.
-    private func guideRow(_ channel: EnrichedChannel, now: Date, axis: GuideTimeline, loading: Bool) -> some View {
-        let values = wrapper.viewModel.guideProgrammeSlotsForChannel(channel: channel.channel)
+    private func guideRow(_ channel: EnrichedChannel, now: Date, axis: GuideTimeline, loading: Bool, resolved: [GuideProgrammeSlot]? = nil) -> some View {
+        let values = resolved ?? wrapper.viewModel.guideProgrammeSlotsForChannel(channel: channel.channel)
         return HStack(spacing: 0) {
             channelCell(channel.channel).frame(width: channelWidth, height: rowHeight)
             GuideTimelineScroll(position: position, axis: axis) { offset in
@@ -250,8 +272,7 @@ struct ChannelsGuideView: View {
     }
 
     private func play(_ channel: Channel, url: String) {
-        wrapper.selectChannel(channel)
-        router.navigate(to: .channelPlayer(channelUrl: url, channelName: channel.name))
+        onWatch(channel, url)
     }
     private func date(_ epoch: Int64) -> Date { Date(timeIntervalSince1970: Double(epoch) / 1000) }
     private func time(_ epoch: Int64) -> String { date(epoch).formatted(date: .omitted, time: .shortened) }
@@ -310,11 +331,13 @@ private struct GuideTimeline {
     var maxOffset: CGFloat { max(0, width - viewport) }
     var jump: CGFloat { 180 * pointsPerMinute }
 
-    init(bounds: GuideTimelineBounds?, pointsPerMinute: CGFloat, viewport: CGFloat, now: Date = Date()) {
+    init(bounds: GuideTimelineBounds?, pointsPerMinute: CGFloat, viewport: CGFloat, playback: Bool = false, now: Date = Date()) {
         self.pointsPerMinute = pointsPerMinute
         self.viewport = viewport
-        let first = bounds.map { Date(timeIntervalSince1970: Double($0.startMs) / 1000) } ?? now
-        let last = bounds.map { Date(timeIntervalSince1970: Double($0.endMs) / 1000) } ?? now
+        // The playing group may be outside the main screen's in-memory snapshot.
+        // Keep the entire allowed range scrollable while individual rows hydrate.
+        let first = playback ? now.addingTimeInterval(-7 * 86400) : bounds.map { Date(timeIntervalSince1970: Double($0.startMs) / 1000) } ?? now
+        let last = playback ? now.addingTimeInterval(7 * 86400) : bounds.map { Date(timeIntervalSince1970: Double($0.endMs) / 1000) } ?? now
         // Retain the guide's one-week safety limit for malformed provider timestamps.
         let earliest = max(now.addingTimeInterval(-7 * 86400), min(now, first))
         start = Calendar.current.dateInterval(of: .hour, for: earliest)?.start ?? earliest
@@ -446,5 +469,26 @@ private final class GuideScrollController<Content: View>: UIViewController {
             host.view.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor), host.view.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             width, host.view.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
         ])
+    }
+}
+
+private struct PlaybackGuideLane<Content: View>: View {
+    let value: EnrichedChannel
+    @ObservedObject var wrapper: ChannelsViewModelWrapper
+    let tick: Date
+    let active: Bool
+    var content: ([GuideProgrammeSlot], Bool) -> Content
+    @State private var resolved: [GuideProgrammeSlot]?
+    private var key: String {
+        [value.channel.appleBrowseID, String(active), String(wrapper.isRefreshingGuide),
+         String(Int(tick.timeIntervalSince1970 / 300))].joined(separator: "|")
+    }
+    var body: some View {
+        content(resolved ?? wrapper.viewModel.guideProgrammeSlotsForChannel(channel: value.channel), resolved == nil)
+            .task(id: key) {
+                guard active else { return }
+                let items = try? await wrapper.viewModel.playbackSlots(channel: value.channel)
+                if !Task.isCancelled { resolved = items ?? [] }
+            }
     }
 }

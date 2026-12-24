@@ -156,6 +156,9 @@ struct TVRow: Decodable, Identifiable {
     var airDate: String? = nil
     var watchedAt: Int64? = nil
     var remainingEpisodes: Int? = nil
+    var channelNumber: Int? = nil
+    var minutes: Int? = nil
+    var imdbVotes: Int? = nil
 }
 private struct TVSearchResultSection: Identifiable {
     let id: String
@@ -206,6 +209,12 @@ private struct TVSnapshot: Decodable {
     var guideStartMs: Int64?
     var guideEndMs: Int64?
     var channelCountries: [String: String]?
+    var channelCounts: [String: Int]?
+    var showAdultChannels: Bool?
+    var liveQuality: String?
+    var liveEvents: String?
+    var liveSort: String?
+    var guideLoading: Bool?
     var selectedCountry: String?
     var hiddenGroups: [String] = []
     var allGroups: [String] = []
@@ -326,6 +335,9 @@ struct TelevisionRoot: View {
     @State private var loginError: String?
     @State private var addPlaylistAfterSettings = false
     @State private var connectionTests = false
+    @ObservedObject private var serviceHealth = TVProviderHealthStore.shared
+    @State private var directTests = false
+    @State private var settingsVisit = 0
     @State private var showSettings = false
     @State private var showNowStreaming = false
     @StateObject private var webReplays = AppleWebReplayStore()
@@ -337,7 +349,9 @@ struct TelevisionRoot: View {
     @State private var familyAfterProfiles = false
     @State private var settingsSection = "Connections"
     @State private var showLibraryTools = false
-    @State private var showDownloads = false
+    @State private var librarySearch = false
+    @State private var libraryQuery = ""
+    @State private var lastLibraryCard: String?
     @State private var showJellyfin = false
     @State private var browseDestination: String?
     @State private var trailer = false
@@ -355,7 +369,16 @@ struct TelevisionRoot: View {
     @State private var searchType = ""
     @State private var searchGenre = ""
     @State private var historyRevision = 0
-    @State private var searchOrder = "POPULARITY_DESC"
+    @State private var searchOrder = "RELEVANCE"
+    @State private var searchTool = "Filters"
+    @State private var searchRuntime = ""
+    @State private var availability = ""
+    @State private var voteMinimum = ""
+    @State private var languageFilter = ""
+    @State private var libraryOwner = ""
+    @State private var libraryResults:[String:[String]] = [:]
+    @State private var checkedAudio:Set<String> = []
+    @State private var checkingLibrary = false
     @State private var initializedSearchOrder = false
     @State private var minimumRating = ""
     @State private var yearFrom = ""
@@ -408,7 +431,7 @@ struct TelevisionRoot: View {
                 AppleTVDetailArtwork(url: detailArtworkURL, useArtworkColors: personalBackground.preset == .standard)
             } else {
                 AppleAppBackground()
-                if personalBackground.preset == .standard && model.snapshot.screen != "search" && !hasBrowseSideHero, let art = backgroundArtwork {
+                if personalBackground.preset == .standard && !["search","connections"].contains(model.snapshot.screen) && !hasBrowseSideHero, let art = backgroundArtwork {
                     GeometryReader { geometry in
                         AppleCachedImage(url: URL(string: art)) { image in image.resizable().scaledToFill() } placeholder: { Color.clear }
                             .frame(width: geometry.size.width, height: geometry.size.height).clipped()
@@ -499,13 +522,29 @@ struct TelevisionRoot: View {
             #if DEBUG
             #if targetEnvironment(simulator)
             if SimulatorViewingHistory.enabled {
+                if let request = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--review-search-settings=") }) {
+                    let target=String(request.dropFirst("--review-search-settings=".count))
+                    menuOpen=false
+                    if ["search","filters"].contains(target) {
+                        selectedMenu="search";model.presenter.activate(destination:"search");focus="query"
+                        Task { @MainActor in
+                            try? await Task.sleep(for:.milliseconds(900))
+                            if selectedMenu=="search" { runSearch("Dune") }
+                        }
+                        if target=="filters" { drawer("Filters") }
+                    } else {
+                        directTests = target == "connections"
+                        selectedMenu="connections";model.presenter.activate(destination:"connections")
+                    }
+                    return
+                }
                 let page = SimulatorViewingHistory.page
                 let route = page == "calendar" ? "yourshows" : page
                 menuOpen = false
                 selectedMenu = route
                 if page == "calendar" { calendar = true; model.presenter.showsCalendar(enabled: true) }
                 model.presenter.activate(destination: route)
-                focus = page == "library" ? "library_tab_watchlist" : page == "calendar" ? "shows_tab_calendar" : page == "search" ? "query" : page == "channels" ? "channels_guide" : "menu_home"
+                focus = page == "library" ? "library_tab_watchlist" : page == "calendar" ? "shows_tab_calendar" : page == "search" ? "query" : page == "channels" ? "channels_live" : "menu_home"
                 return
             }
             #endif
@@ -693,7 +732,6 @@ struct TelevisionRoot: View {
             }
         }
         .fullScreenCover(isPresented: $showLibraryTools, onDismiss: restoreFocus) { TVLibraryTools() }
-        .fullScreenCover(isPresented: $showDownloads, onDismiss: restoreFocus) { TVSportsDownloads() }
         .fullScreenCover(isPresented: $showJellyfin, onDismiss: restoreFocus) {
             ZStack {
                 AppleAppBackground()
@@ -731,7 +769,7 @@ struct TelevisionRoot: View {
         .sheet(isPresented: $showPersonalRating, onDismiss: restoreFocus) {
             TVPersonalRatingPicker(title: model.snapshot.title, currentRating: model.detailStore.state.userRating?.intValue) { model.presenter.rating(value: Int32($0)) }
         }
-        .sheet(isPresented: $showSearchFilters, onDismiss: restoreFocus) { searchFilters }
+        .fullScreenCover(isPresented: $showSearchFilters, onDismiss: restoreFocus) { searchFilters }
         .task(id: AppleViewModels.shared.nativeFeatures().owner()) { searchGrid.restore() }
         .fullScreenCover(isPresented: Binding(get: { personID != nil }, set: { if !$0 { personID = nil } }), onDismiss: restoreFocus) { if let personID { TVPersonScreen(personID: Int32(personID) ?? 0) } }
         .fullScreenCover(isPresented: $showLogin, onDismiss: restoreFocus) {
@@ -856,6 +894,15 @@ struct TelevisionRoot: View {
         if model.snapshot.screen == "detail" {
             return { closeDetail() }
         }
+        if model.snapshot.screen == "connections" { return nil }
+        if !menuOpen && model.snapshot.screen == "library" && libraryService == nil {
+            if let focus, focus.hasPrefix("grid_") {
+                return { lastLibraryCard = focus; self.focus = "library_tab_" + libraryMode }
+            }
+            if librarySearch {
+                return { libraryQuery = ""; librarySearch = false; focus = "library_search" }
+            }
+        }
         if !menuOpen { return { openMenu() } }
         return nil
     }
@@ -868,9 +915,19 @@ struct TelevisionRoot: View {
         }
     }
 
+    private func enterSettings(shortcut: Bool) {
+        directTests = shortcut && serviceHealth.firstIssue != nil
+        heroRow = nil; menuOpen = false; focus = nil
+        selectedMenu = "connections"; settingsVisit += 1
+        if model.snapshot.screen != "connections" { model.presenter.activate(destination:"connections") }
+    }
     private var sidebar: some View {
         AppleTVNavigationRail(selection: selectedMenu, focus: $focus,
-            profileName: navigationProfiles.state.activeProfile?.name ?? "Profile", profiles: openProfiles) { id in
+            profileName: navigationProfiles.state.activeProfile?.name ?? "Profile", profiles: openProfiles,
+            liveEnabled:preferences.state.optionalAppFeatures.channels,
+            warning: serviceHealth.firstIssue != nil,
+            browseSettings: { enterSettings(shortcut:false) }) { id in
+            if id == "connections" { enterSettings(shortcut:true); return }
             heroRow = nil
             menuOpen = false
             selectedMenu = id
@@ -899,7 +956,10 @@ struct TelevisionRoot: View {
 
     private var page: some View {
         Group {
-        if model.snapshot.screen == "library", let libraryService {
+        if focus == "menu_connections", serviceHealth.firstIssue != nil {
+            TVSettingsPanel(initialSection:"",embedded:true,warningPreview:true)
+                .disabled(true).accessibilityHidden(true)
+        } else if model.snapshot.screen == "library", let libraryService {
             VStack(spacing: TVLayout.contentGap) {
                 libraryTabs
                 NavigationStack {
@@ -915,6 +975,11 @@ struct TelevisionRoot: View {
                 countryByGroup: model.snapshot.channelCountries ?? [:], selectedCountry: model.snapshot.selectedCountry,
                 selectedGroup: model.snapshot.selectedGroup,
                 selectedPlaylist: model.snapshot.selectedPlaylist, mode: model.snapshot.channelMode, busy: model.snapshot.busy,
+                editableGroups: model.snapshot.allGroups, hiddenGroups: Set(model.snapshot.hiddenGroups),
+                counts: model.snapshot.channelCounts ?? [:], adult: model.snapshot.showAdultChannels ?? false,
+                quality: model.snapshot.liveQuality ?? "ALL", events: model.snapshot.liveEvents ?? "active",
+                sort: model.snapshot.liveSort ?? "DEFAULT", loadingGuide: model.snapshot.guideLoading ?? false,
+                suspended: playback != nil || showPlaylist || showSettings || menuOpen,
                 guideRevision: model.snapshot.guideRevision ?? 0, guideStart: model.snapshot.guideStartMs, guideEnd: model.snapshot.guideEndMs,
                 error: model.snapshot.error, presenter: model.presenter, focus: $focus,
                 manage: { savedFocus = focus; settingsSection = "Channels"; showSettings = true },
@@ -925,7 +990,7 @@ struct TelevisionRoot: View {
             detailPage
         } else if model.snapshot.screen == "connections" {
             connectionsPage
-        } else if model.snapshot.screen == "library" && !pageFocusPreview {
+        } else if model.snapshot.screen == "library" {
             libraryBrowsePage
         } else {
             VStack(alignment: .leading, spacing: 24) {
@@ -1193,19 +1258,53 @@ struct TelevisionRoot: View {
     private var hasBrowseSideHero: Bool {
         catalogSideHero || (model.snapshot.screen == "library" && libraryService == nil && !pageFocusPreview)
     }
-    private var libraryHero: TVRow? {
-        model.snapshot.rows.first { $0.id == heroRow?.id } ?? model.snapshot.rows.first
+    private var visibleLibraryTitles: [TVRow] {
+        let term = libraryQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return model.snapshot.rows }
+        return model.snapshot.rows.filter { $0.title.localizedStandardContains(term) || $0.subtitle.localizedStandardContains(term) }
     }
     private var libraryBrowsePage: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        let rows = visibleLibraryTitles
+        let tab = "library_tab_" + libraryMode
+        let problem = model.decodingError ?? model.snapshot.error
+        return VStack(alignment: .leading, spacing: 18) {
             libraryTabs
-            HStack(alignment: .top, spacing: 32) {
-                TVLibraryBrowse(rows: model.snapshot.rows, busy: model.snapshot.busy,
-                    error: model.decodingError ?? model.snapshot.error, topFocus: "library_tab_" + libraryMode,
-                    focus: $focus, layout: libraryGrid, manage: { manageContinueWatching($0, prefix: "grid") }) { row in openPoster(row, id: "grid_" + row.id) }
-                TVBrowseHero(row: libraryHero, identifier: "library.sideHero").frame(width: 420)
-            }.padding(.horizontal, 32)
-        }.task(id: AppleViewModels.shared.nativeFeatures().owner()) { libraryGrid.restore() }
+            if librarySearch {
+                HStack {
+                    TVTextEntryControl(title: "Search", text: $libraryQuery, search: true, liveSearch: true)
+                        .focused($focus, equals: "library_query")
+                    Button("Clear search") { libraryQuery = ""; librarySearch = false; focus = "library_search" }
+                }.padding(.horizontal, 32)
+            }
+            if rows.isEmpty && !model.snapshot.busy && !libraryQuery.isEmpty && problem == nil {
+                Text("No matching titles").font(AppleTypography.title3).padding(48)
+                Spacer()
+            } else if pageFocusPreview && !rows.isEmpty {
+                ScrollView {
+                    if let problem { AppleUIText(problem) }
+                    TVFocusPreviewRows(rows: rows, focus: $focus, verticalMove: { id, direction in
+                        guard let i = rows.firstIndex(where: { id == "grid_" + $0.id }) else { return }
+                        if direction == .up { focus = i < 6 ? tab : "grid_" + rows[i-6].id }
+                        if direction == .down && i + 6 < rows.count { focus = "grid_" + rows[i+6].id }
+                    }) { row in openPoster(row, id: "grid_" + row.id) }
+                }.padding(.horizontal, 32)
+            } else {
+                if !pageFocusPreview, let current = rows.first(where: { $0.id == heroRow?.id }) ?? rows.first {
+                    TVLibraryBanner(row: current).frame(height: 228)
+                }
+                TVLibraryBrowse(rows: rows, busy: model.snapshot.busy, error: problem, topFocus: tab,
+                    focus: $focus, layout: libraryGrid, manage: { manageContinueWatching($0, prefix: "grid") },
+                    discover: {
+                        librarySearch = false; libraryQuery = ""; heroRow = nil
+                        selectedMenu = "search"; model.presenter.activate(destination: "search"); focus = "query"
+                    }) { row in openPoster(row, id: "grid_" + row.id) }
+                    .padding(.horizontal, 32)
+            }
+        }.task(id: AppleViewModels.shared.nativeFeatures().owner()) {
+            libraryGrid.restore()
+        }.onChange(of: preferences.state.personalDataUserId) { _, _ in
+            libraryQuery = ""; librarySearch = false; lastLibraryCard = nil
+        }
     }
     private func usesSpotlight(_ shelf: TVShelf) -> Bool {
         guard shelf.section != "CONTINUE_WATCHING", ["home", "movies", "shows"].contains(model.snapshot.screen), !shelf.items.isEmpty,
@@ -1228,8 +1327,9 @@ struct TelevisionRoot: View {
         }
     }
     private var connectionsPage: some View {
-        TVSettingsPanel(initialSection: "Profiles", embedded: true,
-            contentFocused: { menuOpen = false }, close: { openMenu() })
+        TVSettingsPanel(initialSection: directTests ? "Connection tests" : "", embedded: true,
+            contentFocused: { menuOpen = false }, close: { openMenu() }).id(settingsVisit)
+            .onAppear { restoreMenuPreviewFocus("connections") }
     }
     @ViewBuilder private var compactPageActions: some View {
             if model.snapshot.busy { ProgressView() }
@@ -1238,51 +1338,66 @@ struct TelevisionRoot: View {
                 .onMoveCommand { if $0 == .down && model.snapshot.screen == "yourshows" { focus = "shows_tab_upnext" } }
     }
     private var libraryTabs: some View {
-        VStack(alignment: .leading, spacing: TVLayout.rowGap) {
-        HStack(spacing: 16) {
-            ForEach(["watchlist", "calendar", "favorites", "continue", "history"], id: \.self) { key in
-                Button(LocalizedStringKey(["watchlist": "Watchlist", "calendar": "Calendar", "favorites": "Favorites", "continue": "Continue watching", "history": "History"][key]!)) {
-                    if key == "calendar" {
-                        selectedMenu = "yourshows"; calendar = true
-                        model.presenter.showsCalendar(enabled: true)
-                        model.presenter.activate(destination: "yourshows")
-                        focus = "shows_tab_calendar"
-                    } else {
-                        libraryService = nil; libraryMode = key; model.presenter.libraryTab(value: key)
-                    }
-                }.font(AppleTypography.body).buttonStyle(AppleAccessButtonStyle(tone: libraryService == nil && libraryMode == key ? .primary : .quiet))
-                    .focused($focus, equals: "library_tab_\(key)").accessibilityIdentifier("library.tab.\(key)")
-            }
-            Spacer(minLength: 16)
-            Button("Your shows") {
-                selectedMenu = "yourshows"; calendar = false
-                model.presenter.showsCalendar(enabled: false)
-                model.presenter.activate(destination: "yourshows"); focus = "shows_tab_upnext"
-            }
-            Button("Library tools") { savedFocus = focus; showLibraryTools = true }
-                .focused($focus, equals: "library_tools").accessibilityIdentifier("library.tools")
-            compactPageActions
-        }
         let services = TVLibraryService.configured(preferences.state)
-        HStack(spacing: TVLayout.rowGap) {
-            Button { savedFocus = focus; showDownloads = true } label: { Label("Downloads", systemImage: "arrow.down.circle") }
-                .buttonStyle(AppleAccessButtonStyle(tone: .secondary, compact: true))
-                .focused($focus, equals: "library_downloads").accessibilityIdentifier("library.downloads")
-            ForEach(services) { service in
-                Button { libraryService = service } label: { Label(service.rawValue, systemImage: "externaldrive") }
-                    .buttonStyle(AppleAccessButtonStyle(tone: libraryService == service ? .primary : .secondary, compact: true))
-                    .focused($focus, equals: "library_service_" + service.rawValue)
-                    .accessibilityIdentifier("library.service." + service.rawValue.lowercased())
+        return HStack(spacing: 10) {
+            ForEach(["watchlist", "continue", "favorites", "history"], id: \.self) { key in
+                Button(LocalizedStringKey(["watchlist": "Watchlist", "favorites": "Favorites", "continue": "Continue watching", "history": "History"][key]!)) {
+                    libraryService = nil; libraryMode = key; lastLibraryCard = nil
+                    model.presenter.libraryTab(value: key)
+                }.buttonStyle(TVSearchStyle(selected: libraryService == nil && libraryMode == key))
+                    .focused($focus, equals: "library_tab_\(key)").accessibilityIdentifier("library.tab.\(key)")
+                    .onMoveCommand { direction in
+                        if direction == .down && libraryService == nil && visibleLibraryTitles.isEmpty {
+                            if librarySearch { focus = "library_query" }
+                            else if !model.snapshot.busy && model.snapshot.error == nil && model.decodingError == nil { focus = "library_discover" }
+                        } else if direction == .down && libraryService == nil, let first = visibleLibraryTitles.first {
+                            focus = librarySearch ? "library_query" : visibleLibraryTitles.first(where: { "grid_" + $0.id == lastLibraryCard }).map { "grid_" + $0.id } ?? "grid_" + first.id
+                        } else if direction == .up { openMenu() }
+                    }
             }
-            Spacer()
-            if !pageFocusPreview && libraryService == nil {
-                ApplePosterGridControl(layout: libraryGrid, focusBinding: $focus)
+            Button("Your shows") { showLibrarySchedule(false) }
+                .focused($focus, equals: "library_shows")
+            Button { showLibrarySchedule(true) } label: { Image(systemName: "calendar") }
+                .accessibilityLabel("Calendar").focused($focus, equals: "library_tab_calendar")
+                .accessibilityIdentifier("library.tab.calendar")
+            Spacer(minLength: 4)
+            if !services.isEmpty {
+                Menu {
+                    ForEach(services) { service in
+                        Button(service.rawValue) { libraryService = service }
+                            .accessibilityIdentifier("library.service." + service.rawValue.lowercased())
+                    }
+                } label: {
+                    if let libraryService { Label(libraryService.rawValue, systemImage: "externaldrive") }
+                    else { Image(systemName: "externaldrive") }
+                }.accessibilityLabel("Media servers").focused($focus, equals: "library_server")
             }
-        }
-        }.padding(.horizontal, 32)
-            .onChange(of: TVLibraryService.configured(preferences.state)) { _, available in
+            if libraryService == nil {
+                Button {
+                    librarySearch.toggle()
+                    if librarySearch { DispatchQueue.main.async { focus = "library_query" } }
+                    else { libraryQuery = "" }
+                } label: { Label("Search", systemImage: "magnifyingglass") }
+                    .focused($focus, equals: "library_search").accessibilityIdentifier("library.search")
+                if !pageFocusPreview && !model.snapshot.rows.isEmpty {
+                    ApplePosterGridControl(layout: libraryGrid, focusBinding: $focus)
+                }
+                compactPageActions
+            }
+            Button { savedFocus = focus; showLibraryTools = true } label: { Label("More", systemImage: "ellipsis") }
+                .focused($focus, equals: "library_tools").accessibilityIdentifier("library.tools")
+        }.buttonStyle(TVSearchStyle()).focusSection()
+            .padding(.horizontal, 32).padding(.bottom, 6)
+            .overlay(alignment: .bottom) { Divider() }
+            .onChange(of: services) { _, available in
                 if let libraryService, !available.contains(libraryService) { self.libraryService = nil }
             }
+    }
+    private func showLibrarySchedule(_ showCalendar: Bool) {
+        selectedMenu = "yourshows"; calendar = showCalendar
+        model.presenter.showsCalendar(enabled: showCalendar)
+        model.presenter.activate(destination: "yourshows")
+        focus = showCalendar ? "shows_tab_calendar" : "shows_tab_upnext"
     }
     private var showsTabs: some View {
         HStack(spacing: 16) {
@@ -1300,17 +1415,132 @@ struct TelevisionRoot: View {
         }.padding(.horizontal, 32)
             .onMoveCommand { if $0 == .up { focus = "refresh" } }
     }
+    private var searchOwner: String { AppleViewModels.shared.nativeFeatures().owner() }
+    private var matchingSearchRows: [TVRow] {
+        let minimum = Int(voteMinimum) ?? 0
+        return model.snapshot.rows.filter { row in
+            if minimum > 0 && (row.imdbVotes ?? 0)<minimum { return false }
+            if availability.isEmpty && languageFilter.isEmpty { return true }
+            let codes = libraryResults[searchOwner + ":" + row.id] ?? []
+            return (availability.isEmpty || (availability == "library" ? !codes.isEmpty : codes.contains(availability))) &&
+                (languageFilter.isEmpty || codes.contains(languageFilter))
+        }
+    }
+    private var libraryRequest: String {
+        if availability.isEmpty && languageFilter.isEmpty { return "" }
+        return [searchOwner,query,availability,languageFilter,model.snapshot.rows.map(\.id).joined(separator:";")].joined(separator:"|")
+    }
+    private func refreshLibraryMatches() async {
+        let request=libraryRequest
+        if libraryOwner != searchOwner {
+            libraryOwner=searchOwner
+            libraryResults=[:]
+            checkedAudio=[]
+        }
+        guard !request.isEmpty else { checkingLibrary=false; return }
+        let owner=searchOwner
+        checkingLibrary=true
+        defer { if !Task.isCancelled { checkingLibrary=false } }
+        let audio = !languageFilter.isEmpty
+        for row in model.snapshot.rows where ["movie","tv"].contains(row.mediaType) {
+            guard !Task.isCancelled, owner == searchOwner else { return }
+            let key=owner + ":" + row.id
+            if libraryResults[key] != nil && (!audio || checkedAudio.contains(key)) { continue }
+            let result = try? await model.presenter.searchLibrary(id: row.targetId, type: row.mediaType, owner: owner, audio: audio)
+            guard !Task.isCancelled, owner == searchOwner else { return }
+            libraryResults[key]=(result ?? "").split(separator:"|").map(String.init)
+            if audio { checkedAudio.insert(key) }
+        }
+    }
+    private var hasSearchFilters: Bool {
+        ![searchGenre,minimumRating,yearFrom,yearTo,searchRuntime,voteMinimum,availability,languageFilter].allSatisfy(\.isEmpty)
+    }
+    private func applySearch() {
+        let floor = max(voteMinimum.isEmpty ? Float(0) : 0.1,Float(minimumRating) ?? 0)
+        model.presenter.tvFilters(type:searchType,rating:min(10,floor),from:Int32(yearFrom) ?? 0,to:Int32(yearTo) ?? 0,
+            sort:searchOrder,genres:searchGenre,runtime:searchRuntime)
+    }
+    private func resetSearch() {
+        searchGenre="";minimumRating="";yearFrom="";yearTo="";searchRuntime="";voteMinimum="";availability="";languageFilter=""
+        searchOrder="RELEVANCE";searchType="";applySearch()
+    }
+    private var suggestions: [String] {
+        let needle=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !needle.isEmpty else { return Array(recentQueries.prefix(4)) }
+        var seen=Set([needle.lowercased()])
+        let saved=recentQueries.filter { $0.localizedCaseInsensitiveContains(needle) }
+        let ranked = saved + model.snapshot.rows.prefix(8).map(\.title)
+        return Array(ranked.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }.prefix(4))
+    }
+    private func runSearch(_ value:String) {
+        query=value;updateSearchQuery(value);rememberSearch();model.presenter.submitSearch()
+    }
+    private func drawer(_ title:String) {
+        savedFocus=focus;searchTool=title;showSearchFilters=true
+    }
+    private var searchTools: some View {
+        HStack(spacing: 10) {
+            TVTextEntryControl(title:"Search movies and shows",text:$query,search:true,liveSearch:true) { runSearch($0) }
+                .frame(minWidth:330,maxWidth:530).focused($focus,equals:"query").accessibilityIdentifier("search.query")
+                .onChange(of:query) { _, value in updateSearchQuery(value) }
+            if !query.isEmpty {
+                Button { query="";focus="query" } label:{ Image(systemName:"xmark") }
+                    .accessibilityLabel("Clear search").focused($focus,equals:"search_clear")
+            }
+            ForEach(["","movie","tv"],id:\.self) { type in
+                Button(LocalizedStringKey(type.isEmpty ? "All" : type=="movie" ? "Movies" : "Shows")) {
+                    if searchType != type { searchType=type;searchGenre="";if type=="tv" {languageFilter=""};applySearch() }
+                }.buttonStyle(TVSearchStyle(selected:searchType==type))
+                    .focused($focus,equals:"search_type_"+type)
+                    .accessibilityIdentifier("search.type."+(type.isEmpty ? "all":type))
+            }
+            Divider().frame(height:34)
+            Button {drawer("Filters")} label:{Label("Filters",systemImage:"slider.horizontal.3")}
+                .buttonStyle(TVSearchStyle(selected:hasSearchFilters)).focused($focus,equals:"search_filters")
+                .accessibilityIdentifier("search.filters.open")
+            Button {drawer("View")} label:{Label("View",systemImage:"square.grid.2x2")}
+                .focused($focus,equals:"search_view")
+            if !recentQueries.isEmpty {
+                Button { drawer("Recent searches") } label:{Image(systemName:"clock.arrow.circlepath")}
+                    .focused($focus,equals:"search_recent").accessibilityLabel("Recent searches")
+            }
+            Button {model.presenter.setAiSearchEnabled(enabled: !model.snapshot.aiSearchEnabled)} label:{Label("AI",systemImage:"sparkles")}
+                .buttonStyle(TVSearchStyle(selected:model.snapshot.aiSearchEnabled)).focused($focus,equals:"search_ai")
+                .accessibilityIdentifier("search.ai.toggle")
+            if model.snapshot.aiSearchEnabled {
+                Button("Search") {runSearch(query)}.disabled(query.isEmpty || model.snapshot.busy)
+                    .focused($focus,equals:"search_submit").accessibilityIdentifier("search.ai.submit")
+            }
+            Spacer(minLength:0)
+        }.buttonStyle(TVSearchStyle()).focusSection()
+    }
+    private var searchInfo: some View {
+        HStack(spacing:20) {
+            if model.snapshot.busy || checkingLibrary { ProgressView().scaleEffect(0.65).frame(width:38) }
+            AppleUIText("\(matchingSearchRows.count) results").accessibilityIdentifier("search.results.count")
+            if checkingLibrary { Text("Checking libraries…").foregroundStyle(.secondary) }
+            else if focus=="query" || focus?.hasPrefix("suggest_")==true {
+                ForEach(suggestions,id:\.self) { value in
+                    Button { runSearch(value);focus="query" } label:{Text(verbatim:value).frame(maxWidth:310)}
+                        .buttonStyle(TVSearchStyle()).focused($focus,equals:"suggest_"+value)
+                }
+            } else {
+                Text(LocalizedStringKey(sortChoices.first { $0.id==searchOrder }?.label ?? "Best match")).foregroundStyle(.secondary)
+                if !availability.isEmpty { Text(availability=="library" ? "In my library" : availability) }
+                if !languageFilter.isEmpty { Text("Plex audio · \(languageFilter.uppercased())") }
+            }
+            Spacer()
+        }.font(.system(size:24,weight:.medium)).frame(height:56)
+    }
     private func updateSearchQuery(_ value: String) {
         model.presenter.query(value: value)
         if !initializedSearchOrder && value.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 {
             initializedSearchOrder = true
-            // Optional rating services enrich after first paint. Explicit IMDb
-            // sorting still waits for verified scores to keep its order correct.
-            model.presenter.searchFilterWithGenres(type: searchType, rating: min(10, max(0, Float(minimumRating) ?? 0)), from: Int32(yearFrom) ?? 0, to: Int32(yearTo) ?? 0, sort: searchOrder, genres: searchGenre)
+            applySearch()
         }
     }
     private var searchResultSections: [TVSearchResultSection] {
-        let rows = model.snapshot.rows
+        let rows = matchingSearchRows
         guard searchType.isEmpty, query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 else {
             return [TVSearchResultSection(id: "all", title: nil, rows: rows)]
         }
@@ -1324,50 +1554,17 @@ struct TelevisionRoot: View {
         let sections = searchResultSections
         let lastResultID = sections.last?.rows.last?.id
         return Group {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 16) {
-                    TVTextEntryControl(title: "Search movies and shows", text: $query, search: true) { value in
-                            updateSearchQuery(value); rememberSearch(); model.presenter.submitSearch()
-                        }
-                        .focused($focus, equals: "query").accessibilityIdentifier("search.query")
-                        .onChange(of: query) { _, value in updateSearchQuery(value) }
-                    Button { model.presenter.setAiSearchEnabled(enabled: !model.snapshot.aiSearchEnabled) } label: {
-                        HStack(spacing: 8) { Image(systemName: "sparkles"); Text("AI"); AppleUIText(model.snapshot.aiSearchEnabled ? "On" : "Off") }
-                    }.font(AppleTypography.body).fixedSize().focused($focus, equals: "search_ai")
-                        .buttonStyle(AppleAccessButtonStyle(tone: model.snapshot.aiSearchEnabled ? .primary : .quiet))
-                        .accessibilityIdentifier("search.ai.toggle")
-                    Button("Search") { rememberSearch(); model.presenter.submitSearch() }
-                        .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.snapshot.busy)
-                        .focused($focus, equals: "search_submit").accessibilityIdentifier("search.ai.submit")
-                }
-                HStack(spacing: 16) {
-                    ForEach(["", "movie", "tv"], id: \.self) { type in
-                        Button(LocalizedStringKey(type.isEmpty ? "All" : type == "movie" ? "Movies" : "TV shows")) {
-                            searchType = type
-                            model.presenter.searchFilterWithGenres(type: type, rating: min(10, max(0, Float(minimumRating) ?? 0)), from: Int32(yearFrom) ?? 0, to: Int32(yearTo) ?? 0, sort: searchOrder, genres: searchGenre)
-                        }.buttonStyle(AppleAccessButtonStyle(tone: searchType == type ? .primary : .quiet))
-                            .focused($focus, equals: "search_type_\(type)").accessibilityIdentifier("search.type.\(type.isEmpty ? "all" : type)")
+            VStack(alignment:.leading,spacing:4) {
+                searchTools
+                searchInfo
+                if let error = model.decodingError ?? model.snapshot.error {
+                    HStack {
+                        AppleUIText(error).font(AppleTypography.body).foregroundStyle(.secondary)
+                        Button("Try again") { model.presenter.retrySearch() }.buttonStyle(TVSearchStyle())
                     }
-                    Button("Filters") { savedFocus = focus; showSearchFilters = true }
-                        .focused($focus, equals: "search_filters").accessibilityIdentifier("search.filters.open")
-                    if !focusPreview.enabled("page:search") { ApplePosterGridControl(layout: searchGrid, focusBinding: $focus) }
-                    if !recentQueries.isEmpty {
-                        TVChoicePicker(title: "Recent searches", identifier: "search.recent",
-                            selection: $query, options: recentQueries.map { TVChoiceOption(id: $0, label: $0) },
-                            icon: "clock.arrow.circlepath", focusBinding: $focus,
-                            clearSelectionHistory: {
-                                UserDefaults.standard.removeObject(forKey: "tv_search_\(AppleViewModels.shared.nativeFeatures().owner())")
-                                historyRevision += 1
-                            })
-                    }
-                    Spacer()
-                    if model.snapshot.busy { ProgressView() }
-                    AppleUIText("\(model.snapshot.rows.count) results").font(AppleTypography.body).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("search.results.count")
                 }
-                if let error = model.decodingError ?? model.snapshot.error { AppleUIText(error).font(AppleTypography.body).foregroundStyle(.secondary) }
                 HStack(alignment: .top, spacing: 32) {
-                    if focusPreview.enabled("page:search") && !model.snapshot.rows.isEmpty {
+                    if focusPreview.enabled("page:search") && !matchingSearchRows.isEmpty {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 16) {
                                 ForEach(sections) { section in
@@ -1381,8 +1578,8 @@ struct TelevisionRoot: View {
                         }.accessibilityIdentifier("search.results")
                     } else {
                         searchResultGrid(sections, lastResultID: lastResultID)
-                        if let selected = heroRow.flatMap({ selected in model.snapshot.rows.first { $0.id == selected.id } }) ?? sections.first?.rows.first {
-                            TVSearchPreview(row: selected, focusBinding: $focus) { actor in
+                        if let selected = heroRow.flatMap({ selected in matchingSearchRows.first { $0.id == selected.id } }) ?? sections.first?.rows.first {
+                            TVSearchPreview(row: selected, focusBinding: $focus, active: !menuOpen && !showSearchFilters && personID==nil && playback==nil) { actor in
                                 savedFocus = "search_cast_\(actor.id)"; personID = String(actor.id)
                             }
                         }
@@ -1390,23 +1587,36 @@ struct TelevisionRoot: View {
                 }.frame(maxHeight: .infinity)
             }.padding(.horizontal, 32)
                 .accessibilityElement(children: .contain).accessibilityIdentifier("search.page")
-        }.task(id: AppleViewModels.shared.nativeFeatures().owner()) { searchGrid.restore() }
+        }.task(id:searchOwner) {
+            searchGrid.restore()
+        }.task(id:libraryRequest) { await refreshLibraryMatches() }
+        .onChange(of:query) { _,_ in libraryResults=[:];checkedAudio=[] }
+
     }
     private func searchResultGrid(_ sections: [TVSearchResultSection], lastResultID: String?) -> some View {
         GeometryReader { geometry in
             // Reserve two complete rows, including headings and enlarged focused posters.
             let headingSpace: CGFloat = sections.first?.title == nil ? 0 : CGFloat(min(sections.count, 2)) * 36
             let twoRowWidth = max(1, ((geometry.size.height - 88 - 16 - headingSpace) / 2 - 72) * preferences.cardAspect / 1.12)
-            let automaticColumns = max(1, Int(ceil((geometry.size.width - 64 + 22) / (twoRowWidth + 22))))
+            let automaticColumns = 6
             let columns = searchGrid.count == 0 ? automaticColumns : searchGrid.count
             let cellWidth = max(1, (geometry.size.width - 64 - CGFloat(columns - 1) * 22) / CGFloat(columns))
             let cardWidth = min(cellWidth, searchGrid.count == 0 ? twoRowWidth : max(1, (geometry.size.height - 170) * preferences.cardAspect / 1.12))
             ScrollViewReader { resultScroll in
                 ScrollView {
-                    if model.snapshot.rows.isEmpty && !model.snapshot.busy {
+                    if matchingSearchRows.isEmpty && !model.snapshot.busy && !checkingLibrary &&
+                        model.snapshot.error == nil && model.decodingError == nil {
                         VStack(alignment: .leading, spacing: 16) {
                             AppleUIText(query.isEmpty ? "Find your next watch" : "No results").font(AppleTypography.title2)
+                            if hasSearchFilters { Button("Reset filters",action:resetSearch).buttonStyle(TVSearchStyle()) }
+                            if !model.snapshot.rows.isEmpty { Button("Load more",action:{model.presenter.loadMore()}).buttonStyle(TVSearchStyle()) }
                             AppleUIText(query.isEmpty ? "Enter a title or choose a recent search." : "Try another title or change the filters.").font(AppleTypography.body).foregroundStyle(.secondary)
+                            if !query.isEmpty && !hasSearchFilters {
+                                Button("Content sources") {
+                                    savedFocus=focus
+                                    openConnectionSettings("Content sources")
+                                }.buttonStyle(TVSearchStyle()).focused($focus,equals:"search_sources")
+                            }
                         }.frame(maxWidth: .infinity, alignment: .leading).padding(32)
                     } else {
                         LazyVStack(alignment: .leading, spacing: 8) {
@@ -1996,12 +2206,12 @@ struct TelevisionRoot: View {
     private var catalogShelves: [TVShelf] {
         let shelves = sourceCatalogShelves
         let screen = model.snapshot.screen
-        if let lead = resumeRow {
+        if resumeRow != nil {
             return shelves.compactMap { shelf -> TVShelf? in
                 if shelf.section == "HERO" { return nil }
                 guard shelf.section == "CONTINUE_WATCHING" else { return shelf }
-                let rest = shelf.items.filter { $0.id != lead.id }
-                return rest.isEmpty ? nil : TVShelf(id: shelf.id, title: "Up Next", items: rest,
+                // The carousel rotates away. Keep the resume title directly accessible in this row.
+                return TVShelf(id: shelf.id, title: "Up Next", items: shelf.items,
                     section: shelf.section, emptyMessage: shelf.emptyMessage, presetId: shelf.presetId)
             }
         }
@@ -2274,21 +2484,65 @@ struct TelevisionRoot: View {
     private func applySources() { model.presenter.sortSources(mode: sourceSort, quality: sourceQuality, cached: cachedOnly) }
     private var recentQueries: [String] { let _ = historyRevision; return Array((UserDefaults.standard.stringArray(forKey: "tv_search_\(AppleViewModels.shared.nativeFeatures().owner())") ?? []).prefix(12)) }
     private func rememberSearch() { let text = query.trimmingCharacters(in: .whitespacesAndNewlines); if !text.isEmpty { UserDefaults.standard.set(Array(([text] + recentQueries.filter { $0 != text }).prefix(12)), forKey: "tv_search_\(AppleViewModels.shared.nativeFeatures().owner())"); historyRevision += 1 } }
-    private var searchFilters: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            HStack { Text("Search filters").font(AppleTypography.title2); Spacer(); Button("Close") { showSearchFilters = false }.accessibilityIdentifier("search.filters.close") }
-            TVChoicePicker(title: "Content", identifier: "search.filters.type", selection: $searchType,
-                options: [TVChoiceOption(id: "", label: "All"), TVChoiceOption(id: "movie", label: "Movies"), TVChoiceOption(id: "tv", label: "TV shows")], settingsRow: true)
-            TVChoicePicker(title: "Order", identifier: "search.filters.order", selection: $searchOrder,
-                options: [TVChoiceOption(id: "IMDB_SCORE_DESC", label: "Highest IMDb rating"), TVChoiceOption(id: "POPULARITY_DESC", label: "Popular"), TVChoiceOption(id: "VOTE_AVERAGE_DESC", label: "Highest TMDB rating"), TVChoiceOption(id: "RELEASE_DATE_DESC", label: "Newest")], settingsRow: true)
-            TVChoicePicker(title: "Genre", identifier: "search.filters.genre", selection: $searchGenre,
-                options: [TVChoiceOption(id: "", label: "All genres")] + AppleViewModels.shared.nativeFeatures().searchGenres(type: searchType).map { TVChoiceOption(id: String($0.id), label: $0.name) }, settingsRow: true)
-            TVSettingsField("Minimum IMDb rating (0–10)", text: $minimumRating)
-            HStack(spacing: 24) { TVSettingsField("From year", text: $yearFrom); TVSettingsField("To year", text: $yearTo) }
-            HStack(spacing: 24) {
-                Button("Apply") { model.presenter.searchFilterWithGenres(type: searchType, rating: min(10, max(0, Float(minimumRating) ?? 0)), from: Int32(yearFrom) ?? 0, to: Int32(yearTo) ?? 0, sort: searchOrder, genres: searchGenre); showSearchFilters = false }
-                Button("Reset filters") { searchType = ""; searchGenre = ""; minimumRating = ""; yearFrom = ""; yearTo = ""; searchOrder = "POPULARITY_DESC" }
-            }
-        }.padding(TVLayout.panelInset).frame(width: 1100).modifier(AppleGlassSurface(radius: 28, interactive: false)).buttonStyle(TVSettingsButtonStyle())
+    private var sortChoices:[TVChoiceOption] {
+        [("RELEVANCE","Best match"),("IMDB_SCORE_DESC","Highest IMDb rating"),("POPULARITY_DESC","Popular"),
+         ("VOTE_AVERAGE_DESC","Highest TMDB rating"),("RELEASE_DATE_DESC","Newest"),("RELEASE_DATE_ASC","Oldest"),
+         ("VOTE_COUNT_DESC","Most votes")].map { TVChoiceOption(id:$0.0,label:$0.1) }
     }
+    private var searchFacets: [TVSearchFacet] {
+        func options(_ pairs:[(String,String)]) -> [TVChoiceOption] { pairs.map { TVChoiceOption(id:$0.0,label:$0.1) } }
+        if searchTool=="View" {
+            var items=[TVSearchFacet("columns","Posters per row",String(searchGrid.count),options([("0","Automatic")]+(2...12).map { (String($0),String($0)) }))]
+            if !focusPreview.global { items.insert(TVSearchFacet("layout","Layout",focusPreview.enabled("page:search") ? "preview" : "grid",
+                options([("grid","Grid"),("preview","Focus preview")])),at:0) }
+            return items
+        }
+        if searchTool=="Recent searches" {
+            return recentQueries.enumerated().map { TVSearchFacet("history."+String($0.offset),$0.element,"") } + [TVSearchFacet("reset","Clear history","")]
+        }
+        let genres=AppleViewModels.shared.nativeFeatures().searchGenres(type:searchType).map { TVChoiceOption(id:String($0.id),label:$0.name) }
+        let years=options([("","Any year")]+(1870...(Calendar.current.component(.year,from:Date())+6)).reversed().map { (String($0),String($0)) })
+        let ratings=options([("","Any rating")]+(1...20).reversed().map { (String(Double($0)/2),String(Double($0)/2)+"+") })
+        let audio = ["en","de","fr","es","it","pt","tr","ja","ko","nl","pl","ru","ar","hi","zh"].map { TVChoiceOption(id:$0,label:Locale.current.localizedString(forLanguageCode:$0) ?? $0) }
+        var facets=[TVSearchFacet("genre","Genre",searchGenre,options([("","All genres")])+genres),
+            TVSearchFacet("from","From year",yearFrom,years),TVSearchFacet("to","To year",yearTo,years),
+            TVSearchFacet("rating","IMDb rating",minimumRating,ratings),
+            TVSearchFacet("order","Sort by",searchOrder,sortChoices),
+            TVSearchFacet("votes","IMDb votes",voteMinimum,options([("","Any number"),("100","100+"),("1000","1,000+"),("10000","10,000+"),("100000","100,000+")])),
+            TVSearchFacet("length","Runtime",searchRuntime,options([("","Any length"),("SHORT","Under 90 min"),("STANDARD","90–150 min"),("LONG","Over 150 min")])),
+            TVSearchFacet("source","Availability",availability,options([("","All sources"),("library","In my library"),("Plex","Plex"),("Jellyfin","Jellyfin"),("Emby","Emby")]))]
+        if searchType != "tv" && ["","library","Plex"].contains(availability) {
+            facets.append(TVSearchFacet("audio","Plex movie audio",languageFilter,options([("","Any language")])+audio))
+        }
+        return facets + [TVSearchFacet("reset","Reset filters","")]
+    }
+    private func changeFacet(_ key:String,_ value:String) {
+        if searchTool=="Recent searches" {
+            if key=="reset" {
+                UserDefaults.standard.removeObject(forKey:"tv_search_"+searchOwner);historyRevision += 1;savedFocus="query"
+            } else if let item=searchFacets.first(where:{$0.id==key}) { runSearch(item.name) }
+            showSearchFilters=false;return
+        }
+        switch key {
+        case "columns": searchGrid.select(Int(value) ?? 0);return
+        case "layout":focusPreview.set("page:search",value=="preview");return
+        case "genre":searchGenre=value
+        case "from":yearFrom=value;if !yearTo.isEmpty && value>yearTo {yearTo=value}
+        case "to":yearTo=value;if !value.isEmpty && value<yearFrom {yearFrom=value}
+        case "rating":minimumRating=value
+        case "order":searchOrder=value
+        case "votes":voteMinimum=value
+        case "length":searchRuntime=value
+        case "source":availability=value;if ["Emby","Jellyfin"].contains(value) { languageFilter="" };return
+        case "audio":languageFilter=value;return
+        default:resetSearch();return
+        }
+        applySearch()
+    }
+    private var searchFilters: some View {
+        let scope = searchType.isEmpty ? "All" : searchType=="movie" ? "Movies" : "Shows"
+        return TVSearchDrawer(title:searchTool,context:[query,scope].filter { !$0.isEmpty }.joined(separator:"  /  "),
+            facets:searchFacets,select:changeFacet,close:{showSearchFilters=false})
+    }
+
 }

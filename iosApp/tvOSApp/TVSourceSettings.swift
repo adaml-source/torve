@@ -72,16 +72,62 @@ struct TVPlaylistSetup: View {
 }
 
 @MainActor final class TVProviderHealthStore: ObservableObject {
+    static let shared = TVProviderHealthStore()
+    @Published private(set) var checking = Set<String>()
+    private var checkingCollector: Closeable?
+    var running: Bool { !checking.isEmpty }
+    func warning(_ item:ProviderHealthEntry) -> Bool { item.status == .red || item.status == .yellow }
+    var issues:[ProviderHealthEntry] { entries.filter(warning).sorted { $0.status == .red && $1.status != .red } }
+    var firstIssue:ProviderHealthEntry? { issues.first }
+    var visible:[ProviderHealthEntry] { issues + entries.filter { !warning($0) && $0.status != .unconfigured } }
+    var unused:[ProviderHealthEntry] { entries.filter { $0.status == .unconfigured } }
+    func detail(_ item:ProviderHealthEntry) -> String {
+        if checking.contains(item.providerKey) { return "Checking…" }
+        switch item.status {
+        case .red: return "Connection failed"
+        case .yellow: return "Needs attention"
+        case .green: return "Available"
+        case .unconfigured: return "Not set up"
+        default: return "Not checked"
+        }
+    }
+    func destination(_ item:ProviderHealthEntry) -> String {
+        let key = item.providerKey.lowercased()
+        if key.hasPrefix("automation:") { return "Library downloads & *Arr" }
+        if key.contains("nzbdav") { return "NzbDAV" }
+        switch item.category.name {
+        case "IPTV": return "Channels"
+        case "EPG": return "Programme guide"
+        case "DEBRID": return "Connections"
+        case "TRAKT": return "Trakt"
+        case "SIMKL": return "SIMKL"
+        case "PLAYBACK": return "Playback"
+        case "REQUEST_MANAGER": return "Seerr"
+        case "USENET_PROVIDER","USENET_INDEXER","DOWNLOAD_CLIENT": return "Usenet"
+        case "PLEX_JELLYFIN":
+            switch key {
+            case "library:plex": return "Plex"
+            case "library:jellyfin": return "Jellyfin"
+            case "library:emby": return "Emby"
+            default: return "Media servers"
+            }
+        default: return "Content sources"
+        }
+    }
+
     let coordinator = AppleViewModels.shared.resolve(name: "ProviderHealthCoordinator") as! ProviderHealthCoordinator
     @Published var entries: [ProviderHealthEntry] = []
     private var collector: Closeable?
     init() {
+        checkingCollector = FlowCollectorHelper.shared.collect(flow: coordinator.checking) { [weak self] value in
+            Task { @MainActor in self?.checking = value as? Set<String> ?? [] }
+        }
         entries = coordinator.entries.value as? [ProviderHealthEntry] ?? []
         collector = FlowCollectorHelper.shared.collect(flow: coordinator.entries) { [weak self] value in
             Task { @MainActor in self?.entries = value as? [ProviderHealthEntry] ?? [] }
         }
     }
-    deinit { collector?.close() }
+    deinit { collector?.close(); checkingCollector?.close() }
 }
 
 struct TVPandaSettings: View {
@@ -221,7 +267,7 @@ struct TVNzbdavSettings: View {
             TVSettingsGroup("Server connection") {
             TVSettingsField("Server URL", text: Binding(get: { state.baseUrl }, set: { store.updateBaseUrl($0) }))
             TVSettingsField("API key", text: Binding(get: { state.apiKey }, set: { store.updateApiKey($0) }), secure: true)
-            Toggle("Enable NzbDAV", isOn: Binding(get: { state.enabled }, set: { store.setEnabled($0) }))
+            Toggle(state.status is NzbdavStatusConnected ? "Enable NzbDAV" : "Enable after setup", isOn: Binding(get: { state.enabled }, set: { store.setEnabled($0) }))
             HStack(spacing: 24) {
                 Button(state.isTesting ? "Testing…" : "Test connection") { store.test() }
                 Button(state.isSaving ? "Saving…" : "Save") { store.save() }
@@ -231,12 +277,13 @@ struct TVNzbdavSettings: View {
             else if state.status is NzbdavStatusConnectionFailed { Label("Could not reach NzbDAV. Check the server address and credentials.", systemImage: "exclamationmark.circle") }
             else { Text("Not configured").foregroundStyle(.secondary) }
             if let result = state.lastTestResult {
-                if result is NzbdavTestResultOk || result is NzbdavTestResultSaved { Text("Connection verified").foregroundStyle(.secondary) }
+                if result is NzbdavTestResultSaved { Text("Connection saved").foregroundStyle(.secondary) }
+                else if result is NzbdavTestResultOk { Text("Connection verified").foregroundStyle(.secondary) }
                 else if result is NzbdavTestResultRemoved { Text("Connection removed").foregroundStyle(.secondary) }
                 else if result is NzbdavTestResultMissingFields { Text("Enter the server address and API key.").foregroundStyle(.secondary) }
                 else { Text("The connection needs attention. Check your settings and try again.").foregroundStyle(.secondary) }
             }
-            if !(state.status is NzbdavStatusNotConfigured) { Button("Remove connection", role: .destructive) { remove = true }.disabled(busy) }
+            if state.status is NzbdavStatusConnected { Button("Remove connection", role: .destructive) { remove = true }.disabled(busy) }
             }
         }.appleConfirmationDialog("Remove NzbDAV connection?", isPresented: $remove) {
             Button("Remove", role: .destructive) { store.remove() }; Button("Cancel", role: .cancel) {}

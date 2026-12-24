@@ -16,6 +16,7 @@ struct SyncAccountState: Equatable {
     var devices: [SyncDeviceDto] = []
     var pairingCode: SyncPairingCodeResponse? = nil
     var pairingStatus: String? = nil
+    var claimingTVCode = false
     var wsStatus: String = "local-only"
     var recentEvents: [String] = []
     var error: String? = nil
@@ -29,6 +30,7 @@ struct SyncAccountState: Equatable {
         lhs.error == rhs.error &&
         lhs.pairingCode?.code == rhs.pairingCode?.code &&
         lhs.pairingStatus == rhs.pairingStatus &&
+        lhs.claimingTVCode == rhs.claimingTVCode &&
         lhs.wsStatus == rhs.wsStatus &&
         lhs.profileName == rhs.profileName
     }
@@ -263,25 +265,37 @@ final class iOSSyncCoordinator: ObservableObject {
 
     // MARK: - Pairing
 
-    func claimPairingCode(_ code: String) {
-        let value = normalizePairingCode(code)
-        guard state.isAuthenticated, value.count == 6 else { state.error = "Sign in and enter the TV's six-character code."; return }
-        let generation = accountGeneration
-        Task { do {
-            let status = try await features.claimPair(code: value, signIn: false)
-            await MainActor.run { guard generation == accountGeneration else { return }; state.pairingStatus = "Pairing: \(status)" }
-            await loadDevices()
-        } catch { await MainActor.run { guard generation == accountGeneration else { return }; state.error = "Could not pair this device. Check that the code is current and your account supports pairing." } } }
+    @MainActor func clearTVCodeFeedback() {
+        state.pairingStatus = nil
+        state.error = nil
     }
-    func signInTV(_ code: String) {
+    @MainActor func claimPairingCode(_ code: String) { claimTVCode(code, signIn: false) }
+    @MainActor func signInTV(_ code: String) { claimTVCode(code, signIn: true) }
+    @MainActor private func claimTVCode(_ code: String, signIn: Bool) {
+        guard !state.claimingTVCode else { return }
+        clearTVCodeFeedback()
         let value = normalizePairingCode(code)
         guard state.isAuthenticated, value.count == 6 else { state.error = "Sign in and enter the TV's six-character code."; return }
         let generation = accountGeneration
-        Task { do {
-            _ = try await features.claimPair(code: value, signIn: true)
-            await MainActor.run { guard generation == accountGeneration else { return }; state.pairingStatus = "TV signed in." }
-            guard generation == accountGeneration else { return }; await loadDevices()
-        } catch { await MainActor.run { guard generation == accountGeneration else { return }; state.error = "Could not sign in the TV. Check the code and your device limit." } } }
+        state.claimingTVCode = true
+        Task {
+            guard generation == accountGeneration else { return }
+            defer { if generation == accountGeneration { state.claimingTVCode = false } }
+            do {
+                let status = try await features.claimPair(code: value, signIn: signIn)
+                guard generation == accountGeneration else { return }
+                if signIn && status != "claimed" {
+                    state.error = "Could not sign in the TV. Check the code and your device limit."
+                    return
+                }
+                state.pairingStatus = signIn ? "TV signed in." : "Pairing: \(status)"
+                await loadDevices()
+            } catch {
+                guard generation == accountGeneration else { return }
+                state.error = signIn ? "Could not sign in the TV. Check the code and your device limit."
+                    : "Could not pair this device. Check that the code is current and your account supports pairing."
+            }
+        }
     }
 
     func clearError() {

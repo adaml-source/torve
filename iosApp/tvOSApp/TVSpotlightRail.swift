@@ -172,7 +172,7 @@ struct TVSpotlightRail: View {
                     .accessibilityLabel("Playback position")
             }
             if focused, row.id == trailer.rowID, let player = trailer.player, !trailer.expanded {
-                TVPreviewSurface(player: player).frame(width: width, height: height)
+                TVTrailerSurface(player: player).frame(width: width, height: height)
                     .background(.black).opacity(trailer.ready ? 1 : 0).allowsHitTesting(false)
                     .animation(reduceMotion ? nil : .easeIn(duration: 0.25), value: trailer.ready)
                     .accessibilityIdentifier("spotlight.trailer")
@@ -337,7 +337,7 @@ private struct TVSpotlightButtonStyle: ButtonStyle {
     }
 }
 
-private struct TVPreviewSurface: UIViewRepresentable {
+struct TVTrailerSurface: UIViewRepresentable {
     final class Surface: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
     }

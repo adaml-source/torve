@@ -7,7 +7,7 @@ struct CastAvatar: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            AppleCachedImage(url: URL(string: imageUrl ?? "")) { phase in
+            AppleCachedImage(url: URL(string: imageUrl ?? ""), maxPixelSize: 192) { phase in
                 switch phase {
                 case .success(let image):
                     image.resizable().scaledToFill()

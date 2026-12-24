@@ -15,6 +15,10 @@ struct ApplePlaybackHealth {
     private var stableSince: TimeInterval?
     private var clockAnchor: Double = 0
     private var outputCounter: Double?
+    private var audioCounter: Double?
+    private var pictureAt: TimeInterval?
+    private var audioAt: TimeInterval?
+    private static let stallTimeout: TimeInterval = 25
 
     mutating func reset(now: TimeInterval, position: Double) {
         self = ApplePlaybackHealth()
@@ -22,6 +26,7 @@ struct ApplePlaybackHealth {
     }
     mutating func deferTimeout(now: TimeInterval, position: Double) {
         progressAt = now; clockAnchor = position; stableSince = nil
+        pictureAt = nil; audioAt = nil
         if !hasOutput { beganAt = now }
     }
     func needsQualityReduction(now: TimeInterval) -> Bool {
@@ -34,27 +39,44 @@ struct ApplePlaybackHealth {
     }
 
     mutating func observe(now: TimeInterval, position: Double, renderedCount: Double?,
-                          outputReady: Bool, suspended: Bool) -> Observation {
+                          outputReady: Bool, suspended: Bool, companionAudio: Double? = nil) -> Observation {
         let counterProgress: Bool
         if let count = renderedCount, count.isFinite, count >= 0 {
             counterProgress = count > (outputCounter ?? 0)
             outputCounter = count
         } else { counterProgress = false; outputCounter = nil }
+        let audioProgress = companionAudio.map { $0 > (audioCounter ?? 0) } ?? false
+        audioCounter = companionAudio
         let clockProgress = position.isFinite && position > clockAnchor + 0.2
         if clockProgress || position.isFinite && position < clockAnchor - 0.2 { clockAnchor = position }
         guard !suspended else {
             deferTimeout(now: now, position: position)
             return Observation(progressed: false, needsRecovery: false, stableFor: 0)
         }
-        let progressed = outputReady && (renderedCount == nil ? clockProgress : counterProgress)
-        if progressed {
+        var observedAt: TimeInterval?
+        if outputReady, companionAudio != nil {
+            // The counters can advance on different polls. The older timestamp
+            // owns the deadline, even when the other track has just resumed.
+            if counterProgress { pictureAt = now }
+            if audioProgress { audioAt = now }
+            if let pictureAt, let audioAt { observedAt = min(pictureAt, audioAt) }
+        } else {
+            pictureAt = nil; audioAt = nil
+            if outputReady && (renderedCount == nil ? clockProgress : counterProgress) { observedAt = now }
+        }
+        var progressed = false
+        if let observedAt, now - observedAt < Self.stallTimeout, !hasOutput || observedAt > progressAt {
+            // Sparse updates can establish output without making an old
+            // sample recent enough to dismiss buffering or reset retries.
             hasOutput = true
-            if stableSince == nil || now - progressAt > 3 { stableSince = now }
-            progressAt = now
-            renderedAt = now
+            renderedAt = observedAt
+            progressed = recentlyRendered(now: now)
+            if !progressed { stableSince = nil }
+            else if stableSince == nil || now - progressAt > 3 { stableSince = now }
+            progressAt = observedAt
         }
         return Observation(progressed: progressed,
-            needsRecovery: hasOutput ? now - progressAt >= 25 : now - beganAt >= 30,
+            needsRecovery: hasOutput ? now - progressAt >= Self.stallTimeout : now - beganAt >= 30,
             stableFor: progressed ? now - (stableSince ?? now) : 0)
     }
 }
@@ -98,6 +120,15 @@ struct AppleLiveReconnectBudget {
 }
 
 enum ApplePlaybackRestartPolicy {
+    // Only switch the first decoder for an original, direct HTTPS HLS
+    // channel. Preserve the relay, archive, and VLC-specific settings paths.
+    static func prefersNativeLive(_ url: URL, originalChannel: Bool,
+                                  hasHeaders: Bool, requiresVLC: Bool) -> Bool {
+        originalChannel && !hasHeaders && !requiresVLC &&
+            url.scheme?.lowercased() == "https" && url.host?.isEmpty == false &&
+            url.user == nil && url.password == nil && url.pathExtension.lowercased() == "m3u8"
+    }
+
     // XtreamClient stores /live/user/password/id.ts for VLC. Only change
     // that final extension, without decoding provider paths or query values.
     static func nativeLiveURL(_ original: URL, xtream: Bool) -> URL {

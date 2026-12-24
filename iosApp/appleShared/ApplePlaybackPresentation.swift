@@ -53,6 +53,11 @@ extension Notification.Name {
         scene?.windows.forEach { window in
             window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
             window.rootViewController?.presentedViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            if #available(iOS 26.0, *), window.traitCollection.userInterfaceIdiom == .pad {
+                var presented = window.rootViewController
+                while let next = presented?.presentedViewController { presented = next }
+                presented?.setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+            }
         }
     }
     #else

@@ -16,15 +16,6 @@ struct TVDiagnosticsSettings: View {
             row("Catalogue region", value: AppleHardware.regionName(state.regionCode))
             row("Language", value: state.appLanguage.displayName)
         }
-        TVSettingsGroup("Service Health") {
-            if state.debridConnected { status("Playback accounts", connected: true) }
-            status("Trakt", connected: state.traktConnected)
-            status("SIMKL", connected: state.simklConnected)
-            status("Jellyfin", connected: state.jellyfinSaved)
-            status("Emby", connected: !state.embyServers.isEmpty)
-            status("Plex", connected: state.plexAccountConnected || !state.plexServers.isEmpty)
-            status("MDBList", connected: !state.mdblistApiKey.isEmpty)
-        }
         TVSettingsGroup("Sync Status") {
             row("Trakt last sync", value: timestamp(state.traktLastSyncTime))
             row("Availability last sync", value: timestamp(state.availabilityLastSyncTime))

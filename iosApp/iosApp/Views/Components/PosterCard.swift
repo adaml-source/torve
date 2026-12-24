@@ -7,6 +7,7 @@ struct PosterCard: View {
     @StateObject private var extensionRatings = ExtensionCardRatings()
     @ObservedObject private var ratingConfiguration = ExtensionCardRatingsConfiguration.shared
     @Environment(\.phoneTabActive) private var tabActive
+    @State private var visible = false
     @ScaledMetric(relativeTo: .subheadline) private var titleHeight: CGFloat = 40
     let media: MediaItem?
     let title: String
@@ -100,7 +101,8 @@ struct PosterCard: View {
         let language = preferences.state.appLanguage.code
         let showIMDb = (!useSuppliedRatings || media?.hasAppleIMDbScore != true) && style.ratingPrefs.enabledProviders.contains(RatingSource.imdb)
             && style.ratingPrefs.maxRatingsOnCard > 0 && (!landscape || style.ratingPrefs.allowRatingsOnLandscapeCards)
-        let ratingKey = showIMDb ? media.flatMap { ExtensionCardRatings.key($0, language: language) } : nil
+        let lookup = media.flatMap { ExtensionCardRatings.key($0, language: language) }
+        let ratingKey = showIMDb ? lookup : nil
         let ratings = badgeValues(style: style, key: ratingKey, landscape: landscape)
         VStack(alignment: .leading, spacing: 8) {
             Color.clear.aspectRatio(preferences.aspect(presetID: presetId), contentMode: .fit).overlay {
@@ -172,6 +174,15 @@ struct PosterCard: View {
         }
         .contentShape(.interaction, Rectangle())
         .contentShape(.accessibility, Rectangle())
+        .onGeometryChange(for: Bool.self) { proxy in
+            let frame = proxy.frame(in: .global)
+            let intersection = frame.intersection(UIScreen.main.bounds)
+            return !intersection.isEmpty && intersection.width >= frame.width * 0.4 && intersection.height >= frame.height * 0.4
+        } action: { visible = $0 }
+        .task(id: tabActive && visible ? lookup : nil) {
+            guard tabActive, visible, let media, let lookup else { return }
+            await PhoneDetailPreparation.shared.prepare(media, key: lookup, language: language)
+        }
         .task(id: tabActive ? AppleMediaLocalization.key(mediaID, mediaType, language) : nil) {
             guard tabActive, !preferSuppliedArtwork || language != "en" || posterUrl?.isEmpty != false else { return }
             await localization.load(id: mediaID, type: mediaType, language: language)
@@ -184,5 +195,112 @@ struct PosterCard: View {
             guard tabActive, !ExtensionRuntimePolicy.shared.userMetadataOnly else { return }
             Task { await localization.load(id: mediaID, type: mediaType, language: preferences.state.appLanguage.code) }
         }
+    }
+}
+
+/// Only settled, on-screen cards may start work. A tap never queues behind this
+/// limit. The Kotlin metadata repository joins a lookup already in progress.
+@MainActor final class PhoneDetailPreparation {
+    static let shared = PhoneDetailPreparation()
+    typealias Resolve = @MainActor (MediaItem, String) async -> MediaItem?
+    private struct Job: Sendable {
+        let id = UUID()
+        let key: String
+    }
+    private var waiting: [(job: Job, resume: CheckedContinuation<Bool, Never>)] = []
+    private var active = Set<String>()
+    private var ready: [String: (item: MediaItem, expires: Date)] = [:]
+    private let resolve: Resolve
+
+    init(resolve: Resolve? = nil) {
+        self.resolve = resolve ?? { seed, language in
+            let codec = AppleCatalogueDetail.shared
+            guard let json = try? await AppleViewModels.shared.nativeFeatures().catalogueDetail(
+                seedJSON: codec.encode(item: seed), language: language) else { return nil }
+            return codec.decodeCached(value: json)
+        }
+    }
+
+    private func available(_ seed: MediaItem, language: String, key: String) -> Bool {
+        ExtensionRuntimePolicy.shared.userMetadataOnly && !seed.id.isEmpty &&
+        !seed.isContentPlaceholder && !seed.isStubDetail && seed.catalogueNotice == nil &&
+        language == ApplePreferencesStore.shared.state.appLanguage.code &&
+        ExtensionCardRatings.key(seed, language: language) == key
+    }
+
+    func selection(_ seed: MediaItem, language: String) -> MediaItem {
+        let scored = ExtensionCardRatings.selection(seed, language: language)
+        guard let key = ExtensionCardRatings.key(seed, language: language),
+              let hit = ready[key], hit.expires > Date(), available(seed, language: language, key: key) else { return scored }
+        let codec = AppleCatalogueDetail.shared
+        let detail = codec.heroPresentation(seed: hit.item, matches: [seed])
+        return codec.withSelectedItemRating(item: detail, selection: scored)
+    }
+
+    func remember(_ item: MediaItem, for seed: MediaItem, language: String, key: String) {
+        guard available(seed, language: language, key: key), item.id == seed.id, item.type == seed.type,
+              !item.isContentPlaceholder, !item.isStubDetail, item.catalogueNotice == nil,
+              seed.imdbId == nil || item.imdbId == nil || item.imdbId == seed.imdbId,
+              seed.tmdbId == nil || item.tmdbId == nil || item.tmdbId == seed.tmdbId else { return }
+        if ready.count >= 24, let oldest = ready.min(by: { $0.value.expires < $1.value.expires }) {
+            ready.removeValue(forKey: oldest.key)
+        }
+        ready[key] = (item, Date().addingTimeInterval(180))
+    }
+
+    func prepare(_ seed: MediaItem, key: String, language: String) async {
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled, available(seed, language: language, key: key) else { return }
+        do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+        guard !Task.isCancelled, available(seed, language: language, key: key) else { return }
+        if let hit = ready[key], hit.expires > Date() {
+            await warm(hit.item)
+            return
+        }
+        guard !active.contains(key) else { return }
+        let job = Job(key: key)
+        let granted = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                if waiting.count == 12 { waiting.removeFirst().resume.resume(returning: false) }
+                waiting.append((job, continuation))
+                drain()
+            }
+        } onCancel: {
+            Task { @MainActor in
+                if let index = self.waiting.firstIndex(where: { $0.job.id == job.id }) {
+                    self.waiting.remove(at: index).resume.resume(returning: false)
+                }
+            }
+        }
+        guard granted else { return }
+        defer { active.remove(key); drain() }
+        guard !Task.isCancelled, available(seed, language: language, key: key) else { return }
+        await warm(seed)
+        guard !Task.isCancelled, let detail = await resolve(seed, language), !Task.isCancelled else { return }
+        remember(detail, for: seed, language: language, key: key)
+        if let hit = ready[key] { await warm(hit.item) }
+    }
+
+    private func drain() {
+        while active.count < 2, !waiting.isEmpty {
+            let (job, continuation) = waiting.removeFirst()
+            let fresh = ready[job.key].map { $0.expires > Date() } ?? false
+            continuation.resume(returning: !fresh && active.insert(job.key).inserted)
+        }
+    }
+
+    private func warm(_ item: MediaItem) async {
+        var images: [AppleArtworkRequest] = []
+        if let logo = AppleArtworkCache.publicImage(item.logoUrl) {
+            images.append(.init(url: AppleClearLogo.url(logo)))
+        }
+        if let url = AppleArtworkCache.publicImage(item.titlelessBackdropUrl ?? item.backdropUrl ?? item.posterUrl) {
+            images.append(.init(url: url))
+        }
+        for person in item.cast.prefix(4) {
+            if let url = AppleArtworkCache.publicImage(person.profileUrl) {
+                images.append(.init(url: url, maxPixelSize: 192))
+            }
+        }
+        await AppleArtworkCache.shared.enqueue(images)
     }
 }

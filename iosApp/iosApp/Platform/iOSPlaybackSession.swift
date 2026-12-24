@@ -26,6 +26,7 @@ import shared
     private var subscriptions: Set<AnyCancellable> = []
     private var lastSaved: Double = 0
     private var pendingChannel: Task<Void, Never>?
+    var hasPendingChannel: Bool { pendingChannel != nil }
     private var saving = false
     private var finished = false
     private var offlineFile: OfflineFile?
@@ -68,9 +69,10 @@ import shared
         // A second Channels tap can arrive while the cover is opening, or
         // while the first channel is minimized. Keep its presentation ID.
         if isLive, let current = activeLiveRequest, let address = URL(string: url) {
+            let accepted = ContinuousClock.now
             let channels = AppleViewModels.shared.resolve(name: "ChannelsViewModel") as! ChannelsViewModel
             if let selected = (channels.state.value as? ChannelsUiState)?.selectedChannel {
-                scheduleChannel(selected, address: address, title: title, current: current, channels: channels)
+                scheduleChannel(selected, address: address, title: title, current: current, channels: channels, accepted: accepted)
                 restore()
                 return
             }
@@ -89,29 +91,43 @@ import shared
     }
     func changeChannel(direction: Int32) {
         guard let current = activeLiveRequest else { return }
+        let accepted = ContinuousClock.now
         let channels = AppleViewModels.shared.resolve(name: "ChannelsViewModel") as! ChannelsViewModel
         // selectAdjacentChannel already updates the guide. Every press must
         // advance from the latest selection, even during decoder startup.
         guard let channel = channels.selectAdjacentChannel(direction: direction),
               let address = URL(string: channel.url) else { return }
-        scheduleChannel(channel, address: address, title: channel.name, current: current, channels: channels)
+        scheduleChannel(channel, address: address, title: channel.name, current: current, channels: channels, accepted: accepted)
     }
     func playChannel(_ channel: Channel, replayURL: String? = nil, programmeTitle: String? = nil) {
         guard let current = activeLiveRequest,
               let address = URL(string: replayURL ?? channel.url) else { return }
+        let accepted = ContinuousClock.now
         let channels = AppleViewModels.shared.resolve(name: "ChannelsViewModel") as! ChannelsViewModel
         channels.selectChannel(channel: channel)
-        scheduleChannel(channel, address: address, title: programmeTitle ?? channel.name, current: current, channels: channels)
+        scheduleChannel(channel, address: address, title: programmeTitle ?? channel.name, current: current,
+                        channels: channels, accepted: accepted, replay: replayURL != nil)
     }
-    private func scheduleChannel(_ channel: Channel, address: URL, title: String, current: Request, channels: ChannelsViewModel) {
+    private func scheduleChannel(_ channel: Channel, address: URL, title: String, current: Request,
+                                 channels: ChannelsViewModel, accepted: ContinuousClock.Instant, replay: Bool = false) {
+        let replacingPending = hasPendingChannel
         pendingChannel?.cancel()
+        pendingChannel = nil
         var updated = Request(url: address.absoluteString, title: title, fallback: "", token: nil,
             owner: current.owner, onNext: nil, onChannel: current.onChannel, isLive: true)
         updated.id = current.id; request = updated; lastSaved = 0
+        // A quick reversal can return to the exact input still playing underneath the pending choice.
+        if replacingPending, !replay, title == channel.name, address == URL(string: channel.url),
+           engine.liveChannel == channel, engine.isLiveEdge, engine.playing, !engine.buffering,
+           !engine.ended, engine.failure == nil { return }
+
+        // Selection and a busy main actor already consume part of the 200 ms settling window.
+        let deadline = accepted.advanced(by: .milliseconds(200))
         pendingChannel = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-            guard let self, !Task.isCancelled, self.activeLiveRequest?.id == current.id else { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self, !Task.isCancelled else { return }
             self.pendingChannel = nil
+            guard self.activeLiveRequest?.id == current.id else { return }
             channels.recordChannelViewed(channel: channel)
             self.engine.load(address, channel: channel)
         }
@@ -158,10 +174,71 @@ import shared
     }
 }
 
+// On iPadOS 26 the presented view controller owns the scene lock preference.
+// Keep the playback session, engine, controls and request identity in SwiftUI.
+@available(iOS 26.0, *)
+private final class iPadPlayerHost: UIHostingController<iOSPlayerContent> {
+    var didClose: (() -> Void)?
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // The player can dismiss itself before the presenter observes the minimize.
+        guard isBeingDismissed || presentingViewController == nil else { return }
+        let close = didClose
+        didClose = nil
+        close?()
+    }
+    override var prefersInterfaceOrientationLocked: Bool {
+        ApplePlaybackPresentation.supportedOrientations != .allButUpsideDown
+    }
+}
+
+private struct iOSPlayerContent: View {
+    @ObservedObject var session: iOSPlaybackSession
+    var body: some View {
+        if let request = session.request {
+            ApplePlayerView(url: request.url, title: request.title, fallback: request.fallback,
+                            token: request.token, onNext: request.onNext, onChannel: request.onChannel, isLive: request.isLive,
+                            presentedRequestID: request.id)
+                .id(request.id).ignoresSafeArea().statusBarHidden()
+        }
+    }
+}
+
+@available(iOS 26.0, *)
+private struct iPadPlayerPresentation: UIViewControllerRepresentable {
+    @ObservedObject var session: iOSPlaybackSession
+    final class Presenter: UIViewController {
+        weak var host: iPadPlayerHost?
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            update(iOSPlaybackSession.shared)
+        }
+        func update(_ session: iOSPlaybackSession) {
+            if session.showPlayer {
+                guard host == nil, viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+                let player = iPadPlayerHost(rootView: iOSPlayerContent(session: session))
+                // Match the dark SwiftUI cover so primary playback titles remain white over video.
+                player.overrideUserInterfaceStyle = .dark
+                player.modalPresentationStyle = .fullScreen
+                player.didClose = { [weak self] in
+                    self?.host = nil
+                    session.presentationDidDismiss()
+                }
+                host = player
+                present(player, animated: true)
+            } else if let player = host, !player.isBeingDismissed {
+                player.dismiss(animated: true)
+            }
+        }
+    }
+    func makeUIViewController(context: Context) -> Presenter { Presenter() }
+    func updateUIViewController(_ presenter: Presenter, context: Context) { presenter.update(session) }
+}
+
 private struct iOSRetainedPlayback: ViewModifier {
     @ObservedObject private var session = iOSPlaybackSession.shared
     func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) {
+        let surface = content.safeAreaInset(edge: .bottom, spacing: 0) {
             if session.minimized, let request = session.request {
                 iOSNowPlayingBar(session: session, engine: session.engine, title: request.title)
             }
@@ -173,13 +250,12 @@ private struct iOSRetainedPlayback: ViewModifier {
             }
         }
         #endif
-        .fullScreenCover(isPresented: Binding(get: { session.showPlayer }, set: { if !$0 { session.presentationClosed() } }),
-                          onDismiss: { session.presentationDidDismiss() }) {
-            if let request = session.request {
-                ApplePlayerView(url: request.url, title: request.title, fallback: request.fallback,
-                                token: request.token, onNext: request.onNext, onChannel: request.onChannel, isLive: request.isLive,
-                                presentedRequestID: request.id)
-                    .id(request.id).ignoresSafeArea().statusBarHidden()
+        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad {
+            surface.background(iPadPlayerPresentation(session: session))
+        } else {
+            surface.fullScreenCover(isPresented: Binding(get: { session.showPlayer }, set: { if !$0 { session.presentationClosed() } }),
+                                    onDismiss: { session.presentationDidDismiss() }) {
+                iOSPlayerContent(session: session)
             }
         }
     }

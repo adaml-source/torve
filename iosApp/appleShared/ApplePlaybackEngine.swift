@@ -157,6 +157,45 @@ struct ApplePlexQuality {
     private var stopping = true
     #if DEBUG
     private var reviewLoads = 0
+    private var reviewAudioSample: (attempt: UUID, value: Double)?
+    private var reviewOutputActive: Bool {
+        !stopping && !ended && failure == nil && !seeking && !restoringNativePosition &&
+            pendingVLCStart == nil && pausedTrackPosition == nil
+    }
+    // Sample the active decoder only. No full-screen presentation is required.
+    var reviewVideoOutputReady: Bool {
+        guard reviewOutputActive else { return false }
+        if mode == .native {
+            guard native.currentItem?.status == .readyToPlay, !native.isExternalPlaybackActive,
+                  let display = videoController, display.player === native,
+                  display.viewIfLoaded?.window != nil else { return false }
+            return display.isReadyForDisplay
+        }
+        guard let player = activeVLC else { return false }
+        return player.hasVideoOut && (player.media?.statistics.displayedPictures ?? 0) > 0
+    }
+    // Poll repeatedly. AVKit exposes a running clock with an enabled audio
+    // track, a weaker signal than VLC's buffer count. Neither measures sound.
+    var reviewAudioAdvancing: Bool {
+        let previous = reviewAudioSample
+        reviewAudioSample = nil
+        guard reviewOutputActive, resumePlaying else { return false }
+        let value: Double
+        if mode == .native {
+            guard native.timeControlStatus == .playing, !native.isMuted, native.volume > 0,
+                  native.currentItem?.tracks.contains(where: {
+                      $0.isEnabled && $0.assetTrack?.mediaType == .audio
+                  }) == true else { return false }
+            value = native.currentTime().seconds
+        } else {
+            guard let player = activeVLC, (player.audio?.volume ?? 0) > 0 else { return false }
+            value = Double(player.media?.statistics.playedAudioBuffers ?? 0)
+        }
+        guard value.isFinite else { return false }
+        reviewAudioSample = (playbackAttempt, value)
+        guard let previous, previous.attempt == playbackAttempt else { return false }
+        return value > previous.value
+    }
     #endif
     private var observers: [NSObjectProtocol] = []
     private var itemObserver: NSKeyValueObservation?
@@ -187,10 +226,10 @@ struct ApplePlexQuality {
     let videoSurface = AppleVLCVideoSurface()
     #if os(iOS)
     private var pictureInPictureDrawable: AppleVLCPictureInPicture?
-    private var pendingDownloadURL: URL?
+    #endif
+    private var pendingVLCURL: URL?
     private var needsOrderedStop = false
     private var retiringPlayer: VLCMediaPlayer?
-    #endif
     private var waitingForVideoSurface = false
     private var seekIntendedPlaying = true
     private var nativeSeekGeneration = UUID()
@@ -264,7 +303,7 @@ struct ApplePlexQuality {
                    !self.seeking,
                    reported >= 0, self.duration <= 0 || reported <= self.duration + 1,
                    self.pausedTrackPosition == nil, self.pendingVLCStart == nil,
-                   !self.restoringVLCPosition || reported >= max(0, self.start - 1) {
+                   !self.restoringVLCPosition || (self.failure == nil && reported >= max(0, self.start - 1)) {
                     self.position = reported
                     self.restoringVLCPosition = false
                 }
@@ -339,7 +378,18 @@ struct ApplePlexQuality {
         #endif
         // Choose afresh per item, including the next live channel. A manual
         // engine choice applies only to the current item and its retries.
+        settings = ApplePlaybackSettings.load()
+        let requiresVLC = settings.eqEnabled || settings.hasPictureAdjustments || settings.deinterlace ||
+            settings.picture != .source || settings.bufferMs != ApplePlaybackSettings().bufferMs ||
+            initialTracks != nil || token != nil
+        let directHLS = ApplePlaybackRestartPolicy.prefersNativeLive(url, originalChannel: isOriginalChannel,
+            hasHeaders: !headers.isEmpty, requiresVLC: requiresVLC)
         mode = sourceCapabilities == .nativeOnly ? .native : .compatibility
+        if directHLS {
+            let channels = AppleViewModels.shared.resolve(name: "ChannelsViewModel") as! ChannelsViewModel
+            let audioMode = (channels.state.value as! ChannelsUiState).liveAudioOutputMode
+            if audioMode != .forceStereoPcm { mode = .native }
+        }
         self.url = url
         trackCacheOwner = AppleViewModels.shared.nativeFeatures().owner()
         effectiveURL = nil
@@ -349,7 +399,7 @@ struct ApplePlexQuality {
         preferredSubtitle = initialTracks?.subtitleIndex; subtitlesOff = initialTracks?.subtitlesEnabled == false
         subtitleChoiceExplicit = initialTracks?.subtitlesEnabled != nil
         externalSubtitles = []
-        settings = ApplePlaybackSettings.load(); audioDelay = 0; subtitleDelay = 0
+        audioDelay = 0; subtitleDelay = 0
         contentPreferences = ApplePlaybackPreferenceSession(token: token)
         if let token {
             let features = AppleViewModels.shared.nativeFeatures(), sessions = AppleViewModels.shared.playback()
@@ -442,14 +492,12 @@ struct ApplePlexQuality {
                 }
             }
             if nativePlexFallback != nil { triedOriginal = true }
-            #if os(iOS)
-            if (sourceCapabilities.isLocalVideo || httpRelay != nil), retiringPlayer != nil {
+            if retiringPlayer != nil {
                 // Wait before creating the next decoder or attaching its view.
                 // A new selection replaces the pending request in stopEngine().
-                pendingDownloadURL = input
+                pendingVLCURL = input
                 return
             }
-            #endif
             prepareVLC(input)
         } else {
             let item = localAsset.map { AVPlayerItem(asset: $0) } ?? AVPlayerItem(url: nativePlaybackURL(prepared: url))
@@ -764,12 +812,13 @@ struct ApplePlexQuality {
         if plexQuality?.pending != nil { plexQuality?.pending = nil }
         qualityProgress = nil
         let hadDrawable = pictureInPictureDrawable != nil
-        pendingDownloadURL = nil
         pictureInPictureDrawable?.endPictureInPicture()
         pictureInPictureDrawable = nil
         #elseif os(tvOS)
         displayMatching.reset()
+        let hadDrawable = activeVLC != nil
         #endif
+        pendingVLCURL = nil
         playbackAttempt = UUID()
         viewingTracker?.discontinuity()
         activeSeekTarget = nil; queuedSeekTarget = nil
@@ -787,9 +836,8 @@ struct ApplePlexQuality {
         let player = activeVLC
         activeVLC = nil
         player?.stop()
-        #if os(iOS)
         if needsOrderedStop, let player {
-            // VLC stops asynchronously. Releasing a running local player from
+            // VLC stops asynchronously. Releasing a running player from
             // its last time callback can reenter VLC with its timer lock held.
             // Retain it through stop and finish on the main actor before
             // starting another input on the same video surface.
@@ -805,29 +853,24 @@ struct ApplePlexQuality {
                 if hadDrawable { player.drawable = nil }
                 guard let self, self.retiringPlayer === player else { return }
                 self.retiringPlayer = nil
-                if let url = self.pendingDownloadURL, !self.stopping, self.mode == .compatibility {
-                    self.pendingDownloadURL = nil
+                if let url = self.pendingVLCURL, !self.stopping, self.mode == .compatibility {
+                    self.pendingVLCURL = nil
                     self.prepareVLC(url)
                 } else {
                     self.startPreparedVLC()
                 }
             }
         } else if hadDrawable { player?.drawable = nil }
-        #else
-        player?.drawable = nil
-        #endif
         playing = false; buffering = false
     }
     func toggle() {
         viewingTracker?.discontinuity()
         guard AppleFeatureAccess.allowed else { stop(); return }
-        #if os(iOS)
-        if pendingDownloadURL != nil {
+        if pendingVLCURL != nil {
             resumePlaying.toggle()
             pendingPause = !resumePlaying && start == 0
             return
         }
-        #endif
         if preparationTask != nil || restoringNativePosition || pendingVLCStart != nil {
             resumePlaying.toggle()
             return
@@ -980,10 +1023,10 @@ struct ApplePlexQuality {
     private func startPreparedVLC() {
         guard waitingForVideoSurface, !stopping, mode == .compatibility,
               videoSurface.window != nil, videoSurface.bounds.width > 0, videoSurface.bounds.height > 0 else { return }
-        #if os(iOS)
         guard retiringPlayer == nil else { return }
-        needsOrderedStop = liveChannel != nil || isLiveEdge || sourceCapabilities.isLocalVideo || httpRelay != nil
-        #endif
+        // Both a live tune and a movie backup can retire the decoder
+        // inside its final timer callback. Order every started VLC input.
+        needsOrderedStop = true
         waitingForVideoSurface = false
         compatibility.play()
     }
@@ -1040,7 +1083,15 @@ struct ApplePlexQuality {
         }
         refreshTracks()
     }
+    // Keep an error delivered during a suspended seek only for that seek.
+    // The delegate may already see a stopped decoder when it receives the error.
+    private var deferredVLCError = false
+    private var seekDecoderFailed: Bool {
+        let state = compatibility.state
+        return state == .error || (deferredVLCError && (state == .stopping || state == .stopped))
+    }
     private func cancelPausedTrackChange() {
+        deferredVLCError = false
         pausedTrackGeneration = UUID()
         pausedTrackTask?.cancel(); pausedTrackTask = nil
         pausedFrameStep = nil
@@ -1053,10 +1104,15 @@ struct ApplePlexQuality {
         activeVLC?.audio?.volume = Int32(settings.volume * 100)
         activeVLC?.rate = Float(settings.speed)
     }
+    // Dismissing an error does not confirm the opening seek. A new decoder
+    // gets a new attempt ID, and an explicit scrub clears restoringVLCPosition.
+    private var failedBookmarkAttempt: UUID?
     private func resumeVLC(at target: Double, pauseAfterSeek: Bool) {
         // Keep the original, complete media timeline. VLC's start-time option
         // can expose a clipped duration and a clock relative to that clip.
         // A completed seek also resets the stale interpolated clock on resume.
+        let restoringBookmark = pendingVLCStart != nil ||
+            (restoringVLCPosition && failedBookmarkAttempt == playbackAttempt)
         cancelPausedTrackChange(); pendingPause = false
         let player = compatibility, generation = pausedTrackGeneration
         pausedTrackPosition = target; position = target; playing = false; buffering = true
@@ -1075,6 +1131,12 @@ struct ApplePlexQuality {
             if restoredPosition == nil && self.restorePlexInput() { return }
             #endif
             if restoredPosition == nil && self.recoverSeek() { return }
+            // The state callback defers errors to this task during the opening
+            // seek. A failed decoder still needs the ordinary source fallback.
+            if restoringBookmark && restoredPosition == nil && self.seekDecoderFailed && !self.isPlexVideo {
+                self.recover()
+                return
+            }
             if pauseAfterSeek || restoredPosition == nil {
                 if player.state != .paused { player.pause() }
                 let paused = await self.waitForVLC(active: active) { player.state == .paused }
@@ -1082,13 +1144,20 @@ struct ApplePlexQuality {
                 guard active() else { return }
             }
             if let actual = restoredPosition {
+                self.failedBookmarkAttempt = nil
                 if self.advanceSeekQueue() { return }
                 self.start = actual; self.restoringVLCPosition = true; self.position = actual
                 self.completedSeek(at: actual)
             } else {
                 self.activeSeekTarget = nil
-                let actual = Double(player.time.intValue) / 1000
-                if actual >= 0 { self.position = actual }
+                // An unsuccessful opening seek leaves the decoder on an unrelated
+                // frame. Keep the bookmark for Retry and the session's next save.
+                if restoringBookmark {
+                    self.failedBookmarkAttempt = self.playbackAttempt
+                } else {
+                    let actual = Double(player.time.intValue) / 1000
+                    if actual >= 0 { self.position = actual }
+                }
                 self.failure = self.failure ?? "This source did not finish seeking. Playback is still open; try another position or switch player."
             }
             self.duration = max(0, Double(player.media?.length.intValue ?? 0) / 1000)
@@ -1285,7 +1354,7 @@ struct ApplePlexQuality {
     }
     private func waitForVLC(active: () -> Bool, timeout: Double = 3, condition: () -> Bool) async -> Bool {
         for _ in 0..<Int(timeout * 20) {
-            guard active(), compatibility.state != .error else { return false }
+            guard active(), !seekDecoderFailed else { return false }
             if condition() { return true }
             do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return false }
         }
@@ -1449,12 +1518,16 @@ struct ApplePlexQuality {
         guard mode == .compatibility, rendererChanged else { return }
         // VLC 4's legacy font setters are stubs. Use supported renderer options in
         // a new instance, retaining the drawable, playhead, selected tracks and pause state.
-        start = position; resumePlaying = playing
+        // Keep the user's intent through reload. While opening, playing is
+        // false even if the user still expects playback to start.
+        start = position
         reload()
     }
     func applyBuffer(_ milliseconds: Int) {
         guard settings.bufferMs != milliseconds else { return }
-        start = position; resumePlaying = playing; update { $0.bufferMs = milliseconds }; reload()
+        start = position
+        update { $0.bufferMs = milliseconds }
+        reload()
     }
     func resetVideo() { update { $0.brightness = 1; $0.contrast = 1; $0.saturation = 1; $0.gamma = 1; $0.deinterlace = false } }
     func viewport(_ size: CGSize) { guard size != viewportSize else { return }; viewportSize = size; applyPictureFormat() }
@@ -1829,20 +1902,16 @@ struct ApplePlexQuality {
     private func observePlaybackHealth() {
         guard !ended, failure == nil, recoveryTask == nil else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        // A saved resume point is pending until VLC opens. Count that initial
-        // network wait, but suspend the clock throughout the actual seek.
-        #if os(iOS)
-        let pendingSeek = pendingVLCStart != nil && plexQuality == nil
-        #else
-        let pendingSeek = pendingVLCStart != nil
-        #endif
-        let blocked = seeking || pausedTrackPosition != nil || pendingSeek
+        // A bookmark isn't a seek until VLC plays and resumeVLC takes ownership.
+        // Leave opening on the startup deadline, ignoring pre-seek output.
+        let blocked = seeking || pausedTrackPosition != nil
         #if os(tvOS)
         let displaySwitch = displayMatching.switching(now: now)
         #else
         let displaySwitch = false
         #endif
         let count: Double?, outputReady: Bool
+        var companionAudio: Double?
         if mode == .compatibility {
             let statistics = compatibility.media?.statistics
             let videoExpected = UIApplication.shared.applicationState == .active &&
@@ -1850,6 +1919,9 @@ struct ApplePlexQuality {
             if videoExpected {
                 count = Double(statistics?.displayedPictures ?? 0)
                 outputReady = compatibility.hasVideoOut && (count ?? 0) > 0
+                if compatibility.audioTracks.contains(where: \.isSelected), settings.volume > 0 {
+                    companionAudio = Double(statistics?.playedAudioBuffers ?? 0)
+                }
             } else {
                 count = Double(statistics?.playedAudioBuffers ?? 0)
                 outputReady = !compatibility.audioTracks.isEmpty && (count ?? 0) > 0
@@ -1857,8 +1929,14 @@ struct ApplePlexQuality {
         } else {
             count = nil
             let missing = waitingForPlexPicture
-            outputReady = !missing && (native.isExternalPlaybackActive ||
-                (native.currentItem?.presentationSize.width ?? 0) > 0 ||
+            let hasVideo = (native.currentItem?.presentationSize.width ?? 0) > 0
+            // Only a mounted foreground AVKit surface can attest local display readiness.
+            let missingLocalPicture = hasVideo && !native.isExternalPlaybackActive &&
+                UIApplication.shared.applicationState == .active &&
+                videoController?.player === native && videoController?.viewIfLoaded?.window != nil &&
+                videoController?.isReadyForDisplay == false
+            outputReady = !missing && !missingLocalPicture && (native.isExternalPlaybackActive ||
+                hasVideo ||
                 (!sourceCapabilities.isLocalVideo && !audioOptions.isEmpty))
             // A Plex HLS variant can report a size and play audio indefinitely
             // while AVKit has no displayable frame. Ignore pauses, PiP and TV mode changes.
@@ -1871,7 +1949,9 @@ struct ApplePlexQuality {
             } else { missingPictureSince = nil }
         }
         let observation = health.observe(now: now, position: position, renderedCount: count,
-            outputReady: outputReady, suspended: blocked || displaySwitch || !resumePlaying || now < recoverySuppressedUntil)
+            outputReady: outputReady && pendingVLCStart == nil,
+            suspended: blocked || displaySwitch || !resumePlaying || now < recoverySuppressedUntil,
+            companionAudio: companionAudio)
         if !firstFrameRecorded && health.hasOutput, let url {
             firstFrameRecorded = true
             sourceRecovery?.started(url: url.absoluteString, durationMs: Int64(duration * 1000))
@@ -1948,9 +2028,13 @@ struct ApplePlexQuality {
             guard !self.stopping, self.mode == .compatibility else { return }
             let state = self.compatibility.state
             self.trace("state-\(state.rawValue)")
-            if state == .error {
+            // The attempt-fenced delegate can reach the main actor after an
+            // opening error has already advanced to stopping or stopped.
+            // Keep that terminal event without interrupting a recovered player.
+            if state == .error || (newState == .error && (state == .stopped || state == .stopping)) {
                 // The pending seek owns its bounded recovery and saved target.
                 if self.pausedTrackPosition == nil && !self.seeking { self.recover() }
+                else { self.deferredVLCError = true }
                 return
             }
             if !self.seeking { self.playing = state == .playing && self.pausedTrackPosition == nil && self.pendingVLCStart == nil }
@@ -1958,7 +2042,8 @@ struct ApplePlexQuality {
                 self.buffering = self.seeking || self.pausedTrackPosition != nil || self.pendingVLCStart != nil
                 self.playbackStarted = true
             }
-            if state == .paused && self.pausedTrackPosition == nil {
+            if state == .paused && self.pausedTrackPosition == nil &&
+                !(self.restoringVLCPosition && self.failedBookmarkAttempt == self.playbackAttempt) {
                 let frame = Double(self.compatibility.time.intValue) / 1000
                 if frame >= 0, self.duration <= 0 || frame <= self.duration + 1,
                    abs(frame - self.position) <= 1 {

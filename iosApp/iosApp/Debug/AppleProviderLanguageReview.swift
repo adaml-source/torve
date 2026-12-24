@@ -40,8 +40,12 @@ struct AppleProviderLanguageReview: View {
                     AppleEpisodeWatchReview().environment(router)
                 } else if ProcessInfo.processInfo.arguments.contains("--torve-cold-locale-artwork-review") {
                     AppleColdLocaleArtworkReview().environment(router)
+                } else if ProcessInfo.processInfo.arguments.contains("--torve-detail-preparation-review") {
+                    DetailPreparationReview()
                 } else if ProcessInfo.processInfo.arguments.contains("--torve-detail-opening-review") {
                     AppleDetailOpeningReview().environment(router)
+                } else if ProcessInfo.processInfo.arguments.contains("--torve-replay-detail-review") {
+                    NavigationStack { WebReplayDetailScreen(id: "replay-review") }.environment(router)
                 } else if ProcessInfo.processInfo.arguments.contains("--torve-replay-fullscreen-review") {
                     Color.black.fullScreenCover(isPresented: $replayReview) {
                         TrailerPlayerSheet(videoID: "M7lc1UVf-VE", title: "YouTube highlights")
@@ -75,7 +79,8 @@ struct AppleProviderLanguageReview: View {
                     failure = "Preferences checks require the isolated simulator account."; return
                 }
                 // Persisted simulator tokens expire between review sessions.
-                if currentUser == nil || ProcessInfo.processInfo.arguments.contains("--torve-channel-navigation-review") {
+                if currentUser == nil || ProcessInfo.processInfo.arguments.contains("--torve-channel-navigation-review") ||
+                    ProcessInfo.processInfo.arguments.contains("--torve-poster-to-detail") {
                     let result = try await auth.signInViaPairing(
                         accessToken: "native-library-test-only-access", refreshToken: "native-library-test-only-refresh",
                         expiresInSeconds: 3600, userId: accountID, email: "native-library@example.invalid",
@@ -246,6 +251,61 @@ private struct AppleChannelsNavigationReview: View {
             }
             failure = "The local fixture import did not finish."
         }
+    }
+}
+/// No external services. Simulate a delayed provider and a cached transparent logo.
+private struct DetailPreparationReview: View {
+    @State private var result = "Preparing"
+    @State private var selected: MediaItem?
+    var body: some View {
+        VStack {
+            if let selected {
+                AppleMediaTitle(title: selected.title, logoURL: selected.logoUrl, catalogueItem: selected)
+                Text(selected.cast.first?.name ?? "Missing cast")
+                Text(selected.seasons.first?.episodes.first?.name ?? "Missing episode")
+            }
+            Text(result)
+        }.task { await check() }
+    }
+
+    @MainActor private func check() async {
+        let language = ApplePreferencesStore.shared.state.appLanguage.code
+        let codec = AppleCatalogueDetail.shared
+        let url = URL(string: "https://example.invalid/review/logo.png")!
+        let bitmap = UIGraphicsImageRenderer(size: CGSize(width: 260, height: 72)).image { _ in
+            ("Series" as NSString).draw(at: CGPoint(x: 28, y: 8), withAttributes: [
+                .font: UIFont.boldSystemFont(ofSize: 44), .foregroundColor: UIColor.orange
+            ])
+        }
+        AppleArtworkCache.memory.insert(AppleArtworkBitmap(bitmap.cgImage!, expiresAt: Date().addingTimeInterval(60)), for: url)
+        func seed(_ id: Int, _ source: String = "fixture") -> MediaItem {
+            codec.decode(value: #"{"id":"show-\#(id)","type":"SERIES","title":"Series","metadataSourceKey":"\#(source)"}"#)
+        }
+        var started = 0, concurrent = 0, peak = 0
+        let preparation = PhoneDetailPreparation { item, _ in
+            started += 1; concurrent += 1; peak = max(peak, concurrent)
+            defer { concurrent -= 1 }
+            try? await Task.sleep(for: .milliseconds(150))
+            return codec.decode(value: #"{"id":"\#(item.id)","type":"SERIES","title":"Series","logoUrl":"\#(url.absoluteString)","cast":[{"id":1,"name":"Prepared cast"}],"seasons":[{"seasonNumber":1,"episodeCount":1,"episodes":[{"episodeNumber":1,"name":"Prepared episode"}]}]}"#)
+        }
+        func prepare(_ item: MediaItem) async {
+            guard let key = ExtensionCardRatings.key(item, language: language) else { return }
+            await preparation.prepare(item, key: key, language: language)
+        }
+        let scrolling = Task { await prepare(seed(4)) }
+        scrolling.cancel()
+        await scrolling.value
+        let requests = [1, 1, 2, 3].map { number in Task { @MainActor in await prepare(seed(number)) } }
+        for request in requests { await request.value }
+        await prepare(seed(1))
+        guard started == 3, peak == 2, preparation.selection(seed(1, "other"), language: language).logoUrl == nil,
+              preparation.selection(seed(1), language: language + "-other").logoUrl == nil,
+              preparation.selection(seed(4), language: language).logoUrl == nil else {
+            result = "Unexpected requests \(started), peak \(peak)"
+            return
+        }
+        selected = preparation.selection(seed(1), language: language)
+        result = "Prepared before opening"
     }
 }
 #endif

@@ -30,7 +30,11 @@ struct ApplePlayerView: View {
             engine.subtitleTracks.contains(where: \.selected)
     }
     @State private var loaded = false
+    #if os(tvOS)
     @State private var locked = false
+    #else
+    private var locked: Bool { false }
+    #endif
     @State private var controls = true
     @State private var timing: Bool? = nil
     @State private var panel: ApplePlayerPanel?
@@ -57,6 +61,10 @@ struct ApplePlayerView: View {
     @State private var preparingNext = false
     @State private var hideTask: Task<Void, Never>?
     @FocusState private var playerFocus: String?
+    @State private var gridOpen = false
+    private var playerChannels: ChannelsViewModel {
+        AppleViewModels.shared.resolve(name:"ChannelsViewModel") as! ChannelsViewModel
+    }
     private let sessions = AppleViewModels.shared.playback()
     private var transportSize: CGFloat {
         #if os(tvOS)
@@ -71,6 +79,12 @@ struct ApplePlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             GeometryReader { geometry in
+                #if os(iOS)
+                let video = panel == .channels ? LivePlayerLayout(size: geometry.size, guide: gridOpen).video
+                    : CGRect(origin:.zero, size:geometry.size)
+                #else
+                let video = CGRect(origin:.zero, size:geometry.size)
+                #endif
                 Group {
                     if engine.mode == .native {
                         AppleNativeVideo(engine: engine, picture: engine.settings.picture,
@@ -79,14 +93,24 @@ struct ApplePlayerView: View {
                     else {
                         AppleCompatibilityVideo(engine: engine)
                     }
-                }.frame(width: geometry.size.width, height: geometry.size.height).clipped()
+                }.frame(width: video.width, height: video.height).clipped()
+                    .position(x: video.midX, y: video.midY)
                     .onAppear {
-                        engine.viewport(geometry.size)
+                        engine.viewport(video.size)
                         engine.subtitleControls(raiseSubtitles)
                     }
                     .onChange(of: raiseSubtitles) { _, visible in engine.subtitleControls(visible) }
-                    .onChange(of: geometry.size) { _, size in engine.viewport(size) }
-            }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+                    .onChange(of: video.size) { _, size in engine.viewport(size) }
+            }
+            #if os(tvOS)
+            .scaleEffect(panel == .channels ? (gridOpen ? 0.52 : 0.44) : 1,anchor:.topTrailing)
+            .offset(x:panel == .channels && !gridOpen ? -64 : 0,y:panel == .channels && !gridOpen ? 150 : 0)
+            .ignoresSafeArea()
+            #else
+            // Match the browser's safe-area coordinate space while docked.
+            .ignoresSafeArea(.container, edges: panel == .channels ? [] : .all)
+            #endif
+            .allowsHitTesting(false).accessibilityHidden(true)
             // Only this surface handles picture taps. Controls are separate siblings above it.
             Color.clear.contentShape(Rectangle()).ignoresSafeArea()
                 .onTapGesture { pictureTapped() }
@@ -113,13 +137,15 @@ struct ApplePlayerView: View {
             if controls && timing == nil && panel == nil && !engine.ended && !locked {
                 playerControls.transition(.opacity)
             }
+            #if os(tvOS)
             if locked && controls {
                 VStack { HStack { Spacer(); Button { locked = false; revealControls() } label: {
                     Label("Unlock", systemImage: "lock.open").font(AppleTypography.callout.weight(.semibold))
                         .padding(.horizontal, 16).frame(minHeight: 44).contentShape(Capsule())
                         .modifier(AppleGlassSurface(radius: 22))
-                }.buttonStyle(ApplePlayerButtonStyle()).accessibilityIdentifier("player.unlock") }; Spacer() }.padding(20)
+                }.buttonStyle(ApplePlayerButtonStyle()).accessibilityIdentifier("player.unlock").tvPlayerFocus($playerFocus, "unlock") }; Spacer() }.padding(20)
             }
+            #endif
             if let audio = timing {
                 VStack { Spacer(); delayStrip(audio: audio).padding(.horizontal, 24).padding(.bottom, 32) }
             }
@@ -140,7 +166,17 @@ struct ApplePlayerView: View {
                     Button("Back to details") { stopPlayback() }.tvPlayerFocus($playerFocus, "ended.back")
                 }.padding(32).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24)).padding(24)
             }
-            if let panel { panelOverlay(panel) }
+            if let panel {
+                #if os(tvOS)
+                if panel == .channels, let channel=engine.liveChannel {
+                    TVPlayerGuide(channel:channel,atLiveEdge:engine.isLiveEdge,grid:$gridOpen,close:dismissPanel,vm:playerChannels)
+                } else {panelOverlay(panel)}
+                #else
+                if panel == .channels {
+                    ApplePlayerLivePanel(engine:engine, grid:$gridOpen, close:dismissPanel)
+                } else { panelOverlay(panel) }
+                #endif
+            }
             #if DEBUG
             if !ProcessInfo.processInfo.arguments.contains("--torve-local-playback-profile"),
                ProcessInfo.processInfo.arguments.contains("--torve-playback-review") || ProcessInfo.processInfo.arguments.contains("--torve-player-diagnostics") {
@@ -172,12 +208,13 @@ struct ApplePlayerView: View {
         .foregroundStyle(.white)
         .tint(AppleAccessTheme.accent)
         #if os(tvOS)
-        .onPlayPauseCommand { engine.toggle(); revealControls() }
+        .onPlayPauseCommand { if !locked { engine.toggle() }; revealControls() }
         .onChange(of: playerFocus) { _, target in
             if target?.hasPrefix("segment.") == true { hideTask?.cancel() }
             else { scheduleHide() }
         }
         .onMoveCommand { direction in
+            if locked { revealControls(); return }
             if panel == .synopsis {
                 // Done and Reveal are in separate columns. Give the remote a
                 // deterministic vertical route between them across the drawer.
@@ -193,6 +230,9 @@ struct ApplePlayerView: View {
             }
             guard panel == nil && timing == nil else { return }
             let wasHidden = !controls
+            if wasHidden && engine.isLiveEdge && engine.liveChannel != nil && (direction == .up || direction == .down) {
+                onChannel?(direction == .down ? 1 : -1)
+            }
             revealControls()
             guard !wasHidden else { return }
             switch (playerFocus, direction) {
@@ -202,13 +242,15 @@ struct ApplePlayerView: View {
             case ("close", .down): playerFocus = "playPause"
             case ("segment.skip", .up), ("segment.next", .up), ("segment.cancel", .up): playerFocus = "playPause"
             case ("segment.skip", .down), ("segment.next", .down), ("segment.cancel", .down): playerFocus = "player.audio"
-            case ("player.synopsis", .up), ("player.audio", .up), ("player.subtitles", .up), ("player.video", .up), ("player.settings", .up), ("picture", .up), ("player.stop", .up), ("player.lock", .up):
+            case ("player.synopsis", .up), ("player.channels", .up), ("player.guide", .up), ("player.audio", .up), ("player.subtitles", .up), ("player.video", .up), ("player.settings", .up), ("picture", .up), ("player.stop", .up), ("player.lock", .up):
                 playerFocus = segmentFocusTarget ?? "playPause"
             default: break
             }
         }
         .onExitCommand {
-            if panel != nil { panel = nil }
+            if locked { locked=false; revealControls(); playerFocus="playPause" }
+            else if panel == .channels && gridOpen { gridOpen=false }
+            else if panel != nil { dismissPanel() }
             else if timing != nil { timing = nil; revealControls() }
             else if controls { close() }
             else { revealControls() }
@@ -429,8 +471,8 @@ struct ApplePlayerView: View {
                             Text(engine.liveChannel?.name ?? title).font(AppleTypography.subheadline.weight(.semibold)).lineLimit(1)
                         } else { Spacer().frame(height: 1) }
                         if !showPauseStory {
-                            AppleUIText(engine.isLiveEdge ? "Live" : "Now playing")
-                                .font(AppleTypography.caption2).foregroundStyle(.white.opacity(0.6))
+                            AppleUIText(engine.isLiveEdge ? "Live" : (isLive ? "Replay" : "Now playing"))
+                                .font(AppleTypography.caption2).foregroundStyle(.white.opacity(0.7))
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     #if os(iOS)
@@ -439,7 +481,7 @@ struct ApplePlayerView: View {
                         .accessibilityIdentifier("player.picture")
                         .tvPlayerFocus($playerFocus, "picture")
                     if engine.liveChannel != nil {
-                        Button { open(.channels) } label: { Image(systemName: "list.bullet.rectangle") }
+                        Button { gridOpen = true; open(.channels) } label: { Image(systemName: "rectangle.split.3x3").frame(minWidth:44,minHeight:44) }
                             .accessibilityLabel("Channel guide").accessibilityIdentifier("player.guide")
                     }
                     Button { presentation.rotate(); revealControls() } label: { Image(systemName: "rotate.right") }
@@ -451,17 +493,53 @@ struct ApplePlayerView: View {
                 transportControls(spacing: showPauseStory ? 18 : (landscape ? 44 : 32))
                 if !showPauseStory { Spacer(minLength: 8) }
                 VStack(spacing: 4) {
-                    playbackTimeline
+                    if let live=engine.liveChannel, engine.isLiveEdge {
+                        HStack(spacing:18) {
+                            if geometry.size.width >= 700 {
+                                AppleCachedImage(url:live.tvgLogo.flatMap(URL.init(string:))) { image in
+                                    image.resizable().scaledToFit()
+                                } placeholder: { Image(systemName:"tv") }
+                                    .frame(width:geometry.size.width >= 1100 ? 108 : 56,height:60)
+                            }
+                            AppleLiveListing(channel:live,viewModel:playerChannels,extended:true,wide:geometry.size.width >= 760)
+                                .id(live.playlistId+"|"+live.url)
+                        }.padding(.bottom,6)
+                        if engine.canSeek { playbackTimeline }
+                    } else { playbackTimeline }
                     if !engine.isLiveEdge && !engine.canSeek && !engine.buffering && engine.position > 1 {
                         Text("Seeking is unavailable for this source. Try another playback source.")
                             .font(AppleTypography.caption).foregroundStyle(.white.opacity(0.75))
                             .accessibilityIdentifier("player.seekingUnavailable")
                     }
-                    HStack(spacing: landscape ? 18 : 4) {
+                    #if os(iOS)
+                    ScrollView(.horizontal, showsIndicators:false) { playbackActions(landscape: landscape).frame(minWidth:max(0,geometry.size.width - (landscape ? 48:32))) }.fixedSize(horizontal:false,vertical:true)
+                    #else
+                    playbackActions(landscape: landscape)
+                    #endif
+                }
+            }.padding(.horizontal, landscape ? 24 : 16).padding(.vertical, landscape ? 8 : 16)
+                .background {
+                    LinearGradient(stops: [.init(color: .black.opacity(0.65), location: 0), .init(color: .clear, location: 0.28), .init(color: .clear, location: 0.6), .init(color: .black.opacity(0.75), location: 1)], startPoint: .top, endPoint: .bottom)
+                        .ignoresSafeArea().allowsHitTesting(false)
+                }
+        }
+    }
+
+    private func playbackActions(landscape: Bool) -> some View {
+        HStack(spacing: landscape ? 18 : 4) {
                         chromeAction("Audio", icon: "speaker.wave.2", id: "player.audio") { open(.audio) }
                         chromeAction("Subtitles", icon: "captions.bubble", id: "player.subtitles") { open(.subtitles) }
                         chromeAction("Video", icon: "slider.horizontal.3", id: "player.video") { open(.video) }
+                        #if os(iOS)
+                        if isLive && engine.liveChannel != nil {
+                            chromeAction("Channels",icon:"list.bullet",id:"player.channels") { gridOpen=false;open(.channels) }
+                        }
+                        #endif
                         #if os(tvOS)
+                        if isLive && engine.liveChannel != nil {
+                            chromeAction("Channels",icon:"list.bullet",id:"player.channels") {gridOpen=false;open(.channels)}
+                            chromeAction("Guide",icon:"rectangle.split.3x3",id:"player.guide") {gridOpen=true;open(.channels)}
+                        }
                         chromeAction("Format", icon: "aspectratio", id: "picture") { open(.picture) }
                         #endif
                         if !isLive { chromeAction("Synopsis", icon: "text.alignleft", id: "player.synopsis") { open(.synopsis) } }
@@ -476,20 +554,23 @@ struct ApplePlayerView: View {
                         if engine.mode == .native && engine.externalVideoAvailable { ApplePlayerAirPlay().frame(width: 44, height: 44).accessibilityLabel("AirPlay") }
                         #endif
                         #if os(iOS)
-                        Button { locked = true; revealControls() } label: {
-                            Image(systemName: "lock.open").font(.system(size: 19, weight: .medium))
+                        Button {
+                            presentation.toggleOrientationLock()
+                            revealControls()
+                        } label: {
+                            Image(systemName: presentation.orientationLocked ? "lock.rotation" : "lock.open.rotation")
+                                .font(.system(size: 19, weight: .medium))
+                                .foregroundStyle(presentation.orientationLocked ? Color.black : Color.white)
+                                .frame(width: 36, height: 36)
+                                .background(presentation.orientationLocked ? AppleAccessTheme.accent : .clear, in: Circle())
                                 .frame(width: 44, height: 44).contentShape(Rectangle())
                         }
-                            .buttonStyle(ApplePlayerButtonStyle()).accessibilityLabel("Lock playback controls").accessibilityIdentifier("player.lock")
+                        .buttonStyle(ApplePlayerButtonStyle())
+                        .accessibilityLabel("Lock orientation")
+                        .accessibilityValue(presentation.orientationLocked ? Text("On") : Text("Off"))
+                        .accessibilityIdentifier("player.lock")
                         #endif
-                    }.padding(.top, landscape ? 2 : 8)
-                }
-            }.padding(.horizontal, landscape ? 24 : 16).padding(.vertical, landscape ? 8 : 16)
-                .background {
-                    LinearGradient(stops: [.init(color: .black.opacity(0.65), location: 0), .init(color: .clear, location: 0.28), .init(color: .clear, location: 0.6), .init(color: .black.opacity(0.75), location: 1)], startPoint: .top, endPoint: .bottom)
-                        .ignoresSafeArea().allowsHitTesting(false)
-                }
-        }
+        }.padding(.top, landscape ? 2 : 8)
     }
     private func chromeAction(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -571,21 +652,7 @@ struct ApplePlayerView: View {
                     }.padding(.horizontal, 24).padding(.vertical, 16)
                     Divider().overlay(.white.opacity(0.08)).padding(.horizontal, 20)
                     ScrollView {
-                        #if os(iOS)
-                        if selected == .channels {
-                            ApplePlayerLivePanel(engine: engine, close: dismissPanel).padding(20)
-                        } else {
-                            playbackPanelContent(selected)
-                        }
-                        #else
                         playbackPanelContent(selected)
-                        #endif
-                        #if os(iOS)
-                        if selected == .settings {
-                            Toggle("Lock orientation", isOn: Binding(get: { presentation.orientationLocked }, set: { _ in presentation.toggleOrientationLock() }))
-                                .accessibilityIdentifier("player.orientationLock").padding(.horizontal, 20).padding(.bottom, 16)
-                        }
-                        #endif
                         if selected == .settings, isLive, let onChannel {
                             HStack { Button("Previous channel") { dismissPanel(); onChannel(-1) }; Button("Next channel") { dismissPanel(); onChannel(1) } }.padding(20)
                         }
@@ -762,7 +829,10 @@ struct ApplePlayerView: View {
         let changed = controls != visible
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { controls = visible }
         #if os(tvOS)
-        if changed && panel == nil && timing == nil { playerFocus = visible ? "playPause" : "surface" }
+        if visible && locked { playerFocus = "unlock" }
+        else if (changed || playerFocus == "unlock") && panel == nil && timing == nil {
+            playerFocus = visible ? "playPause" : "surface"
+        }
         #endif
     }
     private var canHideControls: Bool {
@@ -907,3 +977,341 @@ private struct AppleSubtitleSearch: View {
         }
     }
 }
+
+private func playerTime(_ stamp:Int64) -> String {
+    Date(timeIntervalSince1970:Double(stamp)/1000).formatted(date:.omitted,time:.shortened)
+}
+private func playerRange(_ entry:EpgProgramme) -> String { playerTime(entry.startTime) + " – " + playerTime(entry.endTime) }
+
+/// Keep native player labels tied to the tuned station, including on rapid channel changes.
+struct AppleLiveListing: View {
+    let channel: Channel
+    let viewModel: ChannelsViewModel
+    var extended = false
+    var wide = false
+    @State private var resolved: [EpgProgramme] = []
+    @State private var checking = true
+    private var key:String { AppleViewModels.shared.nativeFeatures().owner()+"|"+channel.playlistId+"|"+channel.url }
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { tick in
+            let now=Int64(tick.date.timeIntervalSince1970*1000)
+            let current=resolved.first { $0.startTime<=now && now<$0.endTime }
+            let next=resolved.first { $0.startTime>now }
+            HStack(spacing:30) {
+                VStack(alignment:.leading,spacing:5) {
+                    if let current {
+                        Text(current.title).font(extended ? .headline : .callout).lineLimit(1)
+                        HStack {
+                            Text(playerRange(current))
+                            if extended {
+                                Spacer()
+                                Text("\(max(0,(current.endTime-now+59999)/60000)) min left")
+                            }
+                        }.font(.caption).foregroundStyle(.white.opacity(0.8))
+                        ProgressView(value:Double(now-current.startTime)/Double(max(1,current.endTime-current.startTime)))
+                            .progressViewStyle(.linear).tint(AppleAccessTheme.accent)
+                    } else if checking { Text("Loading guide…").font(.caption).foregroundStyle(.secondary) }
+                    else { Text("No listing available").font(.caption).foregroundStyle(.secondary) }
+                    if extended && !wide, let next {
+                        Text("Up next   \(playerTime(next.startTime))   \(next.title)").lineLimit(1).font(.caption).foregroundStyle(.white.opacity(0.8))
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                if wide, let next {
+                    VStack(alignment:.leading,spacing:5) {
+                        Text("Up next   \(playerTime(next.startTime))").font(.caption).foregroundStyle(AppleAccessTheme.accent)
+                        Text(next.title).font(.callout).lineLimit(2)
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading)
+                .task(id:key+String(now/300_000)) {
+                    let owner=key
+                    let cached=viewModel.guideProgrammesForChannel(channel:channel)
+                    if !cached.isEmpty { resolved=cached }
+                    let entries=try? await viewModel.playbackSchedule(channel:channel)
+                    guard !Task.isCancelled,key==owner else {return}
+                    resolved=entries ?? cached;checking=false
+                }
+        }
+    }
+}
+
+#if os(tvOS)
+/// One subscription for the visible browser. Keep rows and focus intact while
+/// the main guide refreshes, then re-resolve only the visible lanes.
+@MainActor private final class TVPlayerGuideUpdates: ObservableObject {
+    @Published private(set) var guide = 0
+    @Published private(set) var lineup = 0
+    @Published private(set) var refreshing = false
+    private var collector: Closeable?
+    private var previous: ChannelsUiState?
+
+    func observe(_ vm: ChannelsViewModel) {
+        guard collector == nil else { return }
+        collector = FlowCollectorHelper.shared.collect(flow: vm.state) { [weak self] value in
+            Task { @MainActor in
+                guard let self, let state = value as? ChannelsUiState else { return }
+                let busy = state.isLoadingGuide || state.epgRefreshProgress != nil
+                let finished = self.refreshing && !busy
+                if busy != self.refreshing { self.refreshing = busy }
+                defer { self.previous = state }
+                guard let prior = self.previous else { return }
+                if prior.selectedPlaylistId != state.selectedPlaylistId ||
+                    (prior.isLoadingChannels && !state.isLoadingChannels) {
+                    self.lineup += 1
+                }
+                if finished || (!busy && (prior.epgState as AnyObject) !== (state.epgState as AnyObject)) {
+                    self.guide += 1
+                }
+            }
+        }
+    }
+
+    deinit { collector?.close() }
+}
+
+private struct TVPlayerGuide: View {
+    let channel: Channel
+    let atLiveEdge: Bool
+    @Binding var grid: Bool
+    let close: () -> Void
+    let vm: ChannelsViewModel
+    @State private var stations:[Channel]=[]
+    @State private var group=""
+    @State private var cursor:Int64?
+    @State private var anchor:Int64?
+    @State private var selected=""
+    @State private var details:[GuideProgrammeSlot]=[]
+    @State private var loading=true
+    @StateObject private var updates = TVPlayerGuideUpdates()
+    @FocusState private var focus:String?
+    @State private var now=Int64(Date().timeIntervalSince1970*1000)
+    private var state:ChannelsUiState { vm.state.value as! ChannelsUiState }
+    private var owner:String { AppleViewModels.shared.nativeFeatures().owner() }
+    private var start:Int64 { anchor ?? (now/1_800_000)*1_800_000 }
+    private var moment:Int64 { cursor ?? now }
+    private var current:Channel { stations.first { $0.url==selected } ?? stations.first ?? channel }
+    private var slot:GuideProgrammeSlot? { details.first { $0.startTime<=moment && moment<$0.endTime } }
+    private var programme:EpgProgramme? { slot?.programme }
+    private var names:[String] {
+        state.categories.filter { !state.hiddenCategories.contains($0.name) && !$0.name.hasPrefix("VOD:") }.map(\.name)
+    }
+    private func origin() {
+        cursor=nil;anchor=nil
+    }
+    private func show(_ mode:Bool) {
+        grid=mode;origin()
+        if !stations.isEmpty {focus=current.url}
+    }
+    private func load() async {
+        let user=owner
+        let playlist=state.selectedPlaylistId ?? channel.playlistId
+        let wanted=group.isEmpty ? state.selectedGroup ?? channel.groupTitle ?? "" : group
+        loading=true
+        var rows=vm.getDisplayChannels().map(\.channel)
+        if !wanted.isEmpty && (wanted != state.selectedGroup || !rows.contains(where:{$0.url==channel.url})) {
+            rows=(try? await vm.getCategoryBrowseChannels(playlistId:playlist,categoryName:wanted))?.map(\.channel) ?? []
+        }
+        guard !Task.isCancelled,user==owner,playlist==(state.selectedPlaylistId ?? channel.playlistId) else {return}
+        if group.isEmpty && !rows.contains(where:{$0.url==channel.url}) {rows.insert(channel,at:0)}
+        var seen=Set<String>()
+        stations=rows.filter { ($0.playlistId.isEmpty || $0.playlistId==playlist) && seen.insert($0.url).inserted }
+        selected=stations.first(where:{$0.url==channel.url})?.url ?? stations.first?.url ?? ""
+        loading=false
+    }
+    private func watch(_ item:Channel) {
+        guard item.playlistId.isEmpty || state.selectedPlaylistId == nil || item.playlistId == state.selectedPlaylistId else { return }
+        if !group.isEmpty && group != state.selectedGroup { vm.selectGroup(group:group) }
+        if item.url != channel.url || !atLiveEdge { TVPlaybackSession.shared.playChannel(item) }
+        close()
+    }
+    private func step(_ delta:Int64) {
+        let entry=slot
+        let next=delta>0 ? entry?.endTime ?? (moment+1_800_000) : (entry?.startTime ?? moment-1_800_000)-1
+        let day:Int64=86_400_000
+        guard abs(next-now) <= 7*day else {return}
+        if next<start || next>=start+7_200_000 { anchor=(next/1_800_000)*1_800_000 }
+        cursor=next
+    }
+    private var toolbar:some View {
+        HStack(spacing:24) {
+            Button { show(false) } label: { Label("Channels",systemImage:"list.bullet") }.buttonStyle(TVSearchStyle(selected:!grid))
+            Button { show(true) } label:{ Label("Guide",systemImage:"rectangle.split.3x3") }.buttonStyle(TVSearchStyle(selected:grid))
+            Menu {
+                ForEach(names,id:\.self) { name in Button(name) {group=name;origin()} }
+            } label:{ Label(group.isEmpty ? state.selectedGroup ?? "Groups" : group,systemImage:"chevron.down") }
+                .frame(maxWidth:380).lineLimit(1).focused($focus,equals:"groups")
+            if grid {
+                Button("Now") {show(true)}
+                Button("Tonight") {
+                    let date=Calendar.current.date(bySettingHour:20,minute:0,second:0,of:Date()) ?? Date()
+                    anchor=Int64(date.timeIntervalSince1970*1000);cursor=anchor;focus=current.url
+                }
+                Text(Date(timeIntervalSince1970:Double(start)/1000),format:.dateTime.weekday().day().month()).foregroundStyle(.secondary)
+            }
+            Button { vm.retryGuideLoad() } label: {
+                if updates.refreshing { ProgressView() }
+                else { Image(systemName:"arrow.clockwise") }
+            }.accessibilityLabel("Refresh guide").disabled(updates.refreshing)
+            Spacer()
+            Text(playerTime(now)).monospacedDigit()
+        }.font(.system(size:26)).buttonStyle(TVSearchStyle()).focusSection()
+    }
+    private var intro:some View {
+        VStack(alignment:.leading,spacing:14) {
+            Text(current.name).foregroundStyle(AppleAccessTheme.accent).font(.system(size:28,weight:.semibold)).lineLimit(1)
+            if let programme {
+                Text(programme.title).font(.system(size:48,weight:.semibold)).lineLimit(1)
+                Text(playerRange(programme)).font(.system(size:25))
+                Text(programme.subTitle ?? programme.description_ ?? "").lineLimit(2).foregroundStyle(.secondary).font(.system(size:24))
+            } else { Text("No listing available").font(.system(size:29)) }
+        }.frame(width:960,height:240,alignment:.leading)
+    }
+    private var axis:some View {
+        HStack(spacing:0) {
+            Text("Channel").frame(width:384,alignment:.leading)
+            GeometryReader { geo in
+                HStack(spacing:0) {
+                    ForEach(0..<4) { i in Text(playerTime(start+Int64(i)*1_800_000)).frame(maxWidth:.infinity,alignment:.leading) }
+                }.frame(height:44)
+                if now>=start && now<start+7_200_000 {
+                    Text(playerTime(now)).font(.system(size:22,weight:.semibold)).foregroundStyle(.black)
+                        .padding(.horizontal,10).frame(height:38).background(AppleAccessTheme.accent,in:Capsule())
+                        .position(x:CGFloat(now-start)*geo.size.width/7_200_000,y:22)
+                }
+            }
+        }.font(.system(size:23)).foregroundStyle(.secondary).frame(height:44)
+    }
+    private var browser:some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment:.leading,spacing:7) {
+                    ForEach(stations,id:\.url) { item in
+                        Button { watch(item) } label: {
+                            TVPlayerStation(item:item,vm:vm,active:focus==item.url,playing:channel.url==item.url,
+                                            grid:grid,now:now,start:start,moment:moment,revision:updates.guide)
+                        }.buttonStyle(.plain).focusEffectDisabled().id(item.url).focused($focus,equals:item.url)
+                            .onMoveCommand { direction in
+                                if direction == .right { if grid {step(1)} else {show(true)} }
+                                if direction == .left { if grid {step(-1)} else {focus="groups"} }
+                                if direction == .up && item.url==stations.first?.url {focus="groups"}
+                            }
+                            .contextMenu { Button("Watch live") {watch(item)}
+                                Button(item.isFavorite ? "Remove favorite" : "Add favorite") {vm.toggleFavorite(channel:item)}
+                                if selected==item.url,let programme,programme.startTime<now,
+                                   let url=vm.resolveCatchupUrl(channel:item,programme:programme) {
+                                    Button("Play from beginning") {
+                                        TVPlaybackSession.shared.playChannel(item,replayURL:url,programmeTitle:programme.title);close()
+                                    }
+                                }
+                            }
+                    }
+                }.padding(.vertical,6)
+            }.focusSection()
+                .task(id:loading) {
+                    guard !loading,!selected.isEmpty else {return}
+                    proxy.scrollTo(selected,anchor:.center)
+                    try? await Task.sleep(for:.milliseconds(120))
+                    if !Task.isCancelled {focus=selected}
+                }
+        }
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:14) {
+            toolbar
+            if grid { intro; axis }
+            else { Divider() }
+            HStack(alignment:.top,spacing:54) {
+                if loading {ProgressView().frame(maxWidth:.infinity,maxHeight:.infinity)}
+                else if stations.isEmpty {Text("No channels in this group").frame(maxWidth:.infinity,maxHeight:.infinity)}
+                else { browser }
+                if !grid {
+                    VStack(alignment:.leading,spacing:15) {
+                        Spacer()
+                        Label(channel.name,systemImage:"speaker.wave.2.fill").lineLimit(1).foregroundStyle(AppleAccessTheme.accent)
+                        if atLiveEdge {
+                            AppleLiveListing(channel:channel,viewModel:vm,extended:true).id(channel.url+String(updates.guide))
+                        } else {
+                            Label("Replay",systemImage:"gobackward").font(.caption)
+                        }
+                    }.frame(width:840).padding(.bottom,24)
+                }
+            }.frame(maxHeight:.infinity)
+            Divider()
+            HStack(spacing:42) {
+                Label("Watch live",systemImage:"circle.circle")
+                Label(grid ? "Browse time" : "Guide",systemImage:grid ? "arrow.left.and.right" : "arrow.right")
+                Label(grid ? "Channels" : "Full screen",systemImage:"chevron.backward.square")
+            }.font(.system(size:24)).foregroundStyle(.secondary)
+        }.padding(.horizontal,64).padding(.vertical,46).ignoresSafeArea()
+            .background {
+                if grid {
+                    LinearGradient(stops:[.init(color:.black,location:0.48),.init(color:.clear,location:0.8)],startPoint:.leading,endPoint:.trailing)
+                    LinearGradient(stops:[.init(color:.black.opacity(0.5),location:0),.init(color:.clear,location:0.23),.init(color:.black,location:0.36)],startPoint:.top,endPoint:.bottom)
+                }
+            }
+            .onAppear { updates.observe(vm) }
+            .task(id:owner+"|"+group+"|"+channel.playlistId+"|"+String(updates.lineup)) { await load() }
+            .task {while !Task.isCancelled {do {try await Task.sleep(for:.seconds(30))}catch{return};now=Int64(Date().timeIntervalSince1970*1000)}}
+            .onChange(of:focus) { _,value in if let value,value != "groups" {selected=value} }
+            .task(id:selected+String(updates.guide)+String(now/300000)) {
+                details=[]
+                let target=current
+                let list=try? await vm.playbackSlots(channel:target)
+                if !Task.isCancelled, target.url==current.url {details=list ?? []}
+            }
+    }
+}
+
+private struct TVPlayerStation: View {
+    let item: Channel
+    let vm: ChannelsViewModel
+    let active,playing,grid: Bool
+    let now,start,moment:Int64
+    let revision:Int
+    @State private var items:[GuideProgrammeSlot]=[]
+    @State private var loading=true
+    private var lane:some View {
+        GeometryReader { geo in
+            let unit=geo.size.width/7_200_000
+            let end=start+7_200_000
+            ForEach(items.filter { $0.startTime<end && $0.endTime>start },id:\.startTime) { entry in
+                let x=CGFloat(max(start,entry.startTime)-start)*unit
+                let span=CGFloat(min(end,entry.endTime)-max(start,entry.startTime))*unit
+                let picked=active && moment>=entry.startTime && moment<entry.endTime
+                VStack(alignment:.leading,spacing:4) {
+                    Text(entry.programme.title).font(.system(size:24,weight:.medium))
+                    Text(playerRange(entry.programme)).font(.system(size:20)).opacity(0.77)
+                }.lineLimit(1).padding(.horizontal,12).frame(width:max(1,span-6),height:geo.size.height,alignment:.leading)
+                    .foregroundStyle(picked ? Color.black : Color.white)
+                    .background(picked ? AppleAccessTheme.accent : .white.opacity(0.10),in:RoundedRectangle(cornerRadius:10)).clipped().offset(x:x)
+            }
+            if now>=start && now<end { Rectangle().fill(AppleAccessTheme.accent.opacity(0.8)).frame(width:3).offset(x:CGFloat(now-start)*unit) }
+        }
+    }
+    var body:some View {
+        HStack(spacing:0) {
+            HStack(spacing:15) {
+                if playing { Image(systemName:"speaker.wave.2.fill").foregroundStyle(AppleAccessTheme.accent) }
+                AppleCachedImage(url:item.tvgLogo.flatMap(URL.init(string:))) { image in image.resizable().scaledToFit() }
+                    placeholder:{Image(systemName:"tv")}.frame(width:74,height:46)
+                Text(item.name).font(.system(size:25,weight:.medium)).lineLimit(2)
+            }.padding(.horizontal,12).frame(width:grid ? 384:340,alignment:.leading)
+            if grid && !items.isEmpty {lane.frame(maxWidth:.infinity)}
+            else if let show=items.first(where:{$0.startTime<=now && now<$0.endTime}) {
+                VStack(alignment:.leading,spacing:6) {
+                    Text(show.programme.title).font(.system(size:26,weight:.medium)).lineLimit(1)
+                    HStack {Text(playerRange(show.programme)).font(.system(size:22)).foregroundStyle(.secondary)
+                        ProgressView(value:Double(now-show.startTime)/Double(max(1,show.endTime-show.startTime))).frame(width:130).tint(AppleAccessTheme.accent)}
+                }
+            } else {Text(loading ? "Loading guide…" : "No listing available").font(.system(size:23)).foregroundStyle(.secondary)}
+            Spacer(minLength:0)
+        }.frame(maxWidth:.infinity).frame(height:grid ? 79 : 102)
+            .background(active ? AppleAccessTheme.accent.opacity(0.10) : .white.opacity(0.035),in:RoundedRectangle(cornerRadius:11))
+            .overlay(RoundedRectangle(cornerRadius:11).stroke(active ? AppleAccessTheme.accent : .clear,lineWidth:3))
+            .task(id:item.url+String(revision)+String(now/300000)) {
+                let rows=try? await vm.playbackSlots(channel:item)
+                if !Task.isCancelled {items=rows ?? [];loading=false}
+            }
+    }
+}
+#endif

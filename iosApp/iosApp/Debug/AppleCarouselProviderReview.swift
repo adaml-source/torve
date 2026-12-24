@@ -15,7 +15,34 @@ struct AppleCarouselProviderReview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Provider carousel regression check").font(.headline).padding(.horizontal)
-            if !items.isEmpty {
+            if let first = items.first, ProcessInfo.processInfo.arguments.contains("--torve-poster-to-detail") {
+                NavigationStack {
+                    VStack {
+                        NavigationLink {
+                            DetailScreen(mediaId: "", mediaType: "", extensionJSON: AppleCatalogueDetail.shared.encode(item: first),
+                                         resolveCatalogue: true)
+                        } label: {
+                            PosterCard(item: first, preferSuppliedArtwork: true).frame(width: 135, height: 258)
+                        }.accessibilityIdentifier("detailReview.poster")
+                        Text(setupStep).accessibilityIdentifier("detailReview.status")
+                    }
+                    .task {
+                        // Observe only. The production card has to do the preparation.
+                        for _ in 0..<200 {
+                            let selection = PhoneDetailPreparation.shared.selection(first, language: ApplePreferencesStore.shared.state.appLanguage.code)
+                            if let address = selection.logoUrl, let url = URL(string: address) {
+                                setupStep = "Metadata ready"
+                                if let cached = AppleArtworkCache.memory.image(for: AppleClearLogo.url(url)),
+                                   AppleClearLogo.accepts(cached.image) {
+                                    setupStep = "Artwork ready"
+                                    return
+                                }
+                            }
+                            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                        }
+                    }
+                }
+            } else if !items.isEmpty {
                 HomeHeroCarousel(items: items, open: { _ in }, presentation: presentation, automaticallyAdvances: false)
                 Text(presentation.reviewState).font(.caption).accessibilityIdentifier("carouselProvider.state")
                 Text(items.map(\.id).joined(separator: ",")).font(.caption2).accessibilityIdentifier("carouselProvider.ids")

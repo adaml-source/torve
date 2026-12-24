@@ -3,6 +3,7 @@ import shared
 
 @MainActor final class DetailViewModelWrapper: ObservableObject {
     let viewModel: DetailViewModel
+    private let ownsViewModel: Bool
     @Published var state: DetailUiState
     private struct WatchlistStatus: Equatable {
         var saved = false
@@ -41,7 +42,9 @@ import shared
     private var providerRecoveryTask: Task<Void, Never>?
     private var sourceLookupGeneration = UUID()
 
-    init(viewModel: DetailViewModel = KoinViewModelFactory.detailViewModel()) {
+    init(viewModel injected: DetailViewModel? = nil) {
+        let viewModel = injected ?? KoinViewModelFactory.detailViewModel()
+        self.ownsViewModel = injected == nil
         self.viewModel = viewModel
         self.state = viewModel.state.value as! DetailUiState
         self.collector = nil
@@ -119,7 +122,12 @@ import shared
         favorites.refresh(force: false)
     }
 
-    deinit { providerRecoveryTask?.cancel(); loadingDeadline?.cancel(); collector?.close(); watchlistCollector?.close(); favoritesCollector?.close() }
+    deinit {
+        providerRecoveryTask?.cancel(); loadingDeadline?.cancel()
+        collector?.close(); watchlistCollector?.close(); favoritesCollector?.close()
+        // The TV presenter releases its own injected model.
+        if ownsViewModel { viewModel.clear() }
+    }
 
     private func watchlistKey(_ item: MediaItem) -> String {
         if let id = item.tmdbId, id.int32Value > 0 { return id.stringValue }
@@ -219,7 +227,9 @@ import shared
         // richer metadata in the background rather than hiding that selection.
         let seed = AppleCatalogueDetail.shared.decode(value: json)
         #if os(iOS)
-        let selection = ExtensionCardRatings.selection(seed, language: ApplePreferencesStore.shared.state.appLanguage.code)
+        let language = ApplePreferencesStore.shared.state.appLanguage.code
+        let key = ExtensionCardRatings.key(seed, language: language)
+        let selection = PhoneDetailPreparation.shared.selection(seed, language: language)
         #else
         let selection = seed
         #endif
@@ -229,8 +239,16 @@ import shared
         }
         catalogueOwner = owner
         applyCatalogueInitialSelection(selection, owner: owner, season: initialSeason, episode: initialEpisode)
-        let detail = try? await features.catalogueDetail(seedJSON: selectedJSON, language: ApplePreferencesStore.shared.state.appLanguage.code)
+        // Keep the original catalogue source key so a tap can join the poster's
+        // request even if a different installed provider supplied the detail.
+        let detail = try? await features.catalogueDetail(seedJSON: json, language: ApplePreferencesStore.shared.state.appLanguage.code)
         guard !Task.isCancelled, owner == features.owner() else { return }
+        #if os(iOS)
+        guard language == ApplePreferencesStore.shared.state.appLanguage.code else { return }
+        if let key, let detail, let resolved = AppleCatalogueDetail.shared.decodeCached(value: detail) {
+            PhoneDetailPreparation.shared.remember(resolved, for: seed, language: language, key: key)
+        }
+        #endif
         try? await viewModel.completeExtensionDetail(json: detail ?? selectedJSON)
         applyCatalogueInitialSelection(selection, owner: owner, season: initialSeason, episode: initialEpisode)
     }

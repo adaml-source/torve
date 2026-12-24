@@ -92,6 +92,11 @@ private struct TVPhoneSignInScreen: View {
     let provider: String?
     @StateObject private var store = TVPhoneSignInStore()
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    private func directions(_ keys: [String]) -> Text {
+        let language = locale.language.languageCode?.identifier ?? "en"
+        return Text(verbatim: keys.map { appleLocalizedString($0, language: language) }.joined(separator: " → "))
+    }
     var body: some View {
         ZStack {
             AppleWelcomeBackdrop()
@@ -103,8 +108,14 @@ private struct TVPhoneSignInScreen: View {
                         Text(provider == "apple" ? "Scan with your camera, then continue with Apple." : "Scan with your camera, then continue with Google.")
                         Text("Confirm the code matches this TV.").foregroundStyle(.secondary)
                     } else {
-                    Text("Open Torve → Library → TV companion.\nChoose “Sign in a TV” and scan the code.").font(AppleTypography.body).foregroundStyle(.white.opacity(0.65)).lineSpacing(10)
-                    Text("You can also enter the code manually.").font(AppleTypography.body).foregroundStyle(.white.opacity(0.45))
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(verbatim: "Torve · iPhone / iPad").bold()
+                            directions(["Settings", "Libraries & extensions", "Live TV & devices", "TV companion", "Sign in a TV"])
+                            Text(verbatim: "Torve · Android").bold().padding(.top, 12)
+                            directions(["Settings", "Devices & TV", "Sign in a TV with this phone"])
+                        }.font(AppleTypography.caption)
+                        Text("Scan the QR code or enter the code, then confirm on your phone.")
+                            .font(AppleTypography.body)
                     }
                     Button("Back") { dismiss() }.buttonStyle(AppleAccessButtonStyle(tone: .quiet))
                 }.frame(width: 650, alignment: .leading)

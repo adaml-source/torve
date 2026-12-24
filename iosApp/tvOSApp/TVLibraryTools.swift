@@ -1,67 +1,57 @@
 import SwiftUI
 import shared
 
-/// A TV-sized hub keeps collections and services visible without a narrow settings list.
+/// Library uses the same remote-friendly drawer as Search. Lists and files
+/// have their own children. The main library tabs are never duplicated here.
 struct TVLibraryTools: View {
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var preferences = ApplePreferencesStore.shared
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 24), count: 3)
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Library tools").font(AppleTypography.title)
-                        Text("Your collections and connected services.").font(AppleTypography.body).foregroundStyle(AppleAccessTheme.muted)
-                    }.padding(.bottom, 8)
-                    LazyVGrid(columns: columns, spacing: 24) {
-                        tool("favorites", "Favorites", "The titles you love", "heart") { AppleLibraryBrowserView(kind: "favorites") }
-                        tool("viewing-history", "Viewing history", "Your most recently watched titles", "clock.arrow.circlepath") { AppleLibraryBrowserView(kind: "history") }
-                        tool("storage", "Cloud storage", "WebDAV, Nextcloud and ownCloud", "externaldrive") { AppleStorageView() }
-                        tool("cloud-files", "Provider downloads", "Browse downloads in your connected accounts", "cloud") { AppleLibraryBrowserView(kind: "cloud") }
-                        tool("requests", "Requests", preferences.state.seerrConnected ? "Check requests and library availability" : "Connect your request service", "tray.and.arrow.down") { AppleLibraryBrowserView(kind: "requests") }
-                        tool("trakt-lists", "Trakt lists", preferences.state.traktConnected ? "Your personal lists on Trakt" : "Connect Trakt to browse your lists", "list.bullet.rectangle") { TVTraktLists() }
-                        tool("mdblist", "MDBList", "Search lists and add them to Home", "list.star") { AppleMdbListScreen() }
-                        tool("saved-collections", "Saved collections", "Keep franchises together", "square.stack") { AppleSavedCollectionsScreen() }
-                        tool("catalog-groups", "Catalog groups", "Organize your catalogue rows", "rectangle.3.group") { TVCatalogGroups() }
-                        tool("watch-statistics", "Stats", "Your viewing activity", "chart.bar") { TVWatchStatistics() }
-                        tool("mood-match", "Mood Match", "Pick a mood and we'll find the perfect watch.", "sparkles") { TVMoodMatcher() }
-                    }
-                    Text("More from your library").font(AppleTypography.body.weight(.semibold)).padding(.top, 8)
-                    HStack(alignment: .top, spacing: 24) {
-                        ForEach(TVLibraryService.configured(preferences.state)) { service in
-                            tool("server-" + service.rawValue.lowercased(), service.rawValue, "Your media server", "externaldrive", compact: true) {
-                                TVServerLibrary(service: service)
-                            }
-                        }
-                        tool("household", "Profiles", "Manage your household", "person.2", compact: true) { TVSettingsPanel(initialSection: "Household") }
-                        tool("receive-credentials", "Receive connections", "Set up from your phone", "iphone.and.arrow.forward", compact: true) { TVSettingsPanel(initialSection: "Receive credentials") }
-                    }
-                }.padding(TVLayout.pageInset)
-            }.onExitCommand { dismiss() }
-                .modifier(TVLibraryNavigationChrome(title: ""))
-                .toolbar { Button("Done") { dismiss() }.accessibilityIdentifier("library.tools.done") }
-        }.applePersonalBackground()
+    @Environment(\.locale) private var locale
+    @State private var destination: TVChoiceOption?
+    private var groups: [TVSearchFacet] {
+        let lists = [TVChoiceOption(id: "trakt-lists", label: "Trakt lists"),
+                     TVChoiceOption(id: "mdblist", label: "MDBList"),
+                     TVChoiceOption(id: "saved-collections", label: "Saved collections"),
+                     TVChoiceOption(id: "catalog-groups", label: "Catalog groups")]
+        let files = [TVChoiceOption(id: "downloads", label: "Downloads"),
+                     TVChoiceOption(id: "storage", label: "WebDAV"),
+                     TVChoiceOption(id: "cloud-files", label: "Cloud files")]
+        return [TVSearchFacet("lists", "Lists", "", lists), TVSearchFacet("files", "Files", "", files),
+                TVSearchFacet("requests", "Requests", ""), TVSearchFacet("mood-match", "Mood Match", ""),
+                TVSearchFacet("watch-statistics", "Statistics", ""), TVSearchFacet("household", "Profiles", ""),
+                TVSearchFacet("receive-credentials", "Receive connections", "")]
     }
-    private func tool<Destination: View>(_ id: String, _ title: String, _ subtitle: String, _ icon: String,
-                                         compact: Bool = false, @ViewBuilder destination: @escaping () -> Destination) -> some View {
-        NavigationLink { destination() } label: {
-            VStack(alignment: .leading, spacing: compact ? 14 : 18) {
-                HStack {
-                    Image(systemName: icon).font(.system(size: compact ? 28 : 32, weight: .medium)).foregroundStyle(AppleAccessTheme.action)
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.system(size: 18, weight: .semibold)).foregroundStyle(AppleAccessTheme.muted)
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(LocalizedStringKey(title)).font(AppleTypography.title3).lineLimit(1)
-                    Text(LocalizedStringKey(subtitle)).font(AppleTypography.caption).foregroundStyle(AppleAccessTheme.muted).lineLimit(2)
-                }
-            }.padding(28).frame(maxWidth: .infinity, minHeight: compact ? 160 : 184, alignment: .topLeading)
-        }.buttonStyle(TVLibraryTileStyle()).accessibilityIdentifier("library.collection." + id)
+    var body: some View {
+        TVSearchDrawer(title: "More", context: appleLocalizedString("Library", language: locale.identifier),
+            facets: groups, select: { group, value in
+                guard let section = groups.first(where: { $0.id == group }) else { return }
+                destination = section.options.first { $0.id == value } ?? TVChoiceOption(id: group, label: section.name)
+            }, close: { dismiss() }, identifier: "library.collection")
+            .fullScreenCover(item: $destination) { entry in
+                NavigationStack {
+                    page(entry.id)
+                        .toolbar { Button("Done") { destination = nil }.accessibilityIdentifier("library.tools.done") }
+                }.applePersonalBackground()
+            }
+    }
+    @ViewBuilder private func page(_ id: String) -> some View {
+        switch id {
+        case "storage": AppleStorageView()
+        case "downloads": TVSportsDownloads()
+        case "cloud-files": AppleLibraryBrowserView(kind: "cloud")
+        case "requests": AppleLibraryBrowserView(kind: "requests")
+        case "trakt-lists": TVTraktLists()
+        case "mdblist": AppleMdbListScreen()
+        case "saved-collections": AppleSavedCollectionsScreen()
+        case "catalog-groups": TVCatalogGroups()
+        case "watch-statistics": TVWatchStatistics()
+        case "mood-match": TVMoodMatcher()
+        case "household": TVSettingsPanel(initialSection: "Household")
+        case "receive-credentials": TVSettingsPanel(initialSection: "Receive credentials")
+        default: EmptyView()
+        }
     }
 }
 
-/// Focus uses an inset border, preserving text size and the grid's geometry.
 struct TVLibraryTileStyle: ButtonStyle {
     @Environment(\.isFocused) private var focused
     func makeBody(configuration: Configuration) -> some View {

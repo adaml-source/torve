@@ -180,6 +180,14 @@ private actor AppleArtworkDisk {
 /// Private, bounded artwork storage. No account headers, cookies or URL strings
 /// are persisted. Image files live in Caches, outside cloud backups.
 actor AppleArtworkCache {
+    nonisolated static func publicImage(_ value: String?) -> URL? {
+        guard let value, let url = URL(string: value), url.scheme == "https",
+              url.user == nil, url.password == nil, AppleArtworkCache.permits(url),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              (parts.queryItems ?? []).allSatisfy({ ["size", "width", "height", "alpha", "w", "h"].contains($0.name) }) else { return nil }
+        return url
+    }
+
     typealias Fetch = @Sendable (URL) async throws -> (Data, HTTPURLResponse)
     static let memory = AppleArtworkMemory()
     static let shared = AppleArtworkCache()

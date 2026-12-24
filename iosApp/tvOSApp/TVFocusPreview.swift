@@ -38,18 +38,21 @@ enum TVFocusPreviewSize: String, CaseIterable {
     var trailers: Bool { individual("trailers") }
     var sound: Bool { individual("sound") }
     var delay: Double {
-        for value in [1.0, 2.5, 5.0, 8.0] where individual("delay.\(value)") { return value }
+        for value in [0.0, 1.0, 2.5, 5.0, 8.0, 10.0] where individual("delay.\(value)") { return value }
         return 2.5
     }
     func setDelay(_ raw: String) {
-        guard let delay = Double(raw), [1.0, 2.5, 5.0, 8.0].contains(delay) else { return }
+        guard let delay = Double(raw), [0.0, 1.0, 2.5, 5.0, 8.0, 10.0].contains(delay) else { return }
         activate()
         var next = values
-        for value in [1.0, 2.5, 5.0, 8.0] { next["delay.\(value)"] = value == delay }
+        for value in [0.0, 1.0, 2.5, 5.0, 8.0, 10.0] { next["delay.\(value)"] = value == delay }
         values = next
         defaults.set(next, forKey: storageKey(loadedOwner))
     }
     var global: Bool { current["global"] ?? false }
+    var homeSummary: String {
+        enabled("page:home", defaultValue: true) ? "Home previews use your row settings." : "Home previews are off."
+    }
     var size: TVFocusPreviewSize {
         loadedOwner == ownerProvider() ? loadedSize : TVFocusPreviewSize(rawValue: defaults.string(forKey: sizeKey(ownerProvider())) ?? "") ?? .standard
     }
@@ -171,11 +174,11 @@ struct TVFocusPreviewSettings: View {
     @ObservedObject private var preview = TVFocusPreviewStore.shared
     var body: some View {
         TVSettingsGroup("Focus Preview") {
-            Toggle("Global Focus Preview", isOn: Binding(get: { preview.global }, set: { preview.set("global", $0) }))
+            Toggle("Use on all pages", isOn: Binding(get: { preview.global }, set: { preview.set("global", $0) }))
                 .accessibilityIdentifier("focusPreview.global")
             AppleUIText(preview.global
                  ? "On for every movie and TV poster row. Individual controls are hidden; your choices are kept."
-                 : "Enlarge the focused poster and show its synopsis below. Choose pages here and individual rows in Home layouts.")
+                 : preview.homeSummary)
                 .font(AppleTypography.caption).foregroundStyle(AppleAccessTheme.muted)
             TVChoicePicker(title: "Focus preview size", identifier: "focusPreview.size",
                 selection: Binding(get: { preview.size.rawValue }, set: { preview.setSize($0) }),
@@ -187,12 +190,12 @@ struct TVFocusPreviewSettings: View {
                     .accessibilityIdentifier("focusPreview.sound")
                 TVChoicePicker(title: "Trailer delay", identifier: "focusPreview.delay",
                     selection: Binding(get: { String(preview.delay) }, set: { preview.setDelay($0) }),
-                    options: [1.0, 2.5, 5.0, 8.0].map { TVChoiceOption(id: String($0), label: $0.formatted() + " s") }, settingsRow: true)
+                    options: [0.0, 1.0, 2.5, 5.0, 8.0, 10.0].map { TVChoiceOption(id: String($0), label: $0 == 0 ? "Immediately" : $0.formatted() + " s") }, settingsRow: true)
                 Text("Trailers from Plex, Jellyfin and Emby play on the focused card. Press Play/Pause to expand. Press Back to return.")
                     .font(AppleTypography.caption).foregroundStyle(AppleAccessTheme.muted)
             }
             if !preview.global {
-                ForEach([("home", "Home"), ("movies", "Movies"), ("shows", "TV shows"), ("library", "Library"), ("search", "Search"), ("jellyfin", "Jellyfin"), ("seeAll", "See All"), ("related", "Related titles"), ("people", "Filmographies")], id: \.0) { key, title in
+                ForEach([("home", "Home"), ("movies", "Movies"), ("shows", "TV shows"), ("library", "Library"), ("search", "Search"), ("jellyfin", "Media servers"), ("seeAll", "See All"), ("related", "Related titles"), ("people", "Filmographies")], id: \.0) { key, title in
                     TVFocusPreviewToggle(title: title, key: "page:" + key, defaultValue: key == "home")
                 }
             }

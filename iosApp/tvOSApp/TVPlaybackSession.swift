@@ -103,17 +103,29 @@ struct TVPlaybackVisibility {
         if let address = URL(string: url) { engine.load(address, fallback: URL(string: fallback), start: start, token: token, channel: live, isLive: isLive, initialTracks: initialTracks, subtitleIdentity: subtitleIdentity) }
         return item.id
     }
+    private var activeLiveRequest: Request? {
+        guard let request, request.isLive, request.owner == AppleViewModels.shared.nativeFeatures().owner(),
+              AppleFeatureAccess.allowed else { return nil }
+        return request
+    }
     func changeChannel(direction: Int32) {
+        guard let current = activeLiveRequest else { return }
         let channels = AppleViewModels.shared.resolve(name: "ChannelsViewModel") as! ChannelsViewModel
-        guard let channel = channels.selectAdjacentChannel(direction: direction) else { return }
-        playChannel(channel)
+        // The shared adjacent operation has already selected this channel and scheduled its guide lookup.
+        guard let channel = channels.selectAdjacentChannel(direction: direction),
+              let address = URL(string: channel.url) else { return }
+        loadChannel(channel, address: address, title: channel.name, current: current, channels: channels)
     }
     func playChannel(_ channel: Channel, replayURL: String? = nil, programmeTitle: String? = nil) {
-        guard let current = request, current.isLive, current.owner == AppleViewModels.shared.nativeFeatures().owner(),
+        guard let current = activeLiveRequest,
               let address = URL(string: replayURL ?? channel.url) else { return }
         let channels = AppleViewModels.shared.resolve(name: "ChannelsViewModel") as! ChannelsViewModel
-        channels.selectChannel(channel: channel); channels.recordChannelViewed(channel: channel)
-        var updated = Request(url: address.absoluteString, title: programmeTitle ?? channel.name, fallback: "", token: nil,
+        channels.selectChannel(channel: channel)
+        loadChannel(channel, address: address, title: programmeTitle ?? channel.name, current: current, channels: channels)
+    }
+    private func loadChannel(_ channel: Channel, address: URL, title: String, current: Request, channels: ChannelsViewModel) {
+        channels.recordChannelViewed(channel: channel)
+        var updated = Request(url: address.absoluteString, title: title, fallback: "", token: nil,
             owner: current.owner, onNext: nil, onChannel: current.onChannel, isLive: true)
         updated.id = current.id; request = updated; lastSaved = 0
         engine.load(address, channel: channel)

@@ -29,6 +29,9 @@ struct AppleTVNavigationRail: View {
     let focus: FocusState<String?>.Binding
     var profileName = "Profile"
     var profiles: (() -> Void)? = nil
+    var liveEnabled = true
+    var warning = false
+    var browseSettings: (() -> Void)? = nil
     let select: (String) -> Void
 
     var body: some View {
@@ -38,16 +41,17 @@ struct AppleTVNavigationRail: View {
             tab("home", "Home")
             tab("movies", "Browse", selected: selection == "shows")
             tab("search", "Search")
-            tab("channels", "Live TV")
+            if liveEnabled { tab("channels", "Live TV") }
             tab("library", "Library", selected: selection == "yourshows")
             Spacer(minLength: 18)
             TimelineView(.periodic(from: .now, by: 30)) { clock in
                 Text(clock.date, style: .time).font(.system(size: 23)).monospacedDigit()
             }
             Button { select("connections") } label: {
-                Image(systemName: "gearshape").font(.system(size: 29)).frame(width: 58, height: 58)
+                Image(systemName: warning ? "gearshape.fill" : "gearshape").foregroundStyle(warning ? Color(red:1,green:0.31,blue:0.31) : Color.primary).font(.system(size: 29)).frame(width: 58, height: 58)
             }.focused(focus, equals: "menu_connections")
-                .accessibilityLabel("Settings").accessibilityIdentifier("menu.connections")
+                .accessibilityLabel(warning ? "Settings, open connection tests" : "Settings").accessibilityIdentifier("menu.connections")
+                .onMoveCommand { if $0 == .down { browseSettings?() } }
                 .overlay(ring("connections"))
             if let profiles {
                 Button(action: profiles) {
@@ -60,7 +64,7 @@ struct AppleTVNavigationRail: View {
         }.buttonStyle(TVHeaderButtonStyle()).focusEffectDisabled().focusSection().frame(height: 74)
     }
     private func ring(_ id: String) -> some View {
-        Circle().strokeBorder(focus.wrappedValue == "menu_" + id ? Color.primary : .clear, lineWidth: 4).padding(-7)
+        Circle().strokeBorder(focus.wrappedValue == "menu_" + id ? AppleAccessTheme.accent : .clear, lineWidth: 4).padding(-7)
     }
     private func tab(_ id: String, _ label: LocalizedStringKey, selected: Bool = false) -> some View {
         let focused = focus.wrappedValue == "menu_" + id

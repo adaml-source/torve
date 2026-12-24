@@ -1,0 +1,171 @@
+import Foundation
+
+struct Channel: Equatable {
+    let name: String
+    let url: String
+    var playlistId = "test"
+    var header = "initial"
+}
+let lineup = ["A","B","C"].map { Channel(name: $0, url: "https://example.invalid/" + $0 + ".m3u8") }
+struct Request {
+    var id = UUID()
+    let url, title, fallback: String
+    let token: String?
+    let owner: String
+    let onNext: (() -> Void)?
+    let onChannel: ((Int32) -> Void)?
+    let isLive: Bool
+}
+final class ChannelsViewModel {
+    var selected = lineup[0]
+    var selections = [String](), recents = [String]()
+    func selectChannel(channel: Channel) {
+        selections.append(channel.name)
+        selected = channel
+    }
+    func selectAdjacentChannel(direction: Int32) -> Channel? {
+        let next = (lineup.firstIndex(of: selected)! + Int(direction) + lineup.count) % lineup.count
+        let channel = lineup[next]
+        selectChannel(channel: channel)
+        return channel
+    }
+    func recordChannelViewed(channel: Channel) { recents.append(channel.name) }
+}
+enum AppleFeatureAccess { static var allowed = true }
+final class AppleViewModels {
+    static var shared = AppleViewModels()
+    var current = "one"
+    let channels = ChannelsViewModel()
+    func nativeFeatures() -> AppleViewModels { self }
+    func owner() -> String { current }
+    func resolve(name: String) -> Any { channels }
+}
+final class Engine {
+    var liveChannel: Channel? = lineup[0]
+    var loads = [String]()
+    var playing = true, buffering = false, ended = false, isLiveEdge = true
+    var failure: String?
+    var at: ContinuousClock.Instant?
+    func load(_ address: URL, channel: Channel) {
+        liveChannel = channel
+        at = .now
+        loads.append(address.lastPathComponent)
+    }
+}
+@MainActor class Session {
+    let engine = Engine()
+    var lastSaved = 0.0
+    var request: Request? = Request(url: lineup[0].url, title: "A", fallback: "", token: nil, owner: "one",
+                                    onNext: nil, onChannel: nil, isLive: true)
+}
+@MainActor final class Phone: Session {
+    // PHONE STATE
+    // PHONE METHODS
+    // PHONE STOP
+}
+@MainActor final class TV: Session {
+    // TV METHODS
+}
+@MainActor struct Panel {
+    let live: Phone
+    var channel: Channel? { live.engine.liveChannel }
+    var engine: Engine { live.engine }
+    var group: String? = nil
+    var playlist = "test"
+    var wrapper: Panel { self }
+    var state: Panel { self }
+    var selectedGroup: String? = nil
+    func close() {}
+    func selectGroup(_ next: String) {}
+    func select(_ channel: Channel) { tune(channel, channel.url) }
+    // PANEL
+}
+@main @MainActor struct Probe {
+    static var failures = 0
+    static func check(_ passed: Bool, _ label: String) {
+        if !passed { failures += 1 }
+        print(passed ? "PASS" : "FAIL", label)
+    }
+    static func reset() -> ChannelsViewModel {
+        AppleFeatureAccess.allowed = true
+        AppleViewModels.shared = AppleViewModels()
+        return AppleViewModels.shared.channels
+    }
+    static func busyMain() { Thread.sleep(forTimeInterval: 0.26) }
+    static func settle() async { try? await Task.sleep(for: .milliseconds(260)) }
+    static func main() async {
+        do {
+            let vm = reset(), phone = Phone()
+            let start = ContinuousClock.now
+            phone.changeChannel(direction: 1)
+            busyMain()
+            let released = ContinuousClock.now
+            await settle()
+            let resumed = phone.engine.at ?? .now
+            let elapsed = start.duration(to: resumed)
+            let extra = released.duration(to: resumed)
+            print("blocked actor to load", elapsed, "after release", extra)
+            check(vm.recents == ["B"] && elapsed >= .milliseconds(200) && extra < .milliseconds(125),
+                  "busy main actor does not add another full 200ms")
+        }
+        do {
+            let vm = reset(), phone = Phone()
+            let id = phone.request?.id
+            phone.changeChannel(direction: 1)
+            try? await Task.sleep(for: .milliseconds(65))
+            let last = ContinuousClock.now
+            phone.changeChannel(direction: 1)
+            await settle()
+            let elapsed = last.duration(to: phone.engine.at ?? last)
+            print("last tap to load", elapsed)
+            check(vm.selections == ["B","C"] && vm.recents == ["C"] && phone.engine.loads == ["C.m3u8"] &&
+                  elapsed >= .milliseconds(200) && id == phone.request?.id, "burst selects every step, tunes only settled choice")
+        }
+        for panel in [false,true] {
+            let vm = reset(), phone = Phone()
+            phone.changeChannel(direction: 1)
+            if panel { Panel(live: phone).select(lineup[0]) } else { phone.changeChannel(direction: -1) }
+            await settle()
+            check(phone.engine.loads.isEmpty && vm.recents.isEmpty && vm.selected == lineup[0] &&
+                  phone.request?.title == "A", panel ? "panel returns to healthy A" : "arrow returns to healthy A")
+        }
+        for event in ["stop", "owner", "access", "failed", "paused", "headers", "replay", "away"] {
+            let vm = reset(), phone = Phone()
+            phone.changeChannel(direction: 1)
+            switch event {
+            case "stop": phone.stop()
+            case "owner": AppleViewModels.shared.current = "two"
+            case "access": AppleFeatureAccess.allowed = false
+            case "failed": phone.engine.failure = "failed"; phone.changeChannel(direction: -1)
+            case "paused": phone.engine.playing = false; phone.changeChannel(direction: -1)
+            case "headers":
+                var changed = lineup[0]
+                changed.header = "different"
+                phone.playChannel(changed)
+            case "replay": phone.playChannel(lineup[0], replayURL:"https://example.invalid/replay", programmeTitle:"Past")
+            default: phone.engine.isLiveEdge = false; phone.changeChannel(direction: -1)
+            }
+            await settle()
+            let denied = ["stop","owner","access"].contains(event)
+            let expected = event == "replay" ? "replay" : "A.m3u8"
+            check(phone.engine.loads == (denied ? [] : [expected]) && vm.recents == (denied ? [] : ["A"]), event)
+        }
+        do {
+            let vm = reset(), tv = TV()
+            let id = tv.request?.id
+            tv.changeChannel(direction: 1)
+            check(vm.selections == ["B"] && vm.recents == ["B"] && tv.engine.loads == ["B.m3u8"] &&
+                  tv.request?.id == id, "TV direction selects only once and loads synchronously")
+            tv.playChannel(lineup[2], replayURL: "https://example.invalid/replay", programmeTitle: "Past")
+            check(vm.selections.last == "C" && tv.engine.loads.last == "replay" && tv.request?.title == "Past", "TV replay remains immediate")
+        }
+        for event in ["owner", "access"] {
+            let vm = reset(), tv = TV()
+            if event == "owner" { AppleViewModels.shared.current = "two" } else { AppleFeatureAccess.allowed = false }
+            tv.changeChannel(direction: 1)
+            check(vm.selections.isEmpty && vm.recents.isEmpty && tv.engine.loads.isEmpty, "TV rejects stale \(event) before selecting")
+        }
+        print("failures", failures)
+        if failures > 0 { exit(1) }
+    }
+}

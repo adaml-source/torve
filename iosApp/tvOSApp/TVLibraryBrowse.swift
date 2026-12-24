@@ -1,7 +1,42 @@
 import SwiftUI
 import shared
 
-/// Stable complete-row scrolling leaves the tabs and the reading pane fixed.
+/// Only used for standard posters. Focus Preview supplies its own artwork.
+struct TVLibraryBanner: View {
+    let row: TVRow
+    @ObservedObject private var metadata = TVFocusPreviewMetadata.shared
+    @ObservedObject private var prefs = ApplePreferencesStore.shared
+    var body: some View {
+        let item = metadata.item(row)
+        let url = item?.titlelessBackdropUrl ?? item?.backdropUrl ?? row.backdrop
+        ZStack(alignment: .leading) {
+            if let url, let image = URL(string: url) {
+                GeometryReader { geo in
+                    AppleCachedImage(url: image, maxPixelSize: 1600) { $0.resizable().scaledToFill() } placeholder: { Color.clear }
+                        .frame(width: geo.size.width, height: geo.size.height).clipped()
+                        .mask(LinearGradient(colors: [.clear, .black], startPoint: .init(x: 0.22, y: 0), endPoint: .trailing))
+                        .mask(LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom))
+                }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                AppleMediaTitle(title: item?.title ?? row.title, logoURL: item?.logoUrl ?? row.logo,
+                    maximumWidth: 750, mediaID: row.targetId, mediaType: row.mediaType, compact: true, artworkHeight: 82, catalogueItem: item)
+                    .frame(height: 86, alignment: .leading)
+                HStack(spacing: 16) {
+                    if let year = row.year { Text(String(year)).foregroundStyle(.secondary) }
+                    if let item { AppleRatingRow(values: prefs.ratings(item), compact: true) }
+                    else { AppleRatingRow(values: row.ratings.map { AppleRatingValue(provider: $0.provider, value: $0.value) }, compact: true) }
+                }.font(AppleTypography.caption)
+                if let overview = item?.overview ?? row.overview {
+                    Text(overview).lineLimit(2).font(AppleTypography.callout).frame(maxWidth: 970, alignment: .leading)
+                }
+            }.padding(.horizontal, 40)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+            .task(id: metadata.key(row)) { await metadata.warm(row) }
+    }
+}
+
+/// Stable complete-row scrolling keeps the section controls in place.
 struct TVLibraryBrowse: View {
     let rows: [TVRow]
     let busy: Bool
@@ -10,7 +45,16 @@ struct TVLibraryBrowse: View {
     let focus: FocusState<String?>.Binding
     @ObservedObject var layout: ApplePosterGridState
     var manage: ((TVRow) -> Void)? = nil
+    let discover: () -> Void
     let open: (TVRow) -> Void
+    private var emptyCopy: (symbol: String, heading: LocalizedStringKey, hint: LocalizedStringKey) {
+        switch topFocus {
+        case "library_tab_favorites": return ("heart", "No favorites yet", "Choose the heart on a movie or show to add it here.")
+        case "library_tab_continue": return ("play.circle", "Nothing in progress", "Start a movie or episode to pick it up here.")
+        case "library_tab_history": return ("clock", "No viewing history yet", "Titles you watch on this profile will appear here.")
+        default: return ("bookmark", "Save a title for later", "Choose Watchlist on a movie or show to save it here.")
+        }
+    }
     @ObservedObject private var preferences = ApplePreferencesStore.shared
     @ObservedObject private var metadata = TVFocusPreviewMetadata.shared
     @State private var width: CGFloat = 1100
@@ -42,11 +86,18 @@ struct TVLibraryBrowse: View {
                 LazyVStack(alignment: .leading, spacing: 24) {
                     if let error { AppleUILabel(error, systemImage: "exclamationmark.circle").font(AppleTypography.callout) }
                     if busy && rows.isEmpty { ProgressView("Loading your library…").padding(40) }
-                    if !busy && rows.isEmpty {
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text("Your titles will appear here").font(AppleTypography.title2)
-                            Text("Connect your services or add titles to your library.").foregroundStyle(AppleAccessTheme.muted)
-                        }.padding(.vertical, 48)
+                    if !busy && rows.isEmpty && error == nil {
+                        VStack(alignment: .leading, spacing: 18) {
+                            Image(systemName: emptyCopy.symbol).font(AppleTypography.title2).foregroundStyle(AppleAccessTheme.accent)
+                                .accessibilityHidden(true).padding(.bottom, 20)
+                            Text(emptyCopy.heading).font(AppleTypography.title2)
+                            Text(emptyCopy.hint).foregroundStyle(AppleAccessTheme.muted)
+                            Button(action: discover) { Label("Search titles", systemImage: "magnifyingglass") }
+                                .buttonStyle(TVSearchStyle(selected: true))
+                                .focused(focus, equals: "library_discover")
+                                .onMoveCommand { if $0 == .up { focus.wrappedValue = topFocus } }
+                                .accessibilityIdentifier("library.discover").padding(.top, 12)
+                        }.frame(maxWidth: 970, alignment: .leading).padding(.vertical, 64)
                     }
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: spacing), count: columns), spacing: 26) {
                         ForEach(rows) { row in

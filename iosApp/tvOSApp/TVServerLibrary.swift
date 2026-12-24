@@ -42,7 +42,13 @@ struct TVServerLibrary: View {
     @ObservedObject private var preferences = ApplePreferencesStore.shared
     @ObservedObject private var family = AppleFamilyStore.shared
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var preview = TVFocusPreviewStore.shared
     @State private var selected: ServerLibraryEntry?
+    private var expands: Bool { parent == nil && preview.enabled("page:jellyfin") }
+    private var currentEntry: ServerLibraryEntry? {
+        guard parent == nil, person == nil else { return nil }
+        return state.entries.first { "item." + $0.id == focus } ?? state.entries.first
+    }
     @State private var rememberedEntry: String?
     @State private var restoreRequested = false
     @State private var searchVisible = false
@@ -60,7 +66,9 @@ struct TVServerLibrary: View {
                 LazyVStack(alignment: .leading, spacing: 26) {
                     if parent != nil || person != nil { header }
                     if !allowed {
-                        TVServiceCard(title: "Library access", message: "Unlock an adult profile to browse this server.", icon: "lock.shield") {}
+                        TVServiceCard(title: "Library access", message: "Unlock an adult profile to browse this server.", icon: "lock.shield") {
+                            NavigationLink("Switch profile") { TVSettingsPanel(initialSection: "Household") }
+                        }
                     } else if state.connections.isEmpty && !state.isLoading {
                         TVServiceCard(title: "Connect your library", message: "Add a server in Settings to browse its movies and shows.", icon: "externaldrive") {
                             NavigationLink("Open connection settings") { TVSettingsPanel(initialSection: service.rawValue) }
@@ -71,6 +79,10 @@ struct TVServerLibrary: View {
                         if state.query.filters.minImdbScore != nil && !state.isLoading {
                             Text("\(state.entries.count) matches · \(state.imdbChecked) titles checked").font(AppleTypography.caption).foregroundStyle(.secondary)
                         } else if let count = state.totalCount { AppleUIFormatText("%lld titles", count.int64Value).font(AppleTypography.caption).foregroundStyle(.secondary) }
+                        if !expands, !searchVisible, !searchesAll, let currentEntry {
+                            TVServerFeature(entry: currentEntry, scope: scope, banner: true)
+                                .frame(height: 228)
+                        }
                         if searchesAll {
                             results("Movies", type: "movie")
                             results("TV Shows", type: "show")
@@ -83,7 +95,7 @@ struct TVServerLibrary: View {
                             Text("No matching titles").font(AppleTypography.title3)
                             Text("Try another search or filter.").foregroundStyle(.secondary)
                         }
-                        if state.nextOffset != nil {
+                        if state.nextOffset != nil && state.entries.isEmpty && state.error == nil && !state.isLoading {
                             Button("Load more") { store.vm.loadMore() }.disabled(state.isLoading).accessibilityIdentifier("server.loadMore")
                         }
                     }
@@ -99,7 +111,12 @@ struct TVServerLibrary: View {
                 personId: person?.id, configurationRevision: revision)
         }
         .onChange(of: scope) { _, _ in selected = nil; rememberedEntry = nil; restoreRequested = false; focus = nil }
-        .onChange(of: focus) { _, value in if value?.hasPrefix("item.") == true { onContentFocused?() } }
+        .onChange(of: focus) { _, value in
+            guard let value, value.hasPrefix("item.") else { return }
+            onContentFocused?()
+            if state.entries.suffix(12).contains(where: { value == "item." + $0.id }) { fetchNextPage() }
+        }
+        .onExitCommand(perform: serverBack)
         .onChange(of: state.isLoading) { _, value in
             guard !value && selected == nil else { return }
             if restoreRequested, let rememberedEntry, state.entries.contains(where: { $0.id == rememberedEntry }) {
@@ -121,6 +138,21 @@ struct TVServerLibrary: View {
                     store.vm.setFilters(filters: $0, watched: $1, type: $2)
                 }
         }
+    }
+    private var serverBack: (() -> Void)? {
+        guard focus?.hasPrefix("item.") == true || searchVisible || !state.query.text.isEmpty else { return nil }
+        return {
+            if let focus, focus.hasPrefix("item.") {
+                rememberedEntry = String(focus.dropFirst(5))
+                self.focus = "server.search"
+            } else if searchVisible || !state.query.text.isEmpty {
+                searchVisible = false; store.vm.setSearch(text: ""); focus = "server.search"
+            }
+        }
+    }
+    private func fetchNextPage() {
+        guard allowed, state.nextOffset != nil, state.error == nil, !state.isLoading else { return }
+        store.vm.loadMore()
     }
     private var header: some View {
         HStack(spacing: 24) {
@@ -156,6 +188,12 @@ struct TVServerLibrary: View {
             }
             Button { searchVisible.toggle() } label: { Label("Search", systemImage: "magnifyingglass") }
                 .focused($focus, equals: "server.search").accessibilityIdentifier("server.search.open")
+                .onMoveCommand { direction in
+                    if direction == .down && !searchVisible && state.query.text.isEmpty,
+                       let entry = state.entries.first(where: { $0.id == rememberedEntry }) ?? state.entries.first {
+                        focus = "item." + entry.id
+                    }
+                }
             TVChoicePicker(title: "Sort", identifier: "server.sort", selection: Binding(get: { state.query.sort }, set: { store.vm.setSort(sort: $0) }),
                 options: [TVChoiceOption(id: "title", label: "Title A–Z"), TVChoiceOption(id: "title_desc", label: "Title Z–A"),
                     TVChoiceOption(id: "added", label: "Recently added"), TVChoiceOption(id: "year", label: "Newest year"), TVChoiceOption(id: "rating", label: "Highest rating")], icon: "arrow.up.arrow.down")
@@ -179,13 +217,104 @@ struct TVServerLibrary: View {
         let values = state.entries.filter { $0.type == type }
         if !values.isEmpty { Text(LocalizedStringKey(title)).font(AppleTypography.title2); grid(values) }
     }
-    private func grid(_ values: [ServerLibraryEntry]) -> some View {
+    @ViewBuilder private func grid(_ values: [ServerLibraryEntry]) -> some View {
+        if expands {
+            LazyVStack(alignment: .leading, spacing: 28) {
+                ForEach(0..<((values.count + 4) / 5), id: \.self) { row in
+                    previewRow(Array(values.dropFirst(row * 5).prefix(5)))
+                }
+            }
+        } else { standardGrid(values) }
+    }
+    private func previewRow(_ entries: [ServerLibraryEntry]) -> some View {
+        let active = entries.first(where: { focus == "item." + $0.id })
+        return HStack(alignment: .top, spacing: 20) {
+            ForEach(entries, id: \.id) { entry in
+                let expanded = entry.id == active?.id
+                Button { rememberedEntry = entry.id; selected = entry } label: {
+                    if expanded {
+                        TVServerFeature(entry: entry, scope: scope, banner: false)
+                            .frame(width: 586, height: 525)
+                    } else {
+                        TVServerPoster(entry: entry, scope: scope, serverTitle: service.rawValue)
+                            .frame(width: 236)
+                    }
+                }.buttonStyle(TVServerPosterStyle()).focused($focus, equals: "item." + entry.id)
+                    .accessibilityIdentifier("server.item." + entry.id)
+                    .onAppear { if entry.id == state.entries.last?.id { fetchNextPage() } }
+            }
+        }.frame(minHeight: 525, alignment: .top).focusSection()
+    }
+    private func standardGrid(_ values: [ServerLibraryEntry]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: parent?.type == "season" ? 320 : 200, maximum: parent?.type == "season" ? 400 : 250), spacing: 30)], alignment: .leading, spacing: 28) {
             ForEach(values, id: \.id) { entry in
                 Button { rememberedEntry = entry.id; selected = entry } label: { TVServerPoster(entry: entry, scope: scope, serverTitle: service.rawValue) }
                     .buttonStyle(TVServerPosterStyle()).focused($focus, equals: "item." + entry.id)
                     .accessibilityIdentifier("server.item." + entry.id)
+                    .onAppear { if entry.id == state.entries.last?.id { fetchNextPage() } }
             }
         }.focusSection()
+    }
+}
+
+/// Keep the actual server entry and scope intact. Catalogue enrichment supplies
+/// optional labels only, never a new playback target or server credential.
+private struct TVServerFeature: View {
+    let entry: ServerLibraryEntry
+    let scope: String
+    let banner: Bool
+    @ObservedObject private var prefs = ApplePreferencesStore.shared
+    @StateObject private var metadata = TVServerPosterMetadata()
+    private var language: String { prefs.state.appLanguage.code }
+    private var media: MediaItem? {
+        guard let item = entry.presentation?.mediaItem else { return nil }
+        return metadata.value(item, scope: scope, language: language, apiKey: prefs.state.mdblistApiKey) ?? item
+    }
+    private var art: some View {
+        GeometryReader { geo in
+            ServerLibraryArtworkView(artwork: entry.backdrop ?? entry.poster, scope: scope,
+                publicURL: media?.titlelessBackdropUrl ?? media?.backdropUrl)
+                .frame(width: geo.size.width, height: geo.size.height).clipped()
+        }
+    }
+    private var title: some View {
+        AppleMediaTitle(title: entry.title, logoURL: media?.logoUrl, maximumWidth: banner ? 720 : 500,
+            mediaID: media?.id, mediaType: entry.type == "show" ? "tv" : "movie", compact: true, artworkHeight: 72, catalogueItem: media)
+            .frame(height: 78, alignment: .leading)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if banner { title }
+            else {
+                art.frame(height: 330)
+                    .overlay(LinearGradient(colors: [.clear, .clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom))
+                    .overlay(alignment: .bottomLeading) { title.padding(18) }
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white, lineWidth: 4))
+            }
+            HStack(spacing: 16) {
+                if let year = entry.year { Text(year.stringValue) }
+                if let media { AppleRatingRow(values: prefs.ratings(media), compact: true) }
+                if let quality = entry.quality { Text(quality).lineLimit(1) }
+                if entry.watched { Image(systemName: "checkmark.circle.fill").foregroundStyle(AppleAccessTheme.accent) }
+            }.font(AppleTypography.caption)
+            let summary = entry.summary.isEmpty ? (media?.overview ?? "") : entry.summary
+            if !summary.isEmpty {
+                Text(summary).font(AppleTypography.callout).multilineTextAlignment(.leading)
+                    .lineLimit(banner ? 2 : 3).frame(maxWidth: banner ? 940 : 586, alignment: .leading)
+            }
+            Spacer(minLength: 0)
+        }.padding(.horizontal, banner ? 16 : 0).frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if banner {
+                    art.mask(LinearGradient(colors: [.clear, .black], startPoint: .init(x: 0.25, y: 0), endPoint: .trailing))
+                        .mask(LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom))
+                }
+            }.accessibilityLabel(entry.title)
+            .task(id: scope + "|" + entry.id + "|" + language) {
+                if let item = entry.presentation?.mediaItem {
+                    await metadata.load(item, scope: scope, language: language, apiKey: prefs.state.mdblistApiKey)
+                }
+            }
     }
 }

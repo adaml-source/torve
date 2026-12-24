@@ -319,8 +319,8 @@ struct ChannelsAddPlaylistSheet: View {
                 } else if wrapper.state.error != nil, let error = wrapper.viewModel.playlistImportErrorMessage() {
                     Section {
                         AppleUILabel(error, systemImage: "exclamationmark.circle")
-                            .foregroundStyle(.red).accessibilityElement(children: .ignore)
-                            .accessibilityLabel(error).accessibilityIdentifier("playlist.error")
+                            .foregroundStyle(.red).accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("playlist.error")
                     }
                 }
 

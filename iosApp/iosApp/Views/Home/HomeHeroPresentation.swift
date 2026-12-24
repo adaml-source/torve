@@ -201,12 +201,17 @@ struct HomeHeroSnapshot {
     }
     private static func resolveMetadata(_ seed: MediaItem, _ language: String) async -> MediaItem {
         let codec = AppleCatalogueDetail.shared
+        let key = ExtensionCardRatings.key(seed, language: language)
         // This path honours the provider policy and preserves catalogue/playback
         // identity, including when a native lookup normalises a TMDB/IMDb alias.
         guard seed.catalogueNotice == nil,
               let json = try? await AppleViewModels.shared.nativeFeatures().catalogueDetail(
                 seedJSON: codec.encode(item: seed), language: language) else { return seed }
-        return codec.decode(value: json)
+        let resolved = codec.decode(value: json)
+        if let key, !Task.isCancelled {
+            PhoneDetailPreparation.shared.remember(resolved, for: seed, language: language, key: key)
+        }
+        return resolved
     }
 }
 

@@ -17,6 +17,18 @@ import shared
     private func accept(_ value: WebReplayState?) {
         #if DEBUG && os(tvOS)
         if TVConnectedFixture.enabled { state = TVConnectedFixture.replayState; return }
+        #elseif DEBUG && os(iOS)
+        if ProcessInfo.processInfo.arguments.contains("--torve-replay-detail-review") {
+            let names = ["Arsenal vs Liverpool", "Chelsea vs Aston Villa", "Newcastle United vs Everton"]
+            let matches = names.enumerated().map { n, name in
+                ReplayEvent(id: "sample-\(n)", websiteId: "review", title: name,
+                            pageUrl: "https://example.invalid/game-\(n)", artwork: nil,
+                            sport: "Football", competition: "Premier League", date: "2026-10-\(24 - n)")
+            }
+            state = WebReplayState(owner: AppleViewModels.shared.nativeFeatures().owner(), loaded: true,
+                                   enabled: true, websites: [], events: matches, loading: false, hasMore: false, error: nil)
+            return
+        }
         #endif
         let owner = AppleViewModels.shared.nativeFeatures().owner()
         state = value?.owner == owner ? value : nil

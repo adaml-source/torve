@@ -1128,9 +1128,7 @@ struct DetailScreen: View {
                   fraction > 0, fraction < 1 else { return nil }
             return fraction
         }
-        guard let progress = wrapper.state.watchProgress, progress.mediaId == wrapper.state.mediaItem?.id,
-              progress.progressPercent > 0.02, progress.progressPercent < 0.9 else { return nil }
-        return Double(progress.progressPercent)
+        return wrapper.state.movieResumeFraction?.doubleValue
     }
 
     private var watchLabel: String {

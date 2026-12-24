@@ -1,0 +1,429 @@
+import Foundation
+
+// Only the platform and side effects are simulated. Tests invoke methods extracted
+// from the engine and compile the full production health policy alongside them.
+final class Clock {
+    var systemUptime = 0.0
+}
+enum ProcessInfo { static let processInfo = Clock() }
+final class UIApplication {
+    enum State { case active, background }
+    static let shared = UIApplication()
+    var applicationState = State.active
+}
+enum VLCMediaPlayerState: Int { case opening, playing, paused, error, stopping, stopped }
+final class Track { var isSelected = true }
+final class Statistics { var playedAudioBuffers = 0, displayedPictures = 0 }
+final class Audio { var volume: Int32 = 0 }
+struct Time { var intValue = 0 }
+final class Media { let statistics = Statistics(), length = Time(intValue: 180000) }
+final class Player {
+    var state = VLCMediaPlayerState.opening
+    var media: Media? = Media()
+    var videoTracks = [Track()], audioTracks = [Track()]
+    var hasVideoOut = true, isSeekable = true
+    var time = Time(), rate: Float = 1
+    var audio: Audio? = Audio()
+    var drawable: Int? = 1
+    func stop() { state = .stopping }
+    func play() { state = .playing }
+    func pause() { state = .paused }
+}
+struct ApplePlaybackSettings {
+    let volume = 1.0, speed = 1.0
+    var bufferMs = 500, subtitleColor = 0, subtitlePosition = 0
+    var subtitleScale = 1.0, subtitleBackground = false, subtitleBold = false
+}
+typealias Settings = ApplePlaybackSettings
+struct Display { var active = false; func switching(now: Double) -> Bool { active } }
+enum Mode { case compatibility, native }
+final class Item {
+    enum State { case readyToPlay }
+    var presentationSize = CGSize(width: 720, height: 480), status = State.readyToPlay
+}
+final class Native { var currentItem: Item? = Item(), isExternalPlaybackActive = false }
+final class View { var window: Int? = 1 }
+final class Controller { var player: Native?, viewIfLoaded: View? = View(), isReadyForDisplay = true }
+struct Capabilities { var isLocalVideo = false }
+struct Recovery { func started(url: String, durationMs: Int64) {} }
+enum PlexQualityToggle { static func enabled(owner: Int) -> Bool { false } }
+struct Quality { func lowerTier(enabled: Bool) -> Int? { nil } }
+
+@MainActor final class Harness {
+    var compatibility = Player(), native = Native(), mode = Mode.compatibility
+    var videoController: Controller? = Controller()
+    lazy var activeVLC: Player? = compatibility
+    var sourceCapabilities = Capabilities()
+    var audioOptions = [1]
+    var url = URL(string: "fixture:local"), sourceRecovery: Recovery? = nil
+    var displayMatching = Display(), settings = Settings()
+    var isPlexVideo = false, isLiveEdge = false
+    var missingPictureSince: Double?
+    var pendingVLCStart: Double?, pausedTrackPosition: Double?, activeSeekTarget: Double?
+    var pausedFrameStep: Int?, pausedSeekBuffer: Int?
+    var restoringNativePosition = false, restoringVLCPosition = false, preparingPausedFrame = false
+    var pendingPause = false, seeking = false, ended = false, resumePlaying = true
+    var playbackStarted = false, firstFrameRecorded = false, playing = false, buffering = true
+    var stopping = false, canSeek = false, seekRecoveryTarget: Double?
+    var failure: String?, recoveryTask: Int?, recoverySuppressedUntil = 0.0
+    var position = 0.0, duration = 180.0, start = 0.0
+    var health = ApplePlaybackHealth(), liveReconnectBudget = AppleLiveReconnectBudget()
+    var plexQuality: Quality?, qualityProgress: Double?, qualityRollback: Int?, qualityTask: Int?
+    var trackCacheOwner = 0, pausedTrackGeneration = UUID()
+    var playbackAttempt = UUID(), failedBookmarkAttempt: UUID?
+    var deferredVLCError = false
+    var pausedTrackTask: Task<Void,Never>?
+    var recoveryTimes: [Double] = [], seeks: [Double] = []
+    var rejectSeek = false, decoderError = false, stoppedBeforeError = false
+    var fallback: URL?
+    var usedFallback = false
+    struct Relay { func stop() { fatalError("unexpected relay") } }
+    var httpRelay: Relay?, effectiveURL: URL?
+    func clearLocalSource() {}
+    func manualSeek() { resumeVLC(at: 75, pauseAfterSeek: true) }
+    // The error overlay dismisses without reloading. Exercise toggle's
+    // paused, seekable VLC branch against the same decoder.
+    func returnToPlayerThenPlay() {
+        failure = nil
+        cancelPausedTrackChange()
+        pendingPause = false
+        resumePlaying = true
+        resumeVLC(at: position, pauseAfterSeek: false)
+    }
+    func restartLive(resume: Bool) { fatalError("unexpected live restart") }
+    func recover() {
+        // MOVIE BACKUP
+        recoveryTimes.append(ProcessInfo.processInfo.systemUptime); recoveryTask = 1 }
+    func switchPlexQuality(to: Int, manual: Bool, stalled: Bool) { fatalError() }
+    func applyEffects() {}
+    func trace(_ value: String) {}
+    func restorePlexInput() -> Bool { false }
+    func recoverSeek() -> Bool { false }
+    func advanceSeekQueue() -> Bool { false }
+    func refreshTracks() {}
+    func restoreTracksIfReady() {}
+    func seekVLC(_ player: Player, to: Double, pauseOnCompletion: Bool, active: () -> Bool) async -> Double? {
+        guard active() else { return nil }
+        seeks.append(to)
+        if stoppedBeforeError {
+            player.state = .stopped
+            didChangeVLCState(.error)
+            return nil
+        }
+        if decoderError { state(.error); return nil }
+        if rejectSeek { return nil }
+        return to
+    }
+    var needsOrderedStop = true, retiringPlayer: Player?, pendingVLCURL: URL?
+    var prepared: [URL] = []
+    func prepareVLC(_ url: URL) { prepared.append(url) }
+    func startPreparedVLC() {}
+    // ENGINE UNDER TEST
+    init(_ bookmark: Double? = nil) {
+        videoController?.player = native
+        pendingVLCStart = bookmark
+        position = bookmark ?? 0
+        start = position
+        health.reset(now: 0, position: position)
+        ProcessInfo.processInfo.systemUptime = 0
+        UIApplication.shared.applicationState = .active
+    }
+    func ticks(_ range: ClosedRange<Int>, video: Bool = false, audio: Bool = false) {
+        for t in range {
+            ProcessInfo.processInfo.systemUptime = Double(t)
+            if video { compatibility.media!.statistics.displayedPictures += 25 }
+            if audio { compatibility.media!.statistics.playedAudioBuffers += 40 }
+            if mode == .native { position = Double(t) }
+            observePlaybackHealth()
+        }
+    }
+    func state(_ s: VLCMediaPlayerState) {
+        compatibility.state = s
+        didChangeVLCState(s)
+    }
+}
+
+@main struct Checks {
+    @MainActor static func main() async {
+        var errors = 0, count = 0
+        func check(_ label: String, _ passes: Bool) {
+            print(passes ? "PASS" : "FAIL", label)
+            if !passes { errors += 1 }
+            count += 1
+        }
+
+        let swap = Harness()
+        let oldPlayer = Player()
+        swap.activeVLC = oldPlayer
+        swap.stopDecoder()
+        check("retains the outgoing decoder through asynchronous stop",
+              swap.retiringPlayer === oldPlayer && oldPlayer.drawable != nil && swap.activeVLC == nil)
+        swap.pendingVLCURL = URL(string:"https://example.invalid/first")
+        let latest = URL(string:"https://example.invalid/second")!
+        swap.pendingVLCURL = latest
+        await Task.yield()
+        check("no overlap during stop", swap.prepared.isEmpty)
+        oldPlayer.state = .stopped
+        for _ in 0..<100 where swap.retiringPlayer != nil { try? await Task.sleep(for:.milliseconds(10)) }
+        check("detaches and opens only the last channel",
+              oldPlayer.drawable == nil && swap.retiringPlayer == nil && swap.prepared == [latest])
+        let liveHLS = URL(string:"https://media.example.invalid/Live/News.M3U8?station=4")!
+        func wantsNative(_ url: URL, original: Bool = true, headers: Bool = false, compatibility: Bool = false) -> Bool {
+            ApplePlaybackRestartPolicy.prefersNativeLive(url, originalChannel: original,
+                hasHeaders: headers, requiresVLC: compatibility)
+        }
+        check("direct channel manifest uses native transport", wantsNative(liveHLS))
+        check("archive playback keeps compatibility", !wantsNative(liveHLS, original: false))
+        check("authenticated relay stays unchanged", !wantsNative(liveHLS, headers: true))
+        check("user compatibility options take priority", !wantsNative(liveHLS, compatibility: true))
+        for value in ["file:///tmp/live.m3u8", "https://media.example.invalid/v.ts?fmt=a.m3u8",
+                      "https://media.example.invalid/video.mp4", "https://media.example.invalid/stream",
+                      "http://example.invalid:8000/v.m3u8", "https://guest@example.invalid/a.m3u8"] {
+            check("retain compatibility for other inputs", !wantsNative(URL(string:value)!))
+        }
+        var budget = AppleLiveReconnectBudget()
+        check("failed native manifest reopens in VLC",
+              budget.nextAttempt(canSwitchToVLC:true, hadOutput:false, externalPlayback:false)?.switchToVLC == true)
+        check("live retry budget stays bounded",
+              budget.nextAttempt(canSwitchToVLC:false, hadOutput:false, externalPlayback:false) != nil &&
+              budget.nextAttempt(canSwitchToVLC:false, hadOutput:false, externalPlayback:false) == nil)
+
+        for staleClock in [0, 2_000, 93_750, 131_000] {
+            let movie = Harness(93)
+            movie.restoringVLCPosition = true
+            movie.compatibility.time = Time(intValue: staleClock)
+            movie.rejectSeek = true
+            movie.state(.playing)
+            await movie.pausedTrackTask?.value
+            movie.state(.paused)
+            let sample = movie.position
+            check("rejected bookmark reports failure", movie.failure != nil && !movie.playing)
+            check("rejected bookmark preserves 93s, observed \(sample)s", sample == 93)
+            movie.rejectSeek = false
+            movie.retry()
+            movie.state(.playing)
+            await movie.pausedTrackTask?.value
+            check("retry at 93s, seeks \(movie.seeks)", movie.seeks == [93, 93] && movie.position == 93 && movie.playing)
+        }
+        let again = Harness(93)
+        again.restoringVLCPosition = true
+        again.rejectSeek = true
+        again.state(.playing)
+        await again.pausedTrackTask?.value
+        again.failure = nil
+        again.compatibility.time = Time(intValue: 93_750)
+        again.state(.paused)
+        check("late pause after closing the error keeps the bookmark", again.position == 93)
+        again.compatibility.time = Time(intValue: 2_000)
+        again.returnToPlayerThenPlay()
+        await again.pausedTrackTask?.value
+        check("another rejected Play preserves the original bookmark",
+            again.failure != nil && again.position == 93 && again.seeks == [93, 93])
+        again.rejectSeek = false
+        again.returnToPlayerThenPlay()
+        await again.pausedTrackTask?.value
+        check("same decoder can resume after two rejections",
+            again.playing && again.position == 93 && again.seeks == [93, 93, 93])
+        again.compatibility.time = Time(intValue: 93_750)
+        again.state(.paused)
+        check("a real pause after successful resume updates the frame", again.position == 93.75)
+        let manual = Harness()
+        manual.rejectSeek = true
+        manual.compatibility.time = Time(intValue: 38_000)
+        manual.state(.paused)
+        manual.manualSeek()
+        await manual.pausedTrackTask?.value
+        check("failed manual seek keeps actual decoder time", manual.failure != nil && manual.position == 38)
+        let backup = URL(string: "https://fixture.invalid/backup.mp4")!
+        let earlyError = Harness(93)
+        earlyError.fallback = backup
+        // VLC has already transitioned from error to stopped before main-actor delivery.
+        earlyError.compatibility.state = .stopped
+        earlyError.didChangeVLCState(.error)
+        check("terminal opening error with stopped decoder uses backup immediately",
+              earlyError.usedFallback && earlyError.url == backup && earlyError.pendingVLCStart == 93)
+        let opening = Harness(93)
+        opening.compatibility.state = .stopped
+        opening.didChangeVLCState(.opening)
+        check("no recovery for an ordinary opening transition", opening.recoveryTimes.isEmpty)
+        let late = Harness()
+        late.compatibility.state = .playing
+        late.didChangeVLCState(.error)
+        check("stale error does not interrupt a playing decoder", late.playing && late.recoveryTimes.isEmpty)
+        let plain = Harness()
+        plain.fallback = backup
+        plain.state(.error)
+        check("ordinary failure selects backup once", plain.usedFallback && plain.url == backup && plain.start == 0)
+        let restored = Harness(93)
+        restored.fallback = backup
+        restored.decoderError = true
+        restored.compatibility.time = Time(intValue: 2_000)
+        restored.state(.playing)
+        await restored.pausedTrackTask?.value
+        check("decoder error during resume selects backup", restored.usedFallback && restored.url == backup &&
+            restored.pendingVLCStart == 93 && restored.failure == nil)
+        restored.decoderError = false
+        restored.state(.playing)
+        await restored.pausedTrackTask?.value
+        check("backup resumes at bookmark", restored.seeks == [93, 93] && restored.playing && restored.position == 93)
+        restored.state(.error)
+        check("second error cannot cycle back to backup", restored.recoveryTimes.count == 1)
+        let held = Harness(93)
+        held.fallback = backup
+        held.stoppedBeforeError = true
+        held.state(.playing)
+        await held.pausedTrackTask?.value
+        check("late terminal callback during bookmark restores backup",
+              held.usedFallback && held.url == backup && held.pendingVLCStart == 93)
+        held.stoppedBeforeError = false
+        held.state(.playing)
+        await held.pausedTrackTask?.value
+        check("retired error does not poison next player", held.playing && held.position == 93 && held.failure == nil)
+        let specialized = Harness(93)
+        specialized.isPlexVideo = true
+        specialized.decoderError = true
+        specialized.state(.playing)
+        await specialized.pausedTrackTask?.value
+        check("Plex retains its existing recovery path", specialized.recoveryTimes.isEmpty && specialized.failure != nil)
+        let zero = Harness()
+        zero.ticks(0...65)
+        check("E08 zero start", zero.recoveryTimes == [30])
+        let saved = Harness(93)
+        saved.ticks(0...65)
+        check("E08 pending bookmark", saved.recoveryTimes == [30] && saved.position == 93)
+        let changed = Harness(75)
+        changed.ticks(0...4)
+        changed.applyBuffer(3000)
+        changed.ticks(5...100)
+        check("E08 buffer reload during opening", changed.resumePlaying && changed.recoveryTimes == [34] && changed.pendingVLCStart == 75)
+        let appearance = Harness(93)
+        appearance.ticks(0...4)
+        var subtitles = appearance.settings
+        subtitles.subtitleBold.toggle()
+        appearance.applySubtitleAppearance(subtitles)
+        appearance.ticks(5...100)
+        check("E08 subtitle reload during opening", appearance.resumePlaying && appearance.recoveryTimes == [34] && appearance.pendingVLCStart == 93)
+        let noReload = Harness(93)
+        noReload.ticks(0...4)
+        noReload.applyBuffer(noReload.settings.bufferMs)
+        var scaleOnly = noReload.settings
+        scaleOnly.subtitleScale = 1.1
+        noReload.applySubtitleAppearance(scaleOnly)
+        noReload.ticks(5...100)
+        check("E08 unchanged buffer and scale-only adjustment preserve deadline", noReload.recoveryTimes == [30])
+        let pausedReload = Harness(75)
+        pausedReload.resumePlaying = false
+        pausedReload.ticks(0...4)
+        pausedReload.applyBuffer(3000)
+        pausedReload.applySubtitleAppearance(subtitles)
+        pausedReload.ticks(5...100)
+        check("E08 explicit pause survives settings reloads", !pausedReload.resumePlaying && pausedReload.recoveryTimes.isEmpty)
+        let resumed = Harness(75)
+        resumed.ticks(0...4)
+        resumed.applyBuffer(3000)
+        resumed.ticks(5...33)
+        resumed.state(.playing)
+        await resumed.pausedTrackTask?.value
+        resumed.state(.playing)
+        resumed.ticks(34...100, video:true, audio:true)
+        check("E08 settings reload and successful seek once", resumed.resumePlaying && resumed.seeks == [75] && resumed.playing && resumed.recoveryTimes.isEmpty)
+        let premature = Harness(75)
+        premature.ticks(0...65,video:true,audio:true)
+        check("E08 no playing callback, advancing counters", premature.recoveryTimes == [30] && !premature.firstFrameRecorded)
+        let delayed = Harness(93)
+        delayed.ticks(0...29)
+        delayed.state(.playing)
+        delayed.ticks(30...34)
+        await delayed.pausedTrackTask?.value
+        delayed.state(.playing)
+        delayed.ticks(35...80,video:true,audio:true)
+        check("E08 delayed play, seek once and repeat callback", delayed.seeks == [93] && delayed.position == 93 && delayed.recoveryTimes.isEmpty && delayed.firstFrameRecorded)
+        let paused = Harness(75)
+        paused.resumePlaying = false
+        paused.ticks(0...70)
+        paused.state(.playing)
+        await paused.pausedTrackTask?.value
+        paused.ticks(71...160)
+        check("E08 deliberate pause during opening", paused.recoveryTimes.isEmpty && paused.seeks == [75] && !paused.playing)
+        let failure = Harness(75)
+        failure.ticks(0...5)
+        failure.state(.error)
+        check("E08 explicit error",failure.recoveryTimes == [5])
+        #if TELEVISION
+        let switching = Harness(75)
+        switching.displayMatching.active = true
+        switching.ticks(0...10)
+        switching.displayMatching.active = false
+        switching.ticks(11...45)
+        check("E08 bounded display switch", switching.recoveryTimes == [40])
+        #endif
+        let video = Harness()
+        video.ticks(1...4,video:true,audio:true)
+        video.ticks(5...60,audio:true)
+        check("E09 missing video", video.recoveryTimes == [29])
+        let audio = Harness()
+        audio.ticks(1...4,video:true,audio:true)
+        audio.ticks(5...60,video:true)
+        check("E09 missing audio",audio.recoveryTimes == [29])
+        for audioFirst in [true, false] {
+            let track = audioFirst ? "audio" : "video"
+            let staggered = Harness()
+            staggered.ticks(1...1,video:true,audio:true)
+            staggered.ticks(2...2,video:!audioFirst,audio:audioFirst)
+            staggered.ticks(3...25)
+            staggered.ticks(26...26,video:audioFirst,audio:!audioFirst)
+            check("E09 old \(track) cannot count as recent output", !staggered.health.recentlyRendered(now:26))
+            staggered.ticks(27...60,video:audioFirst,audio:!audioFirst)
+            check("E09 deadline follows last \(track) despite late companion", staggered.recoveryTimes == [27])
+            let staleStart = Harness()
+            staleStart.ticks(1...1,video:!audioFirst,audio:audioFirst)
+            staleStart.ticks(2...29)
+            staleStart.ticks(30...60,video:audioFirst,audio:!audioFirst)
+            check("E09 stale startup \(track) cannot confirm first output", !staleStart.firstFrameRecorded && staleStart.recoveryTimes == [30])
+        }
+        let silent = Harness()
+        silent.ticks(1...60,video:true)
+        check("E09 no required audio at startup",silent.recoveryTimes == [30] && !silent.firstFrameRecorded)
+        let radio = Harness()
+        radio.compatibility.hasVideoOut = false
+        radio.compatibility.videoTracks = []
+        radio.ticks(1...90,audio:true)
+        check("E09 radio", radio.recoveryTimes.isEmpty && radio.firstFrameRecorded)
+        let movie = Harness()
+        movie.compatibility.audioTracks = []
+        movie.ticks(1...90,video:true)
+        check("E09 video only",movie.recoveryTimes.isEmpty && movie.firstFrameRecorded)
+        let background = Harness()
+        background.ticks(1...5,video:true,audio:true)
+        UIApplication.shared.applicationState = .background
+        background.ticks(6...65,audio:true)
+        UIApplication.shared.applicationState = .active
+        background.ticks(66...100,video:true,audio:true)
+        check("E09 background audio, foreground A/V",background.recoveryTimes.isEmpty)
+        let interleaved = Harness()
+        for i in 1...90 { interleaved.ticks(i...i,video:i%2==0,audio:i%2==1) }
+        check("E09 interleaved counters",interleaved.recoveryTimes.isEmpty && interleaved.firstFrameRecorded)
+        let sparse = Harness()
+        for i in 1...90 { sparse.ticks(i...i,video:i%4==2,audio:i%4==0) }
+        check("E09 staggered counters after missed polls",sparse.recoveryTimes.isEmpty && sparse.firstFrameRecorded)
+        let native = Harness()
+        native.mode = .native
+        native.videoController?.isReadyForDisplay = false
+        native.ticks(1...60)
+        check("E09 native video missing before first frame", native.recoveryTimes == [30] && !native.firstFrameRecorded)
+        let external = Harness()
+        external.mode = .native
+        external.native.isExternalPlaybackActive = true
+        external.videoController?.isReadyForDisplay = false
+        external.ticks(1...60)
+        check("E09 external native", external.recoveryTimes.isEmpty && external.firstFrameRecorded)
+        let plex = Harness()
+        plex.mode = .native
+        plex.isPlexVideo = true
+        plex.videoController?.isReadyForDisplay = false
+        plex.ticks(1...60)
+        check("E09 Plex display exception",plex.recoveryTimes == [9])
+        print("passed",count-errors,"failed",errors,"total",count)
+        if errors != 0 { exit(1) }
+    }
+}
