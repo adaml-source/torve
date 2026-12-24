@@ -174,7 +174,8 @@ struct CatalogScreen: View {
             }
             genreShortcuts
             if !continuing.isEmpty {
-                ContinueWatchingShelf(entries: continuing, progress: progress.progress)
+                ContinueWatchingShelf(entries: continuing, progress: progress.progress,
+                    scope: .catalogue(series: mediaType != "movie"))
             }
             discoveryShelf("Trending", category: .trending, items: wrapper.state.trendingItems as? [MediaItem] ?? [])
             discoveryShelf("Popular", category: .popular, items: wrapper.state.popularItems as? [MediaItem] ?? [])

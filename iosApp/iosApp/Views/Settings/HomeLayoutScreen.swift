@@ -65,6 +65,10 @@ struct HomeLayoutScreen: View {
                 else { Text(LocalizedStringKey(config.section.defaultTitle)) }
             }
                 .accessibilityIdentifier("home.layout.section.\(config.section.name)")
+            if sharesUpNextRow(config) {
+                Text("Continue Watching and Up Next share one row on Home, called Up Next. It appears where Continue Watching is placed.")
+                    .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("home.layout.sharedRow.\(config.section.name)")
+            }
             if config.section == .addonShelves {
                 AppleUIText(config.enabled ? "Each catalogue has its own row here. Tap its name to change the title or appearance." : "Turn on to show your selected catalogue rows on Home.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -78,6 +82,13 @@ struct HomeLayoutScreen: View {
                 }.font(.callout).accessibilityIdentifier("home.layout.preset.\(config.section.name)")
             }
         }
+    }
+
+    /// Home merges the two rows only while both are switched on.
+    private func sharesUpNextRow(_ config: HomeSectionConfig) -> Bool {
+        let shared: [HomeSection] = [.continueWatching, .upNext]
+        return shared.contains(config.section) &&
+            home.sectionConfigs.filter { shared.contains($0.section) && $0.enabled }.count == shared.count
     }
 
     private func catalogueRow(_ entry: AppleHomeLayoutEntry) -> some View {

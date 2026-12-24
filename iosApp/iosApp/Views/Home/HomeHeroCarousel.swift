@@ -13,7 +13,6 @@ struct HomeHeroCarousel: View {
         let discoveries: [Discovery]
         let topInset: CGFloat
         var catalogue: [MediaItem] = []
-        let selected: (String?) -> Void
     }
     private let playback: Playback?
     let items: [MediaItem]
@@ -117,7 +116,6 @@ struct HomeHeroCarousel: View {
         .onAppear { isVisible = true; lastInteraction = Date() }
         .onDisappear { isVisible = false }
         .onChange(of: selectedID, initial: true) { _, id in
-            playback?.selected(id)
             settledID = id
             lastInteraction = Date()
             presentation.select(id)

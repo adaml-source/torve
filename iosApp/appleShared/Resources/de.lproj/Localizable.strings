@@ -4649,6 +4649,8 @@
 "Show resume bar" = "Fortschrittsleiste anzeigen";
 "Show sources with audio in this language and select that audio track automatically. If enabled, sources with subtitles in the same language are also included when matching audio is unavailable. Unknown languages are excluded; choose Any language to include them." = "Zeigt Quellen mit Audio in dieser Sprache und wählt die Audiospur automatisch. Falls aktiviert, werden auch passende Untertitel berücksichtigt, wenn passendes Audio fehlt. Unbekannte Sprachen werden ausgeschlossen; mit Alle Sprachen werden sie einbezogen.";
 "Show synopsis" = "Synopsis anzeigen";
+"Continue Watching and Up Next share one row on Home, called Up Next. It appears where Continue Watching is placed." = "„Weiterschauen“ und „Als Nächstes“ teilen sich auf der Startseite eine Zeile namens „Als Nächstes“. Sie erscheint an der Stelle von „Weiterschauen“.";
+"Nothing to continue" = "Nichts zum Weiterschauen";
 "Show the featured spotlight on each page. Turn it off to start at the rows." = "Zeigen Sie das angezeigte Rampenlicht auf jeder Seite. Schalten Sie es aus, um in den Zeilen zu starten.";
 "Show the next episodes before discovery. Hidden shelves stay hidden." = "Zeigt die nächsten Folgen vor den Empfehlungen. Ausgeblendete Reihen bleiben ausgeblendet.";
 "Show the number of aired episodes left to watch on Up Next and started shows." = "Zeigen Sie die Anzahl der gelüfteten Episoden, die auf Up Next zu sehen sind und gestartete Shows.";

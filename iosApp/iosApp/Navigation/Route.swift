@@ -11,6 +11,7 @@ enum Route: Hashable {
     case extensionCatalogue(entry: ExtensionLinkEntry, catalogue: ExtensionCatalogue?, seedJSON: String, filter: ExtensionDiscoveryFilter)
     case episodeDetail(mediaId: String, season: Int32, episode: Int32, autoPlay: Bool = false, continuationToken: String? = nil)
     case yourShows
+    case continueWatching(title: String, scope: ContinueWatchingScope)
     case libraryTools
     case libraryCollection(kind: String)
     case companion

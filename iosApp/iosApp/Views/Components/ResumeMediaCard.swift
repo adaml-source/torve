@@ -18,6 +18,8 @@ struct ResumeMediaCard: View {
     var remainingMinutes: Int? = nil
     var resuming = true
     var remainingEpisodes: Int = 0
+    /// A rail sizes its cards from the screen; a grid sizes them from its columns.
+    var fillsColumn = false
     let open: () -> Void
     private var shownTitle: String {
         localization.value(id: mediaID, type: mediaType, language: preferences.state.appLanguage.code)?.title.nonEmpty ?? title
@@ -44,7 +46,7 @@ struct ResumeMediaCard: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(shownTitle).font(.subheadline.bold()).lineLimit(1).padding(.trailing, 24)
+                    Text(shownTitle).font(.subheadline.bold()).lineLimit(1).padding(.trailing, 40)
                     HStack(spacing: 4) {
                         if !subtitle.isEmpty { Text(subtitle) }
                         if !subtitle.isEmpty && (!resuming || remainingMinutes != nil) { Text(verbatim: "·") }
@@ -57,7 +59,7 @@ struct ResumeMediaCard: View {
             }.contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .containerRelativeFrame(.horizontal) { available, _ in min(300, max(150, available * 0.46)) }
+        .modifier(ResumeCardWidth(fillsColumn: fillsColumn))
         .accessibilityElement(children: .combine)
         .accessibilityHint("Open details and playback options")
         .task(id: AppleMediaLocalization.key(mediaID, mediaType, preferences.state.appLanguage.code)) {
@@ -66,17 +68,61 @@ struct ResumeMediaCard: View {
     }
 }
 
-struct ContinueWatchingShelf: View {
-    @State private var showAll = false
-    let entries: [ContinueWatchingEntry]
-    let allEntries: [ContinueWatchingEntry]
+private struct ResumeCardWidth: ViewModifier {
+    let fillsColumn: Bool
+    func body(content: Content) -> some View {
+        if fillsColumn { content.frame(maxWidth: .infinity) }
+        else { content.containerRelativeFrame(.horizontal) { available, _ in min(300, max(150, available * 0.46)) } }
+    }
+}
+
+/// Which unfinished titles a page shows. The page reads them itself, so it stays current while it is open.
+enum ContinueWatchingScope: Hashable {
+    case home(upcoming: Bool)
+    case catalogue(series: Bool)
+}
+
+private struct ContinueWatchingCard: View {
+    let value: ContinueWatchingEntry
     let progress: [WatchProgress]
-    var title: String
+    var fillsColumn = false
     @Environment(AppRouter.self) private var router
 
-    init(entries: [ContinueWatchingEntry], allEntries: [ContinueWatchingEntry]? = nil, progress: [WatchProgress] = [], title: String = "Continue Watching") {
-        self.allEntries = allEntries ?? entries
-        self.entries = entries; self.progress = progress; self.title = title
+    var body: some View {
+        ResumeMediaCard(title: value.item.title,
+            subtitle: episodeLabel,
+            artwork: [value.item.backdropUrl, value.item.posterUrl].compactMap { $0 },
+            mediaID: value.item.id, mediaType: value.item.type == .series ? "tv" : "movie",
+            progress: Double(value.progressPercent?.floatValue ?? 0), remainingMinutes: minutesLeft,
+            resuming: (value.positionMs?.int64Value ?? 0) > 0, remainingEpisodes: Int(value.remainingAired),
+            fillsColumn: fillsColumn) {
+                router.navigate(to: .continuing(value))
+            }.accessibilityIdentifier("resume.\(value.item.id)")
+            .overlay(alignment: .bottomTrailing) { ContinueWatchingMenu(item: value.item) }
+    }
+
+    private var episodeLabel: String {
+        guard value.item.type == .series, let season = value.season, let episode = value.episode else { return "" }
+        return "S\(season.int32Value) E\(episode.int32Value)"
+    }
+    private var minutesLeft: Int? {
+        guard let saved = progress.first(where: { $0.mediaId == value.item.id &&
+            $0.seasonNumber == value.season && $0.episodeNumber == value.episode && $0.positionMs == value.positionMs?.int64Value }),
+            saved.durationMs > 0 else { return nil }
+        return Int(ceil(Double(max(0, saved.durationMs - saved.positionMs)) / 60_000))
+    }
+}
+
+struct ContinueWatchingShelf: View {
+    let entries: [ContinueWatchingEntry]
+    let progress: [WatchProgress]
+    var title: String
+    let scope: ContinueWatchingScope
+    @Environment(AppRouter.self) private var router
+
+    init(entries: [ContinueWatchingEntry], progress: [WatchProgress] = [], title: String = "Continue Watching",
+         scope: ContinueWatchingScope = .home(upcoming: false)) {
+        self.entries = entries; self.progress = progress; self.title = title; self.scope = scope
     }
     init(items: [WatchProgress], title: String = "Continue Watching", episodes: [WatchingEpisode] = []) {
         self.init(entries: AppleContinueWatching.shared.entries(progress: items, upNext: episodes, hiddenKeys: []),
@@ -85,49 +131,58 @@ struct ContinueWatchingShelf: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: title, onSeeAll: allEntries.count > 2 ? { showAll = true } : nil)
-                .sheet(isPresented: $showAll) {
-                    NavigationStack {
-                        List(allEntries, id: \.appleContinueIdentity) { value in
-                            Button {
-                                showAll = false
-                                router.navigate(to: .continuing(value))
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    Text(value.item.title).font(.headline)
-                                    Text(episodeLabel(value)).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }.navigationTitle(LocalizedStringKey(title))
-                            .toolbar { Button("Done") { showAll = false } }
-                    }
-                }
+            SectionHeader(title: title, onSeeAll: entries.count > 2 ? {
+                router.navigate(to: .continueWatching(title: title, scope: scope))
+            } : nil)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(entries, id: \.appleContinueIdentity) { value in
-                        ResumeMediaCard(title: value.item.title,
-                            subtitle: episodeLabel(value),
-                            artwork: [value.item.backdropUrl, value.item.posterUrl].compactMap { $0 },
-                            mediaID: value.item.id, mediaType: value.item.type == .series ? "tv" : "movie",
-                            progress: Double(value.progressPercent?.floatValue ?? 0), remainingMinutes: minutesLeft(value),
-                            resuming: (value.positionMs?.int64Value ?? 0) > 0, remainingEpisodes: Int(value.remainingAired)) {
-                                router.navigate(to: .continuing(value))
-                            }.accessibilityIdentifier("resume.\(value.item.id)")
-                            .overlay(alignment: .bottomTrailing) { ContinueWatchingMenu(item: value.item) }
+                        ContinueWatchingCard(value: value, progress: progress)
                     }
                 }.padding(.horizontal)
             }
         }
     }
+}
 
-    private func episodeLabel(_ value: ContinueWatchingEntry) -> String {
-        guard value.item.type == .series, let season = value.season, let episode = value.episode else { return "" }
-        return "S\(season.int32Value) E\(episode.int32Value)"
+struct ContinueWatchingPage: View {
+    let title: String
+    let scope: ContinueWatchingScope
+    @StateObject private var watching = WatchingHubViewModelWrapper()
+    @StateObject private var progress = ContinueWatchingProgressStore()
+
+    private var entries: [ContinueWatchingEntry] {
+        let owner = AppleViewModels.shared.nativeFeatures().owner()
+        switch scope {
+        case .home(let upcoming):
+            return AppleContinueWatching.shared.homeQueue(progress: progress.progress, watching: watching.state,
+                progressOwner: progress.owner, currentOwner: owner, includeUpcoming: upcoming)
+        case .catalogue(let series):
+            return AppleContinueWatching.shared.scopedEntries(progress: progress.progress, watching: watching.state,
+                progressOwner: progress.owner, currentOwner: owner).filter { ($0.item.type == .series) == series }
+        }
     }
-    private func minutesLeft(_ entry: ContinueWatchingEntry) -> Int? {
-        guard let value = progress.first(where: { $0.mediaId == entry.item.id &&
-            $0.seasonNumber == entry.season && $0.episodeNumber == entry.episode && $0.positionMs == entry.positionMs?.int64Value }) else { return nil }
-        guard value.durationMs > 0 else { return nil }
-        return Int(ceil(Double(max(0, value.durationMs - value.positionMs)) / 60_000))
+
+    var body: some View {
+        let entries = self.entries
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 300), spacing: 14, alignment: .top)],
+                      alignment: .leading, spacing: 20) {
+                ForEach(entries, id: \.appleContinueIdentity) { value in
+                    ContinueWatchingCard(value: value, progress: progress.progress, fillsColumn: true)
+                }
+            }.padding()
+        }
+        .overlay {
+            if entries.isEmpty {
+                if progress.owner == nil || watching.state.loading { ProgressView() }
+                else { ContentUnavailableView("Nothing to continue", systemImage: "play.rectangle") }
+            }
+        }
+        .applePersonalBackground()
+        .localizedNavigationTitle(title)
+        .task(id: AppleViewModels.shared.nativeFeatures().owner()) { progress.refresh() }
+        .refreshable { progress.refresh(); watching.viewModel.refresh(force: true) }
+        .accessibilityIdentifier("continueWatching.page")
     }
 }

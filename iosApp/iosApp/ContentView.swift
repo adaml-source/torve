@@ -232,6 +232,8 @@ struct ContentView: View {
             SettingsScreen()
         case .settingsGroup(let group):
             SettingsScreen(group: group)
+        case .continueWatching(let title, let scope):
+            ContinueWatchingPage(title: title, scope: scope)
         case .yourShows:
             OptionalMetadataContent { YourShowsScreen() }
         case .libraryTools:

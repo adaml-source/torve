@@ -9,7 +9,6 @@ struct HomeSearchEnabledPreferenceKey: PreferenceKey {
 
 struct HomeScreen: View {
     var showContentSelector = false
-    @State private var playbackPage: String?
     @State private var spotlightDay = HomeScreen.localDay
     private static var localDay: Int { Calendar.current.ordinality(of: .day, in: .era, for: Date()) ?? 0 }
     @StateObject private var wrapper = HomeViewModelWrapper.discovery()
@@ -52,7 +51,7 @@ struct HomeScreen: View {
             switch section {
             case .hero: return queue.isEmpty && (!featuredItems.isEmpty || wrapper.preparingFeatured)
             case .sportsReplays: return webReplays.state?.enabled == true
-            case .continueWatching: return queue.count > 1 || (queue.count == 1 && playbackPage != nil && playbackPage != queue.first?.item.appleShelfID)
+            case .continueWatching: return !queue.isEmpty
             case .upNext: return !rows.contains { $0.section == .continueWatching } && !watching.state.upNext.isEmpty
             case .actors, .directors: return !row.people.isEmpty
             case .streamingServices: return AppleMetadataCapabilities.availability || extensions.state.addons.contains {
@@ -118,7 +117,6 @@ struct HomeScreen: View {
         let rows = wrapper.rows
         let queue = queue(in: rows)
         let discoveries = discoveries(rows: rows, queue: queue)
-        let active = playbackPage ?? queue.first?.item.appleShelfID
         let ordered = self.visibleRows(in: rows, queue: queue)
         // Keep custom Featured placement when the viewer chose a different first row.
         let featuredAtTop = queue.isEmpty && ordered.first?.section == .hero && !discoveries.isEmpty
@@ -132,8 +130,7 @@ struct HomeScreen: View {
                     ZStack(alignment: .top) {
                         HomeHeroCarousel(items: discoveries.map(\.item), open: { router.navigate(to: .media($0)) },
                             identifierPrefix: queue.isEmpty ? "home" : "home.playback", presentation: wrapper.heroPresentation,
-                            playback: .init(entries: Array(queue.prefix(5)), discoveries: discoveries, topInset: topInset, catalogue: heroCatalogue(rows),
-                                            selected: { playbackPage = $0 }))
+                            playback: .init(entries: Array(queue.prefix(5)), discoveries: discoveries, topInset: topInset, catalogue: heroCatalogue(rows)))
                         homeHeader.padding(.top, topInset).shadow(color: .black.opacity(0.72), radius: 5, y: 1)
                     }
                     .padding(.bottom, -min(14, preferences.railSpacing / 2))
@@ -173,8 +170,9 @@ struct HomeScreen: View {
                 }
                 ForEach(visibleRows, id: \.key) { row in
                     if row.section == .continueWatching {
-                        ContinueWatchingShelf(entries: queue.filter { $0.item.appleShelfID != active }, allEntries: queue,
-                            progress: progress.progress, title: "Up Next")
+                        // Keep Up Next stable while the banner rotates, even with one episode.
+                        ContinueWatchingShelf(entries: queue, progress: progress.progress, title: "Up Next",
+                            scope: .home(upcoming: rows.contains { $0.section == .upNext }))
                     } else if row.section == .sportsReplays {
                         AppleWebReplayRail(store: webReplays, title: row.title, browse: { router.navigate(to: .webReplays) },
                             configure: { router.navigate(to: .webReplaySettings) },
