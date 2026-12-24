@@ -185,4 +185,12 @@ class StreamParserTest {
         assertEquals("", parsed.codec)
         assertNull(parsed.source)
     }
+
+    @Test
+    fun byteCountsAreShownAsReadableSizes() {
+        fun size(bytes: Long) = StreamParser.parse(StremioStream(name = "Provider 720p", description = "Example episode",
+            behaviorHints = StemioBehaviorHints(videoSize = bytes))).size
+        assertEquals("715 MB", size(750_000_000))
+        assertEquals("4.2 GB", size(4_509_715_660))
+    }
 }
