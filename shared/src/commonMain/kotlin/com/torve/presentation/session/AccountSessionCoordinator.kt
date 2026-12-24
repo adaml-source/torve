@@ -50,6 +50,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -230,6 +232,9 @@ class AccountSessionCoordinator(
     // must not compete with Compose rendering on the Default (CPU) pool.
     private val backgroundScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private var signInRestoreJob: Job? = null
+    private val signInBootstrap = SignInBootstrap(backgroundScope, authClient.newSignIns) {
+        bootstrap(forceSettingsRefresh = true)
+    }
     private val playlistMutationMutex = Mutex()
     private val playlistReconcileMutex = Mutex()
 
@@ -271,9 +276,10 @@ class AccountSessionCoordinator(
     /**
      * Fast sign-in: register device only, return immediately, then kick off
      * heavy restore (integrations, playlists, settings) in the background.
+     * It also starts by itself, because a sign-in screen may not live long enough to call this.
      */
     suspend fun bootstrapAfterSignIn(): AccountSessionBootstrapResult {
-        return bootstrap(forceSettingsRefresh = true)
+        return signInBootstrap.await()
     }
 
     suspend fun onAppForeground(): AccountSessionBootstrapResult {
@@ -454,6 +460,7 @@ class AccountSessionCoordinator(
      * IPTV rows, preferences, and credentials.
      */
     suspend fun clearLocalAccountData(reason: String) {
+        signInBootstrap.cancel()
         signInRestoreJob?.cancel()
         signInRestoreJob = null
         _state.update {
@@ -806,6 +813,8 @@ class AccountSessionCoordinator(
 
             // ── Phase B: Background restore (deferred) ────────────
             if (forceSettingsRefresh) {
+                // Signing out may have cancelled this while a request above was still running.
+                currentCoroutineContext().ensureActive()
                 torveVerboseLog { "[Login] Phase B: launching account restore immediately after sign-in" }
                 if (signInRestoreJob?.isActive == true) {
                     torveVerboseLog { "[Login] Phase B: sign-in restore already running; skipping duplicate launch" }

@@ -22,6 +22,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readUTF8Line
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -127,6 +129,10 @@ class AuthClient(
 
     private val _authEvents = MutableSharedFlow<AuthEvent>(extraBufferCapacity = 4)
     val authEvents = _authEvents.asSharedFlow()
+
+    private val _newSignIns = MutableStateFlow(0)
+    /** Rises with every new sign-in. A restored session or a refreshed token does not count. */
+    val newSignIns: StateFlow<Int> = _newSignIns.asStateFlow()
 
     private suspend fun emitCurrentUser() {
         _authUser.value = getCurrentUser()
@@ -359,9 +365,7 @@ class AuthClient(
             device = deviceId?.takeIf { it.isNotBlank() }?.let { AuthDeviceResponseDto(id = it) },
         )
         validateAuthResponse(response, requireRefreshToken = true)?.let { return it }
-        authStateMutex.withLock {
-            persistAuthLocked(response)
-        }
+        completeSignIn(response)
         return response.toAuthResult()
     }
 
@@ -403,10 +407,10 @@ class AuthClient(
             }
             val authResp: AuthResponseDto = resp.body()
             validateAuthResponse(authResp, requireRefreshToken = true)?.let { return it }
-            authStateMutex.withLock {
-                persistAuthLocked(authResp)
-            }
+            completeSignIn(authResp)
             authResp.toAuthResult()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             AuthResult(success = false, error = "Network error: ${e.message}")
         }
@@ -450,16 +454,16 @@ class AuthClient(
             }
             val authResp: AuthResponseDto = resp.body()
             validateAuthResponse(authResp, requireRefreshToken = true)?.let { return it }
-            authStateMutex.withLock {
-                persistAuthLocked(authResp, fallbackDisplayName = displayName)
-            }
+            completeSignIn(authResp, fallbackDisplayName = displayName)
             // Fire AuthEvent.Registered exactly once on successful
             // register so the navigation layer can mark the user as
             // needing onboarding. This is the ONLY place that emits it
             // — plain sign-in (login + signInViaPairing) doesn't, since
             // a returning user shouldn't be force-routed into setup.
-            _authEvents.emit(AuthEvent.Registered(userId = authResp.user.id))
+            withContext(NonCancellable) { _authEvents.emit(AuthEvent.Registered(userId = authResp.user.id)) }
             authResp.toAuthResult()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             AuthResult(success = false, error = "Network error: ${e.message}")
         }
@@ -598,6 +602,18 @@ class AuthClient(
         )
         localSettingsRepository.remove(KEY_AUTH_ACCESS_TOKEN)
         localSettingsRepository.remove(KEY_AUTH_REFRESH_TOKEN)
+    }
+
+    /**
+     * Publishing the account rebuilds the screens around it, which can cancel the
+     * sign-in screen that is still waiting here. Finish and announce the sign-in anyway.
+     */
+    private suspend fun completeSignIn(
+        response: AuthResponseDto,
+        fallbackDisplayName: String? = null,
+    ) = withContext(NonCancellable) {
+        authStateMutex.withLock { persistAuthLocked(response, fallbackDisplayName) }
+        _newSignIns.update { it + 1 }
     }
 
     private suspend fun persistAuthLocked(
