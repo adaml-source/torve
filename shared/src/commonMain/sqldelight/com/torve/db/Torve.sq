@@ -487,6 +487,18 @@ WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :gener
 ORDER BY sort_index ASC
 LIMIT :rowLimit;
 
+getVodNamesForGroup:
+SELECT name, tvg_name
+FROM iptv_channel
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId AND group_title = :groupTitle;
+
+findVodNames:
+SELECT name, tvg_name, group_title
+FROM iptv_channel
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId
+  AND content_type IN ('VOD_MOVIE', 'VOD_SERIES')
+  AND (name LIKE :word OR tvg_name LIKE :word);
+
 getVodEpisodesForPlaylistGroup:
 SELECT *
 FROM iptv_channel

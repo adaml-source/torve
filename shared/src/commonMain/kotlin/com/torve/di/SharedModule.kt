@@ -289,7 +289,8 @@ val sharedModule = module {
     single { com.torve.data.integrations.ServerLibrary(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), plexAccount = get(), ratings = get(), ratingKeys = get()) }
     single<com.torve.data.integrations.ServerLibraryBrowser> { get<com.torve.data.integrations.ServerLibrary>() }
     single { com.torve.data.integrations.SeerrGuestRequests(get(), get(), get(), get()) }
-    single<LibraryOverlayService> { CompositeLibraryOverlayService(get(), get(), get(), get()) }
+    single<LibraryOverlayService> { CompositeLibraryOverlayService(get(), get(), get(), get(),
+        withoutAdultTitles = { get<WatchProgressRepository>().withoutAdultTitles(it) }) }
     single<com.torve.domain.integrations.MediaLifecycleService> {
         com.torve.data.integrations.SeerrMediaLifecycleService(get(), get(), get())
     }

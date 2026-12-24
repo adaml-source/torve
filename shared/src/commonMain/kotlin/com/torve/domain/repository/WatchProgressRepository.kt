@@ -13,7 +13,9 @@ interface WatchProgressRepository {
     val progressChanges: Flow<Unit>
         get() = emptyFlow()
 
+    /** Unfinished titles to offer again. Adult titles are left out; [getProgress] still finds them. */
     suspend fun getInProgress(limit: Long = 20): List<WatchProgress>
+    suspend fun withoutAdultTitles(items: List<WatchProgress>): List<WatchProgress> = items
     suspend fun getProgress(mediaId: String): WatchProgress?
     /** The current profile's bookmark, including a null value after removal. */
     fun observeProgress(mediaId: String): Flow<WatchProgress?> = flow { emit(getProgress(mediaId)) }

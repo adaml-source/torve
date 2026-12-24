@@ -15,6 +15,7 @@ class CompositeLibraryOverlayService(
     val plex: PlexLibraryOverlayService,
     private val prefsRepo: PreferencesRepository,
     private val secretStore: IntegrationSecretStore,
+    private val withoutAdultTitles: suspend (List<WatchProgress>) -> List<WatchProgress> = { it },
 ) : LibraryOverlayService {
 
     private suspend fun activeService(): LibraryOverlayService? {
@@ -33,7 +34,7 @@ class CompositeLibraryOverlayService(
     }
 
     override suspend fun getContinueWatching(limit: Int): List<WatchProgress> {
-        return activeService()?.getContinueWatching(limit) ?: emptyList()
+        return withoutAdultTitles(activeService()?.getContinueWatching(limit) ?: emptyList())
     }
 
     override suspend fun testConnection(serverUrl: String, apiKey: String): Boolean {
