@@ -153,9 +153,9 @@ android {
         }
         create("tv") {
             dimension = "formFactor"
-            versionName = "1.9.2"
+            versionName = "1.9.3"
             val tvBaseVersionCode = providers.gradleProperty("torveUpdaterFixtureBaseVersionCode")
-                .orNull?.toIntOrNull() ?: 317
+                .orNull?.toIntOrNull() ?: 340
             versionCode = 20000 + tvBaseVersionCode
             proguardFile("proguard-tv-rules.pro")
         }
