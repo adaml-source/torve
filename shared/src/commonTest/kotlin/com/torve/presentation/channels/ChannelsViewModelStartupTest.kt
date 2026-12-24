@@ -1,5 +1,7 @@
 package com.torve.presentation.channels
 
+import com.torve.data.channels.M3uParser
+import com.torve.data.channels.requireValidSnapshot
 import com.torve.domain.model.Channel
 import com.torve.domain.model.ChannelContentType
 import com.torve.domain.model.ChannelPlaylist
@@ -11,6 +13,7 @@ import com.torve.domain.model.stableChannelId
 import com.torve.domain.repository.ChannelRepository
 import com.torve.domain.repository.PreferencesRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -39,6 +42,245 @@ class ChannelsViewModelStartupTest {
     @AfterTest
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun playerReadsTheSameShiftedScheduleWithAndWithoutGuideCache() = runTest(dispatcher) {
+        val original = sampleChannel("A", "One", "news")
+        val delayed = original.copy(tvgShift = 1, url = "https://unit.invalid/delayed")
+        val raw = EpgProgramme("A::news", 1_000L, 2_000L, "News")
+        val schedules = mapOf(raw.channelId to listOf(raw))
+        val repo = FakeChannelRepository(
+            listOf(samplePlaylist("A").copy(lastUpdated = kotlinx.datetime.Clock.System.now().toEpochMilliseconds())),
+            mutableMapOf("A" to listOf(original, delayed)), mutableMapOf(), schedules = schedules,
+        )
+        val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        val cached = vm.state.value.copy(guideProgrammes = schedules)
+        val expected = listOf(raw.copy(startTime = 3_601_000L, endTime = 3_602_000L))
+        assertEquals(expected, programmesForGuideChannel(cached, delayed))
+        assertEquals(expected, vm.playbackSchedule(delayed))
+        assertEquals(3_601_000L, vm.playbackSlots(delayed).single().startTime)
+        assertEquals(listOf(raw), vm.playbackSchedule(original))
+        assertTrue(vm.playbackSchedule(original.copy(playlistId = "B")).isEmpty())
+    }
+
+    @Test
+    fun switchingDuringFirstReadKeepsTheNewPlaylistAndItsLoadingFlags() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val first = sampleChannel("A", "First", "first")
+        val second = sampleChannel("B", "Second", "second").copy(groupTitle = "Sports")
+        val playlists = listOf("A", "B").map { samplePlaylist(it).copy(lastUpdated = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()) }
+        val repo = FakeChannelRepository(
+            playlists, mutableMapOf("A" to listOf(first), "B" to listOf(second)), mutableMapOf(),
+            beforeLiveRead = { if (it == "A") gate.await() },
+        )
+        val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        runCurrent()
+        assertEquals("A", vm.state.value.selectedPlaylistId)
+        assertTrue(vm.state.value.isLoadingChannels)
+        vm.selectPlaylist("B")
+        advanceUntilIdle()
+        assertEquals("B", vm.state.value.selectedPlaylistId)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        val state = vm.state.value
+        assertEquals("B", state.selectedPlaylistId)
+        assertEquals("Sports", state.selectedGroup)
+        assertEquals("Second", state.selectedChannel?.name)
+        assertFalse(state.isLoadingChannels)
+    }
+
+    @Test
+    fun lateReadCannotRepopulateSignedOutCatalog() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val channel = sampleChannel("A", "First", "first")
+        val repo = FakeChannelRepository(
+            listOf(samplePlaylist("A")), mutableMapOf("A" to listOf(channel)), mutableMapOf(),
+            beforeLiveRead = { gate.await() },
+        )
+        val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        runCurrent()
+        assertTrue(vm.state.value.isLoadingChannels)
+        vm.clearInMemoryCatalogForAccountTransition()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        val state = vm.state.value
+        assertEquals(null, state.selectedPlaylistId)
+        assertTrue(state.categoryChannels.isEmpty())
+        assertTrue(state.categories.isEmpty())
+        assertTrue(state.playlists.isEmpty())
+        assertFalse(state.isLoadingChannels)
+    }
+
+    @Test
+    fun badImportKeepsInputAndCancellingClearsErrorsAndPassword() = runTest(dispatcher) {
+        val repo = FakeChannelRepository(emptyList(), mutableMapOf(), mutableMapOf())
+        val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        vm.showAddPlaylistDialog()
+        vm.setNewPlaylistName("Fixture")
+        vm.setNewPlaylistUrl("https://unit.invalid/feed")
+        vm.setNewXtreamPassword("EXAMPLE")
+        vm.addPlaylist()
+        advanceUntilIdle()
+        assertEquals("error_playlist_too_large", vm.state.value.error)
+        assertTrue(vm.state.value.showAddPlaylist)
+        assertFalse(vm.state.value.isAddingPlaylist)
+        assertEquals("Fixture", vm.state.value.newPlaylistName)
+        assertEquals(null, vm.state.value.selectedPlaylistId)
+        vm.dismissAddPlaylistDialog()
+        vm.showAddPlaylistDialog()
+        assertEquals(null, vm.state.value.error)
+        assertEquals("", vm.state.value.newXtreamPassword)
+    }
+
+    @Test
+    fun rejectedRefreshKeepsTheOpenAddSheetsOwnError() = checkAddDuringRefresh(rejectRefresh = true)
+
+    @Test
+    fun successfulRefreshKeepsTheOpenAddSheetsOwnError() = checkAddDuringRefresh(rejectRefresh = false)
+
+    private fun checkAddDuringRefresh(rejectRefresh: Boolean) = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val west = sampleChannel("A", "West", "west")
+        val base = FakeChannelRepository(
+            listOf(samplePlaylist("A").copy(lastUpdated = kotlinx.datetime.Clock.System.now().toEpochMilliseconds())),
+            mutableMapOf("A" to listOf(west)), mutableMapOf("A" to listOf(west.copy(name = "West HD"))),
+        )
+        val repo = object : ChannelRepository by base {
+            override suspend fun refreshPlaylist(playlistId: String) {
+                gate.await()
+                if (rejectRefresh) {
+                    M3uParser().parse("#EXTM3U\n#EXTINF:-1,Missing").requireValidSnapshot()
+                }
+                base.refreshPlaylist(playlistId)
+            }
+        }
+        val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        vm.refreshPlaylist()
+        runCurrent()
+        assertTrue(vm.state.value.isLoadingChannels)
+        vm.showAddPlaylistDialog()
+        vm.setNewPlaylistName("New")
+        vm.setNewPlaylistUrl("https://unit.invalid/feed")
+        vm.addPlaylist()
+        runCurrent()
+        assertEquals("error_playlist_too_large", vm.state.value.error)
+        val addMessage = vm.playlistImportErrorMessage()
+        assertTrue(!addMessage.isNullOrBlank())
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.isLoadingChannels)
+        assertTrue(vm.state.value.showAddPlaylist)
+        assertEquals(if (rejectRefresh) "West" else "West HD", vm.state.value.categoryChannels.single().channel.name)
+        assertEquals("error_playlist_too_large", vm.state.value.error)
+        assertEquals(addMessage, vm.playlistImportErrorMessage())
+        vm.dismissAddPlaylistDialog()
+        assertEquals(null, vm.playlistImportErrorMessage())
+        vm.refreshPlaylist()
+        advanceUntilIdle()
+        assertEquals(if (rejectRefresh) "error_playlist_invalid" else null, vm.state.value.error)
+    }
+
+    @Test
+    fun lateFailureCannotReplaceASuccessfulGroupRefreshRetry() = runTest(dispatcher) {
+        val firstRead = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val playlist = samplePlaylist("A").copy(
+            lastUpdated = kotlinx.datetime.Clock.System.now().toEpochMilliseconds(), channelCount = 2,
+        )
+        val initial = listOf(sampleChannel("A", "West", "west"), sampleChannel("A", "East", "east").copy(groupTitle = "Sports"))
+        val remote = mutableMapOf("A" to initial)
+        val base = FakeChannelRepository(listOf(playlist), mutableMapOf("A" to initial), remote)
+        val repo = object : ChannelRepository by base {
+            override suspend fun getPlaylists(): List<ChannelPlaylist> {
+                // Metadata is read after refreshPlaylist releases the per-playlist lock.
+                val result = listOf(playlist.copy(channelCount = base.getChannels("A").size))
+                if (base.refreshCalls == 1 && firstRead.complete(Unit)) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        release.await()
+                        error("late network failure")
+                    }
+                }
+                return result
+            }
+        }
+        val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        vm.refreshPlaylist()
+        runCurrent()
+        assertTrue(firstRead.isCompleted)
+        assertTrue(vm.state.value.isLoadingChannels)
+        // Opening another group finishes the channel load and enables Refresh again.
+        vm.loadCategoryChannels(vm.state.value.categories.first { it.name != vm.state.value.selectedGroup }.name)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.isLoadingChannels)
+        remote["A"] = initial + sampleChannel("A", "South", "south")
+        vm.refreshPlaylist()
+        advanceUntilIdle()
+        assertEquals(2, base.refreshCalls)
+        assertEquals(3, vm.state.value.playlists.single().channelCount)
+        release.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(3, vm.state.value.playlists.single().channelCount)
+        assertEquals(null, vm.state.value.error)
+        assertFalse(vm.state.value.isLoadingChannels)
+    }
+
+    @Test
+    fun failedStartupRefreshKeepsTheAddError() = checkAddDuringStartup(failRefresh = true)
+
+    @Test
+    fun successfulStartupRefreshKeepsTheAddError() = checkAddDuringStartup(failRefresh = false)
+
+    @Test
+    fun startupRefreshWithoutCategoryCountsKeepsTheAddError() =
+        checkAddDuringStartup(failRefresh = false, emptyCounts = true)
+
+    private fun checkAddDuringStartup(failRefresh: Boolean, emptyCounts: Boolean = false) = runTest(dispatcher) {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val stored = sampleChannel("A", "Stored", "news")
+        val base = FakeChannelRepository(
+            listOf(samplePlaylist("A").copy(lastUpdated = 0L)),
+            mutableMapOf("A" to listOf(stored)), mutableMapOf("A" to listOf(stored.copy(name = "Imported"))),
+        )
+        val repo = object : ChannelRepository by base {
+            override suspend fun refreshPlaylistCatalog(playlistId: String) {
+                entered.complete(Unit)
+                release.await()
+                if (failRefresh) error("offline")
+                base.refreshPlaylistCatalog(playlistId)
+            }
+
+            override suspend fun getLiveCategoryCounts(playlistId: String): List<Pair<String, Long>> =
+                if (emptyCounts && release.isCompleted) emptyList() else base.getLiveCategoryCounts(playlistId)
+        }
+        val vm = ChannelsViewModel(repo, FakePreferencesRepository(), backgroundDispatcher = dispatcher)
+        advanceUntilIdle()
+        assertTrue(entered.isCompleted)
+        assertEquals("Stored", vm.state.value.categoryChannels.single().channel.name)
+        vm.showAddPlaylistDialog()
+        vm.setNewPlaylistName("Draft")
+        vm.setNewPlaylistUrl("https://unit.invalid/feed")
+        vm.addPlaylist()
+        advanceUntilIdle()
+        assertEquals("error_playlist_too_large", vm.state.value.error)
+
+        release.complete(Unit)
+        advanceUntilIdle()
+        val state = vm.state.value
+        val rows = if (emptyCounts) state.channels else state.categoryChannels
+        assertEquals(if (failRefresh) "Stored" else "Imported", rows.single().channel.name)
+        assertFalse(state.isLoadingChannels)
+        assertEquals("Draft", state.newPlaylistName)
+        assertEquals(true, state.showAddPlaylist)
+        assertEquals("error_playlist_too_large", state.error)
+        vm.dismissAddPlaylistDialog()
+        assertEquals(null, vm.state.value.error)
     }
 
     @Test
@@ -248,6 +490,8 @@ private class FakeChannelRepository(
     private val persistedChannels: MutableMap<String, List<Channel>>,
     private val remoteChannels: MutableMap<String, List<Channel>>,
     private val refreshFailures: MutableSet<String> = mutableSetOf(),
+    private val beforeLiveRead: suspend (String) -> Unit = {},
+    private val schedules: Map<String, List<EpgProgramme>> = emptyMap(),
 ) : ChannelRepository {
     private val favorites = linkedMapOf<String, Channel>()
     private val recents = linkedMapOf<String, Channel>()
@@ -263,7 +507,7 @@ private class FakeChannelRepository(
         id: String?,
         onProgress: ((com.torve.domain.repository.PlaylistAddProgress) -> Unit)?,
     ): ChannelPlaylist {
-        error("Not used")
+        throw com.torve.data.channels.PlaylistImportException(tooLarge = true)
     }
 
     override suspend fun addXtreamPlaylist(
@@ -324,7 +568,7 @@ private class FakeChannelRepository(
 
     override suspend fun getEpgLoadError(playlistId: String): String? = null
 
-    override suspend fun getProgrammes(channelId: String): List<EpgProgramme> = emptyList()
+    override suspend fun getProgrammes(channelId: String): List<EpgProgramme> = schedules[channelId].orEmpty()
 
     override suspend fun addFavorite(channel: Channel) {
         favorites[stableChannelId(channel)] = channel
@@ -368,6 +612,7 @@ private class FakeChannelRepository(
     }
 
     override suspend fun getLiveCategoryCounts(playlistId: String): List<Pair<String, Long>> {
+        beforeLiveRead(playlistId)
         return getChannelsByGroup(playlistId)
             .mapValues { (_, channels) ->
                 channels.filter { it.contentType == ChannelContentType.LIVE || it.contentType == ChannelContentType.UNKNOWN }

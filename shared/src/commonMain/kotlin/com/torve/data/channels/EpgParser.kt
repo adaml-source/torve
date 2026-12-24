@@ -117,6 +117,8 @@ class EpgParser {
         val channels = mutableMapOf<String, EpgChannel>()
         val programmes = mutableListOf<EpgProgramme>()
         val chunkBuffer = ByteArray(STREAM_CHUNK_BYTES)
+        // Keep split UTF-8 sequences across reads, retaining this parser's tolerant error handling.
+        val decoder = EpgUtf8Decoder(strict = false)
         val parseBuffer = StringBuilder(STREAM_CHUNK_BYTES * 2)
         val stats = StreamingStats()
         val parseStartMs = Clock.System.now().toEpochMilliseconds()
@@ -126,7 +128,7 @@ class EpgParser {
             if (bytesRead < 0) break
             if (bytesRead == 0) continue
 
-            parseBuffer.append(chunkBuffer.decodeToString(startIndex = 0, endIndex = bytesRead))
+            parseBuffer.append(decoder.decode(chunkBuffer, bytesRead))
             processStreamingBuffer(
                 buffer = parseBuffer,
                 channels = channels,
@@ -140,6 +142,7 @@ class EpgParser {
             )
         }
 
+        parseBuffer.append(decoder.finish())
         processStreamingBuffer(
             buffer = parseBuffer,
             channels = channels,

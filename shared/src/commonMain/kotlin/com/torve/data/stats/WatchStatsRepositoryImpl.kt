@@ -56,7 +56,9 @@ class WatchStatsRepositoryImpl(
     }
 
     override suspend fun upsertSession(session: WatchSession) = withContext(ioDispatcher) {
-        database.torveQueries.insertOrReplaceWatchSession(session.copy(userId = userIdProvider.currentDataUserId()))
+        // The recorder captured the owner before dispatch. A profile switch must never reassign its history.
+        if (session.userId != userIdProvider.currentDataUserId()) return@withContext
+        database.torveQueries.insertOrReplaceWatchSession(session)
     }
 
     override suspend fun updateSessionProgress(

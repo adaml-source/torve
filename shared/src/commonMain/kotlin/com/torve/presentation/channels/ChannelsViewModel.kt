@@ -20,12 +20,13 @@ import com.torve.domain.model.programmesForEpgChannel
 import com.torve.domain.model.stableChannelId
 import com.torve.domain.player.LiveAudioOutputMode
 import com.torve.data.channels.CatchupResolver
+import com.torve.data.channels.PlaylistImportException
+import com.torve.presentation.error.defaultMessage
 import com.torve.data.channels.XtreamAccountRejected
 import com.torve.data.replays.launchWhenPlaybackIdle
 import com.torve.presentation.error.UserFacingError
 import com.torve.presentation.error.toUserFacingError
 import com.torve.data.auth.AuthClient
-import com.torve.domain.diagnostics.DiagnosticsRedactor
 import com.torve.domain.repository.ChannelRepository
 import com.torve.domain.repository.DeviceLocalSettingsRepository
 import com.torve.domain.repository.PreferencesRepository
@@ -102,6 +103,12 @@ class ChannelsViewModel(
     private var backgroundRefreshJob: Job? = null
     private var epgRefreshRequestId: Long = 0L
     private var catalogLoadJob: Job? = null
+    private var manualRefreshJob: Job? = null
+    private var importJob: Job? = null
+    private var hydrationJob: Job? = null
+    private var selectionWriteJob: Job? = null
+    private var selectionRevision = 0L
+    private var accountRevision = 0L
     private var savedPlaylistSyncJob: Job? = null
     private var categoryLoadJob: Job? = null
     private var categorySelectionGeneration = 0L
@@ -160,7 +167,7 @@ class ChannelsViewModel(
                     )
                 }
                 val cacheMs = Clock.System.now().toEpochMilliseconds() - initStartMs
-                println("STARTUP[${cacheMs}ms] cache_restore: ${cachedCategories.size} categories for playlist=$cachedPlaylistId — UI ready")
+                println("STARTUP[${cacheMs}ms] cache_restore: ${cachedCategories.size} categories — UI ready")
             } else {
                 println("STARTUP[0ms] cache_restore: no cached categories — will query DB")
             }
@@ -189,10 +196,11 @@ class ChannelsViewModel(
                 EpgState.Loaded(sourceUrl = epgSourceUrl, sourceChannelCount = 0, sourceProgrammeCount = 0, matchedChannelCount = 0, unmatchedChannelCount = 0)
             }
             _state.update {
-                it.copy(
+                val current = if (cachedPlaylistId != selectedPlaylistId) it.withoutCatalog() else it
+                current.copy(
                     playlists = playlists,
                     isLoading = false,
-                    selectedPlaylistId = selectedPlaylistId ?: it.selectedPlaylistId,
+                    selectedPlaylistId = selectedPlaylistId,
                     epgState = if (it.epgState == EpgState.NotConfigured) derivedEpgState else it.epgState,
                 )
             }
@@ -202,12 +210,12 @@ class ChannelsViewModel(
                 }
             }
             val playlistMs = Clock.System.now().toEpochMilliseconds() - initStartMs
-            println("STARTUP[${playlistMs}ms] playlist_load: ${playlists.size} playlists, selected=$selectedPlaylistId")
+            println("STARTUP[${playlistMs}ms] playlist_load: ${playlists.size} playlists")
 
             // Phase 4: If cache was shown, we're done for blocking startup.
             // Kick off deferred DB category verification (non-blocking).
             // If no cache, do the DB category query now.
-            val targetPlaylistId = selectedPlaylistId ?: cachedPlaylistId
+            val targetPlaylistId = selectedPlaylistId
             if (targetPlaylistId != null) {
                 if (hasCachedCatalog && targetPlaylistId == cachedPlaylistId) {
                     // Cache hit — startup is complete. Defer DB verification.
@@ -254,6 +262,7 @@ class ChannelsViewModel(
      * Runs fully on IO, only touches Main for the final _state.update.
      */
     private fun deferredCategoryVerification(playlistId: String) {
+        val revision = selectionRevision
         scope.launchWhenPlaybackIdle launch@{
             val verifyStart = Clock.System.now().toEpochMilliseconds()
             val (visibleDbCategories, allDbCategories) = withContext(backgroundDispatcher) {
@@ -263,6 +272,7 @@ class ChannelsViewModel(
                 val hiddenLower = _state.value.hiddenCategories.map { it.lowercase() }.toSet()
                 allCats.filter { it.name.lowercase() !in hiddenLower } to allCats
             }
+            if (revision != selectionRevision || _state.value.selectedPlaylistId != playlistId) return@launch
             val verifyMs = Clock.System.now().toEpochMilliseconds() - verifyStart
             val currentCategories = _state.value.categories
             if (allDbCategories.isNotEmpty() && (visibleDbCategories != currentCategories || allDbCategories != _state.value.allCategories)) {
@@ -281,7 +291,7 @@ class ChannelsViewModel(
             val lastUpdated = playlist?.lastUpdated ?: 0L
             val ageMs = Clock.System.now().toEpochMilliseconds() - lastUpdated
             val shouldRefresh = !systemManagesLiveLineup && playlist != null && ageMs > STALE_THRESHOLD_MS
-            println("REFRESH_GATE: playlistId=$playlistId lastUpdated=$lastUpdated ageMs=$ageMs ageSec=${ageMs / 1000} decision=${if (shouldRefresh) "REFRESH" else "SKIP"}")
+            println("REFRESH_GATE: lastUpdated=$lastUpdated ageMs=$ageMs ageSec=${ageMs / 1000} decision=${if (shouldRefresh) "REFRESH" else "SKIP"}")
             if (shouldRefresh) {
                 refreshPlaylistInBackground(
                     playlistId = playlistId,
@@ -412,19 +422,21 @@ class ChannelsViewModel(
     }
 
     private fun loadFavoritesAsync() {
+        val account = accountRevision
         scope.launch {
             try {
                 val favs = withContext(backgroundDispatcher) { channelRepo.getFavorites() }
-                _state.update { it.copy(favorites = favs) }
+                if (account == accountRevision) _state.update { it.copy(favorites = favs) }
             } catch (_: Exception) { }
         }
     }
 
     private fun loadRecentlyViewedAsync() {
+        val account = accountRevision
         scope.launch {
             try {
                 val recent = withContext(backgroundDispatcher) { channelRepo.getRecentlyViewedChannels(20) }
-                _state.update { it.copy(recentlyViewedChannels = recent) }
+                if (account == accountRevision) _state.update { it.copy(recentlyViewedChannels = recent) }
             } catch (_: Exception) { }
         }
     }
@@ -545,14 +557,17 @@ class ChannelsViewModel(
     }
 
     private suspend fun reloadPlaylists(recoverEmptyCatalog: Boolean) {
+        val revision = selectionRevision
         if (!prefsRepo.isAppFeatureEnabled(OptionalAppFeature.CHANNELS)) return
         _state.update { it.copy(isLoading = it.categories.isEmpty(), error = null) }
         try {
             val playlists = withContext(backgroundDispatcher) { channelRepo.getPlaylists() }
             val selectedPlaylistId = withContext(backgroundDispatcher) { resolvePreferredPlaylistId(playlists) }
-            _state.update { it.copy(playlists = playlists, isLoading = false, selectedPlaylistId = selectedPlaylistId) }
+            if (selectionRevision != revision) return
+            _state.update { it.copy(playlists = playlists, isLoading = false) }
             if (selectedPlaylistId != null) {
                 withContext(backgroundDispatcher) { persistSelectedPlaylistId(selectedPlaylistId) }
+                if (selectionRevision != revision) return
                 loadPlaylistCatalog(
                     playlistId = selectedPlaylistId,
                     restoreSavedState = true,
@@ -564,7 +579,7 @@ class ChannelsViewModel(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            _state.update { it.copy(isLoading = false, error = UserFacingError.CHANNEL_LOAD_FAILED.messageKey) }
+            if (selectionRevision == revision) _state.update { it.copy(isLoading = false, error = UserFacingError.CHANNEL_LOAD_FAILED.messageKey) }
         }
     }
 
@@ -577,11 +592,18 @@ class ChannelsViewModel(
         epgRefreshJob?.cancel()
         catalogLoadJob?.cancel()
         categoryLoadJob?.cancel()
+        manualRefreshJob?.cancel()
+        hydrationJob?.cancel()
+        ensureFullLoadJob?.cancel()
         _state.update { it.copy(isLoading = false, isLoadingChannels = false) }
     }
 
     fun selectPlaylist(playlistId: String) {
-        scope.launch { withContext(backgroundDispatcher) { persistSelectedPlaylistId(playlistId) } }
+        if (_state.value.selectedPlaylistId != playlistId) {
+            startupJob?.cancel()
+            selectionWriteJob?.cancel()
+        }
+        selectionWriteJob = scope.launch { withContext(backgroundDispatcher) { persistSelectedPlaylistId(playlistId) } }
         loadPlaylistCatalog(
             playlistId = playlistId,
             restoreSavedState = true,
@@ -597,7 +619,7 @@ class ChannelsViewModel(
         epgCorrectionRepository?.let { repo ->
             scope.launch {
                 val correction = runCatching { repo.get(playlistId) }.getOrNull() ?: return@launch
-                if (correction.hiddenCategories.isEmpty()) return@launch
+                if (correction.hiddenCategories.isEmpty() || _state.value.selectedPlaylistId != playlistId) return@launch
                 val hiddenLower = correction.hiddenCategories.map { it.lowercase() }.toSet()
                 val current = _state.value.hiddenCategories
                 val toAdd = correction.hiddenCategories.filter { it.lowercase() !in current.map { c -> c.lowercase() } }
@@ -726,9 +748,12 @@ class ChannelsViewModel(
     private suspend fun liveCategoryCounts(playlistId: String): List<Pair<String, Long>> {
         return liveCategoryCountsMutex.withLock {
             cachedLiveCategoryCountsByPlaylist[playlistId]?.let { return@withLock it }
+            val account = accountRevision
             channelRepo.getLiveCategoryCounts(playlistId)
                 .filterNot { (name, _) -> isVodCategoryName(name) }
                 .also { counts ->
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if (account != accountRevision) throw CancellationException("The active profile changed")
                     val rawTitlesByCleanedName = counts
                         .map { (rawTitle, _) -> CategoryNameCleaner.clean(rawTitle).name.lowercase() to rawTitle }
                         .groupBy(keySelector = { it.first }, valueTransform = { it.second })
@@ -902,6 +927,7 @@ class ChannelsViewModel(
     }
 
     private fun buildLiveCategories() {
+        val revision = selectionRevision
         val st = _state.value
         val playlistId = st.selectedPlaylistId ?: return
         scope.launch {
@@ -916,6 +942,7 @@ class ChannelsViewModel(
                     val visibleCats = allCats.filter { it.name.lowercase() !in hiddenLower }
                     visibleCats to allCats
                 }
+                if (revision != selectionRevision || _state.value.selectedPlaylistId != playlistId) return@launch
                 val catMs = Clock.System.now().toEpochMilliseconds() - catStartMs
                 println("STARTUP_METRIC: buildLiveCategories(lightweight)=${catMs}ms visible=${visibleCategories.size} all=${allCategories.size}")
                 _state.update { current ->
@@ -938,6 +965,7 @@ class ChannelsViewModel(
                     val visibleCats = allCats.filter { it.name.lowercase() !in hiddenLower }
                     visibleCats to allCats
                 }
+                if (revision != selectionRevision || _state.value.selectedPlaylistId != playlistId) return@launch
                 val catMs = Clock.System.now().toEpochMilliseconds() - catStartMs
                 println("STARTUP_METRIC: buildLiveCategories(full)=${catMs}ms visible=${visibleCategories.size} all=${allCategories.size} channels=${st.channels.size}")
                 _state.update { it.copy(categories = visibleCategories, allCategories = allCategories, isLoadingChannels = false) }
@@ -1030,7 +1058,7 @@ class ChannelsViewModel(
         val epgSourceUrl = selectedPlaylist.resolveEpgSourceUrl().orEmpty()
 
         if (epgSourceUrl.isBlank()) {
-            println("ChannelsEPG: not configured playlistId=$playlistId source=none")
+            println("ChannelsEPG: not configured source=none")
             _state.update {
                 it.copy(
                     guideChannels = guide,
@@ -1067,7 +1095,7 @@ class ChannelsViewModel(
             val buildStartedAt = Clock.System.now().toEpochMilliseconds()
             try {
                 println(
-                    "ChannelsEPG: load start playlistId=$playlistId sourceConfigured=${epgSourceUrl.isNotBlank()} forceRefresh=$forceRefreshEpg",
+                    "ChannelsEPG: load start sourceConfigured=${epgSourceUrl.isNotBlank()} forceRefresh=$forceRefreshEpg",
                 )
 
                 // Force refresh requested (manual retry) — fetch from network first.
@@ -1079,7 +1107,7 @@ class ChannelsViewModel(
                 if (epgData.programmesByChannelKey.isNotEmpty()) {
                     val buildResult = buildEpgGuideResult(guide, playlistId, epgData)
                     println(
-                        "ChannelsEPG: local-first render playlistId=$playlistId generation=${epgData.generationId ?: -1} " +
+                        "ChannelsEPG: local-first render generation=${epgData.generationId ?: -1} " +
                             "guideChannels=${guide.size} matched=${buildResult.matchedChannels} " +
                             "unmatched=${buildResult.unmatchedChannels} " +
                             "buildMs=${Clock.System.now().toEpochMilliseconds() - buildStartedAt}",
@@ -1118,13 +1146,13 @@ class ChannelsViewModel(
                     _state.update { it.copy(isLoadingGuide = false) }
                     return@launch
                 }
-                println("ChannelsEPG: no local EPG for playlistId=$playlistId, starting independent refresh")
+                println("ChannelsEPG: no local EPG, starting independent refresh")
                 ensureEpgLoaded(playlistId, forceRefresh = false)
                 return@launch
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 val message = e.message ?: "Failed to load EPG"
-                println("ChannelsEPG: load failed playlistId=$playlistId sourceConfigured=${epgSourceUrl.isNotBlank()} error=${DiagnosticsRedactor.redact(message)}")
+                println("ChannelsEPG: load failed sourceConfigured=${epgSourceUrl.isNotBlank()}")
                 _state.update {
                     it.copy(
                         guideChannels = guide,
@@ -1137,7 +1165,7 @@ class ChannelsViewModel(
             } catch (throwable: Throwable) {
                 if (throwable.isOutOfMemory()) {
                     val message = "EPG is too large for device memory. Reduce provider EPG days and retry."
-                    println("ChannelsEPG: load failed playlistId=$playlistId sourceConfigured=${epgSourceUrl.isNotBlank()} error=$message")
+                    println("ChannelsEPG: load failed sourceConfigured=${epgSourceUrl.isNotBlank()}")
                     _state.update {
                         it.copy(
                             guideChannels = guide,
@@ -1168,82 +1196,37 @@ class ChannelsViewModel(
         playlistId: String,
         epgData: EpgData,
     ): GuideBuildResult = withContext(backgroundDispatcher) {
-        // The playlist snapshot deliberately holds only a bounded set of schedules.
-        // A selected group may be outside that snapshot even though its programmes
-        // were imported successfully. Use the same indexed per-channel DB lookup
-        // as the Android TV guide instead of treating the snapshot as the whole EPG.
-        val missingChannels = guide.filter {
-            programmesForEpgChannel(epgData.programmesByChannelKey, playlistId, it.channel).isEmpty()
-        }
-        val additionalProgrammes = getProgrammesForChannelsDirect(playlistId, missingChannels)
-        val scopedEpg = if (additionalProgrammes.isEmpty()) epgData else epgData.copy(
-            programmesByChannelKey = epgData.programmesByChannelKey + additionalProgrammes,
-            programmes = epgData.programmes + additionalProgrammes.values.flatten(),
-        )
-        // Prompt 10C: apply persisted EPG correction (offset + tvg-id
-        // remap) so the rendered guide reflects the user's manual fix
-        // for a feed that's slightly off. The applier is a no-op when
-        // correction is empty, so legacy paths stay byte-equivalent.
-        val correction = epgCorrectionRepository?.let { repo ->
-            runCatching { repo.get(playlistId) }.getOrNull()
-        }
-        if (correction == null || correction.isEmpty) {
-            // Legacy path — direct lookup against the input map.
-            val programmesByKey = HashMap<String, List<EpgProgramme>>(guide.size)
-            var matchedChannels = 0
-            var unmatchedChannels = 0
-            guide.forEach { enriched ->
-                val key = canonicalEpgChannelKey(
-                    playlistId = playlistId,
-                    channel = enriched.channel,
-                )
-                if (key.isNullOrBlank()) {
-                    unmatchedChannels++
-                    return@forEach
-                }
-                val programmes = programmesForEpgChannel(
-                    programmesByChannelKey = scopedEpg.programmesByChannelKey,
-                    playlistId = playlistId,
-                    channel = enriched.channel,
-                )
-                programmesByKey[key] = programmes
-                if (programmes.isEmpty()) {
-                    unmatchedChannels++
-                } else {
-                    matchedChannels++
-                }
-            }
-            // Even with empty correction we still emit health when the
-            // VM is wired so the live page's stale banner stays
-            // data-driven.
-            epgCorrectionViewModel?.updateHealth(
-                matchedChannelCount = matchedChannels,
-                unmatchedChannelCount = unmatchedChannels,
-                programmes = scopedEpg.programmes,
-            )
-            return@withContext GuideBuildResult(
-                programmesByKey = programmesByKey,
-                matchedChannels = matchedChannels,
-                unmatchedChannels = unmatchedChannels,
-            )
-        }
-        val applied = com.torve.data.recording.EpgCorrectionApplier.apply(
-            playlistId = playlistId,
-            channels = guide,
-            epgData = scopedEpg,
-            correction = correction,
-        )
-        // Drive the stale-EPG banner from the corrected programme list.
+        val schedules = resolveSchedules(playlistId, guide, epgData.programmesByChannelKey)
+        val matched = guide.count { canonicalEpgChannelKey(playlistId, it.channel) in schedules }
+        val missing = guide.size - matched
         epgCorrectionViewModel?.updateHealth(
-            matchedChannelCount = applied.matchedChannels,
-            unmatchedChannelCount = applied.unmatchedChannels,
-            programmes = applied.correctedProgrammes,
+            matchedChannelCount = matched,
+            unmatchedChannelCount = missing,
+            programmes = schedules.values.flatten(),
         )
-        GuideBuildResult(
-            programmesByKey = applied.programmesByKey,
-            matchedChannels = applied.matchedChannels,
-            unmatchedChannels = applied.unmatchedChannels,
-        )
+        GuideBuildResult(schedules, matched, missing)
+    }
+
+    private suspend fun resolveSchedules(
+        playlistId: String,
+        channels: List<EnrichedChannel>,
+        snapshot: Map<String, List<EpgProgramme>> = emptyMap(),
+    ): Map<String, List<EpgProgramme>> {
+        val correction = try {
+            epgCorrectionRepository?.get(playlistId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { null }
+        return com.torve.data.recording.EpgCorrectionApplier.resolveSchedules(
+            playlistId, channels, correction,
+        ) { key ->
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            snapshot[key]?.takeIf { it.isNotEmpty() } ?: try {
+                channelRepo.getProgrammes(key)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { emptyList() }
+        }
     }
 
     fun retryGuideLoad() {
@@ -1253,6 +1236,28 @@ class ChannelsViewModel(
     /** Resolve the same playlist-scoped schedule for native phone and TV guide cells. */
     fun guideProgrammesForChannel(channel: Channel): List<EpgProgramme> =
         programmesForGuideChannel(_state.value, channel)
+
+    /** Player overlays may arrive before the full guide, or from a different group.
+     * Resolve only the requested station, without changing the guide's selection. */
+    suspend fun playbackSchedule(channel: Channel): List<EpgProgramme> {
+        val state = _state.value
+        val list = state.selectedPlaylistId ?: return emptyList()
+        if (channel.playlistId.isNotBlank() && channel.playlistId != list) return emptyList()
+        val cached = programmesForGuideChannel(state,channel)
+        val now = Clock.System.now().toEpochMilliseconds()
+        val extra = if (cached.any { now in it.startTime until it.endTime } && cached.any { it.startTime > now }) {
+            emptyList()
+        } else {
+            val result = getProgrammesForChannelsDirect(list,listOf(EnrichedChannel(channel)))
+            programmesForEpgChannel(result, list, channel)
+        }
+        if (_state.value.selectedPlaylistId != list) return emptyList()
+        return (extra + cached).filter { it.endTime > it.startTime }
+            .distinctBy { it.startTime }.sortedBy { it.startTime }
+    }
+
+    suspend fun playbackSlots(channel: Channel): List<GuideProgrammeSlot> =
+        withContext(backgroundDispatcher) { guideProgrammeSlots(playbackSchedule(channel)) }
 
     fun guideProgrammeSlotsForChannel(channel: Channel): List<GuideProgrammeSlot> =
         guideProgrammeSlots(guideProgrammesForChannel(channel))
@@ -1421,6 +1426,8 @@ class ChannelsViewModel(
     }
 
     fun dismissAddPlaylistDialog() {
+        importJob?.cancel()
+        importJob = null
         _state.update {
             it.copy(
                 showAddPlaylist = false,
@@ -1510,7 +1517,14 @@ class ChannelsViewModel(
         _state.update { current ->
             current.copy(playlists = current.playlists.map { if (it.id == id) playlist else it })
         }
-        if (result.sourceChanged) {
+        if (result.sourceChanged && playlist.type == PlaylistType.M3U) {
+            // The edit already downloaded and committed this exact feed.
+            invalidateLiveCategoryCounts(id)
+            if (_state.value.selectedPlaylistId == id) {
+                loadPlaylistCatalog(id, restoreSavedState = true, triggerBackgroundRefresh = false,
+                    showLoadingUntilRefresh = false, forceReload = true, rebuildGuideAfterLoad = true)
+            }
+        } else if (result.sourceChanged) {
             refreshPlaylistInBackground(id, preserveVisibleCatalog = true, restoreSavedState = true)
         }
         try {
@@ -1527,7 +1541,7 @@ class ChannelsViewModel(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            println("[PlaylistSync] Backend edit failed for '$id': ${DiagnosticsRedactor.redact(error.message)}")
+            println("[PlaylistSync] Backend edit failed")
         }
     }
 
@@ -1568,7 +1582,7 @@ class ChannelsViewModel(
                             password = if (updatedPlaylist.type == PlaylistType.XTREAM) updatedPlaylist.password else null,
                         )
                     }.onFailure { e ->
-                        println("[PlaylistSync] Backend EPG update failed for '${updatedPlaylist.id}': ${DiagnosticsRedactor.redact(e.message)}")
+                        println("[PlaylistSync] Backend EPG update failed")
                     }
                 }
                 if (_state.value.selectedPlaylistId == playlistId) {
@@ -1624,7 +1638,7 @@ class ChannelsViewModel(
 
         // Publish synchronously so repeated Add presses cannot queue duplicate imports.
         _state.update { it.copy(isAddingPlaylist = true, addPlaylistProgress = null, error = null) }
-        scope.launch {
+        importJob = scope.launch {
             try {
                 val epg = st.newPlaylistEpgUrl.trim().takeIf { it.isNotEmpty() }
                 val playlist = withContext(backgroundDispatcher) {
@@ -1637,6 +1651,7 @@ class ChannelsViewModel(
                         },
                     )
                 }
+                ensureActive()
                 // Backup to backend for cross-device restore
                 val backendOk = runCatching {
                     playlistBackup?.savePlaylistToBackend(
@@ -1647,14 +1662,20 @@ class ChannelsViewModel(
                         playlistType = "m3u",
                     ) ?: false
                 }.getOrElse { e ->
-                    println("[PlaylistSync] Backend save FAILED for M3U '${playlist.id}': ${DiagnosticsRedactor.redact(e.message)}")
+                    println("[PlaylistSync] Backend save FAILED for M3U")
                     false
                 }
-                if (backendOk) println("[PlaylistSync] Backend save OK for M3U '${playlist.id}'")
-                else println("[PlaylistSync] Backend save failed for M3U '${playlist.id}'")
+                if (backendOk) println("[PlaylistSync] Backend save OK for M3U")
+                else println("[PlaylistSync] Backend save failed for M3U")
+                ensureActive()
+                importJob = null
                 dismissAddPlaylistDialog()
                 selectNewlyAddedPlaylist(playlist.id)
+            } catch (cancelled: CancellationException) {
+                if (kotlinx.coroutines.currentCoroutineContext()[Job] == importJob) dismissAddPlaylistDialog()
+                throw cancelled
             } catch (e: Exception) {
+                ensureActive()
                 _state.update {
                     it.copy(
                         isAddingPlaylist = false,
@@ -1673,7 +1694,7 @@ class ChannelsViewModel(
         ) return
 
         _state.update { it.copy(isAddingPlaylist = true, addPlaylistProgress = null, error = null) }
-        scope.launch {
+        importJob = scope.launch {
             try {
                 val playlist = withContext(backgroundDispatcher) {
                     channelRepo.addXtreamPlaylist(
@@ -1684,6 +1705,7 @@ class ChannelsViewModel(
                         epgUrl = st.newPlaylistEpgUrl.trim().takeIf { it.isNotEmpty() },
                     )
                 }
+                ensureActive()
                 // Backup to backend for cross-device restore
                 val backendOk = runCatching {
                     playlistBackup?.savePlaylistToBackend(
@@ -1696,14 +1718,20 @@ class ChannelsViewModel(
                         password = st.newXtreamPassword,
                     ) ?: false
                 }.getOrElse { e ->
-                    println("[PlaylistSync] Backend save FAILED for Xtream '${playlist.id}': ${DiagnosticsRedactor.redact(e.message)}")
+                    println("[PlaylistSync] Backend save FAILED for Xtream")
                     false
                 }
-                if (backendOk) println("[PlaylistSync] Backend save OK for Xtream '${playlist.id}'")
-                else println("[PlaylistSync] Backend save failed for Xtream '${playlist.id}'")
+                if (backendOk) println("[PlaylistSync] Backend save OK for Xtream")
+                else println("[PlaylistSync] Backend save failed for Xtream")
+                ensureActive()
+                importJob = null
                 dismissAddPlaylistDialog()
                 selectNewlyAddedPlaylist(playlist.id)
+            } catch (cancelled: CancellationException) {
+                if (kotlinx.coroutines.currentCoroutineContext()[Job] == importJob) dismissAddPlaylistDialog()
+                throw cancelled
             } catch (e: Exception) {
+                ensureActive()
                 _state.update {
                     it.copy(
                         isAddingPlaylist = false,
@@ -1723,6 +1751,8 @@ class ChannelsViewModel(
 
     private fun playlistErrorMessage(key: String?, fallback: String): String? = when (key) {
         null -> null
+        UserFacingError.PLAYLIST_TOO_LARGE.messageKey -> UserFacingError.PLAYLIST_TOO_LARGE.defaultMessage()
+        UserFacingError.PLAYLIST_INVALID.messageKey -> UserFacingError.PLAYLIST_INVALID.defaultMessage()
         UserFacingError.INTEGRATION_INVALID_KEY.messageKey -> "Playlist sign-in failed. Check the server, username and password."
         UserFacingError.INTEGRATION_AUTH_DENIED.messageKey -> "The provider reports that this playlist account is inactive. Check its expiry and account status."
         UserFacingError.TIMEOUT.messageKey -> "The playlist server timed out. Try again."
@@ -1732,6 +1762,9 @@ class ChannelsViewModel(
 
     private fun playlistImportError(error: Exception): UserFacingError {
         if (error is CancellationException) throw error
+        if (error is PlaylistImportException) {
+            return if (error.tooLarge) UserFacingError.PLAYLIST_TOO_LARGE else UserFacingError.PLAYLIST_INVALID
+        }
         if (error is XtreamAccountRejected) {
             return if (error.inactive) UserFacingError.INTEGRATION_AUTH_DENIED else UserFacingError.INTEGRATION_INVALID_KEY
         }
@@ -1817,7 +1850,13 @@ class ChannelsViewModel(
     }
 
     fun removePlaylist(playlistId: String) {
+        val account = accountRevision
         if (_state.value.selectedPlaylistId == playlistId) {
+            manualRefreshJob?.cancel()
+            backgroundRefreshJob?.cancel()
+            catalogLoadJob?.cancel()
+            categoryLoadJob?.cancel()
+            hydrationJob?.cancel()
             epgRefreshRequestId++
             epgRefreshJob?.cancel()
         }
@@ -1826,12 +1865,24 @@ class ChannelsViewModel(
                 withContext(backgroundDispatcher) {
                     channelRepo.removePlaylist(playlistId)
                 }
-                // Also delete from backend
-                runCatching { playlistBackup?.deletePlaylistFromBackend(playlistId) }
-                if (_state.value.selectedPlaylistId == playlistId) {
-                    _state.update { it.copy(selectedPlaylistId = null, channels = emptyList(), groupedChannels = emptyMap()) }
-                    withContext(backgroundDispatcher) { removeSelectedPlaylistId() }
+                if (account != accountRevision) return@launch
+                _state.update { current ->
+                    val retained = current.copy(
+                        playlists = current.playlists.filterNot { it.id == playlistId },
+                        favorites = current.favorites.filterNot { it.playlistId == playlistId },
+                        recentlyViewedChannels = current.recentlyViewedChannels.filterNot { it.playlistId == playlistId },
+                        searchResults = current.searchResults.filterNot { it.playlistId == playlistId },
+                    )
+                    if (current.selectedPlaylistId == playlistId) retained.withoutCatalog().copy(selectedPlaylistId = null)
+                    else retained
                 }
+                withContext(backgroundDispatcher) {
+                    invalidateLiveCategoryCounts(playlistId)
+                    if (_state.value.selectedPlaylistId == null) removeSelectedPlaylistId()
+                }
+                if (account != accountRevision) return@launch
+                runCatching { playlistBackup?.deletePlaylistFromBackend(playlistId) }
+                if (account != accountRevision) return@launch
                 loadPlaylists()
             } catch (e: Exception) {
                 _state.update { it.copy(error = com.torve.presentation.error.UserFacingError.CHANNEL_LOAD_FAILED.messageKey) }
@@ -1839,96 +1890,65 @@ class ChannelsViewModel(
         }
     }
 
-    fun refreshPlaylist() {
+    fun refreshPlaylist() = refreshCurrentPlaylist(includeEpg = true)
+
+    fun refreshChannelsCatalog() = refreshCurrentPlaylist(includeEpg = false)
+
+    private fun refreshCurrentPlaylist(includeEpg: Boolean) {
         val playlistId = _state.value.selectedPlaylistId ?: return
-        scope.launch {
-            _state.update { it.copy(isLoadingChannels = true) }
+        val revision = selectionRevision
+        manualRefreshJob?.cancel()
+        backgroundRefreshJob?.cancel()
+        manualRefreshJob = scope.launch {
+            _state.update { it.copy(isLoadingChannels = true, error = if (it.showAddPlaylist) it.error else null) }
             try {
                 withContext(backgroundDispatcher) {
-                    channelRepo.refreshPlaylist(playlistId)
+                    if (includeEpg) channelRepo.refreshPlaylist(playlistId)
+                    else channelRepo.refreshPlaylistCatalog(playlistId)
                     invalidateLiveCategoryCounts(playlistId)
                 }
                 val playlists = withContext(backgroundDispatcher) { channelRepo.getPlaylists() }
+                ensureActive()
+                if (selectionRevision != revision || _state.value.selectedPlaylistId != playlistId) return@launch
                 _state.update { it.copy(playlists = playlists) }
+                loadFavoritesAsync()
+                loadRecentlyViewedAsync()
                 loadPlaylistCatalog(
                     playlistId = playlistId,
                     restoreSavedState = true,
                     triggerBackgroundRefresh = false,
                     showLoadingUntilRefresh = false,
                     forceReload = true,
-                    rebuildGuideAfterLoad = true,
+                    rebuildGuideAfterLoad = includeEpg,
                 )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
+                ensureActive()
                 _state.update { current ->
+                    if (selectionRevision != revision || current.selectedPlaylistId != playlistId) return@update current
                     current.copy(
                         isLoadingChannels = false,
-                        error = if (current.hasUsableCatalogFor(playlistId)) {
-                            null
-                        } else {
-                            com.torve.presentation.error.UserFacingError.CHANNEL_LOAD_FAILED.messageKey
-                        },
+                        // The open Add sheet uses the same error field for its own submission.
+                        error = if (current.showAddPlaylist) current.error else playlistImportError(e).messageKey,
                     )
                 }
             }
         }
     }
 
-    fun refreshChannelsCatalog() {
-        val playlistId = _state.value.selectedPlaylistId ?: return
-        scope.launch {
-            _state.update { it.copy(isLoadingChannels = true) }
-            try {
-                withContext(backgroundDispatcher) {
-                    channelRepo.refreshPlaylistCatalog(playlistId)
-                    invalidateLiveCategoryCounts(playlistId)
-                }
-                val playlists = withContext(backgroundDispatcher) { channelRepo.getPlaylists() }
-                _state.update { it.copy(playlists = playlists) }
-                loadPlaylistCatalog(
-                    playlistId = playlistId,
-                    restoreSavedState = true,
-                    triggerBackgroundRefresh = false,
-                    showLoadingUntilRefresh = false,
-                    forceReload = true,
-                    rebuildGuideAfterLoad = false,
-                )
-            } catch (e: Exception) {
-                _state.update { current ->
-                    current.copy(
-                        isLoadingChannels = false,
-                        error = if (current.hasUsableCatalogFor(playlistId)) {
-                            null
-                        } else {
-                            com.torve.presentation.error.UserFacingError.CHANNEL_LOAD_FAILED.messageKey
-                        },
-                    )
-                }
-            }
-        }
-    }
-
-    fun deletePlaylist(id: String) {
-        if (_state.value.selectedPlaylistId == id) {
-            epgRefreshRequestId++
-            epgRefreshJob?.cancel()
-        }
-        scope.launch {
-            try {
-                withContext(backgroundDispatcher) { channelRepo.removePlaylist(id) }
-                runCatching { playlistBackup?.deletePlaylistFromBackend(id) }
-                loadPlaylists()
-            } catch (_: Exception) { }
-        }
-    }
+    fun deletePlaylist(id: String) = removePlaylist(id)
 
     private fun selectNewlyAddedPlaylist(playlistId: String) {
+        val revision = selectionRevision
         scope.launch {
             val playlists = withContext(backgroundDispatcher) { channelRepo.getPlaylists() }
+            if (selectionRevision != revision) return@launch
             withContext(backgroundDispatcher) { persistSelectedPlaylistId(playlistId) }
+            if (selectionRevision != revision) return@launch
             _state.update {
                 it.copy(
                     playlists = playlists,
-                    selectedPlaylistId = playlistId,
                     isAddingPlaylist = false,
                     addPlaylistProgress = null,
                     isLoading = false,
@@ -1949,10 +1969,11 @@ class ChannelsViewModel(
     // --- Favorites ---
 
     fun loadFavorites() {
+        val account = accountRevision
         scope.launch {
             try {
                 val favs = withContext(backgroundDispatcher) { channelRepo.getFavorites() }
-                _state.update { it.copy(favorites = favs) }
+                if (account == accountRevision) _state.update { it.copy(favorites = favs) }
             } catch (_: Exception) { }
         }
     }
@@ -2097,7 +2118,21 @@ class ChannelsViewModel(
             selectedChannel != null
     }
 
-    private fun clearInMemoryCatalogForAccountTransition() {
+    internal fun clearInMemoryCatalogForAccountTransition() {
+        accountRevision++
+        epgRefreshRequestId++
+        selectionRevision++
+        categorySelectionGeneration++
+        startupJob?.cancel()
+        selectionWriteJob?.cancel()
+        backgroundRefreshJob?.cancel()
+        manualRefreshJob?.cancel()
+        hydrationJob?.cancel()
+        importJob?.cancel()
+        categoryLoadJob?.cancel()
+        ensureFullLoadJob?.cancel()
+        cachedLiveCategoryCountsByPlaylist = emptyMap()
+        rawLiveCategoryTitlesByPlaylist = emptyMap()
         activeGroupGuide = null
         channelSelectionJob?.cancel()
         savedPlaylistSyncJob?.cancel()
@@ -2138,6 +2173,7 @@ class ChannelsViewModel(
                             channelRepo.getProgrammes(key).takeIf { it.isNotEmpty() }
                         }
                         .orEmpty()
+                        .let { LiveTvEpgResolver.applyPlaylistShift(channel, it) }
                 }
                 ensureActive()
                 _state.update {
@@ -2202,7 +2238,8 @@ class ChannelsViewModel(
     ) {
         if (categories.isEmpty()) return
         val selectionGeneration = categorySelectionGeneration
-        scope.launch {
+        hydrationJob?.cancel()
+        hydrationJob = scope.launch {
             val hydrateStartedAt = TimeSource.Monotonic.markNow()
             val categoryNames = categories.map { it.name }.toSet()
             val categoryName = withContext(backgroundDispatcher) {
@@ -2255,12 +2292,22 @@ class ChannelsViewModel(
                 buildGuideChannels()
             }
             println(
-                "CATALOG_LOAD: initial category hydrated playlist=$playlistId category=$categoryName " +
+                "CATALOG_LOAD: initial category hydrated " +
                     "channels=${categoryChannels.size} categoryQueryMs=$categoryChannelsMs " +
                     "totalMs=${hydrateStartedAt.elapsedNow().inWholeMilliseconds}",
             )
         }
     }
+
+    private fun ChannelsUiState.withoutCatalog() = copy(
+        categories = emptyList(), allCategories = emptyList(), channels = emptyList(),
+        groupedChannels = emptyMap(), categoryChannels = emptyList(), selectedGroup = null,
+        selectedChannel = null, programmes = emptyList(), availableCountries = emptyList(),
+        vodCategories = emptyList(), expandedVodCategories = emptySet(), expandedCategories = emptySet(),
+        guideChannels = emptyList(), guideProgrammes = emptyMap(), isLoadingGuide = false,
+        guideError = null, epgState = EpgState.NotConfigured, epgRefreshProgress = null,
+        isLoading = false, isLoadingChannels = false, searchResults = emptyList(), searchQuery = "",
+    )
 
     private fun loadPlaylistCatalog(
         playlistId: String,
@@ -2271,27 +2318,39 @@ class ChannelsViewModel(
         forceReload: Boolean = false,
         rebuildGuideAfterLoad: Boolean = false,
     ) {
-        println("CATALOG_LOAD: playlistId=$playlistId triggerRefresh=$triggerBackgroundRefresh")
+        println("CATALOG_LOAD: triggerRefresh=$triggerBackgroundRefresh")
         // Cache-first: if the requested playlist is already loaded with categories,
         // do nothing. The user is on the same playlist and we already have data.
         if (!forceReload && _state.value.selectedPlaylistId == playlistId && _state.value.categories.isNotEmpty()) {
-            println("CATALOG_LOAD: skipped — playlist=$playlistId already loaded (${_state.value.categories.size} categories)")
+            println("CATALOG_LOAD: skipped — already loaded (${_state.value.categories.size} categories)")
             return
         }
-        // Otherwise, don't cancel an in-progress first load — let it finish.
-        if (catalogLoadJob?.isActive == true && _state.value.categories.isEmpty()) {
-            println("CATALOG_LOAD: skipped — first load already in progress")
-            return
+        val previousPlaylistId = _state.value.selectedPlaylistId
+        if (!forceReload && previousPlaylistId == playlistId && catalogLoadJob?.isActive == true) return
+        if (previousPlaylistId != playlistId) {
+            selectionRevision++
+            categorySelectionGeneration++
+            epgRefreshRequestId++
+            activeGroupGuide = null
+            guideJob?.cancel()
+            epgRefreshJob?.cancel()
+            categoryLoadJob?.cancel()
+            channelSelectionJob?.cancel()
+            ensureFullLoadJob?.cancel()
+            backgroundRefreshJob?.cancel()
+            manualRefreshJob?.cancel()
+            searchQueryFlow.value = ""
         }
         catalogLoadJob?.cancel()
-        val previousPlaylistId = _state.value.selectedPlaylistId
+        hydrationJob?.cancel()
         val hasCachedCategories = _state.value.categories.isNotEmpty() &&
             _state.value.selectedPlaylistId == playlistId
         _state.update { current ->
-            current.copy(
+            val base = if (previousPlaylistId == playlistId) current else current.withoutCatalog()
+            base.copy(
                 selectedPlaylistId = playlistId,
                 isLoadingChannels = !hasCachedCategories,
-                error = null,
+                error = if (base.showAddPlaylist) base.error else null,
             )
         }
         catalogLoadJob = scope.launch {
@@ -2364,7 +2423,7 @@ class ChannelsViewModel(
                         )
                         val loadMs = loadStartedAt.elapsedNow().inWholeMilliseconds
                         println(
-                            "CATALOG_LOAD: category stages playlist=$playlistId queryMs=$categoryQueryMs " +
+                            "CATALOG_LOAD: category stages queryMs=$categoryQueryMs " +
                                 "cleanMs=$cleaningMs cacheMs=$cacheMs totalMs=$loadMs",
                         )
                         println("CATALOG_LOAD: DB categories loaded in ${loadMs}ms — ${lightweightCategories.size} categories")
@@ -2392,7 +2451,7 @@ class ChannelsViewModel(
                             epgStateOverride = null,
                         )
                         val loadMs = loadStartedAt.elapsedNow().inWholeMilliseconds
-                        println("CATALOG_LOAD: no live category counts in ${loadMs}ms playlist=$playlistId totalRows=$rowCount; skipping full channel load")
+                        println("CATALOG_LOAD: no live category counts in ${loadMs}ms totalRows=$rowCount; skipping full channel load")
                         if (rebuildGuideAfterLoad) {
                             buildGuideChannels()
                         }
@@ -2406,16 +2465,16 @@ class ChannelsViewModel(
                         // an error (also clearing the overlay).
                         if (rowCount == 0L && recoverEmptyCatalog) {
                             recoveryRefreshStarted = true
-                            println("CATALOG_LOAD: empty DB for $playlistId — kicking off source refresh to recover")
+                            println("CATALOG_LOAD: empty DB — kicking off source refresh to recover")
                             refreshPlaylistInBackground(
                                 playlistId = playlistId,
                                 preserveVisibleCatalog = false,
                                 restoreSavedState = restoreSavedState,
                             )
                         } else if (rowCount == 0L) {
-                            println("CATALOG_LOAD: empty DB for $playlistId - staged import is waiting for background catalog warmup")
+                            println("CATALOG_LOAD: empty DB - staged import is waiting for background catalog warmup")
                         } else {
-                            println("CATALOG_LOAD: playlist=$playlistId has $rowCount rows but no live category counts; keeping DB-only state")
+                            println("CATALOG_LOAD: has $rowCount rows but no live category counts; keeping DB-only state")
                         }
                     }
                 }
@@ -2426,7 +2485,7 @@ class ChannelsViewModel(
                     val lastUpdated = playlist?.lastUpdated ?: 0L
                     val nowMs = Clock.System.now().toEpochMilliseconds()
                     val ageMs = nowMs - lastUpdated
-                    println("REFRESH_GATE: playlistId=$playlistId ageSec=${ageMs / 1000} thresholdSec=${STALE_THRESHOLD_MS / 1000} decision=${if (ageMs > STALE_THRESHOLD_MS) "REFRESH" else "SKIP"}")
+                    println("REFRESH_GATE: ageSec=${ageMs / 1000} thresholdSec=${STALE_THRESHOLD_MS / 1000} decision=${if (ageMs > STALE_THRESHOLD_MS) "REFRESH" else "SKIP"}")
                     if (ageMs > STALE_THRESHOLD_MS) {
                         refreshPlaylistInBackground(
                             playlistId = playlistId,
@@ -2435,14 +2494,17 @@ class ChannelsViewModel(
                         )
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 _state.update { current ->
+                    if (current.selectedPlaylistId != playlistId) return@update current
                     current.copy(
                         isLoadingChannels = false,
-                        error = if (current.hasUsableCatalogFor(playlistId)) {
-                            null
-                        } else {
-                            com.torve.presentation.error.UserFacingError.CHANNEL_LOAD_FAILED.messageKey
+                        error = when {
+                            current.showAddPlaylist -> current.error
+                            current.hasUsableCatalogFor(playlistId) -> null
+                            else -> UserFacingError.CHANNEL_LOAD_FAILED.messageKey
                         },
                     )
                 }
@@ -2459,7 +2521,7 @@ class ChannelsViewModel(
         val playlistId = _state.value.selectedPlaylistId ?: return
         selectGroup(categoryName)
         val selectionGeneration = categorySelectionGeneration
-        _state.update { it.copy(isLoadingChannels = true, error = null) }
+        _state.update { it.copy(isLoadingChannels = true, error = if (it.showAddPlaylist) it.error else null) }
         categoryLoadJob = scope.launch {
             try {
             val categoryChannels = withContext(backgroundDispatcher) {
@@ -2491,7 +2553,10 @@ class ChannelsViewModel(
                 if (e is CancellationException) throw e
                 _state.update { current ->
                     if (current.selectedPlaylistId != playlistId || categorySelectionGeneration != selectionGeneration) current
-                    else current.copy(isLoadingChannels = false, error = "Could not load this channel group. Try again.")
+                    else current.copy(
+                        isLoadingChannels = false,
+                        error = if (current.showAddPlaylist) current.error else "Could not load this channel group. Try again.",
+                    )
                 }
             }
         }
@@ -2543,6 +2608,42 @@ class ChannelsViewModel(
                 .filter { isLiveBrowseChannel(it.channel) }
         }
 
+    suspend fun getAllLiveChannelsForBrowse(
+        playlistId: String,
+        visibleGroups: List<String>,
+    ): List<EnrichedChannel> = withContext(backgroundDispatcher) {
+        if (rawLiveCategoryTitlesByPlaylist[playlistId] == null) liveCategoryCounts(playlistId)
+        val titles = rawLiveCategoryTitlesByPlaylist[playlistId].orEmpty()
+        val groups = visibleGroups.flatMap { titles[it.lowercase()] ?: listOf(it) }
+        channelRepo.getLiveChannelsForGroups(playlistId, groups)
+            .filter { ensureActive(); isLiveBrowseChannel(it) }
+            .map { EnrichedChannel(channel = it) }
+    }
+
+    /** The counts-only catalogue has no full list. Only hydrate the visible groups on explicit selection. */
+    fun loadTvChannelList() {
+        val playlistId = _state.value.selectedPlaylistId ?: return
+        val names = AppleChannelBrowsePolicy.visibleCategories(_state.value).map { it.name }
+        selectGroup(null)
+        val generation = categorySelectionGeneration
+        _state.update { it.copy(isLoadingChannels = true, error = null, categoryChannels = emptyList()) }
+        categoryLoadJob = scope.launch {
+            try {
+                val rows = getAllLiveChannelsForBrowse(playlistId, names)
+                ensureActive()
+                if (generation != categorySelectionGeneration || _state.value.selectedPlaylistId != playlistId) return@launch
+                _state.update { it.copy(categoryChannels = rows, isLoadingChannels = false) }
+                if (rows.isNotEmpty()) requestGuideBuild()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (generation == categorySelectionGeneration && _state.value.selectedPlaylistId == playlistId) {
+                    _state.update { it.copy(isLoadingChannels = false, error = "Could not load channels. Try again.") }
+                }
+            }
+        }
+    }
+
     /**
      * Load EPG programmes from local DB for a set of channels.
      * Returns a map of epg_channel_key → programme list.
@@ -2552,27 +2653,7 @@ class ChannelsViewModel(
         playlistId: String,
         channels: List<EnrichedChannel>,
     ): Map<String, List<EpgProgramme>> = withContext(backgroundDispatcher) {
-        val result = mutableMapOf<String, List<EpgProgramme>>()
-        for (enriched in channels) {
-            ensureActive()
-            val epgKey = canonicalEpgChannelKey(
-                playlistId = playlistId,
-                channel = enriched.channel,
-            ) ?: continue
-            try {
-                val programmes = LiveTvEpgResolver.lookupKeys(playlistId, enriched.channel)
-                    .firstNotNullOfOrNull { key ->
-                        channelRepo.getProgrammes(key).takeIf { it.isNotEmpty() }
-                    }
-                    .orEmpty()
-                if (programmes.isNotEmpty()) {
-                    result[epgKey] = programmes
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) { }
-        }
-        result
+        resolveSchedules(playlistId, channels)
     }
 
     private fun currentChannelSelection(): List<Channel> {
@@ -2617,7 +2698,7 @@ class ChannelsViewModel(
                 }
                 if (totalRows > MAX_FULL_PLAYLIST_LOAD_IN_STATE) {
                     println(
-                        "ensureFullPlaylistLoaded: skipped playlist=$playlistId totalRows=$totalRows " +
+                        "ensureFullPlaylistLoaded: skipped totalRows=$totalRows " +
                             "limit=$MAX_FULL_PLAYLIST_LOAD_IN_STATE to avoid Fire TV OOM",
                     )
                     _state.update { it.copy(isLoadingChannels = false, isLoadingGuide = false) }
@@ -2627,7 +2708,7 @@ class ChannelsViewModel(
                     channelRepo.getEnrichedChannels(playlistId)
                 }
                 if (enriched.isEmpty()) {
-                    println("ensureFullPlaylistLoaded: DB returned 0 channels for $playlistId — stale generation? Skipping applyLoadedPlaylist to avoid buildGuideChannels recursion loop.")
+                    println("ensureFullPlaylistLoaded: DB returned 0 channels — stale generation? Skipping applyLoadedPlaylist to avoid buildGuideChannels recursion loop.")
                     _state.update { it.copy(isLoadingChannels = false) }
                     return@launch
                 }
@@ -2641,7 +2722,7 @@ class ChannelsViewModel(
                     epgStateOverride = null,
                 )
             } catch (e: Exception) {
-                println("ensureFullPlaylistLoaded failed: ${DiagnosticsRedactor.redact(e.message)}")
+                println("ensureFullPlaylistLoaded failed")
             }
         }
     }
@@ -2662,23 +2743,23 @@ class ChannelsViewModel(
         val epgSourceUrl = playlist.resolveEpgSourceUrl().orEmpty()
         if (epgSourceUrl.isBlank()) {
             _state.update { it.copy(epgState = EpgState.NotConfigured) }
-            println("ChannelsEPG: cached-only skipped playlistId=$playlistId reason=no_epg_source")
+            println("ChannelsEPG: cached-only skipped reason=no_epg_source")
             return
         }
         if (epgRefreshJob?.isActive == true) {
-            println("ChannelsEPG: cached-only skipped playlistId=$playlistId reason=epg_job_active")
+            println("ChannelsEPG: cached-only skipped reason=epg_job_active")
             return
         }
 
         epgRefreshJob = scope.launch {
             val cachedEpg = withContext(backgroundDispatcher) { channelRepo.getEpg(playlistId) }
             if (cachedEpg.programmesByChannelKey.isEmpty()) {
-                println("ChannelsEPG: cached-only miss playlistId=$playlistId")
+                println("ChannelsEPG: cached-only miss")
                 return@launch
             }
 
             println(
-                "ChannelsEPG: cached-only hit playlistId=$playlistId " +
+                "ChannelsEPG: cached-only hit " +
                     "channels=${cachedEpg.channels.size} programmes=${cachedEpg.programmes.size} " +
                     "keys=${cachedEpg.programmesByChannelKey.size}",
             )
@@ -2862,19 +2943,21 @@ class ChannelsViewModel(
         println("STARTUP_METRIC: catalogPrep=${prepMs}ms groups=${prep.grouped.size} countries=${prep.countries.size}")
 
         println(
-            "StartupRecovery: first render playlistId=$playlistId liveChannels=${liveEnriched.size}/${enriched.size} groups=${prep.grouped.size} " +
-                "favoritesRebound=${prep.favoritesBound} restoredGroup=${prep.restoredGroup ?: "none"} " +
-                "restoredChannel=${prep.restoredChannel?.name ?: "none"} keepLoading=$keepLoading",
+            "StartupRecovery: first render liveChannels=${liveEnriched.size}/${enriched.size} groups=${prep.grouped.size} " +
+                "favoritesRebound=${prep.favoritesBound} restoredGroup=${prep.restoredGroup != null} " +
+                "restoredChannel=${prep.restoredChannel != null} keepLoading=$keepLoading",
         )
 
+        if (_state.value.selectedPlaylistId != playlistId) return
         _state.update { current ->
+            if (current.selectedPlaylistId != playlistId) return@update current
             // Belt-and-braces: a successful applyLoadedPlaylist with a
             // non-empty `enriched` list proves the playlist parsed and
             // populated. Clear any stale `error` flag set by an
             // earlier transient failure so other UI surfaces (Settings
             // → Sources, provider-health rows, banners) don't keep
             // reporting "load failed" against a working catalogue.
-            val clearedError = if (liveEnriched.isNotEmpty()) null else current.error
+            val clearedError = if (liveEnriched.isNotEmpty() && !current.showAddPlaylist) null else current.error
             // On a same-playlist refresh (background reload, EPG
             // catch-up), preserve the user's CURRENT selection instead
             // of restoring from prefs. Without this, a click on a new
@@ -2931,11 +3014,14 @@ class ChannelsViewModel(
         restoreSavedState: Boolean,
         includeEpg: Boolean = false,
     ) {
+        if (_state.value.selectedPlaylistId != playlistId) return
+        val revision = selectionRevision
+        backgroundRefreshJob?.cancel()
         backgroundRefreshJob = scope.launchWhenPlaybackIdle launch@{
-            if (!prefsRepo.isAppFeatureEnabled(OptionalAppFeature.CHANNELS)) return@launch
+            if (revision != selectionRevision || !prefsRepo.isAppFeatureEnabled(OptionalAppFeature.CHANNELS)) return@launch
             try {
                 println(
-                    "StartupRecovery: background refresh start playlistId=$playlistId " +
+                    "StartupRecovery: background refresh start " +
                         "preserveVisibleCatalog=$preserveVisibleCatalog includeEpg=$includeEpg",
                 )
                 if (!preserveVisibleCatalog) _state.update { it.copy(isLoadingChannels = true) }
@@ -2947,10 +3033,9 @@ class ChannelsViewModel(
                     }
                     invalidateLiveCategoryCounts(playlistId)
                 }
-                if (_state.value.selectedPlaylistId != playlistId) {
-                    _state.update { it.copy(isLoadingChannels = false) }
-                    return@launch
-                }
+                if (revision != selectionRevision || _state.value.selectedPlaylistId != playlistId) return@launch
+                loadFavoritesAsync()
+                loadRecentlyViewedAsync()
                 val refreshedLiveCounts = withContext(backgroundDispatcher) { liveCategoryCounts(playlistId) }
                 if (refreshedLiveCounts.isNotEmpty()) {
                     val allCats = withContext(backgroundDispatcher) {
@@ -2965,7 +3050,7 @@ class ChannelsViewModel(
                             channels = emptyList(),
                             groupedChannels = emptyMap(),
                             isLoadingChannels = false,
-                            error = null,
+                            error = if (current.showAddPlaylist) current.error else null,
                         )
                     }
                     withContext(backgroundDispatcher) { persistCachedCategoriesNow(allCats) }
@@ -2977,7 +3062,7 @@ class ChannelsViewModel(
                     )
                     refreshSelectedCategoryChannels(playlistId)
                     println(
-                        "StartupRecovery: background refresh complete playlistId=$playlistId liveCategories=${visibleCats.size}",
+                        "StartupRecovery: background refresh complete liveCategories=${visibleCats.size}",
                     )
                     return@launch
                 }
@@ -2997,21 +3082,19 @@ class ChannelsViewModel(
                     rebuildGuide = false,
                 )
                 println(
-                    "StartupRecovery: background refresh complete playlistId=$playlistId refreshedChannels=${refreshed.size}",
+                    "StartupRecovery: background refresh complete refreshedChannels=${refreshed.size}",
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                println(
-                    "StartupRecovery: background refresh failed playlistId=$playlistId error=${e.message.orEmpty()}",
-                )
+                if (revision != selectionRevision || _state.value.selectedPlaylistId != playlistId) return@launch
                 _state.update { current ->
                     current.copy(
                         isLoadingChannels = false,
-                        error = if (preserveVisibleCatalog && current.hasUsableCatalogFor(playlistId)) {
-                            null
-                        } else {
-                            com.torve.presentation.error.UserFacingError.CHANNEL_LOAD_FAILED.messageKey
+                        error = when {
+                            current.showAddPlaylist -> current.error
+                            preserveVisibleCatalog && current.hasUsableCatalogFor(playlistId) -> null
+                            else -> UserFacingError.CHANNEL_LOAD_FAILED.messageKey
                         },
                     )
                 }
@@ -3070,7 +3153,7 @@ class ChannelsViewModel(
             ?: return null
         val restored = enriched.firstOrNull { channelMatchesIdentity(it.channel, savedChannelId) }?.channel
         println(
-            "StartupRecovery: restored channel lookup playlistId=$playlistId savedId=$savedChannelId success=${restored != null}",
+            "StartupRecovery: restored channel lookup success=${restored != null}",
         )
         return restored
     }

@@ -130,7 +130,7 @@ internal suspend fun repairDuplicatePlaylistsForUser(
                     loserId = loser.row.id,
                     selectedWasLoser = selectedWasLoser,
                 )
-                database.deleteDuplicatePlaylistRows(userId, loser.row.id)
+                database.deletePlaylistRows(userId, loser.row.id)
                 removed += loser.row.id
                 touched += loser.row.id
             }
@@ -438,7 +438,6 @@ private fun TorveDatabase.mergePlaylistScopedState(
             )
         }
 
-    deletePlaylistScopedPreferences(userId, loserId)
 }
 
 private fun TorveDatabase.copyPreference(
@@ -460,7 +459,7 @@ private fun TorveDatabase.copyPreference(
     }
 }
 
-private fun TorveDatabase.deleteDuplicatePlaylistRows(
+internal fun TorveDatabase.deletePlaylistRows(
     userId: String,
     loserId: String,
 ) {
@@ -471,6 +470,7 @@ private fun TorveDatabase.deleteDuplicatePlaylistRows(
     torveQueries.deleteEpgChannelsForPlaylist(userId = userId, playlistId = loserId)
     torveQueries.deleteChannelsForPlaylist(userId = userId, playlistId = loserId)
     torveQueries.deletePlaylist(userId = userId, playlistId = loserId)
+    deletePlaylistScopedPreferences(userId, loserId)
 }
 
 private fun TorveDatabase.deletePlaylistScopedPreferences(userId: String, playlistId: String) {
@@ -483,6 +483,12 @@ private fun TorveDatabase.deletePlaylistScopedPreferences(userId: String, playli
         prefKey(PREF_CHANNEL_ACTIVE_GENERATION_PREFIX, playlistId),
         prefKey(PREF_CHANNEL_LAST_SYNC_PREFIX, playlistId),
         prefKey(PREF_CHANNEL_STAGED_GENERATION_PREFIX, playlistId),
+        channelKeyVersionPreference(playlistId),
+        "channel_active_generation_$playlistId",
+        "channel_snapshot_signature_$playlistId",
+        "epg_auto_attempt_$playlistId",
+        "epg_complete_v2_$playlistId",
+        "live_auto_attempt_$playlistId",
     ).forEach { key ->
         torveQueries.deletePreference(userId = userId, key = key)
     }

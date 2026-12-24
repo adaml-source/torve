@@ -13,7 +13,7 @@ data class ReplayHighlight(val id: String, val title: String, val channel: Strin
     /** Whitelisted coverage words retain useful context without the uploader's score or headline. */
     val contentLabel: String get() = ReplayHighlightLabels.coverage(title, durationSeconds)
     val contextLabel: String get() = listOf(competitionLabel, eventDate).filter { it.isNotBlank() }.joinToString(" · ")
-    val spoilerFreeTitle: String get() = listOf(matchupLabel, "$contentLabel · $durationLabel").filter { it.isNotBlank() }.joinToString(" — ")
+    val spoilerFreeTitle: String get() = listOf(ReplayPresentation.matchup(matchupLabel), "$contentLabel · $durationLabel").filter { it.isNotBlank() }.joinToString(" — ")
 }
 
 /** Public YouTube metadata only. Playback uses YouTube's player; no stream extraction or replay progress. */

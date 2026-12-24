@@ -45,16 +45,21 @@ class ApplePlaybackSessions(private val ids: UserIdProvider, private val progres
     }
     /** Web replays keep their own history; a game never becomes a movie in Trakt. */
     @Throws(Exception::class)
-    suspend fun beginReplay(event: ReplayEvent, stream: ResolvedReplay): String? = ids.withPersonalDataScope {
+    suspend fun beginReplay(event: ReplayEvent, stream: ResolvedReplay): String? =
+        beginReplaySelection(event, stream, null, false)
+
+    @Throws(Exception::class)
+    suspend fun beginReplaySelection(event: ReplayEvent, stream: ResolvedReplay, game: String?, restart: Boolean): String? = ids.withPersonalDataScope {
         require(event.id.startsWith("web-replay:") && WebReplayUrls.normalize(stream.url) != null)
         if (family?.allows(event.mediaItem(), "web-replays") == false) return@withPersonalDataScope null
-        val token = replaySession(event.id, event.title, event.artwork)
+        val token = replaySession(ReplayPresentation.mediaId(event, game),
+            ReplayPresentation.title(event, game), null, restart)
         PendingReplayHeaders.value.stage(ids.currentDataUserId(), stream)
         token
     }
 
-    private suspend fun replaySession(id: String, title: String, artwork: String?): String {
-        val start = ReplayProgressPolicy.start(replayProgress(id))
+    private suspend fun replaySession(id: String, title: String, artwork: String?, restart: Boolean = false): String {
+        val start = if (restart) 0L else ReplayProgressPolicy.start(replayProgress(id))
         val token = Random.nextLong().toString(16) + Clock.System.now().toEpochMilliseconds().toString(16)
         sessions[token] = Session(PersonalDataScope(ids.currentUserId(), ids.currentProfileId()),
             WatchProgress(id, MediaType.MOVIE, title, artwork, artwork), start,

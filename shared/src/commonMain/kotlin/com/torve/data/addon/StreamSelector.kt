@@ -108,7 +108,14 @@ class StreamSelector(
                 val policyAdjustment = policyDecisions.getValue(stream).scoreAdjustment
                 stream.copy(score = (base + qualityBias + hostAdj + directPlayableBonus + policyAdjustment).coerceIn(0, 100))
             }
-            .sortedWith(compareBy<ParsedStream> { preferences.watchNowQuality.priority(it) }.thenByDescending { it.score })
+            .sortedWith(compareBy<ParsedStream> { preferences.watchNowQuality.priority(it) }
+                .thenByDescending { it.score }
+                .thenBy { stream ->
+                    // Scores can saturate at 100. Keep preferred audio ahead of equivalent alternatives.
+                    preferences.preferredAudioLanguages.indexOfFirst { language ->
+                        SourceLanguages.normalize(language)?.let { it in SourceLanguages.codes(stream) } == true
+                    }.takeIf { it >= 0 } ?: Int.MAX_VALUE
+                })
     }
 
     /**
@@ -137,15 +144,16 @@ class StreamSelector(
         val failedHost = StreamRuntimeTelemetry.keyForStream(failedStream)
         StreamRuntimeTelemetry.recordFatalError(failedHost)
 
-        val failedKey = streamKey(failedStream)
-        val remaining = allStreams.filter { streamKey(it) != failedKey }
+        val failedKey = failedStream.playbackFileKey()
+        val remaining = allStreams.filter { it.playbackFileKey() != failedKey }
         if (remaining.isEmpty()) return null
 
-        val effectivePrefs = if (lowerCapTo != null) {
-            preferences.copy(maxQuality = lowerCapTo)
-        } else {
-            preferences
+        fun StreamPreferences.cappedAt(limit: StreamQuality?): StreamPreferences = when {
+            limit == null || limit == StreamQuality.UNKNOWN -> this
+            maxQuality != StreamQuality.UNKNOWN && maxQuality.rank >= limit.rank -> this
+            else -> copy(maxQuality = limit)
         }
+        val effectivePrefs = preferences.cappedAt(lowerCapTo)
 
         // First: force H.264-safe variant.
         val h264Fallback = selectBestPlayableVariant(
@@ -164,28 +172,9 @@ class StreamSelector(
 
         return selectBestPlayableVariant(
             streams = remaining,
-            preferences = if (lowerQuality != null) {
-                effectivePrefs.copy(maxQuality = lowerQuality)
-            } else {
-                effectivePrefs
-            },
+            preferences = effectivePrefs.cappedAt(lowerQuality),
             deviceCaps = deviceCaps,
         )
-    }
-
-    private fun streamKey(stream: ParsedStream): String {
-        return stream.directUrl
-            ?: stream.magnetUrl
-            ?: stream.infoHash
-            ?: listOf(
-                stream.addonName,
-                stream.title,
-                stream.quality,
-                stream.codec.orEmpty(),
-                stream.source.orEmpty(),
-                stream.size.orEmpty(),
-                stream.fileIdx?.toString().orEmpty(),
-            ).joinToString(":")
     }
 
     private fun effectiveMaxHeight(preferences: StreamPreferences): Int? {

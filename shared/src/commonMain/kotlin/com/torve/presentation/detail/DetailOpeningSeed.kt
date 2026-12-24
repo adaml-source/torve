@@ -24,3 +24,16 @@ internal object DetailOpeningSeed {
         return seed.copy(id = id.toString(), tmdbId = id)
     }
 }
+
+/** Keep the opened card's IMDb score and votes together for this visit only.
+ * The provider result still updates the ratings cache for later visits. */
+internal fun MediaItem.withDetailRatings(update: MediaItem, selection: MediaItem?): MediaItem {
+    if (update.isStubDetail) return update
+    if (isStubDetail) return this
+    return copy(
+        ratings = update.ratings,
+        rating = update.rating,
+        voteCount = update.voteCount,
+        imdbId = imdbId ?: update.imdbId,
+    ).withSelectedImdbRating(selection)
+}

@@ -22,6 +22,8 @@ class PreferencesRepositoryImpl(
             key == com.torve.data.account.GUEST_APP_LANGUAGE_KEY ||
             key == "metadata_guest_metadata_tmdb_catalogue_enabled" ||
                 key == "metadata_guest_metadata_tmdb_enrichment_enabled" ||
+            (key.startsWith("tv_guest_") && key.removePrefix("tv_guest_") in
+                com.torve.data.account.AccountAwarePreferencesRepository.tvGuestKeys) ||
             key.startsWith("web_replays_guest_") ||
             key.startsWith("family_device_") ||
             key.startsWith("auth_") ||
@@ -39,7 +41,10 @@ class PreferencesRepositoryImpl(
         }
         if (key.startsWith("account_") || key.startsWith("household_sync_") || key.startsWith("household_profile_"))
             return userIdProvider.currentUserIdOrNull()
-        return userIdProvider.currentDataUserIdOrNull()
+        return userIdProvider.currentDataUserIdOrNull() ?: DEVICE_LOCAL_USER_ID.takeIf {
+            com.torve.data.account.AccountAwarePreferencesRepository.tvGuestSettings &&
+                (key == "live_guide_previews" || key == "live_guide_muted")
+        }
     }
 
     private fun storageKey(key: String) = if (key.startsWith("profilepref_v1:"))

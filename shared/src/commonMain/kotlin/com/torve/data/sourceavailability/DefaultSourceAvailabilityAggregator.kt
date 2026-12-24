@@ -40,50 +40,59 @@ class DefaultSourceAvailabilityAggregator(
 
     override suspend fun lookupBatch(
         items: List<Pair<Int, MediaType>>,
-    ): Map<Int, SourceAvailabilityRecord> = resolve(items, background = false)
+    ): Map<Int, SourceAvailabilityRecord> = resolve(items, background = false).values.associateBy { it.tmdbId }
 
     override suspend fun lookupForHome(
         items: List<Pair<Int, MediaType>>,
-    ): Map<Int, SourceAvailabilityRecord> = resolve(items, background = true)
+    ): Map<Int, SourceAvailabilityRecord> = resolve(items, background = true).values.associateBy { it.tmdbId }
+
+    // The screen keeps its own query/owner-bound snapshot. Never seed it from the process cache.
+    override suspend fun lookupForSearch(
+        items: List<Pair<Int, MediaType>>,
+    ): Map<Pair<Int, MediaType>, SourceAvailabilityRecord> = resolve(items, background = false, cacheable = false)
 
     private suspend fun resolve(
         items: List<Pair<Int, MediaType>>,
         background: Boolean,
-    ): Map<Int, SourceAvailabilityRecord> = coroutineScope {
+        cacheable: Boolean = true,
+    ): Map<Pair<Int, MediaType>, SourceAvailabilityRecord> = coroutineScope {
         val keys = items.distinct()
         val initial = cache.value
-        val snapshot = initial.records
+        val snapshot = if (cacheable) initial.records else emptyMap()
         val missing = keys.filterNot(snapshot::containsKey)
         val fresh = mutableMapOf<Pair<Int, MediaType>, SourceAvailabilityRecord>()
         if (missing.isNotEmpty()) {
-            val probes = providers.map { provider -> async { safely { provider.prepareBatch() } } }
-                .mapNotNull { it.await() }
+            val prepared = providers.map { provider -> async { safely { provider.prepareBatch() } } }
+                .map { it.await() }
+            val probes = prepared.mapNotNull { it.getOrNull() }
+            val preparationFailed = prepared.any { it.isFailure }
             // Bound concurrent metadata lookups even for very large watchlists.
             for (batch in missing.chunked(if (background) 1 else 3)) {
                 if (background) com.torve.data.replays.BrowseInput.yieldToNavigation()
                 val lookups = batch.map { (id, type) ->
                     async(TitleCandidates()) {
                         val signals = probes.map { probe -> async { safely { probe(id, type) } } }
-                            .mapNotNull { it.await() }
-                        SourceAvailabilityRecord(id, type, signals)
+                            .map { it.await() }
+                        SourceAvailabilityRecord(id, type, signals.mapNotNull { it.getOrNull() },
+                            probeFailed = preparationFailed || signals.any { it.isFailure })
                     }
                 }
                 batch.forEachIndexed { index, key -> fresh[key] = lookups[index].await() }
             }
-            cache.update { current ->
+            if (cacheable) cache.update { current ->
                 if (current.generation != initial.generation) current
                 else current.copy(records = current.records + fresh)
             }
         }
-        keys.associate { key -> key.first to (fresh[key] ?: snapshot.getValue(key)) }
+        keys.associateWith { key -> fresh[key] ?: snapshot.getValue(key) }
     }
 
-    private suspend fun <T> safely(block: suspend () -> T?): T? = try {
-        block()
+    private suspend fun <T> safely(block: suspend () -> T?): Result<T?> = try {
+        Result.success(block())
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
-        null
+    } catch (error: Exception) {
+        Result.failure(error)
     }
 
     /** Test-only / sign-out hook. */

@@ -1,10 +1,12 @@
 package com.torve.domain.repository
 
 import com.torve.domain.model.WatchProgress
+import com.torve.domain.integrations.RemoteWatchState
 import com.torve.domain.model.MediaItem
 import com.torve.domain.player.PlaybackViewingCoverage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 
 interface WatchProgressRepository {
     /** Emits after durable local progress changes so visible catalog rails can refresh. */
@@ -13,8 +15,12 @@ interface WatchProgressRepository {
 
     suspend fun getInProgress(limit: Long = 20): List<WatchProgress>
     suspend fun getProgress(mediaId: String): WatchProgress?
+    /** The current profile's bookmark, including a null value after removal. */
+    fun observeProgress(mediaId: String): Flow<WatchProgress?> = flow { emit(getProgress(mediaId)) }
     suspend fun saveProgress(progress: WatchProgress)
     suspend fun saveBookmark(progress: WatchProgress) { saveProgress(progress) }
+    /** A remote report may only update the exact row observed before the request. */
+    suspend fun applyRemoteBookmark(expected: WatchProgress, report: RemoteWatchState): Boolean = false
     suspend fun markWatchedManually(progress: WatchProgress) { saveProgress(progress) }
     /** Decoder evidence is kept separate from bookmarks and imported/manual watched events. */
     suspend fun playbackCoverage(progress: WatchProgress): PlaybackViewingCoverage? = null

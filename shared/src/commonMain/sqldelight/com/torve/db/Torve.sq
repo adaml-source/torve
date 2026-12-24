@@ -444,6 +444,14 @@ WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :gener
   AND NOT EXISTS (SELECT 1 FROM iptv_hidden_channel WHERE hidden_id = stable_id)
 ORDER BY sort_index ASC;
 
+getVisibleLiveChannelsForGroups:
+SELECT * FROM iptv_channel
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId
+  AND content_type IN ('LIVE','UNKNOWN')
+  AND COALESCE(group_title, 'Ungrouped') IN :groups
+  AND NOT EXISTS (SELECT 1 FROM iptv_hidden_channel WHERE hidden_id = stable_id)
+ORDER BY sort_index ASC;
+
 getChannelsForPlaylistContentType:
 SELECT *
 FROM iptv_channel
@@ -546,6 +554,19 @@ getChannelForPlaylistGeneration:
 SELECT *
 FROM iptv_channel
 WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId AND stable_id = :stableId;
+
+channelIdentityPage:
+SELECT stable_id, name, stream_url, tvg_id, sort_index, kodi_props FROM iptv_channel
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId
+AND sort_index > :afterIndex ORDER BY sort_index LIMIT 256;
+
+restoreLiteralRoute:
+UPDATE iptv_channel SET kodi_props = :properties
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId AND stable_id = :oldId;
+
+upgradeChannelKey:
+UPDATE OR IGNORE iptv_channel SET stable_id = :newId
+WHERE user_id = :userId AND playlist_id = :playlistId AND generation_id = :generationId AND stable_id = :oldId;
 
 getEpgChannelMappingRowsForPlaylist:
 SELECT stable_id, name, tvg_id, tvg_name, tvg_country, group_title
@@ -692,6 +713,10 @@ SELECT COUNT(*) FROM iptv_favorite WHERE user_id = :userId AND channel_id = :cha
 deleteFavoritesForPlaylist:
 DELETE FROM iptv_favorite WHERE user_id = :userId AND playlist_id = :playlistId;
 
+upgradeFavoriteKey:
+UPDATE OR IGNORE iptv_favorite SET channel_id = :newId
+WHERE user_id = :userId AND playlist_id = :playlistId AND channel_id = :oldId;
+
 deleteAllFavorites:
 DELETE FROM iptv_favorite WHERE user_id = :userId;
 
@@ -722,6 +747,10 @@ SELECT * FROM iptv_recent WHERE user_id = :userId ORDER BY viewed_at DESC;
 
 deleteRecentChannelsForPlaylist:
 DELETE FROM iptv_recent WHERE user_id = :userId AND playlist_id = :playlistId;
+
+upgradeRecentKey:
+UPDATE OR IGNORE iptv_recent SET channel_id = :newId
+WHERE user_id = :userId AND playlist_id = :playlistId AND channel_id = :oldId;
 
 deleteOldRecentChannels:
 DELETE FROM iptv_recent WHERE user_id = :userId AND viewed_at < :cutoffMs;

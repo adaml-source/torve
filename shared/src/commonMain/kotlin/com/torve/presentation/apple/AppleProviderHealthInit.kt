@@ -28,6 +28,10 @@ import com.torve.presentation.providerhealth.PandaDownloadClientProviderHealthCh
 import com.torve.presentation.providerhealth.PandaUsenetProviderHealthChecker
 import com.torve.presentation.providerhealth.PandaUsenetProviderProviderHealthChecker
 import com.torve.presentation.providerhealth.PlexJellyfinProviderHealthChecker
+import com.torve.domain.providerhealth.*
+import com.torve.presentation.providerhealth.*
+import com.torve.domain.integrations.ConnectionProbeResult
+import kotlinx.coroutines.CancellationException
 import com.torve.presentation.providerhealth.ProviderHealthCoordinator
 import com.torve.presentation.providerhealth.ProviderHealthRefreshOnSettings
 import com.torve.presentation.providerhealth.SimklProviderHealthChecker
@@ -43,7 +47,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Shares the real provider probes and cached state with Android. No startup network checks. */
-class AppleProviderHealthInit(private val koin: Koin) {
+class AppleProviderHealthInit(private val koin: Koin, private val television: Boolean = false) {
     private var started = false
     private val lock = Mutex()
     private val observerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -96,7 +100,27 @@ class AppleProviderHealthInit(private val koin: Koin) {
         }
 
         // ── Plex / Jellyfin (composite probe) ─────────────────────────
-        coordinator.register(
+        val separateServers = television && libraryService is com.torve.data.integrations.CompositeLibraryOverlayService
+        if (television && libraryService is com.torve.data.integrations.CompositeLibraryOverlayService) {
+            // Do not attribute a cached composite failure to the wrong service.
+            if (repository.entries.value.any { it.providerKey == "library:plex_jellyfin" }) {
+                repository.remove(com.torve.domain.providerhealth.ProviderHealthCategory.PLEX_JELLYFIN, "library:plex_jellyfin")
+            }
+            val plex = libraryService.plex
+            coordinator.register(LibraryProviderHealthChecker("library:plex", "Plex") {
+                plex.probeSavedServers() ?: run {
+                    val url = prefs.getString("plex_server_url")
+                    if (url.isNullOrBlank()) null else plex.probeConnection(
+                        url, secretStore.get(IntegrationSecretKey.PLEX_ACCESS_TOKEN).orEmpty())
+                }
+            })
+            coordinator.register(LibraryProviderHealthChecker("library:jellyfin", "Jellyfin") {
+                libraryService.jellyfin.probeSavedServers()
+            })
+            coordinator.register(LibraryProviderHealthChecker("library:emby", "Emby") {
+                koin.get<com.torve.data.integrations.EmbyLibrary>().probeSavedServers()
+            })
+        } else coordinator.register(
             PlexJellyfinProviderHealthChecker(
                 serverUrlSource = {
                     val plex = runCatching { prefs.getString("plex_server_url") }.getOrNull()
@@ -279,10 +303,38 @@ class AppleProviderHealthInit(private val koin: Koin) {
             Triple(ProviderHealthCategory.PLEX_JELLYFIN, "library:plex_jellyfin", "Plex / Jellyfin"),
             Triple(ProviderHealthCategory.REQUEST_MANAGER, "seerr:request_manager", "Seerr")
         ) + DebridServiceType.entries.map { Triple(ProviderHealthCategory.DEBRID, "debrid:${it.name.lowercase()}", it.name.replace('_', ' ')) }
-        seeds.forEach { (category, key, label) ->
+        val initial = if (separateServers) seeds.filterNot { it.second == "library:plex_jellyfin" } +
+            listOf("Plex", "Jellyfin", "Emby").map { Triple(ProviderHealthCategory.PLEX_JELLYFIN, "library:" + it.lowercase(), it) }
+            else seeds
+        initial.forEach { (category, key, label) ->
             if (repository.entries.value.none { it.providerKey == key }) repository.upsert(com.torve.domain.providerhealth.ProviderHealthEntry(category, key, label, ProviderHealthStatus.UNKNOWN, message = "Not checked yet.", nextAction = "Connection settings"))
         }
         started = true
     }
     private fun secretKey(provider: DebridServiceType) = provider.credentialKey
+}
+
+private class LibraryProviderHealthChecker(
+    override val providerKey: String,
+    private val label: String,
+    private val probe: suspend () -> ConnectionProbeResult?,
+) : ProviderHealthChecker {
+    override suspend fun check(): ProviderHealthEntry {
+        val result = try {
+            probe()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            ConnectionProbeResult.UNKNOWN_FAILURE
+        }
+        val state = when (result) {
+            null -> ProviderHealthStatus.UNCONFIGURED
+            ConnectionProbeResult.CONNECTED -> ProviderHealthStatus.GREEN
+            ConnectionProbeResult.SETUP_INCOMPLETE -> ProviderHealthStatus.YELLOW
+            else -> ProviderHealthStatus.RED
+        }
+        return ProviderHealthEntry(ProviderHealthCategory.PLEX_JELLYFIN, providerKey, label, state,
+            message = result?.takeUnless { it == ConnectionProbeResult.CONNECTED }?.failureMessage(label),
+            failure = result?.healthFailure)
+    }
 }

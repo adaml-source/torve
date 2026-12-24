@@ -3,6 +3,7 @@ package com.torve.data.scoping
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.torve.data.auth.UserIdProvider
 import com.torve.db.TorveDatabase
+import com.torve.db.prepareMigrationFixture
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -176,6 +177,7 @@ class UserScopingIsolationTest {
         )
 
         // Migrate from v6 to current schema version.
+        prepareMigrationFixture(driver, 6L)
         TorveDatabase.Schema.migrate(driver, 6L, TorveDatabase.Schema.version)
 
         val db = TorveDatabase(driver)

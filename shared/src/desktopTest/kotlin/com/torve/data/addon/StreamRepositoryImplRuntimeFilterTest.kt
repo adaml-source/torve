@@ -11,7 +11,11 @@ import com.torve.domain.model.InstalledAddon
 import com.torve.domain.model.MediaType
 import com.torve.domain.model.PremiumFeature
 import com.torve.domain.model.RegexPattern
+import com.torve.domain.model.SourceAccelerationContext
+import com.torve.domain.model.SourceAccelerationRequest
 import com.torve.domain.model.StreamFetchPolicy
+import com.torve.domain.player.StartupPlaybackPolicy
+import com.torve.presentation.streampicker.StreamFallbackOrdering
 import com.torve.domain.model.StreamGroup
 import com.torve.domain.model.StreamPreferences
 import com.torve.domain.model.Subscription
@@ -30,6 +34,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class StreamRepositoryImplRuntimeFilterTest {
 
@@ -170,6 +175,46 @@ class StreamRepositoryImplRuntimeFilterTest {
         assertEquals(1, hiddenResult.filterFeedback.hiddenCount)
         assertEquals(0, cleanResult.filterFeedback.hiddenCount)
         assertEquals(listOf(cleanStream.title), cleanResult.streams.map { it.title })
+    }
+
+    @Test
+    fun fullLookupKeepsPackFilesAndOnlyRefreshBypassesTheWarmBatch() = runTest {
+        var calls = 0
+        val repository = repository(InMemoryPreferencesRepository(), premium = true) {
+            val row = stream("Pack " + ++calls).copy(infoHash = "a".repeat(40), fileIdx = 1)
+            listOf(row, row, row.copy(fileIdx = 2))
+        }
+        suspend fun lookup(refresh: Boolean) = repository.fetchStreamsProgressively(
+            type = MediaType.MOVIE, imdbId = "test", refresh = refresh, onPartialResults = {},
+        ).streams
+        assertEquals(listOf(1, 2), lookup(false).map { it.fileIdx })
+        assertEquals("Pack 1", lookup(false).first().title)
+        assertEquals(1, calls)
+        assertEquals("Pack 2", lookup(true).first().title)
+        assertEquals("Pack 2", lookup(false).first().title)
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun startupSnapshotAndPlayerUseTheSameFileIdentityForDirectAndAcceleratedRows() = runTest {
+        val direct = stream("Direct").copy(directUrl = "https://example.invalid/file")
+        val indexed = stream("Pack").copy(infoHash = "a".repeat(40), fileIdx = 0, accelerationMemoryId = "pack")
+        val rows = listOf(direct, indexed, indexed.copy(fileIdx = 1), indexed.copy(fileIdx = 1),
+            stream("Cached").copy(infoHash = "b".repeat(40)), stream("Opaque").copy(accelerationSourceKey = "candidate"))
+        val repository = repository(rows, InMemoryPreferencesRepository(), premium = true)
+        val request = SourceAccelerationRequest(MediaType.MOVIE, "test",
+            context = SourceAccelerationContext(startupFetchPolicy = StreamFetchPolicy.FULL))
+        val snapshot = repository.getStartupCandidates(request)
+        val keys = StartupPlaybackPolicy.highConfidenceCandidateKeys(snapshot.candidates)
+        assertEquals(5, snapshot.candidates.size)
+        assertEquals(5, keys.size)
+        assertTrue(rows.all { it.playbackFileKey() in keys })
+        assertEquals(2, snapshot.candidates.count { it.memoryId == "pack" })
+        val bestFit = stream("Best fit").copy(score = 95)
+        val ordered = StreamFallbackOrdering.streamsInTryOrder(
+            listOf(bestFit, direct.copy(score = 10)), snapshot.candidates, ParsedStream::playbackFileKey,
+        )
+        assertEquals(listOf("Direct", "Best fit"), ordered.map { it.title })
     }
 
     private fun repository(

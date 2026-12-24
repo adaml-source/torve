@@ -41,7 +41,7 @@ internal fun appleTvSchedule(state: ChannelsUiState, channel: Channel, replay: (
     val mediaType: String = "movie", val season: Int = 0, val episode: Int = 0, val progress: Float = 0f,
     val targetId: String = id, val backdrop: String? = null, val logo: String? = null, val overview: String? = null,
     val ratings: List<AppleTvRating> = emptyList(), val watched: Boolean = false, val favorite: Boolean = false,
-    val programmes: List<AppleTvProgramme> = emptyList(), val status: String = "", val year: Int? = null, val airDate: String? = null, val watchedAt: Long? = null, val remainingEpisodes: Int = 0)
+    val programmes: List<AppleTvProgramme> = emptyList(), val channelNumber: Int? = null, val status: String = "", val year: Int? = null, val airDate: String? = null, val watchedAt: Long? = null, val remainingEpisodes: Int = 0, val imdbVotes: Int? = null, val minutes: Int? = null)
 @Serializable data class AppleTvShelf(val id: String, val title: String, val items: List<AppleTvRow>,
     val section: String = "", val emptyMessage: String = "No titles are available for this row yet.", val presetId: String? = null)
 @Serializable data class AppleTvSnapshot(val screen: String = "home", val title: String = "Torve", val busy: Boolean = false,
@@ -61,6 +61,8 @@ internal fun appleTvSchedule(state: ChannelsUiState, channel: Channel, replay: (
     val hero: AppleTvRow? = null, val channelCountries: Map<String, String> = emptyMap(),
     val selectedCountry: String? = null, val featuredHeroEnabled: Boolean = true, val collectionId: Int? = null, val collectionName: String? = null,
     val guideRevision: Long = 0, val guideStartMs: Long? = null, val guideEndMs: Long? = null,
+    val channelCounts: Map<String, Int> = emptyMap(), val showAdultChannels: Boolean = false,
+    val guideLoading: Boolean = false, val liveQuality: String = "ALL", val liveSort: String = "DEFAULT", val liveEvents: String = "active",
     val catalogueFeatured: List<AppleTvRow> = emptyList())
 
 /** Native TV renders shared policy and state rather than maintaining a separate content implementation. */
@@ -92,7 +94,28 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
     private var sourceSort = "DEFAULT"
     private var sourceQuality = ""
     private var cachedOnly = false
-    private var channelMode = "guide"
+    private var channelMode = "live"
+    private val liveFamily by lazy { koin.get<com.torve.data.profile.FamilyControls>() }
+    private var guideOwner: String? = null
+    private var eventFilter = "active"
+    private var tvQuality = "ALL"
+    private val qualityToken = Regex("""(?:^|[^A-Z0-9])(8K|4K|UHD|3840P|2160P|FULL HD|FHD|1080P|HD|720P|SD)(?:$|[^A-Z0-9])""")
+    private fun tvQualityOf(c: Channel): String? {
+        val label = (c.name + " " + c.groupTitle.orEmpty()).uppercase()
+            .replace("ᵁᴴᴰ", " UHD ").replace("ᶠᴴᴰ", " FHD ").replace("ᴴᴰ", " HD ")
+        return when (qualityToken.find(label)?.groupValues?.get(1)) {
+            "4K", "8K", "UHD", "3840P", "2160P" -> "UHD"
+            "FULL HD", "FHD", "1080P" -> "FHD"
+            "HD", "720P" -> "HD"
+            else -> null
+        }
+    }
+    private fun eventTag(c: Channel) = when (c.name.substringBefore('|').trim().lowercase()) {
+        "live" -> "live"
+        "upcoming", "soon", "scheduled" -> "upcoming"
+        "finished", "end", "ended" -> "finished"
+        else -> ""
+    }
     private var calendarMode = false
     private var guideRevision = 0L
     private var guideState: ChannelsUiState? = null
@@ -100,9 +123,10 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
     private var guideChannels = emptyMap<String, Channel>()
     private var libraryMode = "watchlist"
     private val home by lazy { koin.get<HomeViewModel>() }
-    private val details by lazy { koin.get<DetailViewModel>() }
+    private val detailSession = lazy { koin.get<DetailViewModel>() }
+    private val details by detailSession
     private val channels by lazy { koin.get<ChannelsViewModel>() }
-    private val search by lazy { koin.get<SearchViewModel>() }
+    private val search by lazy { koin.get<SearchViewModel>().also { it.televisionMatching = true } }
     private val settings by lazy { koin.get<SettingsViewModel>() }
     private val shows by lazy { koin.get<WatchingHubViewModel>() }
     private val watches by lazy { koin.get<WatchlistViewModel>() }
@@ -117,6 +141,7 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
         val badges = if (style == null) ratingRows(this) else features.ratingsForStyle(this, style)
         return AppleTvRow("$typeName:$id", title, listOfNotNull(year?.toString(), runtime?.let { "${it}m" }).joinToString(" · "),
             posterUrl, typeName, targetId = id, backdrop = backdropUrl, logo = logoUrl, overview = overview, ratings = badges, year = year,
+            imdbVotes = ratings?.imdbVotes, minutes = runtime,
             status = if (catalogueNotice != null) "provider_error" else "")
     }
     private fun ratingRows(item: MediaItem): List<AppleTvRating> = features.ratings(item, false)
@@ -143,6 +168,7 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
         if (destination != "detail") { detailOpenJob?.cancel(); detailOpenJob = null }
         if (screen == "detail" && destination != "detail") details.cancelSourceLookup()
         if (destination != "channels") {
+            guideOwner = null
             guideState = null
             guideBounds = null
             guideChannels = emptyMap()
@@ -339,14 +365,30 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
         }
     }
     private fun renderChannels(s: ChannelsUiState) {
-        val enriched = (if (s.searchQuery.isNotBlank()) s.searchResults.map { EnrichedChannel(it) } else when (channelMode) {
-            "favorites" -> s.favorites.map { c -> s.channels.firstOrNull { stableChannelId(it.channel) == stableChannelId(c) } ?: EnrichedChannel(c) }
-            "recent" -> s.recentlyViewedChannels.map { c -> s.channels.firstOrNull { stableChannelId(it.channel) == stableChannelId(c) } ?: EnrichedChannel(c) }
-            "guide" -> LiveTvGuideSourceResolver.resolve(s)
-            else -> channels.getDisplayChannels()
-        }).let(channels::filterVisibleLiveChannels).filter { AppleChannelBrowsePolicy.isDisplayable(it.channel) && stableChannelId(it.channel) !in s.hiddenChannels &&
-            (s.searchQuery.isBlank() || it.channel.name.contains(s.searchQuery, ignoreCase = true)) }
+        val categories = AppleChannelBrowsePolicy.visibleCategories(s)
+        val selection = if (s.searchQuery.isNotBlank()) s.searchResults.map { EnrichedChannel(it) } else when (channelMode) {
+            "favorites" -> s.favorites.map { EnrichedChannel(it) }
+            "recent" -> s.recentlyViewedChannels.map { EnrichedChannel(it) }
+            else -> when {
+                s.categoryChannels.isNotEmpty() -> s.categoryChannels
+                s.selectedGroup != null -> categories.firstOrNull { it.name == s.selectedGroup }?.channels.orEmpty()
+                else -> s.channels
+            }
+        }
+        val visible = channels.filterVisibleLiveChannels(selection).filter {
+            AppleChannelBrowsePolicy.isDisplayable(it.channel) &&
+                (tvQuality == "ALL" || tvQualityOf(it.channel) == tvQuality) &&
+                (s.searchQuery.isBlank() || it.channel.name.contains(s.searchQuery, ignoreCase = true)) &&
+                when (eventFilter) {
+                    "active" -> eventTag(it.channel) != "finished"
+                    "finished" -> eventTag(it.channel) == "finished"
+                    else -> true
+                }
+        }.distinctBy { it.channel.playlistId to it.channel.url }
+        val enriched = if (s.activeSort == ChannelsSortType.DEFAULT && channelMode !in listOf("favorites","recent"))
+            visible.sortedBy { when (eventTag(it.channel)) { "live" -> 0; "" -> 1; "upcoming" -> 2; else -> 3 } } else visible
         channelRows = enriched.map { it.channel }
+        guideOwner = liveFamily.sessionKey()
         val previous = guideState
         if (previous == null || previous.guideProgrammes !== s.guideProgrammes ||
             previous.selectedPlaylistId != s.selectedPlaylistId || previous.categoryChannels !== s.categoryChannels ||
@@ -355,17 +397,30 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
             guideBounds = s.guideTimelineBounds()
         }
         guideState = s
-        guideChannels = channelRows.associateBy(::stableChannelId)
+        // Quality variants can share one XMLTV ID. Keep the playback row distinct from the EPG/favorite key.
+        val variants = channelRows.groupingBy(::stableChannelId).eachCount()
+        val byRow = linkedMapOf<String, Channel>()
+        val displayRows = channelRows.map { c ->
+            val stable = stableChannelId(c)
+            var key = if (variants[stable] == 1) stable else stable + "#" + c.url.hashCode()
+            while (byRow.containsKey(key)) key += "+"
+            byRow[key] = c
+            key to c
+        }
+        guideChannels = byRow
         val favorites = s.favorites.mapTo(mutableSetOf(), ::stableChannelId)
         emit(AppleTvSnapshot(screen, "Channels", s.isLoading || s.isLoadingChannels ||
             (channelMode == "guide" && s.isLoadingGuide && s.guideProgrammes.isEmpty()),
             s.error ?: s.guideError.takeIf { channelMode == "guide" },
             guideRevision = guideRevision, guideStartMs = guideBounds?.startMs, guideEndMs = guideBounds?.endMs,
-            rows = enriched.map { e ->
-                val id = stableChannelId(e.channel)
-                AppleTvRow(id, e.channel.name, e.currentProgramme?.title.orEmpty(), e.channel.tvgLogo, "channel",
-                    favorite = id in favorites)
-            }, groups = AppleChannelBrowsePolicy.visibleCategories(s).map { it.name }, selectedGroup = s.selectedGroup,
+            rows = displayRows.map { (id, c) ->
+                AppleTvRow(id, c.name, artwork = c.tvgLogo, mediaType = "channel", channelNumber = c.channelNumber,
+                    favorite = stableChannelId(c) in favorites, status = eventTag(c))
+            }, groups = categories.map { it.name }, selectedGroup = s.selectedGroup,
+            channelCounts = categories.associate { it.name to it.channelCount } + mapOf(
+                "Favorites" to s.favorites.size, "Recent" to s.recentlyViewedChannels.size,
+                "All channels" to categories.sumOf { it.channelCount }),
+            showAdultChannels = s.xxxEnabled, guideLoading = s.isLoadingGuide, liveQuality = tvQuality, liveSort = s.activeSort.name, liveEvents = eventFilter,
             playlists = s.playlists.map { AppleTvRow(it.id, it.name, mediaType = "playlist") }, selectedPlaylist = s.selectedPlaylistId,
             channelMode = channelMode, hiddenGroups = s.hiddenCategories.toList(), allGroups = s.allCategories.map { it.name },
             channelCountries = s.allCategories.associate { it.name to AppleChannelBrowsePolicy.countryCode(it).orEmpty() },
@@ -409,9 +464,31 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
             if (autoPlay) play()
         }
     }
+    /** Checked on demand only when the viewer narrows Search to a library. */
+    @Throws(Exception::class)
+    suspend fun searchLibrary(id: String, type: String, owner: String, audio: Boolean): String {
+        if (owner != features.owner() || screen != "search") return ""
+        val item = search.state.value.displayItems.firstOrNull {
+            it.id == id && (it.type == MediaType.SERIES) == (type == "tv")
+        } ?: return ""
+        suspend fun <T> probe(block: suspend () -> T): T? = try { withTimeoutOrNull(3500) { block() } }
+        catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
+        val found = mutableListOf<String>()
+        val match = probe { features.plexCatalogMatch(item) }
+        if (match?.ratingKey != null) {
+            found.add("Plex")
+            if (audio) found.addAll(probe { features.plexMovieAudioLanguages(item, match) }.orEmpty())
+        }
+        if (owner != features.owner()) return ""
+        if (probe { features.jellyfinAvailability(item) }?.playableKeys?.isNotEmpty() == true) found.add("Jellyfin")
+        if (owner != features.owner()) return ""
+        if (probe { features.embyAvailability(item) }?.titleAvailable == true) found.add("Emby")
+        return if (owner == features.owner()) found.joinToString("|") else ""
+    }
     fun query(value: String) = search.updateQuery(value)
     fun setAiSearchEnabled(enabled: Boolean) = search.setAiSearchEnabled(enabled)
     fun submitSearch() = search.submitSearch()
+    fun retrySearch() = search.retry()
     /** The native TV source controls observe and resolve through this exact presenter-owned VM. */
     fun detailViewModel(): DetailViewModel = details
     fun channelSearch(value: String) = channels.updateSearchQuery(value)
@@ -422,8 +499,7 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
     }
     fun group(value: String) {
         if (value.isBlank()) {
-            channels.selectGroup(null)
-            channels.requestGuideBuild()
+            channels.loadTvChannelList()
         } else if (channels.state.value.selectedGroup != value) {
             channels.loadCategoryChannels(value)
         }
@@ -443,14 +519,34 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
         return appleTvSchedule(state, channel) { channels.resolveCatchupUrl(channel, it) != null }
     }
 
+    /** Read only. Previewing a channel must never launch playback or update Recent. */
+    fun previewChannel(id: String, revision: Long): Channel? {
+        val state = channels.state.value
+        if (screen != "channels" || guideRevision != revision || guideOwner != liveFamily.sessionKey() ||
+            state.selectedPlaylistId != guideState?.selectedPlaylistId || state.isLoadingChannels) return null
+        val channel = guideChannels[id] ?: return null
+        if (eventTag(channel) == "finished" || !liveFamily.playbackAllowed(channel.url)) return null
+        return channel
+    }
+    fun showAdult(value: Boolean) = channels.setXxxEnabled(value)
+    fun eventChannels(value: String) {
+        if (value !in setOf("active", "all", "finished")) return
+        eventFilter = value
+        renderChannels(channels.state.value)
+    }
+
     fun backgroundLineupReady(playlistId: String) = channels.backgroundLineupReady(playlistId)
     fun backgroundGuideReady(playlistId: String) = channels.backgroundGuideReady(playlistId)
     fun refreshGuide() = channels.ensureEpgLoaded(forceRefresh = true)
     fun playlist(id: String) = channels.selectPlaylist(id)
     fun hideGroup(name: String) = channels.toggleHiddenCategory(name)
-    fun hideChannel(id: String) = channels.toggleHiddenChannel(id)
-    fun favoriteChannel(id: String) { channelRows.firstOrNull { stableChannelId(it) == id }?.let(channels::toggleFavorite) }
-    fun qualityChannel(value: String) { ChannelsFilterType.entries.firstOrNull { it.name == value }?.let(channels::setFilter) }
+    fun hideChannel(id: String) { guideChannels[id]?.let { channels.toggleHiddenChannel(stableChannelId(it)) } }
+    fun favoriteChannel(id: String) { (guideChannels[id] ?: channelRows.firstOrNull { stableChannelId(it) == id })?.let(channels::toggleFavorite) }
+    fun qualityChannel(value: String) {
+        if (value !in setOf("ALL","HD","FHD","UHD")) return
+        tvQuality = value
+        renderChannels(channels.state.value)
+    }
     fun sortChannels(value: String) { ChannelsSortType.entries.firstOrNull { it.name == value }?.let(channels::setSort) }
     fun nextChannel(direction: Int) { channels.selectAdjacentChannel(direction)?.let(::launchChannel) }
     fun loadMore() { when (screen) { "movies" -> movies.loadMore(); "shows" -> series.loadMore(); "search" -> search.loadMore() } }
@@ -469,6 +565,8 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
         return destination.sectionId
     }
     fun searchFilter(type: String, rating: Float, from: Int, to: Int, sort: String) = features.searchFilter(search, type, rating, from, to, sort)
+    fun tvFilters(type: String, rating: Float, from: Int, to: Int, sort: String, genres: String, runtime: String) =
+        features.searchFilterAdvanced(search, type, rating, 0f, from, to, sort, genres, runtime, "", "US")
     fun searchFilterWithGenres(type: String, rating: Float, from: Int, to: Int, sort: String, genres: String) =
         features.searchFilterAdvanced(search, type, rating, 0f, from, to, sort, genres, "", "", "US")
     fun sortSources(mode: String, quality: String, cached: Boolean) { sourceSort = mode; sourceQuality = quality; cachedOnly = cached; if (screen == "detail") activate("detail") }
@@ -538,13 +636,13 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
     } }
     private fun launchChannel(c: Channel) { channels.selectChannel(c); emit(AppleTvSnapshot("channels", c.name, playerUrl = c.url, channelMode = channelMode)) }
     fun channel(id: String) {
-        val selected = channelRows.firstOrNull { stableChannelId(it) == id } ?: return
+        val selected = guideChannels[id] ?: channelRows.firstOrNull { stableChannelId(it) == id } ?: return
         if (screen != "channels") activate("channels")
         launchChannel(selected)
     }
     fun streamingProvider(id: Int) { movies.setProvider(id); activate("movies") }
     fun replay(channelId: String, start: Long) {
-        val channel = channelRows.firstOrNull { stableChannelId(it) == channelId } ?: return
+        val channel = guideChannels[channelId] ?: return
         val s = channels.state.value
         val programme = channels.guideProgrammesForChannel(channel).firstOrNull { it.startTime == start } ?: return
         val url = channels.resolveCatchupUrl(channel, programme) ?: return
@@ -583,7 +681,11 @@ class AppleTvPresenter(private val koin: Koin, private val catalog: (String) -> 
         if (result.success) { features.bootstrap(); settings.refreshSettings(); home.refresh(); activate("connections") }
         return result.error
     }
-    fun close() { observer?.cancel(); scope.cancel() }
+    fun close() {
+        observer?.cancel()
+        scope.cancel()
+        if (detailSession.isInitialized()) details.clear()
+    }
     private data class DetailSnapshot(val detail: DetailUiState, val watchlist: com.torve.presentation.watchlist.WatchlistUiState,
         val settings: com.torve.presentation.settings.SettingsUiState, val favorites: MediaFavoritesState)
 }

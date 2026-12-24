@@ -29,8 +29,20 @@ import kotlinx.serialization.json.*
 
 @Serializable
 internal data class HouseholdRecord(val profile: String, val kind: String, val id: String,
-    val changedAt: Long, val deleted: Boolean = false, val data: JsonObject = JsonObject(emptyMap())) {
+    val changedAt: Long, val deleted: Boolean = false, val data: JsonObject = JsonObject(emptyMap()),
+    // Older clients ignore envelope extensions but republish unfamiliar fields inside data.
+    val verifiedWatched: Boolean? = null) {
     val key get() = "household_v1:$profile:$kind:$id"
+}
+
+// Older servers could store any JSON in the optional verdict. Decode only that field
+// loosely on GET so it cannot hide a valid revision or turn a quoted string into proof.
+@Serializable
+private class RemoteHouseholdRecord(val profile: String, val kind: String, val id: String,
+    val changedAt: Long, val deleted: Boolean = false, val data: JsonObject = JsonObject(emptyMap()),
+    val verifiedWatched: JsonElement? = null) {
+    fun toRecord() = HouseholdRecord(profile, kind, id, changedAt, deleted, data,
+        verifiedWatched = (verifiedWatched as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull)
 }
 
 /** Deterministic ties make concurrent/offline edits converge even on equal clock ticks. */
@@ -59,6 +71,18 @@ private data class HouseholdLedger(val records: Map<String, HouseholdRecord> = e
 
 data class HouseholdSyncState(val syncing: Boolean = false, val lastSyncedAt: Long? = null,
     val pendingChanges: Int = 0, val error: String? = null, val personalDataUserId: String? = null)
+
+// Start the next interval at successful completion, when the idle-fetch guard
+// starts. A free-running tick just before that deadline loses an entire period.
+// Keep retrying on failure and ignore status changes during a refresh.
+internal fun householdPollSignals(state: StateFlow<HouseholdSyncState>): Flow<Unit> = channelFlow {
+    state.map { it.lastSyncedAt }.distinctUntilChanged().collectLatest {
+        while (currentCoroutineContext().isActive) {
+            delay(30_000L)
+            send(Unit)
+        }
+    }
+}
 
 /** Per-item records make independent devices' changes merge without replacing a whole library. */
 @OptIn(FlowPreview::class)
@@ -104,8 +128,8 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                         // even while that request is in flight.
                         var initial = true
                         merge(
-                            flow { while (currentCoroutineContext().isActive) { delay(30_000); emit(Unit) } },
-                            queries.getAllProgress(person).householdChangeSignals(),
+                            householdPollSignals(state),
+                            queries.getAllProgressWithCoverage(person).householdChangeSignals(),
                             queries.getAllHistory(person).householdChangeSignals(),
                             queries.getAllWatchlist(person).householdChangeSignals(),
                             queries.getAllProfiles(account).householdChangeSignals(),
@@ -222,13 +246,14 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
 
     suspend fun refresh(force: Boolean = false): Boolean = withContext(ioDispatcher) { mutex.withLock {
         val account = userIds.currentUserIdOrNull() ?: return@withLock false
-        val person = userIds.currentDataUserId()
+        val active = userIds.currentProfileId()
+        val person = profileDataUserId(account, active)
         if (_state.value.personalDataUserId != person) _state.value = HouseholdSyncState(personalDataUserId = person)
         _state.value = _state.value.copy(syncing = true, error = null)
         try {
             val saved = readLedger(account)
             val knownKeys = saved.records.keys
-            val ledger = captureLocal(account, saved)
+            val ledger = captureLocal(account, saved, active)
             // Write new outbox entries before network I/O. A no-op refresh
             // must not rewrite every chunk and notify the preference observers.
             if (ledger != saved) persistLedger(account, ledger)
@@ -240,41 +265,93 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
             if (account != userIds.currentUserIdOrNull()) return@withLock false
             flushPins(account, token)
             val remote = api.getAccountSettings(token).settings.filterKeys { it.startsWith("household_v1:") }
-                .mapNotNull { (key, value) -> runCatching { json.decodeFromString<HouseholdRecord>(value) }.getOrNull()?.takeIf { it.key == key } }
-                .filter(::validRecord)
+                .mapNotNull { (key, value) -> remoteRecord(key, value) }
             if (account != userIds.currentUserIdOrNull()) return@withLock false
             val records = ledger.records.toMutableMap()
             val pending = ledger.pending.toMutableSet()
             var applied = false
-            for (entry in remote) {
+            fun acceptRemote(entry: HouseholdRecord): Boolean {
                 val local = records[entry.key]
                 val initialDefault = entry.kind == "profile" && entry.profile == "default" && entry.key !in knownKeys &&
                     queries.getProfile(account, "default").executeAsOneOrNull()?.let { it.name == "Default" && it.pin.isNullOrBlank() } == true
                 val order = local?.let { compareHouseholdRecords(entry, it) } ?: 1
-                if (local == null || order > 0 || initialDefault) {
-                    applyRemote(account, entry, token)
-                    records[entry.key] = entry
-                    pending.remove(entry.key)
-                    applied = true
-                } else if (order == 0) {
-                    pending.remove(entry.key)
-                    if (force && entry.kind == "profile" && queries.getProfile(account, entry.profile).executeAsOneOrNull()?.pin == REMOTE_PIN_REQUIRED) {
-                        applyRemote(account, entry, token); applied = true
-                    }
+                if (order < 0 && !initialDefault) {
+                    pending.add(entry.key)
+                    return false
                 }
-                else if (order < 0) pending.add(entry.key)
+                pending.remove(entry.key)
+                val retryPin = order == 0 && force && entry.kind == "profile" &&
+                    queries.getProfile(account, entry.profile).executeAsOneOrNull()?.pin == REMOTE_PIN_REQUIRED
+                // The server compares only revision, deletion and data. Its stored explicit
+                // verdict wins a tie without generating another edit or upload.
+                val newVerdict = entry.kind == "progress" && entry.verifiedWatched != null &&
+                    entry.verifiedWatched != local?.verifiedWatched
+                if (order == 0 && !initialDefault && !retryPin && !newVerdict) return false
+                records[entry.key] = entry
+                applied = true
+                return true
             }
-            if (applied || pending != ledger.pending) persistLedger(account, HouseholdLedger(records, pending))
+            // Profile application can fetch a PIN. Finish network calls before locking SQLite.
+            val (progress, others) = remote.partition { it.kind == "progress" }
+            for (entry in others) if (acceptRemote(entry)) applyRemote(account, entry, token)
+            if (account != userIds.currentUserIdOrNull()) return@withLock false
+            // A profile switch during GET must not cause unrelated rows from the
+            // other profile to be published. Recheck only its conflicting keys.
+            val conflicts = progress.filter { it.profile != active && records[it.key] != it }
+            val conflictKeys = conflicts.mapTo(mutableSetOf()) { it.key }
+            database.transaction {
+                // Player writes bypass the sync mutex. Recheck playback and removals after
+                // GET, and commit any winning remote rows and the outbox together.
+                val live = mutableMapOf<String, HouseholdRecord>()
+                collectProgress(account, active, live)
+                for (profile in conflicts.map { it.profile }.distinct()) {
+                    collectProgress(account, profile, live, conflictKeys)
+                }
+                captureChanges(live, records, pending) {
+                    it.kind == "progress" && (it.profile == active || it.key in conflictKeys)
+                }
+                for (entry in progress) if (acceptRemote(entry)) applyRemoteProgress(account, entry)
+                val merged = HouseholdLedger(records, pending)
+                if (merged != ledger) persistLedger(account, merged)
+            }
+            if (person == userIds.currentDataUserId()) _state.value = _state.value.copy(pendingChanges = pending.size)
             // Send only changed items. Retain tombstones so stale/offline clients cannot revive removed items.
             for (batch in pending.toList().chunked(40)) {
                 if (account != userIds.currentUserIdOrNull()) return@withLock false
-                api.patchAccountSettings(token, batch.associateWith { json.encodeToString(records.getValue(it)) })
-                pending.removeAll(batch.toSet())
-                persistLedger(account, HouseholdLedger(records, pending))
+                val sent = batch.associateWith { json.encodeToString(records.getValue(it)) }
+                val reply = api.patchAccountSettings(token, sent)
+                if (account != userIds.currentUserIdOrNull()) return@withLock false
+                // PATCH returns the merged account. A concurrent rewind or deletion can win
+                // despite HTTP success. Ignore unrelated keys, exact echoes and legacy omissions.
+                val patchConflicts = batch.mapNotNull { key ->
+                    val local = records.getValue(key)
+                    if (local.kind != "progress") return@mapNotNull null
+                    val raw = reply.settings[key] ?: return@mapNotNull null
+                    if (raw == sent[key]) return@mapNotNull null
+                    remoteRecord(key, raw)?.takeIf { it.kind == "progress" && it != local }
+                }
+                database.transaction {
+                    pending.removeAll(sent.keys)
+                    if (patchConflicts.isNotEmpty()) {
+                        // Player writes bypass this mutex. Never acknowledge or replace a new
+                        // local edit made while PATCH was in flight. Compare it on the next pull.
+                        val keys = patchConflicts.mapTo(mutableSetOf()) { it.key }
+                        val current = mutableMapOf<String, HouseholdRecord>()
+                        for (profile in patchConflicts.map { it.profile }.distinct()) {
+                            collectProgress(account, profile, current, keys)
+                        }
+                        captureChanges(current, records, pending) { it.key in keys }
+                        for (entry in patchConflicts) {
+                            if (entry.key !in pending && acceptRemote(entry)) applyRemoteProgress(account, entry)
+                        }
+                    }
+                    persistLedger(account, HouseholdLedger(records, pending))
+                }
             }
             lastFetchAt = Clock.System.now().toEpochMilliseconds()
             lastFetchScope = person
-            if (person == userIds.currentDataUserId()) _state.value = HouseholdSyncState(lastSyncedAt = now, personalDataUserId = person)
+            if (person == userIds.currentDataUserId()) _state.value = HouseholdSyncState(lastSyncedAt = now,
+                pendingChanges = pending.size, personalDataUserId = person)
             if (applied) notifier.notifyRefresh(now)
             true
         } catch (e: Exception) {
@@ -289,11 +366,25 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
         }
     } }
 
+    private fun remoteRecord(key: String, value: String): HouseholdRecord? =
+        runCatching { json.decodeFromString<RemoteHouseholdRecord>(value).toRecord() }
+            .getOrNull()?.takeIf { it.key == key && validRecord(it) && it.hasUsableProgress() }
+
+    // An envelope without a bookmark is neither a rewind to zero nor a deletion.
+    // Accept zero for unknown duration, and keep legacy optional metadata optional.
+    private fun HouseholdRecord.hasUsableProgress(): Boolean {
+        if (kind != "progress" || deleted) return true
+        fun validNumber(field: String) = (data[field] as? JsonPrimitive)?.longOrNull?.let { it >= 0L } == true
+        // A nested value in a scalar field would throw while applying the whole batch.
+        return validNumber("position") && validNumber("duration") &&
+            data.none { (key, value) -> key in PROGRESS_METADATA && value !is JsonPrimitive }
+    }
+
     private fun readLedger(account: String) = ledgerStore.read(account)
         ?.let { json.decodeFromString<HouseholdLedger>(it) } ?: HouseholdLedger()
     private fun persistLedger(account: String, ledger: HouseholdLedger) = ledgerStore.write(account, json.encodeToString(ledger))
 
-    private fun captureLocal(account: String, ledger: HouseholdLedger, active: String = userIds.currentProfileId()): HouseholdLedger {
+    private fun captureLocal(account: String, ledger: HouseholdLedger, active: String): HouseholdLedger {
         val records = ledger.records.toMutableMap(); val pending = ledger.pending.toMutableSet()
         val now = Clock.System.now().toEpochMilliseconds()
         val profiles = queries.getAllProfiles(account).executeAsList()
@@ -310,17 +401,7 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
             live[entry.key] = entry
         }
         val person = profileDataUserId(account, active)
-        queries.getAllProgress(person).executeAsList().forEach { p ->
-            val data = buildJsonObject {
-                put("mediaType", p.media_type); put("title", p.title)
-                p.poster_url?.let { put("poster", it) }; p.backdrop_url?.let { put("backdrop", it) }
-                put("position", p.position_ms); put("duration", p.duration_ms); put("updatedAt", p.updated_at)
-                p.season_number?.let { put("season", it) }; p.episode_number?.let { put("episode", it) }
-                p.show_title?.let { put("show", it) }
-            }
-            val entry = HouseholdRecord(active, "progress", p.media_id, p.updated_at, data = data)
-            live[entry.key] = entry
-        }
+        collectProgress(account, active, live)
         queries.getAllHistory(person).executeAsList().forEach { h ->
             val data = buildJsonObject {
                 put("mediaId", h.media_id); put("mediaType", h.media_type); put("title", h.title)
@@ -359,24 +440,66 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                     data = buildJsonObject { put("hidden", true) })
                 live[entry.key] = entry
             }
+        captureChanges(live, records, pending) {
+            // Request links have their own durable writes and explicit unlink records.
+            if (it.kind == "profile") it.profile !in profileIds
+            else it.profile == active && it.kind != SEERR_SITE_LINK_KIND
+        }
+        return HouseholdLedger(records, pending)
+    }
+
+    private fun collectProgress(
+        account: String,
+        profile: String,
+        live: MutableMap<String, HouseholdRecord>,
+        keys: Set<String>? = null,
+    ) {
+        queries.getAllProgressWithCoverage(profileDataUserId(account, profile)).executeAsList().forEach { p ->
+            if (keys != null && "household_v1:$profile:progress:${p.media_id}" !in keys) return@forEach
+            val data = buildJsonObject {
+                put("mediaType", p.media_type); put("title", p.title)
+                p.poster_url?.let { put("poster", it) }; p.backdrop_url?.let { put("backdrop", it) }
+                put("position", p.position_ms); put("duration", p.duration_ms); put("updatedAt", p.updated_at)
+                p.season_number?.let { put("season", it) }; p.episode_number?.let { put("episode", it) }
+                p.show_title?.let { put("show", it) }
+            }
+            val entry = HouseholdRecord(profile, "progress", p.media_id, p.updated_at, data = data,
+                verifiedWatched = p.verified_completed?.let { it == 1L })
+            live[entry.key] = entry
+        }
+    }
+
+    private fun captureChanges(
+        live: Map<String, HouseholdRecord>,
+        records: MutableMap<String, HouseholdRecord>,
+        pending: MutableSet<String>,
+        checkRemoval: (HouseholdRecord) -> Boolean,
+    ) {
+        val now = Clock.System.now().toEpochMilliseconds()
         for ((key, entry) in live) {
             val old = records[key]
-            if (old == null || old.deleted || old.data != entry.data) {
+            // Adopting the optional field on an old ledger is not a new playback event.
+            val completionChanged = old?.verifiedWatched != null && entry.verifiedWatched != null &&
+                entry.verifiedWatched != old.verifiedWatched
+            if (old == null || old.deleted || old.data != entry.data || completionChanged) {
+                // SQL artwork backfills deliberately leave updated_at alone. Keep the
+                // existing ledger (including any pending edit) until playback changes.
+                if (entry.kind == "progress" && old != null && !old.deleted && !completionChanged &&
+                    PROGRESS_FIELDS.all { old.data[it] == entry.data[it] }) continue
                 records[key] = entry.copy(changedAt = if (old == null) entry.changedAt
+                    else if (entry.kind == "progress") maxOf(entry.changedAt, old.changedAt + 1)
                     else maxOf(entry.changedAt, now, old.changedAt + 1))
                 pending += key
             }
         }
-        for ((key, old) in ledger.records) {
-            // Request links have their own durable writes and explicit unlink records.
-            if (old.kind == SEERR_SITE_LINK_KIND) continue
-            val inCapturedScope = old.kind == "profile" || old.profile == active
-            if (inCapturedScope && !old.deleted && key !in live && (old.kind != "profile" || old.profile !in profileIds)) {
-                records[key] = old.copy(changedAt = maxOf(now, old.changedAt + 1), deleted = true, data = JsonObject(emptyMap()))
-                pending += key
+        for (slot in records.entries) {
+            val old = slot.value
+            if (checkRemoval(old) && !old.deleted && slot.key !in live) {
+                slot.setValue(old.copy(changedAt = maxOf(now, old.changedAt + 1), deleted = true,
+                    data = JsonObject(emptyMap()), verifiedWatched = null))
+                pending += slot.key
             }
         }
-        return HouseholdLedger(records, pending)
     }
 
     suspend fun exportLibraryBackup(expectedAccount: String): String = withContext(ioDispatcher) { mutex.withLock {
@@ -435,7 +558,8 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
         val restoreRecords = backup.records.map { entry ->
             entry.copy(changedAt = maxOf(now, (records[entry.key]?.changedAt ?: 0) + 1))
         } + records.values.filter { it.profile in profiles && it.kind != "profile" && it.kind != SEERR_SITE_LINK_KIND && !it.deleted && it.key !in savedKeys }
-            .map { it.copy(changedAt = maxOf(now, it.changedAt + 1), deleted = true, data = JsonObject(emptyMap())) }
+            .map { it.copy(changedAt = maxOf(now, it.changedAt + 1), deleted = true,
+                data = JsonObject(emptyMap()), verifiedWatched = null) }
         database.transaction {
             // Preserve other profiles added since the snapshot and every existing connection.
             restoreRecords.sortedBy { if (it.kind == "profile") 0 else 1 }.forEach { entry ->
@@ -463,9 +587,7 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                     existing?.is_active ?: if (entry.profile == "default") 1 else 0, pin,
                     if (!existing?.pin.isNullOrBlank()) existing?.max_content_rating else s("rating"), n("createdAt") ?: 0)
             }
-            "progress" -> if (entry.deleted) queries.deleteProgressByMediaId(person, entry.id) else
-                queries.upsertProgress(person, entry.id, s("mediaType") ?: "movie", s("title") ?: "", null, null,
-                    n("position") ?: 0, n("duration") ?: 0, n("season"), n("episode"), s("show"), n("updatedAt") ?: 0)
+            "progress" -> applyRemoteProgress(account, entry, restoring = true)
             "history" -> if (entry.deleted) queries.deleteHistory(person, entry.id) else
                 queries.insertHistory(person, entry.id, s("mediaId") ?: error("Missing media ID"), s("mediaType") ?: "movie",
                     s("title") ?: "", null, null, n("watchedAt") ?: 0, n("duration") ?: 0, n("season"), n("episode"), s("show"))
@@ -530,9 +652,6 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
                     existing?.is_active ?: if (entry.profile == "default") 1L else 0L, pin, s("rating"), n("createdAt") ?: 0)
                 queries.setPreference(account, "household_profile_pin_revision_${entry.profile}", (n("pinRevision") ?: 0L).toString())
             }
-            "progress" -> if (entry.deleted) queries.deleteProgressByMediaId(person, entry.id) else
-                queries.upsertProgress(person, entry.id, s("mediaType") ?: "movie", s("title") ?: "", s("poster"), s("backdrop"),
-                    n("position") ?: 0, n("duration") ?: 0, n("season"), n("episode"), s("show"), n("updatedAt") ?: entry.changedAt)
             "history" -> if (entry.deleted) queries.deleteHistory(person, entry.id) else
                 queries.insertHistory(person, entry.id, s("mediaId") ?: return, s("mediaType") ?: "movie", s("title") ?: "",
                     s("poster"), s("backdrop"), n("watchedAt") ?: 0, n("duration") ?: 0, n("season"), n("episode"), s("show"))
@@ -543,7 +662,43 @@ class HouseholdSyncService(private val database: TorveDatabase, private val auth
         }
     }
 
+    private fun applyRemoteProgress(account: String, entry: HouseholdRecord, restoring: Boolean = false) {
+        val person = profileDataUserId(account, entry.profile)
+        val prior = queries.getProgress(person, entry.id).executeAsOneOrNull()
+        if (entry.deleted) {
+            // A series has one current bookmark but separate evidence for each episode.
+            if (prior != null) queries.deleteEpisodePlaybackCoverage(person, entry.id,
+                prior.season_number ?: -1, prior.episode_number ?: -1)
+            queries.deleteProgressByMediaId(person, entry.id)
+            return
+        }
+        fun s(key: String) = entry.data[key]?.jsonPrimitive?.contentOrNull
+        fun n(key: String) = entry.data[key]?.jsonPrimitive?.longOrNull
+        val type = s("mediaType") ?: "movie"
+        val season = n("season")
+        val episode = n("episode")
+        val duration = n("duration") ?: 0
+        val local = queries.getPlaybackCoverage(person, entry.id, type, season ?: -1, episode ?: -1).executeAsOneOrNull()
+        val compatible = local?.takeIf { kotlin.math.abs(it.duration_ms - duration) <= 2_000 }
+        val completed = entry.verifiedWatched?.let { if (it) 1L else 0L }
+        if (completed != null) {
+            // Preserve measured ranges on normal advances and rewinds. A changed completion
+            // ends the previous cycle. The remote verdict supplies no local decoder samples.
+            if (compatible?.completed != completed) queries.upsertPlaybackCoverage(person, entry.id, type,
+                season ?: -1, episode ?: -1, duration, compatible?.expected_runtime_ms ?: 0, "[]", completed)
+        } else if (local != null && (compatible == null || local.completed == 1L || local.ranges_json == "[]")) {
+            // Legacy records carry no verdict. Keep compatible unfinished local evidence only.
+            queries.deleteEpisodePlaybackCoverage(person, entry.id, season ?: -1, episode ?: -1)
+        }
+        val artwork = prior?.takeIf { !restoring && it.media_type == type }
+        queries.upsertProgress(person, entry.id, type, s("title") ?: "",
+            s("poster") ?: artwork?.poster_url, s("backdrop") ?: artwork?.backdrop_url,
+            n("position") ?: 0, duration, season, episode, s("show"), n("updatedAt") ?: if (restoring) 0 else entry.changedAt)
+    }
+
     companion object {
+        private val PROGRESS_METADATA = setOf("mediaType", "season", "episode", "updatedAt", "title", "poster", "backdrop", "show")
+        private val PROGRESS_FIELDS = listOf("mediaType", "season", "episode", "position", "duration", "updatedAt")
         val NAVIGATION_KEYS = setOf("custom_sections", "search_saved_lists_v1", "search_home_lists_v1", "web_replays_v1_settings")
         const val LEDGER = "household_sync_ledger_v1"
         private const val PIN_QUEUE = "household_sync_pin_queue_v1"

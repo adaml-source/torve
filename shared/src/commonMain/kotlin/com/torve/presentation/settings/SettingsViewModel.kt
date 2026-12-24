@@ -441,6 +441,64 @@ class SettingsViewModel(
         } != null) { "Playback settings have not finished loading" }
     }
 
+    // Build on a new guest state. Never reuse fields from the previous signed-in profile.
+    private suspend fun tvGuestPreferences(guest: SettingsUiState): SettingsUiState {
+        val values = prefsRepo.getStrings(com.torve.data.account.AccountAwarePreferencesRepository.tvGuestKeys)
+        fun flag(key: String, default: Boolean) = values[key]?.toBooleanStrictOrNull() ?: default
+        fun <T : Enum<T>> option(key: String, choices: List<T>, default: T) =
+            choices.firstOrNull { it.name == values[key] } ?: default
+        val smart = loadSmartPlaybackSettings(flag(KEY_AUTO_PLAY_NEXT_EPISODE, true))
+        val ratings = values[KEY_RATING_PREFS]?.let {
+            runCatching { jsonParser.decodeFromString<RatingDisplayPrefs>(it) }.getOrNull()
+        }?.let(::sanitizeRatingPrefs)
+        return guest.copy(
+            optionalAppFeatures = OptionalAppFeature.availableEntries.fold(OptionalAppFeatures()) { result, feature ->
+                result.withEnabled(feature, flag(feature.preferenceKey, true))
+            },
+            ratingPrefs = ratings ?: guest.ratingPrefs,
+            minQuality = option(KEY_MIN_QUALITY, StreamQuality.entries, guest.minQuality),
+            maxQuality = option(KEY_MAX_QUALITY, StreamQuality.entries, guest.maxQuality),
+            maxFileSizeMb = values[KEY_MAX_FILE_SIZE_MB]?.toIntOrNull(),
+            autoSourceMode = option(KEY_AUTO_SOURCE_MODE, AutoSourceMode.entries, guest.autoSourceMode),
+            codecPreference = option(KEY_CODEC_PREFERENCE, CodecPreference.entries, guest.codecPreference),
+            hdrMode = option(KEY_HDR_MODE, HdrMode.entries, guest.hdrMode),
+            nextEpisodeMode = smart.nextEpisodeMode,
+            autoPlayNextEpisodeEnabled = smart.nextEpisodeMode != NextEpisodeMode.OFF,
+            nextEpisodePreparationMode = smart.preparationMode,
+            nextEpisodePreloadBufferSeconds = smart.preloadBufferSeconds,
+            nextEpisodePreloadMaxMb = smart.preloadMaxMb,
+            nextEpisodePreloadWifiOnly = smart.preloadWifiOnly,
+            sourceLanguageMatchMode = smart.languageMatchMode,
+            unknownSourceSizePolicy = smart.unknownSizePolicy,
+            unknownSourceLanguagePolicy = smart.unknownLanguagePolicy,
+            sourceFallbackPolicy = smart.fallbackPolicy,
+            minSourceSizePerHourMb = smart.minSourceSizePerHourMb,
+            skipIntroMode = readSegmentActionMode(KEY_SKIP_INTRO_MODE, guest.skipIntroMode),
+            skipRecapMode = readSegmentActionMode(KEY_SKIP_RECAP_MODE, guest.skipRecapMode),
+            playNextDuringCreditsMode = readSegmentActionMode(KEY_PLAY_NEXT_CREDITS_MODE, guest.playNextDuringCreditsMode),
+            preferredAudioLanguage = values[KEY_PREFERRED_AUDIO_LANGUAGE].orEmpty(),
+            preferredSubtitleLanguage = values[KEY_PREFERRED_SUBTITLE_LANGUAGE].orEmpty(),
+            seekStepSeconds = values[KEY_SEEK_STEP_SECONDS]?.toIntOrNull()?.coerceIn(5, 60) ?: guest.seekStepSeconds,
+            allowSubtitleLanguageFallback = flag(KEY_ALLOW_SUBTITLE_LANGUAGE_FALLBACK, guest.allowSubtitleLanguageFallback),
+            subtitlesEnabledByDefault = flag(KEY_SUBTITLES_ENABLED_DEFAULT, guest.subtitlesEnabledByDefault),
+            keepSubtitlesAboveControls = flag(KEY_KEEP_SUBTITLES_ABOVE_CONTROLS, guest.keepSubtitlesAboveControls),
+            smartSegmentDetectionEnabled = flag(KEY_SMART_SEGMENT_DETECTION, guest.smartSegmentDetectionEnabled),
+            protectPostCreditScenes = flag(KEY_PROTECT_POST_CREDIT, guest.protectPostCreditScenes),
+            hideWatched = flag(KEY_HIDE_WATCHED, guest.hideWatched),
+            autoPlayEnabled = flag(KEY_AUTO_PLAY_ENABLED, guest.autoPlayEnabled),
+            excludeSeasonPacks = flag(KEY_EXCLUDE_SEASON_PACKS, guest.excludeSeasonPacks),
+            cachedOnly = flag(KEY_CACHED_ONLY, guest.cachedOnly),
+            matchFrameRate = flag(KEY_MATCH_FRAME_RATE, guest.matchFrameRate),
+            allow4kAuto = flag(KEY_ALLOW_4K_AUTO, guest.allow4kAuto),
+            preferCompatibleCodecs = flag(KEY_PREFER_COMPATIBLE_CODECS, guest.preferCompatibleCodecs),
+            tvProgressiveSkipEnabled = flag(KEY_TV_PROGRESSIVE_SKIP_ENABLED, guest.tvProgressiveSkipEnabled),
+            tvTransportSkipEnabled = flag(KEY_TV_TRANSPORT_SKIP_ENABLED, guest.tvTransportSkipEnabled),
+            tvExplicitTimelineScrubEnabled = flag(KEY_TV_EXPLICIT_TIMELINE_SCRUB_ENABLED, guest.tvExplicitTimelineScrubEnabled),
+            moviesHeroEnabled = flag(KEY_MOVIES_HERO, guest.moviesHeroEnabled),
+            showsHeroEnabled = flag(KEY_SHOWS_HERO, guest.showsHeroEnabled),
+        )
+    }
+
     private suspend fun loadSavedSettingsSnapshot() {
             val showRemainingEpisodes = prefsRepo.getString(KEY_SHOW_REMAINING_EPISODES) != "false"
             val railSpacingDp = prefsRepo.getString(KEY_RAIL_SPACING_DP)?.toIntOrNull()?.coerceIn(0, 64)
@@ -452,10 +510,12 @@ class SettingsViewModel(
                 val guestTheme = ThemeMode.entries.firstOrNull { it.name == prefsRepo.getString(KEY_THEME_MODE) } ?: ThemeMode.SYSTEM
                 val guestLanguage = AppLanguage.entries.firstOrNull { it.name == prefsRepo.getString(KEY_APP_LANGUAGE) } ?: AppLanguage.ENGLISH
                 onLanguageChanged?.invoke(guestLanguage)
-                _state.value = SettingsUiState(hasStreamAddon = runCatching { addonRepo.getEnabledAddons().any { it.canResolveStreams() } }.getOrDefault(false), themeMode = guestTheme, appLanguage = guestLanguage, railSpacingDp = railSpacingDp, showRemainingEpisodes = showRemainingEpisodes, tmdbCatalogueEnabled = selection.catalogue,
+                val guest = SettingsUiState(hasStreamAddon = runCatching { addonRepo.getEnabledAddons().any { it.canResolveStreams() } }.getOrDefault(false), themeMode = guestTheme, appLanguage = guestLanguage, railSpacingDp = railSpacingDp, showRemainingEpisodes = showRemainingEpisodes, tmdbCatalogueEnabled = selection.catalogue,
                     tmdbEnrichmentEnabled = selection.enrichment,
                     tmdbExtensionsLoaded = true, optionalAppFeaturesLoaded = true, playbackSettingsLoaded = true,
                     themePreferenceLoaded = true)
+                _state.value = if (com.torve.data.account.AccountAwarePreferencesRepository.tvGuestSettings)
+                    tvGuestPreferences(guest) else guest
                 return
             }
 

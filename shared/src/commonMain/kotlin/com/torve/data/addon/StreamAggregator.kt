@@ -178,7 +178,7 @@ class StreamAggregator(
             // Quality range filter
             val quality = StreamQuality.fromString(stream.quality)
             if (quality != StreamQuality.UNKNOWN) {
-                if (quality.rank < preferences.maxQuality.rank) return@filter false
+                if (preferences.maxQuality != StreamQuality.UNKNOWN && quality.rank < preferences.maxQuality.rank) return@filter false
                 if (quality.rank > preferences.minQuality.rank) return@filter false
             }
 
@@ -388,20 +388,7 @@ class StreamAggregator(
         private const val TORRENT_PREFLIGHT_STARTUP_LIMIT = 24
         private const val TORRENT_PREFLIGHT_FULL_LIMIT = 160
 
-        fun parseSizeToBytes(sizeStr: String): Long? {
-            val text = sizeStr.trim().uppercase()
-            val regex = Regex("""([\d.]+)\s*(GB|MB|TB|KB)""")
-            val match = regex.find(text) ?: return null
-            val value = match.groupValues[1].toDoubleOrNull() ?: return null
-            val unit = match.groupValues[2]
-            return when (unit) {
-                "TB" -> (value * 1024 * 1024 * 1024 * 1024).toLong()
-                "GB" -> (value * 1024 * 1024 * 1024).toLong()
-                "MB" -> (value * 1024 * 1024).toLong()
-                "KB" -> (value * 1024).toLong()
-                else -> null
-            }
-        }
+        fun parseSizeToBytes(sizeStr: String): Long? = parseStreamSizeBytes(sizeStr)
     }
 }
 

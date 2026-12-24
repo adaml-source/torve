@@ -294,17 +294,22 @@ private fun xmlTvText(value: String): String = if ('&' !in value) value else xml
         }
     }
 }
-private class EpgUtf8Decoder {
+internal class EpgUtf8Decoder(private val strict: Boolean = true) {
     private var pending = byteArrayOf()
     fun decode(bytes: ByteArray, count: Int): String {
-        val data = pending + bytes.copyOf(count)
-        var first = data.lastIndex
+        val data = if (pending.isEmpty()) bytes else pending + bytes.copyOf(count)
+        val size = pending.size + count
+        var first = size - 1
         while (first >= 0 && data[first].toInt() and 0xc0 == 0x80) first--
         val lead = data.getOrNull(first)?.toInt()?.and(255) ?: 0
         val needed = when { lead in 0xc2..0xdf -> 2; lead in 0xe0..0xef -> 3; lead in 0xf0..0xf4 -> 4; else -> 1 }
-        val end = if (first >= 0 && data.size - first < needed) first else data.size
-        pending = data.copyOfRange(end, data.size)
-        return data.decodeToString(0, end, throwOnInvalidSequence = true)
+        val end = if (first >= 0 && size - first < needed) first else size
+        if (end < size) pending = data.copyOfRange(end, size)
+        else if (pending.isNotEmpty()) pending = byteArrayOf()
+        return data.decodeToString(0, end, throwOnInvalidSequence = strict)
     }
-    fun finish() { check(pending.isEmpty()) { "Incomplete XMLTV UTF-8 character" } }
+    fun finish(): String {
+        if (strict) check(pending.isEmpty()) { "Incomplete XMLTV UTF-8 character" }
+        return pending.decodeToString()
+    }
 }

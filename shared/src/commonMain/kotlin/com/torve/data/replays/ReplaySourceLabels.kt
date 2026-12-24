@@ -18,7 +18,7 @@ object ReplaySourceLabels {
         } else label
     }
 
-    private fun host(option: ReplaySourceOption): String {
+    internal fun host(option: ReplaySourceOption): String {
         val host = runCatching { Url(option.url).host.lowercase() }.getOrDefault("")
         val label = option.title
         return when {

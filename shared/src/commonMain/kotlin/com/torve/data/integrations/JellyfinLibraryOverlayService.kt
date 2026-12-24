@@ -315,6 +315,16 @@ class JellyfinLibraryOverlayService private constructor(
 
     // ── Library browsing ──
 
+    suspend fun probeSavedServers(): ConnectionProbeResult? {
+        val servers = configuredClients()
+        for ((_, client) in servers) {
+            val (url, token) = client.serverAndKey() ?: return ConnectionProbeResult.SETUP_INCOMPLETE
+            val result = client.probeConnection(url, token)
+            if (result != ConnectionProbeResult.CONNECTED) return result
+        }
+        return ConnectionProbeResult.CONNECTED.takeIf { servers.isNotEmpty() }
+    }
+
     suspend fun isConnected(): Boolean = serverAndKey() != null
 
     /**

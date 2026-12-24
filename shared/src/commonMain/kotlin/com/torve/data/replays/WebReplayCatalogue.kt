@@ -15,6 +15,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.koin.core.Koin
 
+data class ReplayAttempt(val stream: ResolvedReplay? = null, val timedOut: Boolean = false)
+
 /** Retained catalogue, canonical configuration and profile-scoped metadata cache. */
 class WebReplayCatalogue internal constructor(
     private val prefs: PreferencesRepository, private val repository: WebReplayRepository,
@@ -63,6 +65,8 @@ class WebReplayCatalogue internal constructor(
     private var loadedOwner: String? = null
     private var events = emptyList<ReplayEvent>()
     private var nextPages = mutableMapOf<String, String>()
+    private val sections = mutableMapOf<String, List<String>>()
+    private val visited = mutableMapOf<String, MutableSet<String>>()
     private var savedAt = 0L
     private var ticket = 0L
     private var job: Job? = null
@@ -103,13 +107,17 @@ class WebReplayCatalogue internal constructor(
             if (incoming != configuration) { configuration = incoming; savedAt = 0; publish() }
             return
         }
-        configuration = ReplayConfiguration(); events = emptyList(); nextPages.clear(); savedAt = 0
+        configuration = ReplayConfiguration(); events = emptyList(); nextPages.clear(); sections.clear(); visited.clear(); savedAt = 0
         _state.value = WebReplayState(owner = expected)
         configuration = readConfiguration()
         val cache = runCatching { json.decodeFromString<ReplayCache>(readLocal(CACHE).orEmpty()) }.getOrDefault(ReplayCache())
         if (owner() != expected) throw CancellationException()
         events = cache.events.take(400); savedAt = cache.savedAt
         nextPages = cache.nextPages.filter { (id, url) -> configuration.websites.any { it.id == id && WebReplayUrls.sameOrigin(it.url, url) } }.toMutableMap()
+        for ((id, paths) in cache.sections) {
+            val site = configuration.websites.firstOrNull { it.id == id } ?: continue
+            sections[id] = paths.filter { WebReplayUrls.sameOrigin(it, site.url) }
+        }
         loadedOwner = expected; publish()
     }
     private suspend fun readConfiguration() = runCatching { json.decodeFromString<ReplayConfiguration>(prefs.getString(SETTINGS).orEmpty()) }
@@ -129,9 +137,9 @@ class WebReplayCatalogue internal constructor(
     private fun publish(loading: Boolean = false, error: String? = null) {
         val activeIds = configuration.websites.filter { it.enabled }.map { it.id }.toSet()
         val visible = events.filter { it.websiteId in activeIds && allowed(it) }
-            .distinctBy { it.id }.sortedByDescending { it.date }.take(400)
+            .distinctBy { it.id }.sortedByDescending { it.date }
         _state.value = WebReplayState(owner(), true, configuration.enabled, configuration.websites,
-            visible, loading, nextPages.keys.any { it in activeIds } && visible.size < 400, error)
+            visible, loading, nextPages.keys.any { it in activeIds }, error)
     }
     fun refresh() {
         if (playbackSessions.value.isNotEmpty()) { request(); return }
@@ -170,7 +178,8 @@ class WebReplayCatalogue internal constructor(
                 load(expected)
                 fun active() = current == ticket && owner() == expected
                 if (!active()) return@personalScope
-                publish()
+                // Reopening See All while the cache is fresh must not erase a partial failure.
+                publish(error = _state.value.error)
                 if (!configuration.enabled) return@personalScope
                 if (savedAt > 0 && !force && !more && now() - savedAt in 0..300_000) return@personalScope
                 val sites = configuration.websites.filter { it.enabled && (!more || nextPages.containsKey(it.id)) }
@@ -178,26 +187,78 @@ class WebReplayCatalogue internal constructor(
                 publish(loading = true)
                 val errors = mutableListOf<String>(); val permits = Semaphore(3)
                 coroutineScope {
-                    sites.map { site -> async { permits.withPermit {
-                        try {
-                            val page = repository.catalogue(site, if (more) nextPages.getValue(site.id) else site.url)
-                            ensureActive()
-                            if (!active()) return@withPermit
-                            val repeatsPage = more && page.events.all { event -> events.any { it.id == event.id } }
-                            if (page.events.isNotEmpty()) events = ((if (more) events else events.filter { it.websiteId != site.id }) + page.events)
-                                .distinctBy { it.id }.takeLast(400)
-                            if (page.next == null || repeatsPage || more && page.next == site.url) nextPages.remove(site.id) else nextPages[site.id] = page.next
-                            if (page.events.isEmpty()) errors += "${site.name}: no replay cards were found on this page."
-                        } catch (timeout: TimeoutCancellationException) {
-                            currentCoroutineContext().ensureActive(); errors += "${site.name}: the website timed out."
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (error: Exception) { errors += "${site.name}: ${friendly(error)}" }
-                        if (active()) publish(loading = true, error = errors.takeIf { it.isNotEmpty() }?.joinToString("\n"))
-                    } } }.awaitAll()
+                    sites.map { site -> async {
+                        // Show the landing page immediately. Warm recent games on numbered
+                        // archives, then continue older pages only on demand. A slow archive
+                        // releases the shared request slot between pages.
+                        var limit = if (more) 4 else 1
+                        var count = 0
+                        var address = if (more) nextPages.getValue(site.id) else site.url
+                        while (count < limit && active()) {
+                            val first = !more && count == 0
+                            count++
+                            try {
+                                val page = permits.withPermit { repository.catalogue(site, address) }
+                                ensureActive()
+                                if (!active()) break
+                                if (first) {
+                                    visited.remove(site.id)
+                                    sections[site.id] = page.sections
+                                    if (page.numberedArchive) limit = 4
+                                }
+                                val seen = visited.getOrPut(site.id) { mutableSetOf(site.url) }
+                                seen.add(address)
+                                if (page.events.isNotEmpty()) {
+                                    val existing = if (first && !page.numberedArchive) events.filter { it.websiteId != site.id } else events
+                                    events = if (first) (page.events + existing).distinctBy { it.id }
+                                        else (existing + page.events).distinctBy { it.id }
+                                } else if (first) errors += site.name + ": no replay cards were found on this page."
+                                val pending = sections[site.id].orEmpty()
+                                val next = page.next?.takeIf { it !in seen && it != site.url }
+                                // Prime the newest paginated games and other current sections
+                                // before following the rest of each archive in order.
+                                val queue = when {
+                                    next == null -> pending
+                                    !more && count == 2 && pending.isNotEmpty() -> pending.take(2) + next + pending.drop(2)
+                                    page.numberedArchive && (more || count > 2) -> pending.take(2) + next + pending.drop(2)
+                                    else -> listOf(next) + pending
+                                }.filterNot { it in seen }.distinct()
+                                sections[site.id] = queue.drop(1)
+                                if (queue.isEmpty()) nextPages.remove(site.id) else nextPages[site.id] = queue.first()
+                            } catch (cancelled: CancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                if (cancelled !is TimeoutCancellationException) throw cancelled
+                                errors += site.name + ": the website timed out."
+                                break
+                            } catch (error: Exception) {
+                                if (!active()) break
+                                if (first) {
+                                    errors += site.name + ": " + if (error.message.orEmpty().contains("(404)"))
+                                        "Page not found (404). Check the address in Websites." else friendly(error)
+                                    break
+                                }
+                                // A retired season may be a 404. Keep working sections reachable.
+                                val rest = sections[site.id].orEmpty()
+                                if (rest.isEmpty() || !error.message.orEmpty().contains("(404)")) {
+                                    errors += site.name + ": " + friendly(error)
+                                    break
+                                }
+                                nextPages[site.id] = rest.first()
+                                sections[site.id] = rest.drop(1)
+                            }
+                            if (first && active()) publish(loading = true, error = errors.takeIf { it.isNotEmpty() }?.joinToString("\n"))
+                            address = nextPages[site.id] ?: break
+                        }
+                    } }.awaitAll()
                 }
                 if (!active()) return@personalScope
                 savedAt = now()
-                writeLocal(CACHE, json.encodeToString(ReplayCache(events, savedAt, nextPages)))
+                // Bound only the persistent snapshot. Never evict this week's games
+                // to make room for a previous season or cap See All in memory.
+                val snapshot = events.sortedByDescending { it.date }.take(400)
+                val cache = if (snapshot.size == events.size) ReplayCache(snapshot, savedAt, nextPages, sections)
+                    else ReplayCache(snapshot, 0)
+                writeLocal(CACHE, json.encodeToString(cache))
                 if (active()) publish(error = errors.takeIf { it.isNotEmpty() }?.joinToString("\n"))
             } } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { if (owner() == expected && current == ticket) publish(error = friendly(error)) }
@@ -226,7 +287,7 @@ class WebReplayCatalogue internal constructor(
         if (owner() != expected) throw CancellationException()
         configuration = updated
         val ids = updated.websites.map { it.id }.toSet()
-        events = events.filter { it.websiteId in ids }; nextPages.keys.retainAll(ids)
+        events = events.filter { it.websiteId in ids }; nextPages.keys.retainAll(ids); sections.keys.retainAll(ids); visited.keys.retainAll(ids)
         savedAt = 0; publish(); reload()
     } }
     @Throws(Exception::class) suspend fun event(id: String): ReplayEvent? {
@@ -247,6 +308,15 @@ class WebReplayCatalogue internal constructor(
         if (owner() != expected || this.event(event.id) != event) throw CancellationException()
         return options
     }
+    @Throws(Exception::class)
+    suspend fun rankedTitle(event: ReplayEvent, game: String?): String {
+        val expected = owner()
+        if (this.event(event.id) != event) return ReplayPresentation.title(event, game)
+        val label = repository.collegeTitle(event, game)
+        if (owner() != expected) throw CancellationException()
+        return label
+    }
+
     @Throws(Exception::class) suspend fun highlights(event: ReplayEvent, game: String?): List<ReplayHighlight> {
         check(this.event(event.id) == event) { "This replay is no longer available in the active profile." }
         val expected = owner()
@@ -277,15 +347,20 @@ class WebReplayCatalogue internal constructor(
     /** Try the selected host first, then alternatives, within one bounded wait. */
     @Throws(Exception::class)
     suspend fun resolveAvailable(event: ReplayEvent, preferred: ReplaySourceOption, options: List<ReplaySourceOption>): ResolvedReplay? =
+        attempt(event, preferred, options).stream
+
+    @Throws(Exception::class)
+    suspend fun attempt(event: ReplayEvent, preferred: ReplaySourceOption, options: List<ReplaySourceOption>): ReplayAttempt =
         withTimeoutOrNull(30_000) {
             for (option in (listOf(preferred) + options.filter { it.gameTitle == preferred.gameTitle }).distinctBy { it.id }) {
-                try { return@withTimeoutOrNull resolve(event, option) }
+                try { return@withTimeoutOrNull ReplayAttempt(resolve(event, option)) }
                 catch (timeout: TimeoutCancellationException) { currentCoroutineContext().ensureActive() }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { /* A single incompatible host does not block a replay. */ }
             }
-            null
-        }
+            ReplayAttempt()
+        } ?: ReplayAttempt(timedOut = true)
+
     @Throws(Exception::class) suspend fun copyProfiles(): List<UserProfile> = profiles()
     @Throws(Exception::class) suspend fun copyToProfile(profileId: String) = personalScope {
         val expected = owner(); load(expected)

@@ -181,6 +181,13 @@ data class DetailUiState(
      */
     val usenetPlaybackIntent: UsenetResolvedStream? = null,
 ) {
+    /** Use the same watched verdict as the playback session, including verified seeks. */
+    val movieResumeFraction: Float?
+        get() = watchProgress?.takeIf {
+            mediaItem?.type == com.torve.domain.model.MediaType.MOVIE && it.mediaId == mediaItem.id &&
+                it.mediaType == mediaItem.type && primaryPlaybackTarget.isResume
+        }?.progressPercent
+
     /**
      * Play button label — derived from nextEpisode for TV shows, static for
      * movies. When the user paused mid-playback (including on another device

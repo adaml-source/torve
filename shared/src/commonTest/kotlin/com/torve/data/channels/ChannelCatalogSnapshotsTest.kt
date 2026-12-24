@@ -79,8 +79,8 @@ class ChannelCatalogSnapshotsTest {
     }
 
     @Test
-    fun empty_replacement_is_allowed_only_for_first_catalog_bootstrap() {
-        assertTrue(
+    fun empty_initial_import_is_rejected_before_selecting_or_saving_a_source() {
+        assertFalse(
             shouldAcceptIncomingChannelSnapshot(
                 existingChannelCount = 0,
                 incomingChannelCount = 0,

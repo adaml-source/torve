@@ -14,6 +14,9 @@ import kotlinx.coroutines.withContext
 
 /** Resolve exported shared types in Kotlin so Swift never resolves implementation classes. */
 object AppleViewModels {
+    @OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+    private val isAppleTV = kotlin.native.Platform.osFamily == kotlin.native.OsFamily.TVOS
+    init { com.torve.data.account.AccountAwarePreferencesRepository.tvGuestSettings = isAppleTV }
     fun enableLiveLineupMaintenance() {
         com.torve.presentation.channels.ChannelsViewModel.systemManagesLiveLineup = true
     }
@@ -84,7 +87,7 @@ object AppleViewModels {
         return Closeable(job)
     }
 
-    private val providerHealth by lazy { com.torve.presentation.apple.AppleProviderHealthInit(KoinHelper.getKoin()) }
+    private val providerHealth by lazy { com.torve.presentation.apple.AppleProviderHealthInit(KoinHelper.getKoin(), isAppleTV) }
     @Throws(Exception::class)
     suspend fun startHealth() = providerHealth.start()
     private val playbackSessions by lazy { com.torve.presentation.apple.ApplePlaybackSessions(KoinHelper.getKoin().get(), KoinHelper.getKoin().get(), KoinHelper.getKoin().get(), KoinHelper.getKoin().get()) }

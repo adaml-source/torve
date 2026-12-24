@@ -40,6 +40,7 @@ data class SourceAvailabilitySignal(
     val kind: SourceAvailabilityKind,
     val badge: String,
     val rankBoost: Int,
+    val ready: Boolean = kind != SourceAvailabilityKind.WATCH_HISTORY,
 )
 
 /**
@@ -51,8 +52,9 @@ data class SourceAvailabilityRecord(
     val tmdbId: Int,
     val mediaType: MediaType,
     val signals: List<SourceAvailabilitySignal>,
+    val probeFailed: Boolean = false,
 ) {
-    val isAvailable: Boolean get() = signals.isNotEmpty()
+    val isAvailable: Boolean get() = signals.any { it.ready && it.kind != SourceAvailabilityKind.WATCH_HISTORY }
     /** Highest rankBoost across all signals — used as the row's score. */
     val score: Int get() = signals.maxOfOrNull { it.rankBoost } ?: 0
     /** First signal sorted by rankBoost — primary badge to show. */

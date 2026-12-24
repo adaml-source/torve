@@ -138,17 +138,17 @@ class SourceAvailabilityRankerTest {
     }
 
     @Test
-    fun `watch history alone surfaces the row but lowest among available`() {
+    fun `watch history alone does not make a row available`() {
         val items = listOf(FakeItem(1, "watched-only"), FakeItem(2, "iptv-only"))
         val records = mapOf(
             1 to record(1, watched),
             2 to record(2, iptvLive),
         )
         val out = SourceAvailabilityRanker.rerank(items, records) { it.tmdbId }
-        // IPTV (130) > Watched (50) → 2 first.
+        // Only the IPTV row can be played, so it moves first.
         assertEquals(listOf(2, 1), out.map { it.item.tmdbId })
-        // Both are available — watched is still surfaced, just last.
-        assertTrue(out.all { it.isAvailable })
+        // Watched is still listed, but having watched it is not a source.
+        assertEquals(listOf(true, false), out.map { it.isAvailable })
     }
 
     @Test

@@ -20,7 +20,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.Clock
 
@@ -280,26 +283,63 @@ class ExtensionMetadataRepository(
     }.orEmpty()
 
     override suspend fun searchMulti(query: String, page: Int) = searchMultiPaged(query, page).items
-    override suspend fun searchMultiPaged(query: String, page: Int, type: String?): PagedResult {
+    override suspend fun searchMultiPaged(query: String, page: Int, type: String?): PagedResult =
+        searchCatalogues(query, page, type)
+
+    internal suspend fun searchCatalogues(query: String, page: Int, type: String?,
+        onFirstBatch: (suspend (List<MediaItem>) -> Unit)? = null): PagedResult {
         if (query.trim().length < 2) return empty(page)
         val (scope, installed) = context(language())
-        val result = mutableListOf<MediaItem>()
-        var hasMore = false
-        for (addon in installed.take(8)) for (catalog in addon.manifest.catalogs.filter {
-            it.extra.any { extra -> extra.name == "search" } &&
-                (type == null || it.type == if (type == "tv") "series" else type)
-        }.take(2)) {
-            val paged = catalog.extra.any { it.name == "skip" }
-            if (page > 1 && !paged) continue
-            val rows = try { withTimeoutOrNull(10_000) {
-                client.fetchCatalog(addon.manifestUrl.removeSuffix("/manifest.json"), catalog.type, catalog.id,
-                    search = query.trim(), skip = if (paged) (page - 1) * 100 else null).metas
-            }.orEmpty() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
-            result += rows.map { it.copy(type = it.type.ifBlank { catalog.type }).toCatalogueMediaItem(addon.manifest.id).copy(metadataSourceKey = MediaIdentityFactory.stableHash(addon.manifestUrl)) }
-            hasMore = hasMore || (paged && rows.isNotEmpty())
+        data class Request(val addon: InstalledAddon, val catalog: AddonCatalog, val slot: Int, val paged: Boolean)
+        val requests = installed.take(8).flatMap { addon ->
+            addon.manifest.catalogs.filter {
+                it.extra.any { extra -> extra.name == "search" } &&
+                    (type == null || it.type == if (type == "tv") "series" else type)
+            }.take(2).mapIndexedNotNull { slot, catalog ->
+                val paged = catalog.extra.any { it.name == "skip" }
+                if (page > 1 && !paged) null else Request(addon, catalog, slot, paged)
+            }
+        }
+        if (requests.isEmpty()) return empty(page)
+        val completed = mutableMapOf<Int, List<MediaItem>>()
+        var previewed = false
+        val slots = Semaphore(8)
+        channelFlow {
+            // Give each provider a slot before its second catalogue. Include queue
+            // time in the outer deadline, and merge by priority, never arrival order.
+            for ((index, request) in requests.withIndex().sortedBy { it.value.slot }) launch {
+                val (addon, catalog, _, paged) = request
+                val rows = try {
+                    withTimeoutOrNull(15_000) {
+                        slots.withPermit {
+                            withTimeoutOrNull(10_000) {
+                                client.fetchCatalog(addon.manifestUrl.removeSuffix("/manifest.json"), catalog.type, catalog.id,
+                                    search = query.trim(), skip = if (paged) (page - 1) * 100 else null,
+                                    failOnError = true).metas.map {
+                                    it.copy(type = it.type.ifBlank { catalog.type }).toCatalogueMediaItem(addon.manifest.id)
+                                        .copy(metadataSourceKey = MediaIdentityFactory.stableHash(addon.manifestUrl))
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    null
+                }
+                if (rows != null) send(index to rows)
+            }
+        }.collect { (index, rows) ->
+            completed[index] = rows
+            if (!previewed && onFirstBatch != null && requests.size > 1 && rows.isNotEmpty() &&
+                context(language()).first == scope) {
+                previewed = true
+                onFirstBatch(rows)
+            }
         }
         if (context(language()).first != scope) return empty(page)
-        val items = result.distinctBy { "${it.type}:${it.id}" }
+        check(completed.isNotEmpty()) { "No search catalogue responded" }
+        val hasMore = completed.any { (index, rows) -> requests[index].paged && rows.isNotEmpty() }
+        val items = requests.indices.flatMap { completed[it].orEmpty() }.distinctBy { it.type to it.id }
         return PagedResult(items, page, if (hasMore) page + 1 else page, items.size)
     }
 

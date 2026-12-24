@@ -3,6 +3,7 @@ package com.torve.data.stats
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.torve.db.TorveDatabase
+import com.torve.db.prepareMigrationFixture
 import com.torve.domain.model.MediaType
 import com.torve.domain.repository.PreferencesRepository
 import com.torve.domain.stats.RuntimeConfidence
@@ -142,6 +143,7 @@ class WatchStatsBackfillTest {
     @Test
     fun migrationCreatesWatchSessionTableOnDesktopPath() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        prepareMigrationFixture(driver, 8L)
         TorveDatabase.Schema.migrate(driver, 8L, TorveDatabase.Schema.version)
 
         assertTrue(tableExists(driver, "watch_session"))

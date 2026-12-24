@@ -54,6 +54,5 @@ internal fun shouldAcceptIncomingChannelSnapshot(
     existingChannelCount: Int,
     incomingChannelCount: Int,
 ): Boolean {
-    if (incomingChannelCount > 0) return true
-    return existingChannelCount == 0
+    return existingChannelCount >= 0 && incomingChannelCount > 0
 }

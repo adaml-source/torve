@@ -123,6 +123,7 @@ class SearchViewModel(
     private var paginationJob: Job? = null
     // Resolved catalogue titles only; bounded and scoped to the same owner and
     // language/invalidation epoch as retained pages. Never store UNKNOWN items.
+    internal var televisionMatching = false
     private val knownTitles = linkedMapOf<String, ClassifiedMediaItem>()
     private var knownTitlesOwner = contentPolicyFilter.profileOwnerKey()
     private var knownTitlesEnforced = currentPolicySnapshot().enforcementEnabled
@@ -145,7 +146,10 @@ class SearchViewModel(
             knownTitlesEnforced != currentPolicySnapshot().enforcementEnabled) return CommittedSearchSlice()
         val policy = currentPolicySnapshot()
         if (policy.enforcementEnabled && policy.isLocked && contentPolicyFilter.isSensitiveQuery(query)) return CommittedSearchSlice()
-        val matches = knownTitles.values.filter { it.item.matchesTitlePrefix(query) && filter.matches(it.item) }
+        val matcher = if (televisionMatching) TVTitleMatch(query) else null
+        val matches = knownTitles.values.filter {
+            (if (matcher != null) matcher.rank(it.item.title) != null else it.item.matchesTitlePrefix(query)) && filter.matches(it.item)
+        }
         val ordered = if (filter.sortBy == SortOption.RELEVANCE) matches.map { it.item }.bestTitleMatches(query)
             else filter.order(matches.map { it.item })
         val tags = matches.associateBy { it.item.id }
@@ -557,7 +561,8 @@ class SearchViewModel(
                     interpretation = resolved
                     suggestions = emptyList()
                 }
-                val completions = if (aiSearch) null else launch {
+                val extensions = metadataRepo as? com.torve.data.metadata.ExtensionMetadataRepository
+                val completions = if (aiSearch || extensions != null) null else launch {
                     try {
                         metadataRepo.titleSuggestions(query, filter.mediaType).collect { values ->
                             suggestions = values
@@ -577,9 +582,40 @@ class SearchViewModel(
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
                 }
                 firstPage = interpretation?.let { loadAiSearchPage(it, filter, 1) }
+                    ?: extensions?.searchCatalogues(query, 1, filter.mediaType) { batch ->
+                        // Keep the search in progress. Reuse classification, owner,
+                        // query-generation and preference checks for the early rows.
+                        suggestions = batch
+                        try {
+                            publishTitles()
+                        } catch (_: SearchRatingUnavailable) {
+                            // Another catalogue may still have the required rating.
+                        } finally {
+                            suggestions = emptyList()
+                        }
+                    }
                     ?: metadataRepo.searchMultiPaged(query, 1, filter.mediaType)
                 publishTitles()
                 completions?.join()
+                if (televisionMatching && !aiSearch && generationIsCurrent(generation)) {
+                    val matcher = TVTitleMatch(query)
+                    val anchor = matcher.anchor()
+                    if (anchor != null && (firstPage?.items.orEmpty() + suggestions + cachedMatches).none {
+                            (matcher.rank(it.title) ?: 99) <= 3
+                        }) {
+                        val more = try {
+                            kotlinx.coroutines.withTimeoutOrNull(1500) {
+                                metadataRepo.searchMultiPaged(anchor, 1, filter.mediaType).items
+                            }.orEmpty()
+                        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                        catch (_: Exception) { emptyList() }
+                        val matches = more.filter { matcher.rank(it.title) != null }
+                        if (matches.isNotEmpty() && generationIsCurrent(generation)) {
+                            suggestions = suggestions + matches
+                            publishTitles()
+                        }
+                    }
+                }
                 if (generationIsCurrent(generation)) enrichResults(_state.value.committedSearchSlice.ordered.map { it.item }, generation)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -619,7 +655,7 @@ class SearchViewModel(
             val apiKey = resolveMdbListApiKey()
             val enriched = runCatching { enricher.enrichList(items, apiKey, requirePrimaryProviders = true) }.getOrNull() ?: return@launch
             if (generation != searchGeneration.value) return@launch
-            val byKey = enriched.associateBy { it.id }
+            val byKey = enriched.associateBy { it.searchIdentity }
             updateIfLatest(generation) { state ->
                 // Merge ONLY the ratings field from enrichment. Anything
                 // the classify() function reads (adult, title, overview,
@@ -629,7 +665,7 @@ class SearchViewModel(
                 // an item from SAFE to SENSITIVE or vice versa.
                 val mergedSlice = state.committedSearchSlice.copy(
                     ordered = state.committedSearchSlice.ordered.map { tagged ->
-                        val enrichedItem = byKey[tagged.item.id] ?: return@map tagged
+                        val enrichedItem = byKey[tagged.item.searchIdentity] ?: return@map tagged
                         tagged.copy(item = tagged.item.copy(ratings = enrichedItem.ratings))
                     },
                 )
@@ -649,11 +685,11 @@ class SearchViewModel(
             val apiKey = resolveMdbListApiKey()
             val enriched = runCatching { enricher.enrichList(items, apiKey, requirePrimaryProviders = true) }.getOrNull() ?: return@launch
             if (generation != searchGeneration.value) return@launch
-            val byKey = enriched.associateBy { it.id }
+            val byKey = enriched.associateBy { it.searchIdentity }
             updateIfLatest(generation) { state ->
                 val mergedSlice = state.committedDiscoverSlice.copy(
                     ordered = state.committedDiscoverSlice.ordered.map { tagged ->
-                        val enrichedItem = byKey[tagged.item.id] ?: return@map tagged
+                        val enrichedItem = byKey[tagged.item.searchIdentity] ?: return@map tagged
                         tagged.copy(item = tagged.item.copy(ratings = enrichedItem.ratings))
                     },
                 )
@@ -931,6 +967,11 @@ class SearchViewModel(
         val filtered = detailed.filter { filter.matches(it, aiSearch) }
         val deduped = if (shouldDedupe()) filtered.dedupeByStableKey() else filtered
         val sorted = if (titleQuery != null && filter.sortBy == SortOption.RELEVANCE) deduped.bestTitleMatches(titleQuery) else filter.order(deduped)
+        if (televisionMatching && titleQuery != null && filter.sortBy == SortOption.RELEVANCE) {
+            val match = TVTitleMatch(titleQuery)
+            return applyActiveProfileLimit(sorted.map { (match.rank(it.title) ?: Int.MAX_VALUE) to it }
+                .sortedBy { it.first }.map { it.second })
+        }
         return applyActiveProfileLimit(sorted)
     }
 
@@ -1045,16 +1086,16 @@ class SearchViewModel(
      * data.
      */
     private fun projectStateFor(current: SearchUiState, policy: ContentPolicyState): SearchUiState {
-        val searchVisible = projectVisible(
+        val searchVisible = current.filter.projectRatings(projectVisible(
             current.committedSearchSlice,
             ContentAccessContext.DIRECT_SEARCH,
             policy,
-        )
-        val discoverVisible = projectVisible(
+        ))
+        val discoverVisible = current.filter.projectRatings(projectVisible(
             current.committedDiscoverSlice,
             ContentAccessContext.DEFAULT_DISCOVERY,
             policy,
-        )
+        ))
         val isSearchActive = current.query.length >= 2 || current.committedSearchSlice.ordered.isNotEmpty()
         val activeSlice = if (isSearchActive) current.committedSearchSlice else current.committedDiscoverSlice
         val activeContext = if (isSearchActive) ContentAccessContext.DIRECT_SEARCH else ContentAccessContext.DEFAULT_DISCOVERY
@@ -1071,8 +1112,8 @@ class SearchViewModel(
             } else discoverVisible.isNotEmpty(),
         )
         return current.copy(
-            results = if (current.filter.sortBy == SortOption.IMDB_SCORE_DESC) searchVisible.highestImdbFirst() else searchVisible,
-            discoverResults = if (current.filter.sortBy == SortOption.IMDB_SCORE_DESC) discoverVisible.highestImdbFirst() else discoverVisible,
+            results = searchVisible,
+            discoverResults = discoverVisible,
             hiddenResultsCount = totalHidden,
             renderPhase = phase,
         )
@@ -1135,3 +1176,94 @@ class SearchViewModel(
 }
 
 private class SearchRatingUnavailable : IllegalStateException("IMDb ratings are unavailable for these results. Connect a rating provider in Settings, or use the TMDB rating filter.")
+
+// Only TV remotes use the lenient matcher. Numeric sequel tokens must still match exactly.
+private fun words(raw: String): List<String> {
+    val latin = "àáâäãåāçèéêëēìíîïñòóôöõøùúûüýÿ"
+    val plain = "aaaaaaaceeeeeiiiinoooooouuuuyy"
+    val value = raw.take(160).lowercase().replace("ß", "ss").replace("'", "").replace("’", "")
+    return buildString {
+        for (c in value) {
+            val index = latin.indexOf(c)
+            if (index >= 0) append(plain[index])
+            else if (c.isLetterOrDigit()) append(c)
+            else if (c.category != CharCategory.NON_SPACING_MARK) append(' ')
+        }
+    }.split(' ').filter(String::isNotEmpty)
+}
+// Optimal string alignment with a narrow band. An adjacent swap costs one remote typo.
+private fun edits(a: String, b: String, limit: Int): Int {
+    val miss = limit + 1
+    if (kotlin.math.abs(a.length - b.length) > limit || a.length > 64 || b.length > 64) return miss
+    var prev2 = IntArray(b.length + 1) { miss }
+    var prev = IntArray(b.length + 1) { it }
+    var row = IntArray(b.length + 1)
+    for (i in 1..a.length) {
+        row.fill(miss)
+        row[0] = i
+        for (j in maxOf(1, i - limit)..minOf(b.length, i + limit)) {
+            row[j] = minOf(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1])
+                row[j] = minOf(row[j], prev2[j - 2] + 1)
+        }
+        val tmp = prev2
+        prev2 = prev
+        prev = row
+        row = tmp
+    }
+    return prev[b.length]
+}
+
+private class TVTitleMatch(query: String) {
+    private val parts = words(query)
+    private val joined = parts.joinToString("")
+    private val limit = when { joined.length >= 9 -> 2; joined.length >= 4 -> 1; else -> 0 }
+
+    // Only try one shorter lookup on a miss. Never fan out a catalogue query into spelling permutations.
+    fun anchor(): String? {
+        if (limit == 0 || parts.any { word -> word.any(Char::isDigit) }) return null
+        if (parts.size > 1) return parts.dropLast(1).joinToString(" ").takeIf { it.length >= 3 }
+            ?: parts.last().takeIf { it.length >= 3 }
+        return joined.take((joined.length - 2).coerceIn(2, 6))
+    }
+
+    /** Lower is stronger. Null excludes unrelated completions, never a provider's actual result. */
+    fun rank(title: String): Int? {
+        if (joined.isEmpty()) return null
+        val tokens = words(title)
+        val candidate = tokens.joinToString("")
+        if (candidate == joined) return 0
+        if (candidate.startsWith(joined) &&
+            !(joined.last().isDigit() && candidate.getOrNull(joined.length)?.isDigit() == true)) return 1
+        if (limit > 0 && joined.none(Char::isDigit) && candidate.none(Char::isDigit)) {
+            val distance = edits(joined, candidate, limit)
+            if (distance <= limit) return 1 + distance
+        }
+        val remaining = tokens.toMutableList()
+        var cost = 0
+        for (part in parts.sortedByDescending { it.length }) {
+            val numeric = part.any(Char::isDigit)
+            val index = remaining.indexOfFirst { if (numeric) it == part else it.startsWith(part) }
+            if (index >= 0) { remaining.removeAt(index); continue }
+            if (numeric || part.length < 3 || cost >= limit) return null
+            val allowed = minOf(limit - cost, if (part.length >= 8) 2 else 1)
+            var best = allowed + 1
+            var bestIndex = -1
+            remaining.forEachIndexed { at, word ->
+                if (word.length >= 3 && word.none(Char::isDigit)) {
+                    // The last word may still be in progress, e.g. "Harry Pottre" or "Interstelr".
+                    val distance = if (part == parts.last() && part.length >= 5 && word.length > part.length)
+                        (part.length - 1..minOf(part.length + 1, word.length)).minOf {
+                            edits(part, word.take(it), allowed)
+                        }
+                    else edits(part, word, allowed)
+                    if (distance < best) { best = distance; bestIndex = at }
+                }
+            }
+            if (bestIndex < 0) return null
+            cost += best
+            remaining.removeAt(bestIndex)
+        }
+        return 4 + cost
+    }
+}
