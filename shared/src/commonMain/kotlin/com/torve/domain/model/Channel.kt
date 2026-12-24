@@ -74,6 +74,7 @@ data class M3uPlaylist(
     val refreshSeconds: Int? = null,
     val channels: List<Channel>,
     val error: String? = null,
+    val skippedEntries: Int = 0,
 )
 
 @Serializable

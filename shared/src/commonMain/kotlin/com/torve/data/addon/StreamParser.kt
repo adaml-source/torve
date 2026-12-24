@@ -32,12 +32,8 @@ object StreamParser {
 
         val quality = extractQuality("$qualityFromName $mainTitle")
 
-        // Extract size (💾 XX.X GB pattern or just numbers)
-        val sizeRegex1 = Regex("💾\\s*([\\d.]+\\s*[GMKT]B)", RegexOption.IGNORE_CASE)
-        val sizeRegex2 = Regex("([\\d.]+)\\s*(GB|MB)", RegexOption.IGNORE_CASE)
-        val sizeMatch = sizeRegex1.find(fullText) ?: sizeRegex2.find(fullText)
-        val size = sizeMatch?.value?.replace("💾", "")?.trim()
-            ?: stream.behaviorHints?.videoSize?.takeIf { it > 0 }?.let { bytes -> "${bytes / 1_000_000} MB" }
+        val size = extractStreamSize(fullText)
+            ?: stream.behaviorHints?.videoSize?.takeIf { it > 0 }?.let { bytes -> "${bytes / 1_048_576.0} MB" }
 
         // Extract seeds (👤 pattern)
         val seedsMatch = Regex("👤\\s*(\\d+)").find(fullText)
@@ -134,7 +130,7 @@ object StreamParser {
             t.contains("1080") -> "1080p"
             t.contains("720") -> "720p"
             t.contains("480") -> "480p"
-            else -> "1080p"
+            else -> "Unknown"
         }
     }
 

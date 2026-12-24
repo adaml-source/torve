@@ -23,6 +23,15 @@ object LiveTvEpgResolver {
             }
             .orEmpty()
             .sortedBy { it.startTime }
+            .let { applyPlaylistShift(channel, it) }
+    }
+
+    // Apply after lookup. Two streams can share one raw XMLTV schedule but
+    // broadcast it at different times. Offsets are elapsed hours, including at DST.
+    internal fun applyPlaylistShift(channel: Channel, schedule: List<EpgProgramme>): List<EpgProgramme> {
+        val shiftMs = (channel.tvgShift ?: 0) * 3_600_000L
+        if (shiftMs == 0L) return schedule
+        return schedule.map { it.copy(startTime = it.startTime + shiftMs, endTime = it.endTime + shiftMs) }
     }
 
     fun resolveProgrammesForRange(

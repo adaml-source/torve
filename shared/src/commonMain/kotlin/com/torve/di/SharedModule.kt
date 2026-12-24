@@ -528,7 +528,7 @@ val sharedModule = module {
     }
     single<AccountSettingsRepository> {
         val users = get<UserIdProvider>()
-        AccountSettingsRepositoryImpl(get(), get(), get(), get(), users::currentProfileId)
+        AccountSettingsRepositoryImpl(get(), get(), get(), get(), get(), users::currentProfileId)
     }
     single<MediaFavoritesRemoteDataSource> {
         MediaFavoritesApi(

@@ -125,7 +125,7 @@ class StreamScorer {
 
     private fun scoreThroughputSuitability(stream: ParsedStream, preferences: StreamPreferences): Int {
         val quality = StreamQuality.fromString(stream.quality)
-        val sizeBytes = stream.size?.let(::parseSizeToBytes)
+        val sizeBytes = parseStreamSizeBytes(stream.size)
         val mode = preferences.autoSourceMode
 
         var score = when (quality) {
@@ -285,18 +285,5 @@ class StreamScorer {
         }
     }
 
-    private fun parseSizeToBytes(sizeStr: String): Long? {
-        val text = sizeStr.trim().uppercase()
-        val regex = Regex("""([\\d.]+)\\s*(TB|GB|MB|KB)""")
-        val match = regex.find(text) ?: return null
-        val value = match.groupValues[1].toDoubleOrNull() ?: return null
-        val unit = match.groupValues[2]
-        return when (unit) {
-            "TB" -> (value * 1024.0 * 1024.0 * 1024.0 * 1024.0).toLong()
-            "GB" -> (value * 1024.0 * 1024.0 * 1024.0).toLong()
-            "MB" -> (value * 1024.0 * 1024.0).toLong()
-            "KB" -> (value * 1024.0).toLong()
-            else -> null
-        }
-    }
+
 }

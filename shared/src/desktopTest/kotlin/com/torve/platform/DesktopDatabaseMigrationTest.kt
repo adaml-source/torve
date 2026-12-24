@@ -3,6 +3,7 @@ package com.torve.platform
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.torve.db.TorveDatabase
+import com.torve.db.prepareMigrationFixture
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -12,6 +13,7 @@ class DesktopDatabaseMigrationTest {
     fun versionNineDatabaseReceivesCatalogTopItemsTable() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
 
+        prepareMigrationFixture(driver, 9L)
         TorveDatabase.Schema.migrate(driver, 9L, TorveDatabase.Schema.version)
 
         assertTrue(TorveDatabase.Schema.version > 9L)
@@ -24,6 +26,7 @@ class DesktopDatabaseMigrationTest {
     fun versionTenDatabaseReceivesPlaybackSegmentCache() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
 
+        prepareMigrationFixture(driver, 10L)
         TorveDatabase.Schema.migrate(driver, 10L, TorveDatabase.Schema.version)
 
         assertTrue(TorveDatabase.Schema.version > 10L)

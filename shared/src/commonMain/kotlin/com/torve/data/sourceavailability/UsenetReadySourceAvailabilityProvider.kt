@@ -48,6 +48,10 @@ class UsenetReadySourceAvailabilityProvider(
                 kind = SourceAvailabilityKind.USENET_READY,
                 badge = "Usenet ready",
                 rankBoost = SourceAvailabilityRankBoost.USENET_READY,
+                ready = snapshot.candidates.any { candidate ->
+                    candidate.provenance.kind == CandidateProvenanceKind.USENET_NZBDAV &&
+                        candidate.readinessState == ReadinessState.READY_NOW
+                },
             )
         } else null
     }

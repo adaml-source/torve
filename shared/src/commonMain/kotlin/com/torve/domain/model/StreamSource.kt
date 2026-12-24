@@ -52,7 +52,7 @@ enum class StreamQuality {
                 t.contains("1080") -> FHD_1080P
                 t.contains("720") -> HD_720P
                 t.contains("480") -> SD_480P
-                else -> FHD_1080P
+                else -> UNKNOWN
             }
         }
 

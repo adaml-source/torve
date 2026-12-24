@@ -176,41 +176,87 @@ sqldelight {
     }
 }
 
-tasks.register("checkEpgStreamingSafety") {
-    group = "verification"
-    description = "Fails when EPG fetch path uses full-buffer or bridge APIs that can trigger OOM."
-    doLast {
-        val targets = listOf(
-            "shared/src/commonMain/kotlin/com/streamvault/data/channels/ChannelRepositoryImpl.kt",
-            "shared/src/androidMain/kotlin/com/streamvault/data/channels/GzipSupport.android.kt",
-            "shared/src/androidMain/kotlin/com/streamvault/data/channels/EpgParserDb.android.kt",
-        )
-        val forbidden = listOf(
-            "toInputStream(",
-            "body<ByteArray>",
-            "body<String>",
-            "readBytes(",
-            "readText(",
-            "ByteArrayOutputStream",
-        )
-        val violations = mutableListOf<String>()
-        targets.forEach { relativePath ->
-            val file = rootProject.file(relativePath)
-            if (!file.exists()) return@forEach
-            val text = file.readText()
-            forbidden.forEach { token ->
-                if (text.contains(token)) {
-                    violations += "$relativePath -> $token"
+object EpgStreamingGuard {
+    private const val common = "src/commonMain/kotlin/com/torve/data/channels"
+    private const val android = "src/androidMain/kotlin/com/torve/data/channels"
+    private const val repository = "$common/ChannelRepositoryImpl.kt"
+    private val targets = listOf(
+        repository,
+        "$android/GzipSupport.android.kt",
+        "$android/EpgParserDb.android.kt",
+        "$common/EpgParser.kt",
+        "$common/EpgParserDbStreaming.kt",
+    )
+    private val forbidden = Regex(
+        """\b(?:(?:toInputStream|bodyAsText|bodyAsBytes|readBytes|readAllBytes|readText)\s*\(|body\s*<\s*(?:ByteArray|String)\s*>|ByteArrayOutputStream\b)""",
+    )
+
+    fun inspect(read: (String) -> String?): Int {
+        check(targets.isNotEmpty()) { "No EPG streaming targets configured" }
+        var inspected = 0
+        val problems = mutableListOf<String>()
+        for (path in targets) {
+            val source = read(path)
+            if (source.isNullOrBlank()) {
+                problems += "$path missing or empty"
+                continue
+            }
+            // The repository also reads M3U playlists. Only the guide refresh,
+            // fetch and staging section belongs to the XMLTV buffering policy.
+            val guide = if (path == repository) {
+                val start = source.indexOf("fun refreshEpgForPlaylist(")
+                val end = source.indexOf("fun redactEpgEndpoint(", start)
+                val fetch = source.indexOf("fun fetchAndStageEpg(", start)
+                if (start < 0 || fetch <= start || end <= fetch) {
+                    problems += "$path missing EPG section"
+                    continue
+                }
+                source.substring(start, end)
+            } else source
+            inspected++
+            forbidden.find(guide)?.let { problems += "$path forbidden buffering API: ${it.value}" }
+        }
+        check(problems.isEmpty()) {
+            "EPG streaming safety inspected $inspected/${targets.size} files\n" + problems.joinToString("\n")
+        }
+        return inspected
+    }
+
+    fun verifyFixtures() {
+        val guide = "fun refreshEpgForPlaylist() {}\nfun fetchAndStageEpg() { %s }\nfun redactEpgEndpoint() {}"
+        val valid = targets.associateWith { "fun parse() = input.read(chunk)" }.toMutableMap()
+        valid[repository] = "fun readM3uResponseAsText() = body<String>()\n" + guide.format("stream()")
+        check(inspect(valid::get) == 5)
+        fun expectFailure(reason: String, read: (String) -> String?) {
+            val failure = runCatching { inspect(read) }.exceptionOrNull()
+            check(failure is IllegalStateException && failure.message.orEmpty().contains(reason)) {
+                "Expected EPG streaming guard to reject $reason"
+            }
+        }
+        expectFailure("missing or empty") { null }
+        expectFailure("missing EPG section") { "fun parse() {}" }
+        for (path in targets) {
+            expectFailure("$path missing or empty") { if (it == path) null else valid[it] }
+            expectFailure("$path forbidden") {
+                when (it) {
+                    repository -> if (path == repository) guide.format("response.body < String >()") else valid[it]
+                    path -> "fun parse() = input.readBytes ()"
+                    else -> valid[it]
                 }
             }
         }
-        if (violations.isNotEmpty()) {
-            error(
-                buildString {
-                    appendLine("Forbidden buffering calls detected in EPG path:")
-                    violations.forEach { appendLine("- $it") }
-                },
-            )
+    }
+}
+
+tasks.register("checkEpgStreamingSafety") {
+    group = "verification"
+    description = "Check EPG streaming paths and verify the guard rejects missing or buffered inputs."
+    val sharedRoot = layout.projectDirectory.asFile
+    doLast {
+        EpgStreamingGuard.verifyFixtures()
+        val inspected = EpgStreamingGuard.inspect { path ->
+            sharedRoot.resolve(path).takeIf { it.isFile }?.readText()
         }
+        logger.lifecycle("EPG streaming safety inspected $inspected production files")
     }
 }

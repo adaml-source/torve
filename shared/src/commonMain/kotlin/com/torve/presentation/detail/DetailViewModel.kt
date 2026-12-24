@@ -1,6 +1,8 @@
 package com.torve.presentation.detail
 
 import com.torve.data.addon.ParsedStream
+import com.torve.data.addon.playbackFileKey
+import com.torve.data.addon.inspectForSelection
 import com.torve.data.addon.ContinuationSelectionOrigin
 import com.torve.data.addon.SourceContinuationSessionStore
 import com.torve.data.addon.SourceProfile
@@ -50,6 +52,7 @@ import com.torve.domain.model.StreamQuality
 import com.torve.domain.model.countsAsWatchedEpisode
 import com.torve.domain.model.WatchHistoryEntry
 import com.torve.domain.model.WatchProgress
+import com.torve.domain.integrations.WatchStateTarget
 import com.torve.domain.integrations.LibraryOverlayService
 import com.torve.domain.repository.AddonRepository
 import com.torve.domain.repository.AvailabilityRepository
@@ -94,6 +97,7 @@ import com.torve.platform.torveVerboseLog
 import com.torve.presentation.contentpolicy.ContentPolicyFilter
 import com.torve.presentation.settings.SettingsViewModel
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.Clock
@@ -104,6 +108,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -196,6 +201,7 @@ class DetailViewModel(
     private var detailLoadJob: Job? = null
     private var ratingsJob: Job? = null
     private var watchedEpisodesJob: Job? = null
+    private var progressJob: Job? = null
     private var seriesWatchRefreshJob: Job? = null
     private var seasonDetailJob: Job? = null
     private var mediaLifecycleLookupJob: Job? = null
@@ -327,6 +333,7 @@ class DetailViewModel(
         streamFetchJob?.cancel()
         mediaLifecycleLookupJob?.cancel()
         detailLoadJob?.cancel()
+        progressJob?.cancel()
         seasonDetailJob?.cancel()
         ratingsJob?.cancel()
         watchedEpisodesJob?.cancel()
@@ -354,8 +361,9 @@ class DetailViewModel(
         currentType = type
         currentId = id
         val openingOwner = contentPolicyFilter.profileOwnerKey()
+        val watchOwner = watchStateRemoteSource?.currentOwner
         detailLoadJob = scope.launch {
-            detailDiagLog("loadDetail enter type=$type id=$id")
+            detailDiagLog("loadDetail enter")
             if (contentChanged) {
                 hasExplicitSeasonSelection = false
                 pinnedPlaybackEpisode = null
@@ -444,6 +452,9 @@ class DetailViewModel(
                 if (item.isStubDetail) {
                     return@launch
                 }
+                // Observe durable imports before optional metadata or watch-state reads can suspend.
+                ensureActive()
+                observeProgress(item)
                 // Refresh the visible title immediately; recommendations and account
                 // progress must not delay its ratings.
                 enrichRatings(item, opening)
@@ -533,20 +544,10 @@ class DetailViewModel(
                 // start account or playback work for a detail that was closed.
                 ensureActive()
 
-                // Load watch progress — merge local SQLDelight row with the
-                // backend's latest report (cross-device resume). Whichever has
-                // the newer timestamp wins. Remote fetch is best-effort; if
-                // it's null/fails we fall through to local-only behavior, so
-                // users without an account or with flaky connectivity see no
-                // regression.
-                val local = watchProgressRepo.getProgress(item.id)
-                val remote = watchStateRemoteSource?.getLatest(item.id)
-                val merged = mergeWatchProgress(local = local, remote = remote, item = item)
-                // If remote wins, persist to local DB so the next cold
-                // start shows the right Resume position even offline.
-                if (merged != null && merged !== local) {
-                    runCatching { watchProgressRepo.saveBookmark(merged) }
-                }
+                if (openingOwner != contentPolicyFilter.profileOwnerKey()) return@launch
+                val merged = loadWatchProgress(item, watchOwner)
+                ensureActive()
+                if (openingOwner != contentPolicyFilter.profileOwnerKey()) return@launch
                 val rating = item.tmdbId?.let { tmdbId ->
                     runCatching { traktSyncRepo.getUserRating(tmdbId, item.type) }.getOrNull()
                 }
@@ -556,9 +557,11 @@ class DetailViewModel(
                     }
                 }.getOrDefault(false)
                 val progressWatched = merged?.isWatched(MARKED_WATCHED_PROGRESS_RATIO) == true
+                ensureActive()
+                if (openingOwner != contentPolicyFilter.profileOwnerKey()) return@launch
                 _state.update {
                     it.copy(
-                        watchProgress = merged,
+                        // The SQL observer owns the bookmark, including updates during the GET.
                         userRating = rating,
                         isMarkedWatched = localWholeItemWatched || progressWatched,
                     )
@@ -571,7 +574,7 @@ class DetailViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                detailDiagLog("loadDetail FAILED id=$id error=${e.message}")
+                detailDiagLog("loadDetail FAILED")
                 _state.update { current ->
                     if (current.mediaItem != null) {
                         current.copy(isLoading = false, error = null)
@@ -638,19 +641,13 @@ class DetailViewModel(
                     ContentFilterAction.ALLOW_FULL -> enriched
                     else -> contentPolicyFilter.run { enriched.asStubDetail() }
                 }
-                val r = filtered.ratings
-                val msg = "enrichRatings done id=${item.id} tmdbId=${filtered.tmdbId} " +
-                    "imdbId=${filtered.imdbId} ratings=" +
-                    "(tmdb=${r?.tmdbScore} imdb=${r?.imdbScore} rt=${r?.rottenTomatoesScore} " +
-                    "trakt=${r?.traktScore} mc=${r?.metacriticScore} mdb=${r?.mdblistScore})"
+                val msg = "enrichRatings done"
                 println("TORVE_DETAIL: $msg")
                 detailDiagLog(msg)
                 _state.update { current ->
                     val currentItem = current.mediaItem
                     if (currentItem != null && currentItem.id == item.id && currentItem.type == item.type) {
-                        current.copy(mediaItem = if (filtered.isStubDetail) filtered else currentItem.copy(
-                            ratings = filtered.ratings, rating = filtered.rating,
-                            voteCount = filtered.voteCount, imdbId = currentItem.imdbId ?: filtered.imdbId))
+                        current.copy(mediaItem = currentItem.withDetailRatings(filtered, selection))
                     } else {
                         current
                     }
@@ -661,7 +658,7 @@ class DetailViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                val msg = "enrichRatings FAILED id=${item.id} error=${e.message}"
+                val msg = "enrichRatings FAILED"
                 println("TORVE_DETAIL: $msg")
                 detailDiagLog(msg)
             }
@@ -690,22 +687,15 @@ class DetailViewModel(
                         r.traktScore != null || r.metacriticScore != null
                 }
                 detailDiagLog(
-                    "enrichSimilar done size=${items.size} withRatings=$withRatingsCount apiKey=${apiKeySummary(apiKey)}",
+                    "enrichSimilar done size=${items.size} withRatings=$withRatingsCount",
                 )
                 _state.update { it.copy(similar = enriched) }
             } catch (e: Exception) {
-                val msg = "enrichSimilar FAILED size=${items.size} error=${e.message}"
+                val msg = "enrichSimilar FAILED size=${items.size}"
                 println("TORVE_DETAIL: $msg")
                 detailDiagLog(msg)
             }
         }
-    }
-
-    private fun apiKeySummary(apiKey: String): String = when {
-        apiKey.isBlank() -> "<blank>"
-        apiKey == MdbListApi.DEFAULT_API_KEY -> "<DEFAULT_PLACEHOLDER>"
-        apiKey.contains("INSERT") -> "<placeholder>"
-        else -> "<set:${apiKey.length}chars>"
     }
 
     private fun detailDiagLog(message: String) {
@@ -1000,7 +990,7 @@ class DetailViewModel(
                 }
             } catch (e: Exception) {
                 if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
-                detailDiagLog("loadSeasonDetail FAILED tvId=$tvId season=$seasonNumber error=${e::class.simpleName}")
+                detailDiagLog("loadSeasonDetail FAILED")
                 if (_state.value.mediaItem?.id != requestedItem ||
                     contentPolicyFilter.profileOwnerKey() != requestedOwner) return@launch
                 val fallbackSeason = _state.value.seasonDetail?.takeIf { it.seasonNumber == seasonNumber }
@@ -1034,34 +1024,70 @@ class DetailViewModel(
         )
     }
 
-    /**
-     * Merge the local SQLDelight row with the backend's latest watch-state
-     * report. Whichever has the newer timestamp wins. If only local exists,
-     * returns local unchanged. If only remote exists, synthesizes a
-     * [WatchProgress] from it using metadata from [item] (title/poster/etc.
-     * which aren't stored server-side).
-     */
-    private fun mergeWatchProgress(
-        local: com.torve.domain.model.WatchProgress?,
-        remote: com.torve.domain.integrations.RemoteWatchState?,
-        item: com.torve.domain.model.MediaItem,
-    ): com.torve.domain.model.WatchProgress? {
-        if (remote == null) return local
-        if (local != null && local.updatedAt >= remote.reportedAtMs) return local
-        // Remote wins. Keep metadata from the item (the backend doesn't
-        // round-trip title/poster) and position/timestamp from remote.
-        val base = local ?: com.torve.domain.model.WatchProgress(
-            mediaId = item.id,
-            mediaType = item.type,
-            title = item.title,
-            posterUrl = item.posterUrl,
-            backdropUrl = item.backdropUrl,
-            durationMs = 0L,
-        )
-        return base.copy(
-            positionMs = remote.positionMs,
-            updatedAt = remote.reportedAtMs,
-        )
+    private fun observeProgress(item: MediaItem) {
+        progressJob?.cancel()
+        if (item.isStubDetail || item.id.isBlank()) return
+        val owner = contentPolicyFilter.profileOwnerKey()
+        val watchOwner = watchStateRemoteSource?.currentOwner
+        fun stillCurrent(): Boolean {
+            val visible = _state.value.mediaItem ?: return false
+            return visible.id == item.id && visible.type == item.type && !visible.isStubDetail &&
+                owner == contentPolicyFilter.profileOwnerKey() && watchOwner == watchStateRemoteSource?.currentOwner
+        }
+        progressJob = scope.launch {
+            try {
+                watchProgressRepo.observeProgress(item.id).retryWhen { failure, attempt ->
+                    // A fresh SQL subscription replays the missed row without a remote read.
+                    if (failure !is Exception || failure is CancellationException || !stillCurrent()) return@retryWhen false
+                    delay(500L shl attempt.coerceAtMost(4L).toInt()) // 0.5 s to 8 s
+                    stillCurrent()
+                }.collectLatest { row ->
+                    if (!stillCurrent()) return@collectLatest
+                    val current = _state.value
+                    val progress = row?.takeIf { it.mediaType == item.type }
+                    if (progress == current.watchProgress) return@collectLatest
+                    val previous = current.watchProgress
+                    val next = current.nextEpisode
+                    // A normal playback tick changes the label without changing episode priority.
+                    val sameEpisode = progress != null && previous != null &&
+                        previous.seasonNumber == progress.seasonNumber && previous.episodeNumber == progress.episodeNumber
+                    val resumable = progress != null && progress.progressPercent > .02f && !progress.isWatched()
+                    val updateResume = sameEpisode && resumable && next?.mode == NextEpisodeMode.RESUME_IN_PROGRESS &&
+                        next.season == progress.seasonNumber && next.episode == progress.episodeNumber
+                    val stillIneligible = sameEpisode && !resumable && next?.mode != NextEpisodeMode.RESUME_IN_PROGRESS &&
+                        (previous.progressPercent <= .02f || previous.isWatched())
+                    _state.update { it.copy(watchProgress = progress,
+                        nextEpisode = if (updateResume) next.copy(progressPercent = progress.progressPercent) else next) }
+                    if (item.type == MediaType.SERIES && !updateResume && !stillIneligible) {
+                        resolveNextEpisode(preserveSelectedSeason = true)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the last known bookmark. Returning to Details also rereads local state.
+            }
+        }
+    }
+
+    private suspend fun loadWatchProgress(item: MediaItem, owner: String?): WatchProgress? {
+        val local = watchProgressRepo.getProgress(item.id) ?: return null
+        val source = watchStateRemoteSource ?: return local
+        if (item.type != local.mediaType || local.isWatched() || owner != source.currentOwner) return local
+        val target = WatchStateTarget.from(owner, local) ?: return local
+        val report = try {
+            source.getLatest(target)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return local
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (!report.matches(source.currentOwner, local)) return local
+        // A playback edit or a deletion during GET must also win the storage race.
+        return if (watchProgressRepo.applyRemoteBookmark(local, report))
+            local.copy(positionMs = report.positionMs, updatedAt = report.reportedAtMs)
+        else watchProgressRepo.getProgress(item.id)
     }
 
     /**
@@ -1077,6 +1103,7 @@ class DetailViewModel(
             return
         }
 
+        val observed = _state.value.watchProgress
         val allProgress = runCatching { watchProgressRepo.getAllProgress() }
             .onFailure { if (it is CancellationException) throw it }
             .getOrDefault(emptyList())
@@ -1089,7 +1116,8 @@ class DetailViewModel(
                 .filter { it.countsAsWatchedEpisode() && episodeKey(it.seasonNumber!!, it.episodeNumber!!) in watched }
                 .maxByOrNull { it.watchedAt }
         } else null
-        if (_state.value.mediaItem?.id != item.id || _state.value.watchedEpisodes != watched) return
+        if (_state.value.mediaItem?.id != item.id || _state.value.watchedEpisodes != watched ||
+            _state.value.watchProgress != observed) return
         val loadedSeason = _state.value.seasonDetail
         val seasons = item.seasons
             .filter { it.seasonNumber > 0 }
@@ -1142,6 +1170,18 @@ class DetailViewModel(
                 ),
                 preserveSelectedSeason = preserveSelectedSeason,
             )
+        } else {
+            // An extension can provide a resume target without any season metadata.
+            _state.update { current ->
+                val old = current.nextEpisode
+                val active = current.showStreamPicker || current.isLoadingStreams ||
+                    current.isLoadingMoreSources || current.isResolving || current.preparing != null
+                val automatic = old != null && current.streamContextSeason == old.season &&
+                    current.streamContextEpisode == old.episode && pinnedPlaybackEpisode != (old.season to old.episode)
+                if (automatic && !active) {
+                    current.copy(nextEpisode = null, streamContextSeason = null, streamContextEpisode = null)
+                } else current.copy(nextEpisode = null)
+            }
         }
     }
 
@@ -1285,11 +1325,8 @@ class DetailViewModel(
         // Catalogue, Search and Library destinations enter here after resolving
         // supplied metadata, rather than through loadDetail.
         enrichRatings(item, selection)
+        observeProgress(item)
         if (item.type == MediaType.SERIES) loadWatchedEpisodes()
-        else scope.launch {
-            val progress = watchProgressRepo.getProgress(item.id)
-            if (_state.value.mediaItem?.id == item.id) _state.update { it.copy(watchProgress = progress) }
-        }
     }
 
     fun selectExtensionSeason(number: Int) {
@@ -1448,7 +1485,7 @@ class DetailViewModel(
                 )
             }
             try {
-                println("TORVE_STREAMS: ${addons.size} addons installed: ${addons.map { "${it.manifest.name}(${it.isEnabled},res=${it.manifest.resources})" }}")
+                println("TORVE_STREAMS: addons=${addons.size}")
                 val request = buildStartupRequest(
                     item = item,
                     season = season,
@@ -1757,7 +1794,7 @@ class DetailViewModel(
         cancelSourceLookup()
         warmupJob?.cancel()
         _state.update { it.copy(streams = emptyList(), sourceStatistics = emptyList(), startupCandidates = emptyList(),
-            isLoadingStreams = true, isLoadingMoreSources = false, showStreamPicker = manual,
+            isLoadingStreams = true, isLoadingMoreSources = false, isInspectingSourceLanguages = false, showStreamPicker = manual,
             streamsError = null, streamsErrorHint = null, streamContextSeason = season,
             streamContextEpisode = episode, resolvedStream = null, autoPlayStream = null,
             autoPlayMessage = if (manual) null else "Finding the best source…", resolveError = null,
@@ -1781,7 +1818,7 @@ class DetailViewModel(
                     streamRepo.fetchStreamsProgressively(type = item.type, imdbId = imdb,
                         contentId = item.tmdbId?.let { "tmdb:$it" }, title = item.title,
                         season = season, episode = episode, addons = addons, debridAccounts = debridAccounts,
-                        preferences = preferences, fetchPolicy = StreamFetchPolicy.FULL,
+                        preferences = preferences, fetchPolicy = StreamFetchPolicy.FULL, refresh = refresh,
                         onPartialResults = { partial ->
                             kotlinx.coroutines.currentCoroutineContext().ensureActive()
                             if (currentTarget()) {
@@ -1826,6 +1863,8 @@ class DetailViewModel(
                 // Track verification and resolver fallback have explicit budgets as well as provider search.
                 // Unverified language preferences are never silently relaxed to force autoplay.
                 withTimeoutOrNull(25_000L) { inspectAutoPlayLanguages(streams, preferences, true) }
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (!currentTarget()) return@launch
                 val presentation = prioritizeStreamsForPresentation(streams, preferences, continuationReference)
                 _state.update { it.copy(streams = presentation.ordered, isInspectingSourceLanguages = false) }
                 if (presentation.rankedPlayable.isEmpty()) {
@@ -2233,36 +2272,27 @@ class DetailViewModel(
         if (hadIntent) cancelUsenetResolveAndPoll(cancelBackend = false)
     }
 
-    /**
-     * Explicit VM-clear hook for platforms/call-sites that can invoke
-     * it on screen destroy (Android: `DisposableEffect`, iOS: the
-     * wrapper's deinit path). No existing lifecycle-adjacent signature
-     * is widened — this is a standalone method call-sites can opt into.
-     *
-     * Cancels any active Usenet work on the backend and locally. Does
-     * not touch other VM state so the method is safe to invoke multiple
-     * times.
-     */
+    /** Permanent destination disposal. A temporary trip to the player only calls leaveDetail(). */
     fun clear() {
-        detailLoadJob?.cancel()
-        ratingsJob?.cancel()
         sourceResultsCache.clear()
         activeSourceResultsKey = null
-        streamFetchJob?.cancel()
-        watchedEpisodesJob?.cancel()
-        seriesWatchRefreshJob?.cancel()
         cancelUsenetResolveAndPoll()
+        scope.releaseDetailSession()
     }
 
     private fun cancelUsenetResolveAndPoll(cancelBackend: Boolean = true) {
+        val hadSelection = activeUsenetCandidateId != null
         currentUsenetResolveJob?.cancel()
         currentUsenetResolveJob = null
         activeUsenetCandidateId = null
         activeUsenetSelectionStartedAt = null
         activeUsenetFallbackIndex = 0
         initialUsenetCandidateId = null
-        if (usenetJobPoller != null) {
-            scope.launch { usenetJobPoller.cancelActive(cancelOnBackend = cancelBackend) }
+        if (hadSelection && usenetJobPoller != null) {
+            // Detach the active poll before clear() cancels this destination.
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                usenetJobPoller.cancelActive(cancelOnBackend = cancelBackend)
+            }
         }
     }
 
@@ -2327,12 +2357,20 @@ class DetailViewModel(
                 showStreamPicker = it.showStreamPicker || !com.torve.data.addon.ExtensionRuntimePolicy.userManagedOnly, isLoadingStreams = false,
                 isInspectingSourceLanguages = true, autoPlayMessage = "Checking audio and subtitle languages…") }
             try {
-                for (stream in streams.filter { inspector.canInspect(it) && !inspector.cached(it).trackLanguagesVerified }
-                    .take(if (com.torve.data.addon.ExtensionRuntimePolicy.userManagedOnly) 3 else 12)) {
-                    inspector.inspect(stream)
+                val owner = contentPolicyFilter.profileOwnerKey()
+                inspector.inspectForSelection(streams, com.torve.data.addon.ExtensionRuntimePolicy.userManagedOnly,
+                    eligible = { candidate ->
+                        prioritizeStreamsForPresentation(listOf(candidate), preferences).rankedPlayable.isNotEmpty()
+                    },
+                ) {
+                    if (owner != contentPolicyFilter.profileOwnerKey()) throw CancellationException("Profile changed")
                     _state.update { it.copy(streams = streams.map(inspector::cached)) }
                 }
-            } finally { _state.update { it.copy(isInspectingSourceLanguages = false, autoPlayMessage = null) } }
+            } finally {
+                if (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    _state.update { it.copy(isInspectingSourceLanguages = false, autoPlayMessage = null) }
+                }
+            }
         }
         return streams.map(inspector::cached)
     }
@@ -2409,13 +2447,7 @@ class DetailViewModel(
         )
     }
 
-    private fun ParsedStream.presentationKey(): String {
-        return accelerationSourceKey
-            ?: directUrl
-            ?: magnetUrl
-            ?: infoHash
-            ?: "${addonName}|${title}|${quality}|${source.orEmpty()}"
-    }
+    private fun ParsedStream.presentationKey(): String = playbackFileKey()
 
     private fun ParsedStream.isInstantPlaybackCandidate(): Boolean {
         return isCached || (directUrl != null && configuredNzb == null)
@@ -2471,7 +2503,7 @@ class DetailViewModel(
         }
 
         try {
-            println("TORVE_AUTORESOLVE: attempt=$attemptIndex hasHash=${stream.infoHash != null} provider=$provider keyLen=${apiKey.length}")
+            println("TORVE_AUTORESOLVE: attempt=$attemptIndex hasHash=${stream.infoHash != null}")
             val resolved = withTimeoutOrNull(90_000L) {
                 streamRepo.resolveStream(stream, provider, apiKey)
             }
@@ -2932,7 +2964,7 @@ class DetailViewModel(
                     preparing = null,
                 )
             }
-            println("TORVE_RESOLVE: Starting resolve hasHash=${stream.infoHash != null} hasUrl=${stream.directUrl != null} provider=$provider keyLen=${apiKey.length}")
+            println("TORVE_RESOLVE: Starting resolve hasHash=${stream.infoHash != null} hasUrl=${stream.directUrl != null}")
             try {
                 // A selected NZB may need a fresh cloud download before a video is ready.
                 val timeoutMs = if (stream.configuredNzb != null) 330_000L else 90_000L
@@ -3610,10 +3642,11 @@ class DetailViewModel(
                     .filter { it.countsAsWatchedEpisode() }
                     .map { episodeKey(it.seasonNumber!!, it.episodeNumber!!) }
                     .toSet()
-                // Refresh playback progress
+                val beforeRead = _state.value.watchProgress
                 val progress = watchProgressRepo.getProgress(item.id)
                 if (_state.value.mediaItem?.id != item.id) return@launch
-                _state.update { it.copy(watchedEpisodes = watched, watchProgress = progress) }
+                _state.update { it.copy(watchedEpisodes = watched,
+                    watchProgress = if (it.watchProgress == beforeRead) progress else it.watchProgress) }
                 resolveNextEpisode(preserveSelectedSeason = preserveSelectedSeason)
             } catch (_: Exception) { }
         }
@@ -3636,7 +3669,7 @@ class DetailViewModel(
                 is com.torve.data.trakt.api.TraktAuthorizationRequiredException -> 401
                 else -> 0
             }
-            println("EpisodeWatchSync media=${item.tmdbId ?: 0} result=failed kind=${e::class.simpleName} status=$status cause=${e.cause?.let { it::class.simpleName } ?: "none"}")
+            println("EpisodeWatchSync result=failed kind=${e::class.simpleName} status=$status cause=${e.cause?.let { it::class.simpleName } ?: "none"}")
         }
     }
 

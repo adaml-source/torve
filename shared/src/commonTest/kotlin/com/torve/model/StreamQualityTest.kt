@@ -37,8 +37,8 @@ class StreamQualityTest {
     }
 
     @Test
-    fun fromString_defaultsTo1080p() {
-        assertEquals(StreamQuality.FHD_1080P, StreamQuality.fromString("unknown"))
-        assertEquals(StreamQuality.FHD_1080P, StreamQuality.fromString(""))
+    fun fromString_preservesUnknown() {
+        assertEquals(StreamQuality.UNKNOWN, StreamQuality.fromString("unknown"))
+        assertEquals(StreamQuality.UNKNOWN, StreamQuality.fromString(""))
     }
 }

@@ -8,6 +8,7 @@ import com.torve.domain.model.ChannelPlaylist
 import com.torve.domain.player.LiveAudioOutputMode
 import com.torve.domain.repository.PlaylistAddProgress
 import com.torve.domain.repository.EpgRefreshProgress
+import com.torve.presentation.error.UserFacingError
 
 enum class ChannelsSubTab { LIVE, FAVOURITES, GUIDE, MOVIES }
 
@@ -127,6 +128,8 @@ data class ChannelsUiState(
     val audioPassthroughEnabled: Boolean = false,
     val preferSurroundCodecs: Boolean = true,
     val liveAudioOutputMode: LiveAudioOutputMode = LiveAudioOutputMode.PREFER_COMPATIBLE,
+    /** Only an explicit refresh of the current list can raise this notice. */
+    val manualRefreshError: UserFacingError? = null,
 ) {
     /** Summarize the loaded group before crossing the native bridge. Never scan it during a pan. */
     fun guideTimelineBounds(): GuideTimelineBounds? {

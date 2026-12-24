@@ -36,7 +36,11 @@ object WebReplayParser {
                 ?: anchor?.get("title") ?: return@forEach
             if (anchor != null) add(title, anchor["href"], image?.get("data-src")?.ifBlank { null } ?: image?.get("src"),
                 children.firstOrNull { it.hasClass("short_cat") || it.hasClass("category") }?.text().orEmpty(),
-                children.firstOrNull { it.tag == "time" }?.get("datetime").orEmpty())
+                children.firstOrNull { it.tag == "time" }?.get("datetime").orEmpty().ifBlank {
+                    // Weekly shows sometimes carry the game date only in their summary.
+                    // Keep the parsed date, never copy the description to the card.
+                    date(children.firstOrNull { it.hasClass("short_descr") }?.text().orEmpty())
+                })
         }
         // Schema.org ItemList/VideoObject also supports sites without this theme.
         fun structured(element: JsonElement?, depth: Int = 0) {
@@ -76,12 +80,32 @@ object WebReplayParser {
             if (title != null && (Regex("replay|full game|full race", RegexOption.IGNORE_CASE).containsMatchIn(title) ||
                     nodes.any { it.tag == "video" })) add(title, pageUrl, image)
         }
-        val next = nodes.firstOrNull { it.tag == "a" && (it["rel"].split(' ').contains("next") ||
-            it.text() in listOf("Next", "Next page", "»", "›") || it["aria-label"].equals("Next", true)) }
-            ?.get("href")?.let { WebReplayUrls.normalize(it, pageUrl) }
-            ?.takeIf { WebReplayUrls.sameOrigin(it, website.url) && it != pageUrl }
-        return ReplayPage(events.distinctBy { it.id }.take(100), next)
+        // A numbered archive can use an icon with no readable next-page text.
+        // Prefer the explicit control over unrelated carousels in the header.
+        val nextLink = nodes.firstOrNull { it.tag in setOf("a", "link") &&
+            (it.hasClass("swchItem-next") || it["rel"].split(' ').any { rel -> rel.equals("next", true) }) }
+            ?: nodes.firstOrNull { it.tag == "a" && (it["aria-label"].equals("Next", true) ||
+                it.text() in listOf("Next", "Next page", "»", "›")) }
+        val next = nextLink?.get("href")?.let { WebReplayUrls.normalize(it, pageUrl) }
+            ?.takeIf { WebReplayUrls.sameOrigin(it, website.url) && it != pageUrl && !WebReplayUrls.media(it) }
+        val archive = nodes.any { it.hasClass("pagesBlockuz1") || it.hasClass("swchItem-next") }
+        val sections = if (archive && pageUrl.trimEnd('/') == WebReplayUrls.origin(website.url).trimEnd('/')) {
+            // Follow public listing paths only, never generic navigation or embedded players.
+            nodes.asSequence().filter { it.tag == "a" }.map { it["href"] }
+                .filter { it.length in 2..180 && listingPath.matches(it) }.distinct().take(256)
+                .sortedBy { when {
+                    it.endsWith("-full-game-replays") -> 3
+                    it.endsWith("-full-game") || it.endsWith("/cfb/") -> 0
+                    it.startsWith("/archive/") || it == "/super-bowls" -> 1
+                    else -> 2
+                } }
+                .mapNotNull { WebReplayUrls.normalize(it, pageUrl) }
+                .filter { WebReplayUrls.sameOrigin(it, website.url) && it != pageUrl }.toList()
+        } else emptyList()
+        return ReplayPage(events.distinctBy { it.id }.take(100), next, sections, archive)
     }
+
+    private val listingPath = Regex("""/(?:[a-z0-9-]+-full-game-replays|20\d{2}-full-game|(?:nfl-?)?20\d{2}(?:-\d{2})?|cfb|cfl|ufl|super-bowls|archive/[a-z_0-9]+/[a-z_0-9]+/\d+)/?""")
 
     fun sources(html: String, pageUrl: String): List<ReplaySourceOption> = sources(html, pageUrl) {}
     internal fun sources(html: String, pageUrl: String, checkpoint: () -> Unit): List<ReplaySourceOption> {
@@ -89,9 +113,18 @@ object WebReplayParser {
         val options = mutableListOf<ReplaySourceOption>()
         var label = ""
         var game: String? = null
+        // Some race weekends share a single URL. Keep each session's hosts and
+        // progress together, without splitting normal single-session source lists.
+        val racing = Regex("""(?i)\b(?:formula[ -]?[12]|f[12]|motogp|grand[ -]?prix)\b""")
+        val racePage = racing.containsMatchIn(pageUrl.substringBefore('?')) ||
+            nodes.any { it.tag in setOf("h1", "title") && racing.containsMatchIn(it.text()) }
+        val sessions = mutableSetOf<String>()
         nodes.forEach { node ->
             if (node.tag in setOf("p", "h2", "h3", "b", "strong")) {
                 val text = node.text()
+                if (racePage && text.length in 2..90 && !node.all().any { it.tag == "a" }) {
+                    ReplayPresentation.sessionLabel(text)?.let { game = it; sessions += it; label = "" }
+                }
                 // Daily pages mix "vs" and plain "v"; each heading must advance
                 // the game identity attached to the following playback sources.
                 if (text.length in 7..180 && !node.all().any { it.tag == "a" } &&
@@ -123,7 +156,10 @@ object WebReplayParser {
             options += ReplaySourceOption(WebReplayUrls.identity(if (game == null) url else "$url|$game"), name, url, pageUrl, game)
             label = ""
         }
-        return options.distinctBy { it.url to it.gameTitle }.take(60)
+        val grouped = if (sessions.isNotEmpty() && options.mapNotNull { it.gameTitle }.distinct().size <= 1) {
+            options.map { if (it.gameTitle in sessions) it.copy(id = WebReplayUrls.identity(it.url), gameTitle = null) else it }
+        } else options
+        return grouped.distinctBy { it.url to it.gameTitle }.take(60)
     }
 
     fun playable(html: String, pageUrl: String): String? = playable(html, pageUrl) {}
@@ -190,11 +226,15 @@ object WebReplayParser {
         return null
     }
     fun sport(text: String): String = when {
-        Regex("basketball|\\bnba\\b|\\bwnba\\b|euroleague", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "Basketball"
-        Regex("formula|\\bf1\\b|motogp|nascar|indycar|grand prix|motorsport", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "Motorsport"
-        Regex("\\bnfl\\b|american football", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "American football"
+        Regex("basketball|\\bnba\\b|\\bwnba\\b|euro[ -]?league|\\bncaa[bmw]\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "Basketball"
+        Regex("formula|\\bf[12]\\b|motogp|nascar|indycar|grand prix|motorsport", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "Motorsport"
+        Regex("\\b(?:nfl|ncaaf|cfb|fbs|fcs)\\b|american football|college football|ncaa(?: division i)? football|super bowl", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "American football"
         Regex("\\bmlb\\b|baseball", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "Baseball"
-        Regex("soccer|football|premier league|champions league", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "Football"
+        Regex("\\b(ufc|mma|pfl|bellator|one[ -](?:fight[ -]night|friday[ -]fights|championship))\\b|mixed martial arts", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "MMA"
+        Regex("\\b(bkfc|bare[ -]knuckle|boxing|heavyweight bout)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "Boxing"
+        Regex("\\bkickboxing\\b|\\bglory(?:\\s+(?:collision|rivals|\\d+))?\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) &&
+            !text.contains("Perth Glory", true) -> "Kickboxing"
+        Regex("soccer|football|premier league|champions league|bundesliga|la liga|serie a|uefa|fifa", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "Football"
         Regex("hockey|\\bnhl\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "Hockey"
         else -> "Other"
     }

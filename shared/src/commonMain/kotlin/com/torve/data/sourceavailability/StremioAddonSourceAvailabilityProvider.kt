@@ -60,6 +60,10 @@ class StremioAddonSourceAvailabilityProvider(
                 kind = SourceAvailabilityKind.STREMIO_ADDON,
                 badge = "Addon source",
                 rankBoost = SourceAvailabilityRankBoost.STREMIO_ADDON,
+                ready = snapshot.candidates.any { candidate ->
+                    candidate.provenance.kind != CandidateProvenanceKind.USENET_NZBDAV &&
+                        candidate.readinessState == ReadinessState.READY_NOW
+                },
             )
         } else null
     }

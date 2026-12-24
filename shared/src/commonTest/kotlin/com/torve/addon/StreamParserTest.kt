@@ -137,7 +137,7 @@ class StreamParserTest {
 
     @Test
     fun extractQuality_default() {
-        assertEquals("1080p", StreamParser.extractQuality("unknown quality"))
+        assertEquals("Unknown", StreamParser.extractQuality("unknown quality"))
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.torve.data.account
 
 import com.torve.data.auth.UserIdProvider
+import com.torve.data.auth.withPersonalDataScope
 import com.torve.domain.repository.DeviceLocalSettingsRepository
 import com.torve.domain.repository.PreferencesRepository
 
@@ -71,9 +72,8 @@ class AccountAwarePreferencesRepository(
             guestMetadataKey(key)?.let { localSettingsRepository.setString(it, value) }
             return
         }
-        val remote = remoteKey(key)
-        localSettingsRepository.setString(key, value)
-        accountSettingsRepository.scheduleSharedSettingSync(remote, value)
+        if (AccountSettingsSyncPolicy.isSharedKey(key)) saveShared(key, value)
+        else localSettingsRepository.setString(key, value)
     }
 
     override suspend fun remove(key: String) {
@@ -81,13 +81,18 @@ class AccountAwarePreferencesRepository(
             guestMetadataKey(key)?.let { localSettingsRepository.remove(it) }
             return
         }
-        val remote = remoteKey(key)
-        localSettingsRepository.remove(key)
-        accountSettingsRepository.scheduleSharedSettingSync(remote, null)
+        if (AccountSettingsSyncPolicy.isSharedKey(key)) saveShared(key, null)
+        else localSettingsRepository.remove(key)
     }
 
-    private fun remoteKey(key: String): String = if (userIdProvider.currentProfileId() == "default") key
-        else "profilepref_v1:${userIdProvider.currentProfileId()}:$key"
+    private suspend fun saveShared(key: String, value: String?) {
+        userIdProvider.withPersonalDataScope {
+            val account = userIdProvider.currentUserIdOrNull() ?: return@withPersonalDataScope
+            val profile = userIdProvider.currentProfileId()
+            val remoteKey = if (profile == "default") key else "profilepref_v1:$profile:$key"
+            accountSettingsRepository.saveSharedSetting(account, remoteKey, value)
+        }
+    }
 }
 
 internal const val GUEST_EPISODE_BADGE_KEY = "appearance_guest_show_remaining_episodes"

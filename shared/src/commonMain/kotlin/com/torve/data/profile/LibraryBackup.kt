@@ -37,7 +37,8 @@ internal fun HouseholdRecord.forBackup(): HouseholdRecord? {
         key in fields && safeBackupValue(key, value)
     })
     if (kind == "history" && safeData["mediaId"]?.jsonPrimitive?.content?.let(::safeBackupIdentity) != true) return null
-    return copy(data = safeData)
+    // The strict v1 format predates the optional sync-only completion verdict.
+    return copy(data = safeData, verifiedWatched = null)
 }
 
 internal fun LibraryBackup.validate(): LibraryBackup {

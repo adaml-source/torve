@@ -619,7 +619,7 @@ class SearchViewModel(
             val apiKey = resolveMdbListApiKey()
             val enriched = runCatching { enricher.enrichList(items, apiKey, requirePrimaryProviders = true) }.getOrNull() ?: return@launch
             if (generation != searchGeneration.value) return@launch
-            val byKey = enriched.associateBy { it.id }
+            val byKey = enriched.associateBy { it.searchIdentity }
             updateIfLatest(generation) { state ->
                 // Merge ONLY the ratings field from enrichment. Anything
                 // the classify() function reads (adult, title, overview,
@@ -629,7 +629,7 @@ class SearchViewModel(
                 // an item from SAFE to SENSITIVE or vice versa.
                 val mergedSlice = state.committedSearchSlice.copy(
                     ordered = state.committedSearchSlice.ordered.map { tagged ->
-                        val enrichedItem = byKey[tagged.item.id] ?: return@map tagged
+                        val enrichedItem = byKey[tagged.item.searchIdentity] ?: return@map tagged
                         tagged.copy(item = tagged.item.copy(ratings = enrichedItem.ratings))
                     },
                 )
@@ -649,11 +649,11 @@ class SearchViewModel(
             val apiKey = resolveMdbListApiKey()
             val enriched = runCatching { enricher.enrichList(items, apiKey, requirePrimaryProviders = true) }.getOrNull() ?: return@launch
             if (generation != searchGeneration.value) return@launch
-            val byKey = enriched.associateBy { it.id }
+            val byKey = enriched.associateBy { it.searchIdentity }
             updateIfLatest(generation) { state ->
                 val mergedSlice = state.committedDiscoverSlice.copy(
                     ordered = state.committedDiscoverSlice.ordered.map { tagged ->
-                        val enrichedItem = byKey[tagged.item.id] ?: return@map tagged
+                        val enrichedItem = byKey[tagged.item.searchIdentity] ?: return@map tagged
                         tagged.copy(item = tagged.item.copy(ratings = enrichedItem.ratings))
                     },
                 )
@@ -1045,16 +1045,16 @@ class SearchViewModel(
      * data.
      */
     private fun projectStateFor(current: SearchUiState, policy: ContentPolicyState): SearchUiState {
-        val searchVisible = projectVisible(
+        val searchVisible = current.filter.projectRatings(projectVisible(
             current.committedSearchSlice,
             ContentAccessContext.DIRECT_SEARCH,
             policy,
-        )
-        val discoverVisible = projectVisible(
+        ))
+        val discoverVisible = current.filter.projectRatings(projectVisible(
             current.committedDiscoverSlice,
             ContentAccessContext.DEFAULT_DISCOVERY,
             policy,
-        )
+        ))
         val isSearchActive = current.query.length >= 2 || current.committedSearchSlice.ordered.isNotEmpty()
         val activeSlice = if (isSearchActive) current.committedSearchSlice else current.committedDiscoverSlice
         val activeContext = if (isSearchActive) ContentAccessContext.DIRECT_SEARCH else ContentAccessContext.DEFAULT_DISCOVERY
@@ -1071,8 +1071,8 @@ class SearchViewModel(
             } else discoverVisible.isNotEmpty(),
         )
         return current.copy(
-            results = if (current.filter.sortBy == SortOption.IMDB_SCORE_DESC) searchVisible.highestImdbFirst() else searchVisible,
-            discoverResults = if (current.filter.sortBy == SortOption.IMDB_SCORE_DESC) discoverVisible.highestImdbFirst() else discoverVisible,
+            results = searchVisible,
+            discoverResults = discoverVisible,
             hiddenResultsCount = totalHidden,
             renderPhase = phase,
         )

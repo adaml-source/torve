@@ -40,6 +40,10 @@ class WebReplayRepository(client: HttpClient, private val parseDispatcher: Corou
         install(Logging) { level = LogLevel.NONE }
         install(HttpTimeout) { requestTimeoutMillis = 12_000; connectTimeoutMillis = 8_000; socketTimeoutMillis = 12_000 }
     }
+    private val rankings = ReplayCollegeRanks { address -> document(address).text }
+    internal suspend fun collegeTitle(event: ReplayEvent, game: String?): String =
+        rankings.title(event, game)
+
     private data class Document(val url: String, val text: String)
     private suspend fun document(input: String, referrer: String? = null): Document {
         var url = WebReplayUrls.normalize(input) ?: error("Enter a public HTTP or HTTPS website address.")

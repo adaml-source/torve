@@ -20,15 +20,16 @@ expect class NetworkMonitor {
  * Cellular: cap at 720p to save data.
  * None: lowest quality.
  */
-fun NetworkMonitor.recommendedMaxQuality(userMaxQuality: StreamQuality): StreamQuality {
-    return when (currentNetworkType()) {
-        NetworkType.WIFI, NetworkType.ETHERNET -> userMaxQuality
-        NetworkType.CELLULAR -> minOf(userMaxQuality, StreamQuality.HD_720P)
-        NetworkType.UNKNOWN -> minOf(userMaxQuality, StreamQuality.FHD_1080P)
+fun NetworkMonitor.recommendedMaxQuality(userMaxQuality: StreamQuality): StreamQuality =
+    currentNetworkType().recommendedMaxQuality(userMaxQuality)
+
+internal fun NetworkType.recommendedMaxQuality(userMaxQuality: StreamQuality): StreamQuality {
+    val cap = when (this) {
+        NetworkType.WIFI, NetworkType.ETHERNET -> return userMaxQuality
+        NetworkType.CELLULAR -> StreamQuality.HD_720P
+        NetworkType.UNKNOWN -> StreamQuality.FHD_1080P
         NetworkType.NONE -> StreamQuality.SD_480P
     }
-}
-
-private fun minOf(a: StreamQuality, b: StreamQuality): StreamQuality {
-    return if (a.ordinal <= b.ordinal) a else b
+    // Smaller rank means higher quality. UNKNOWN as a preference means unrestricted.
+    return if (userMaxQuality != StreamQuality.UNKNOWN && userMaxQuality.rank >= cap.rank) userMaxQuality else cap
 }

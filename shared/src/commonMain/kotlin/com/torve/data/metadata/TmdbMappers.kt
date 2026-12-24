@@ -46,6 +46,22 @@ object TmdbMappers {
         }, language)
     }
 
+    // A detail response can establish a matching original title. Standalone
+    // image queries cannot, so bestLogoPath keeps rejecting untagged lettering.
+    private fun detailLogoPath(
+        images: TmdbImages?, preferredLanguage: String, title: String,
+        originalTitle: String?, originalLanguage: String?,
+    ): String? {
+        bestLogoPath(images, preferredLanguage)?.let { return it }
+        val logos = images?.logos.orEmpty()
+        if (logos.isEmpty() || logos.any { !it.iso6391.isNullOrBlank() }) return null
+        val language = preferredLanguage.substringBefore('-').substringBefore('_').lowercase()
+        if (title.isBlank() || title.trim() != originalTitle?.trim() ||
+            originalLanguage.isNullOrBlank() || (originalLanguage != language && originalLanguage != "en")
+        ) return null
+        return bestImagePath(logos.filter { it.voteCount > 0 && it.voteAverage > 0 }, language)
+    }
+
     /** Localized backdrops often contain the title; only neutral scenes can sit behind a logo. */
     private fun titlelessBackdropPath(images: TmdbImages?): String? =
         bestImagePath(images?.backdrops.orEmpty().filter { it.iso6391.isNullOrBlank() }, "en")
@@ -90,7 +106,7 @@ object TmdbMappers {
             backdropUrl = selectedBackdrop,
             artworkPreviews = m.artworkPreviews.filter { (path, value) -> path in listOfNotNull(selectedPoster, selectedBackdrop) && value.length <= 48_000 },
             titlelessBackdropUrl = backdropUrl(titlelessBackdropPath(m.images)),
-            logoUrl = logoUrl(bestLogoPath(m.images, preferredLanguage)),
+            logoUrl = logoUrl(detailLogoPath(m.images, preferredLanguage, m.title, m.originalTitle, m.originalLanguage)),
             logoCandidates = m.logoCandidates.take(2),
             rating = m.voteAverage,
             voteCount = m.voteCount,
@@ -139,7 +155,7 @@ object TmdbMappers {
             backdropUrl = selectedBackdrop,
             artworkPreviews = t.artworkPreviews.filter { (path, value) -> path in listOfNotNull(selectedPoster, selectedBackdrop) && value.length <= 48_000 },
             titlelessBackdropUrl = backdropUrl(titlelessBackdropPath(t.images)),
-            logoUrl = logoUrl(bestLogoPath(t.images, preferredLanguage)),
+            logoUrl = logoUrl(detailLogoPath(t.images, preferredLanguage, t.name, t.originalName, t.originalLanguage)),
             logoCandidates = t.logoCandidates.take(2),
             rating = t.voteAverage,
             voteCount = t.voteCount,
